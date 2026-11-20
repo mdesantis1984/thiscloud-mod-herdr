@@ -1,0 +1,59 @@
+name: Reporte de error
+description: Reportá un defecto reproducible
+title: "fix: "
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Resumen
+      description: Indicá el comportamiento observado y el esperado.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproducción
+      description: Enumerá los pasos mínimos necesarios para reproducir el defecto.
+      placeholder: |
+        1. Partí de...
+        2. Ejecutá...
+        3. Observá...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Entorno
+      description: Incluí la revisión, el destino y la configuración relevante, sin secretos.
+    validations:
+      required: true
+  - type: dropdown
+    id: delivery-impact
+    attributes:
+      label: Impacto en la entrega
+      description: Seleccioná todos los impactos que correspondan o elegí de forma explícita que no hay impacto para las personas usuarias.
+      multiple: true
+      options:
+        - Requiere cambio de documentación
+        - Cambia la API pública
+        - Requiere migración
+        - Cambia la compatibilidad
+        - Requiere nota de versión
+        - Sin impacto para las personas usuarias
+    validations:
+      required: true
+  - type: textarea
+    id: impact-evidence
+    attributes:
+      label: Evidencia del impacto
+      description: Nombrá los documentos y las pruebas afectados, o justificá por qué el impacto seleccionado no existe.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidencia
+      description: Agregá registros sin datos sensibles, capturas de pantalla u otra evidencia de diagnóstico.
+    validations:
+      required: false

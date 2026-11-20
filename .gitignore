@@ -1,0 +1,59 @@
+# Node.js
+node_modules/
+*.tsbuildinfo
+
+# Entorno local y secretos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Archivos de IDE y del sistema operativo
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.DS_Store
+Thumbs.db
+.directory
+
+# Datos locales de ejecución
+.cache/
+.local/
+tmp/
+*.log
+
+# Metadatos locales de agentes
+.atl/
+.codegraph/
+.playwright-mcp/
+
+# Herramientas e instrucciones solo locales
+AGENTS.md
+CLAUDE.md
+CODEX.md
+GEMINI.md
+llms.txt
+llms-full.txt
+opencode.json
+opencode.jsonc
+.mcp.json
+.cursorrules
+.windsurfrules
+.clinerules
+.aider*
+.claude/
+.cline/
+.copilot/
+.continue/
+.cursor/
+.gemini/
+.opencode/
+.roo/
+.windsurf/
+.github/agents/
+.github/instructions/
+.github/prompts/
+.github/copilot-instructions.md

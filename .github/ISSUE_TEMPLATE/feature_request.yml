@@ -1,0 +1,55 @@
+name: Propuesta de funcionalidad
+description: Proponé un cambio acotado de producto o de ingeniería
+title: "feat: "
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema
+      description: Describí el problema de las personas usuarias o de la operación que se quiere resolver.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Resultado propuesto
+      description: Describí el resultado observable, no una prescripción de implementación.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Alcance
+      description: Identificá qué está dentro del alcance, qué queda afuera y las dependencias.
+    validations:
+      required: true
+  - type: dropdown
+    id: delivery-impact
+    attributes:
+      label: Impacto en la entrega
+      description: Seleccioná todos los impactos que correspondan o elegí de forma explícita que no hay impacto para las personas usuarias.
+      multiple: true
+      options:
+        - Requiere cambio de documentación
+        - Cambia la API pública
+        - Requiere migración
+        - Cambia la compatibilidad
+        - Requiere nota de versión
+        - Sin impacto para las personas usuarias
+    validations:
+      required: true
+  - type: textarea
+    id: impact-evidence
+    attributes:
+      label: Evidencia del impacto
+      description: Nombrá los documentos y las pruebas afectados, o justificá por qué el impacto seleccionado no existe.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-signals
+    attributes:
+      label: Señales de aceptación
+      description: Enumerá la evidencia que demostrará que el resultado está completo.
+    validations:
+      required: true

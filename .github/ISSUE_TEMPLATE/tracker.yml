@@ -1,0 +1,72 @@
+name: Issue de seguimiento
+description: Establecé una unidad de trabajo madre aprobada para una cadena de ramas de funcionalidad
+title: ""
+labels: []
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Resultado
+      description: Describí el resultado cohesivo que debe entregar esta cadena.
+    validations:
+      required: true
+  - type: input
+    id: parent
+    attributes:
+      label: Rama madre o línea base
+      placeholder: main
+    validations:
+      required: true
+  - type: textarea
+    id: work-units
+    attributes:
+      label: Unidades de trabajo planificadas
+      description: Enumerá las unidades de trabajo ordenadas y verificables de forma independiente.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Fuera de alcance
+      description: Indicá qué no va a cambiar esta cadena de forma deliberada.
+    validations:
+      required: true
+  - type: dropdown
+    id: delivery-impact
+    attributes:
+      label: Impacto en la entrega
+      description: Seleccioná todos los impactos que correspondan o elegí de forma explícita que no hay impacto para las personas usuarias.
+      multiple: true
+      options:
+        - Requiere cambio de documentación
+        - Cambia la API pública
+        - Requiere migración
+        - Cambia la compatibilidad
+        - Requiere nota de versión
+        - Sin impacto para las personas usuarias
+    validations:
+      required: true
+  - type: textarea
+    id: impact-evidence
+    attributes:
+      label: Evidencia del impacto
+      description: Nombrá los documentos y las pruebas afectados, o justificá por qué el impacto seleccionado no existe.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Criterios de aceptación
+      description: Enumerá la evidencia necesaria antes de poder cerrar el seguimiento.
+    validations:
+      required: true
+  - type: dropdown
+    id: review-budget
+    attributes:
+      label: Presupuesto de revisión
+      description: Seleccioná si cada unidad hija entra en el presupuesto de revisión estándar.
+      options:
+        - Hasta 1000 líneas modificadas por unidad hija
+        - Se solicita excepción de tamaño
+    validations:
+      required: true

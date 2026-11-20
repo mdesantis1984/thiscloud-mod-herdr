@@ -1,0 +1,20 @@
+{
+  "name": "thiscloud-mod-herdr",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Thiscloud Shell para Herdr: mod de Herdr con la marca y los temas de Thiscloud, basado en Gentle Shell.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mdesantis1984/thiscloud-mod-herdr.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "docs:check": "node scripts/check-docs.mjs",
+    "test": "node --test scripts/test-pr-policy.mjs scripts/test-docs.mjs",
+    "check": "npm run test && npm run docs:check"
+  }
+}

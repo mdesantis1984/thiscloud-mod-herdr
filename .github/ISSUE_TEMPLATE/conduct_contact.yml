@@ -1,0 +1,17 @@
+name: Solicitud de contacto privado
+description: Solicitud pública de un canal de contacto privado por conducta, sin detalles del incidente
+title: "Solicitud de contacto privado"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Este formulario solo solicita un canal de contacto privado. El issue es PÚBLICO y su título y comentarios se pueden editar. No agregues detalles del incidente, nombres, capturas de pantalla, pruebas, mensajes privados, datos de contacto ni detalles de vulnerabilidades en ninguna parte del issue. El formulario no impide los envíos de información sensible ni garantiza un canal privado. Si no está disponible, no uses otro formulario público ni publiques detalles.
+  - type: checkboxes
+    id: contact-acknowledgments
+    attributes:
+      label: Solicitud pública
+      options:
+        - label: Entiendo que este issue es público y que su título y comentarios se pueden editar; no se deben incluir detalles del incidente ni datos personales.
+          required: true
+        - label: Solicito un canal de contacto privado si está disponible, sin publicar detalles del incidente ni datos personales.
+          required: true

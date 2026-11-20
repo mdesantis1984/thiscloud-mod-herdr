@@ -1,0 +1,62 @@
+name: Cambio de documentación
+description: Proponé un resultado documental acotado y verificable
+title: "docs: "
+labels: ["type:docs"]
+body:
+  - type: textarea
+    id: reader-problem
+    attributes:
+      label: Problema de quien lee
+      description: Describí qué no puede entender o completar hoy quien lee la documentación.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Resultado propuesto
+      description: Describí el resultado observable para quien lee, no una lista de archivos.
+    validations:
+      required: true
+  - type: textarea
+    id: source-of-truth
+    attributes:
+      label: Fuente de verdad ejecutable
+      description: Nombrá el código, el manifiesto, el workflow o la prueba con los que debe coincidir la documentación.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Alcance
+      description: Identificá qué está dentro del alcance, qué queda afuera y las dependencias.
+    validations:
+      required: true
+  - type: dropdown
+    id: delivery-impact
+    attributes:
+      label: Impacto en la entrega
+      description: Seleccioná todos los impactos que correspondan o elegí de forma explícita que no hay impacto para las personas usuarias.
+      multiple: true
+      options:
+        - Requiere cambio de documentación
+        - Cambia la API pública
+        - Requiere migración
+        - Cambia la compatibilidad
+        - Requiere nota de versión
+        - Sin impacto para las personas usuarias
+    validations:
+      required: true
+  - type: textarea
+    id: impact-evidence
+    attributes:
+      label: Evidencia del impacto
+      description: Nombrá los documentos y las pruebas afectados, o justificá por qué el impacto seleccionado no existe.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-signals
+    attributes:
+      label: Señales de aceptación
+      description: Enumerá la evidencia ejecutable que demuestra que el resultado está completo.
+    validations:
+      required: true
