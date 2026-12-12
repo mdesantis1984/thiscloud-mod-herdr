@@ -57,3 +57,7 @@ opencode.jsonc
 .github/instructions/
 .github/prompts/
 .github/copilot-instructions.md
+
+# Archivos generados por herdr-app check
+mods/**/gpui-kit.d.ts
+mods/**/jsconfig.json
