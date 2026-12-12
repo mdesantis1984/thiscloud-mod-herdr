@@ -6,6 +6,8 @@ import path from "node:path";
 import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mods/thiscloud-gentle-panel/feed.js";
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
+import { buildAgentsCardModel } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
+import { desktopSessionSlug, buildCancelSubagentAction, buildInboxActionPath } from "../mods/thiscloud-gentle-panel/actions.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -253,5 +255,109 @@ test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy p
   assert.equal(
     matchOddTaskFile(snapshot.todo.items, [{ path: "/repo/odd/tasks/nope.md", content: "nothing matches" }]),
     null,
+  );
+});
+
+test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and live pi-bridge-cli-agy streaming", () => {
+  const idle = buildAgentsCardModel(null, null, { nowMs: 1_700_000_010_000 });
+  assert.equal(idle.title, "Agents");
+  assert.equal(idle.statusLabel, "idle");
+  assert.equal(idle.emptyText, "none running · /gentle:agents");
+  assert.equal(idle.agents.length, 0);
+  assert.equal(idle.bridgeActive.length, 0);
+
+  const snapshot = {
+    identity: { sessionId: "sess-ag", agentDir: "/home/user/.gentle-shell/agent" },
+    agents: {
+      items: [
+        {
+          id: "sub-run-1",
+          name: "explorer",
+          role: null,
+          state: "running",
+          step: "reading src/provider.ts",
+          model: "agy-cli/gemini-4-neon",
+          thinking: "high",
+          spend: { tokens: 12400, cost: 0 },
+        },
+        {
+          id: "sub-done-2",
+          name: "verifier",
+          role: null,
+          state: "done",
+          step: "completed",
+          model: "agy-cli/gemini-4-neon",
+          thinking: "medium",
+          spend: { tokens: 772678, cost: 0.3637 },
+        },
+        {
+          id: "sub-fail-3",
+          name: "gentle-ai-worker",
+          role: null,
+          state: "failed",
+          step: "failed",
+          model: "claude-bridge/claude-sonnet-5-5",
+          thinking: "high",
+          spend: { tokens: 45000, cost: 0.12 },
+        },
+      ],
+      active: 1,
+      spend: { runs: 3, tokens: 830078, cost: 0.4837 },
+    },
+  };
+
+  const companion = {
+    schema: "thiscloud.bridge-feed/v1",
+    sessionId: "sess-ag",
+    provider: "agy-cli",
+    state: "working",
+    activity: {
+      active: [
+        { id: "tc1", kind: "subagent", name: "Subagent: Codebase Researcher", toolKind: "other", startedAtMs: 1_700_000_005_000 },
+        { id: "tc2", kind: "tool", name: "Read src/index.ts", toolKind: "read", startedAtMs: 1_700_000_008_000 },
+      ],
+      recent: [
+        { id: "tc0", kind: "tool", name: "Run npm test", status: "completed", durationMs: 420 },
+      ],
+    },
+  };
+
+  const model = buildAgentsCardModel(snapshot, companion, { nowMs: 1_700_000_010_000 });
+  assert.equal(model.statusLabel, "1 running · 2 agy");
+  assert.equal(model.agents.length, 3);
+  assert.equal(model.agents[0].isRunning, true);
+  assert.equal(model.agents[0].canCancel, true);
+  assert.equal(model.agents[0].spendText, "12.4k · $0.00");
+  assert.equal(model.agents[1].isCompleted, true);
+  assert.equal(model.agents[1].glyph, "✓");
+  assert.equal(model.agents[1].spendText, "772.7k · $0.36");
+  assert.equal(model.agents[2].isFailed, true);
+  assert.equal(model.agents[2].glyph, "✗");
+  assert.equal(model.bridgeActive.length, 2);
+  assert.equal(model.bridgeActive[0].kind, "subagent");
+  assert.equal(model.bridgeActive[0].elapsedText, "5s");
+  assert.equal(model.bridgeRecent.length, 1);
+  assert.equal(model.bridgeRecent[0].durationText, "0.4s");
+});
+
+test("actions.js builds valid gentle-shell.desktop-action/v1 cancel_subagent payloads and safe inbox paths", () => {
+  assert.equal(desktopSessionSlug("sess_123-ok"), "sess_123-ok");
+  assert.match(desktopSessionSlug("bad/session:id"), /^[0-9a-f]{64}$/);
+
+  const action = buildCancelSubagentAction("sess-1", "sub-run-1", "2026-12-12T20:40:00.000Z", "act_1");
+  assert.deepEqual(action, {
+    schema: "gentle-shell.desktop-action/v1",
+    id: "act_1",
+    sessionId: "sess-1",
+    kind: "cancel_subagent",
+    args: { id: "sub-run-1" },
+    createdAt: "2026-12-12T20:40:00.000Z",
+  });
+  assert.equal(buildCancelSubagentAction("", "sub-1", "2026-12-12T20:40:00.000Z", "act_1"), null);
+  assert.equal(buildCancelSubagentAction("sess-1", "", "2026-12-12T20:40:00.000Z", "act_1"), null);
+
+  assert.equal(
+    buildInboxActionPath("/home/user/.gentle-shell/agent", "sess-1", "act_1"),
+    "/home/user/.gentle-shell/agent/desktop/inbox/sess-1/act_1.json",
   );
 });

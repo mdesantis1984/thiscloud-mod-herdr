@@ -14,11 +14,14 @@ import {
   theme,
   watchFolder,
   window,
+  writeTextFile,
 } from "herdr";
+import { dispatchCancelSubagent } from "./actions.js";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
+import { renderAgentsCard } from "./cards/agents-view.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
@@ -80,6 +83,7 @@ export default class ThiscloudGentlePanel extends View {
     this.lastTerminalKey = null;
     this.copiedKind = null;
     this.copiedTimer = null;
+    this.cancellingAgents = new Set();
 
     if (checking()) return;
 
@@ -109,6 +113,23 @@ export default class ThiscloudGentlePanel extends View {
       }
     });
     cx.notify();
+  }
+
+  handleCancelAgent(snapshot, agentId, cx) {
+    if (!snapshot || !agentId || this.cancellingAgents.has(agentId)) return;
+    this.cancellingAgents.add(agentId);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await dispatchCancelSubagent(snapshot, agentId, writeTextFile);
+      } finally {
+        cx.timer.after(1500, (cx) => {
+          this.cancellingAgents.delete(agentId);
+          this.scheduleRefresh(cx, false);
+          cx.notify();
+        });
+      }
+    });
   }
 
   ensureWatchers(roots, cx) {
@@ -264,10 +285,20 @@ export default class ThiscloudGentlePanel extends View {
           }
         }
 
-        const pidMap = await this.resolveAlivePids(loaded.map((s) => s.identity?.pid));
+        const pidMap = await this.resolveAlivePids([
+          ...loaded.map((s) => s.identity?.pid),
+          ...[...companions.values()].map((c) => c.pid),
+        ]);
         const liveSnapshots = pidMap
           ? loaded.filter((s) => !Number.isInteger(s.identity?.pid) || pidMap.get(s.identity.pid) !== false)
           : loaded;
+        if (pidMap) {
+          for (const [sid, comp] of companions) {
+            if (Number.isInteger(comp.pid) && pidMap.get(comp.pid) === false) {
+              companions.delete(sid);
+            }
+          }
+        }
 
         const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
         if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > 5000)) {
@@ -414,6 +445,14 @@ export default class ThiscloudGentlePanel extends View {
               projectLabel,
               onToggle: (_e, cx) => this.toggleCard("todos", cx),
               onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
+            }),
+          )
+          .child(
+            renderAgentsCard(snapshot, companion, t, {
+              collapsed: Boolean(this.collapsed.agents),
+              cancellingIds: this.cancellingAgents,
+              onToggle: (_e, cx) => this.toggleCard("agents", cx),
+              onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
             }),
           ),
       );
