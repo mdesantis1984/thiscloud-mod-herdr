@@ -17,10 +17,12 @@ import {
 } from "herdr";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot } from "./matcher.js";
+import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
+const COPY_FEEDBACK_MS = 1500;
 const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
 
 function loadCollapsedState() {
@@ -69,12 +71,15 @@ export default class ThiscloudGentlePanel extends View {
     this.snapshots = [];
     this.companions = new Map();
     this.terminalMeta = new Map();
+    this.oddFileCache = new Map();
     this.pidAlive = new Map();
     this.pidCheckedAt = 0;
     this.watchers = new Map();
     this.roots = resolveRoots(home());
     this.loading = false;
     this.lastTerminalKey = null;
+    this.copiedKind = null;
+    this.copiedTimer = null;
 
     if (checking()) return;
 
@@ -88,6 +93,21 @@ export default class ThiscloudGentlePanel extends View {
   toggleCard(cardId, cx) {
     this.collapsed = { ...this.collapsed, [cardId]: !this.collapsed[cardId] };
     saveCollapsedState(this.collapsed);
+    cx.notify();
+  }
+
+  handleCopy(kind, text, cx) {
+    if (typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    this.copiedKind = kind;
+    this.copiedTimer?.cancel?.();
+    this.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.copiedKind === kind) {
+        this.copiedKind = null;
+        this.copiedTimer = null;
+        cx.notify();
+      }
+    });
     cx.notify();
   }
 
@@ -169,6 +189,35 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
+  async resolveOddTaskFileForSnapshot(snapshot) {
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd;
+    const items = snapshot?.todo?.items;
+    if (!cwd || !Array.isArray(items) || !items.length) return null;
+
+    const signature = `${cwd}|${items.map((i) => i?.title ?? "").join("|")}`;
+    const cached = this.oddFileCache.get(snapshot.identity.sessionId);
+    if (cached && cached.signature === signature) return cached.path;
+
+    const oddDir = `${cwd.replace(/\/+$/, "")}/odd/tasks`;
+    let names = [];
+    try {
+      names = (await readdir(oddDir)).filter((n) => n.endsWith(".md")).slice(0, 20);
+    } catch {
+      names = [];
+    }
+
+    const candidates = [];
+    for (const name of names) {
+      const fullPath = `${oddDir}/${name}`;
+      const content = await readTextFile(fullPath).catch(() => null);
+      if (typeof content === "string") candidates.push({ path: fullPath, content });
+    }
+
+    const matched = matchOddTaskFile(items, candidates);
+    this.oddFileCache.set(snapshot.identity.sessionId, { signature, path: matched });
+    return matched;
+  }
+
   scheduleRefresh(cx, forceMeta) {
     if (this.loading) return;
     this.loading = true;
@@ -192,9 +241,13 @@ export default class ThiscloudGentlePanel extends View {
             files = [];
           }
           for (const name of files) {
-            const raw = await readTextFile(`${sessionsDir}/${name}`).catch(() => null);
+            const fullPath = `${sessionsDir}/${name}`;
+            const raw = await readTextFile(fullPath).catch(() => null);
             const snap = parseDesktopSnapshot(raw);
-            if (snap) loaded.push(snap);
+            if (snap) {
+              snap.sourcePath = fullPath;
+              loaded.push(snap);
+            }
           }
 
           const bridgeDir = `${root}/desktop/bridge`;
@@ -219,6 +272,22 @@ export default class ThiscloudGentlePanel extends View {
         const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
         if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > 5000)) {
           await this.fetchTerminalMeta(ctx.terminal);
+        }
+
+        const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+        const { snapshot: activeSnap } = matchSessionSnapshot(
+          {
+            pane: ctx.pane,
+            terminal: ctx.terminal,
+            terminalPid: meta?.terminalPid ?? null,
+            foregroundPid: meta?.foregroundPid ?? null,
+            cwd: meta?.cwd ?? ctx.cwd,
+            realCwd: ctx.cwd,
+          },
+          liveSnapshots,
+        );
+        if (activeSnap) {
+          await this.resolveOddTaskFileForSnapshot(activeSnap);
         }
 
         this.snapshots = liveSnapshots;
@@ -272,6 +341,7 @@ export default class ThiscloudGentlePanel extends View {
 
     const { snapshot } = matchSessionSnapshot(target, this.snapshots);
     const companion = snapshot ? this.companions.get(snapshot.identity.sessionId) ?? null : null;
+    const oddTaskFile = snapshot ? (this.oddFileCache.get(snapshot.identity.sessionId)?.path ?? null) : null;
 
     const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
     const modelId = snapshot?.model?.id ?? null;
@@ -339,7 +409,11 @@ export default class ThiscloudGentlePanel extends View {
           .child(
             renderTodosCard(snapshot, t, {
               collapsed: Boolean(this.collapsed.todos),
+              copiedKind: this.copiedKind,
+              oddTaskFile,
+              projectLabel,
               onToggle: (_e, cx) => this.toggleCard("todos", cx),
+              onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
             }),
           ),
       );

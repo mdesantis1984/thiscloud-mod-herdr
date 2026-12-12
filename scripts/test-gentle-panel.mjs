@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mods/thiscloud-gentle-panel/feed.js";
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
-import { buildTodosCardModel } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
+import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -163,15 +163,21 @@ test("matchSessionSnapshot matches deterministically by paneId, foregroundPid, t
   assert.equal(noPrefixMatch.matchBy, null);
 });
 
-test("buildTodosCardModel formats active note, pending, done, counters, and empty states", () => {
+test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy payloads and green completed state", () => {
   const emptyNoSession = buildTodosCardModel(null);
-  assert.equal(emptyNoSession.title, "TODOS");
+  assert.equal(emptyNoSession.title, "To Do");
+  assert.equal(emptyNoSession.shortcutHint, undefined);
   assert.equal(emptyNoSession.counterText, "0/0");
   assert.equal(emptyNoSession.hasSession, false);
   assert.equal(emptyNoSession.items.length, 0);
 
-  const model = buildTodosCardModel({
-    identity: { sessionId: "s-1" },
+  const snapshot = {
+    identity: {
+      sessionId: "s-1",
+      sessionFile: "/home/user/.gentle-shell/agent/sessions/proj/s-1.jsonl",
+      realCwd: "/repo/HakunaMatata",
+    },
+    sourcePath: "/home/user/.gentle-shell/agent/desktop/sessions/s-1.json",
     todo: {
       items: [
         { id: 1, title: "M0: Done task", state: "done", note: null },
@@ -182,21 +188,70 @@ test("buildTodosCardModel formats active note, pending, done, counters, and empt
           note: "starting backend connectors store, encryption, schema, and gateway proxy/RBAC",
         },
         { id: 20, title: "M2: Mercado Pago Checkout Pro", state: "pending", note: null },
+        { id: 21, title: "M3: Cancelled item", state: "cancelled", note: null },
+        { id: 22, title: "M4: Blocked item", state: "blocked", note: "Waiting on user decision" },
       ],
-      progress: { done: 1, total: 3, open: 2 },
+      progress: { done: 1, total: 5, open: 3 },
       current: "M1: Generalized payment connectors store, schema & gateway RBAC",
       truncated: false,
     },
-  });
+  };
 
+  const model = buildTodosCardModel(snapshot, { oddTaskFile: "/repo/HakunaMatata/odd/tasks/hakuna-mp.md" });
+
+  assert.equal(model.title, "To Do");
+  assert.equal(model.shortcutHint, undefined);
   assert.equal(model.hasSession, true);
-  assert.equal(model.shortcutHint, "ctrl+shift+t");
-  assert.equal(model.counterText, "1/3");
+  assert.equal(model.counterText, "1/5");
   assert.equal(model.items[0].glyph, "✓");
-  assert.equal(model.items[0].isDone, true);
+  assert.equal(model.items[0].isCompleted, true);
   assert.equal(model.items[1].glyph, "◐");
   assert.equal(model.items[1].isActive, true);
   assert.equal(model.items[1].note, "starting backend connectors store, encryption, schema, and gateway proxy/RBAC");
   assert.equal(model.items[2].glyph, "○");
-  assert.equal(model.items[2].isActive, false);
+  assert.equal(model.items[2].isCompleted, false);
+  assert.equal(model.items[3].glyph, "×");
+  assert.equal(model.items[3].isCompleted, false);
+  assert.equal(model.items[4].glyph, "⊘");
+  assert.equal(model.items[4].isBlocked, true);
+  assert.equal(model.items[4].note, "Waiting on user decision");
+
+  // Copy URL prioritizes matched ODD task file, falls back to sessionFile, then snapshot sourcePath
+  assert.equal(model.copyUrl, "/repo/HakunaMatata/odd/tasks/hakuna-mp.md");
+  assert.equal(resolveTodoCopyUrl(snapshot, null), "/home/user/.gentle-shell/agent/sessions/proj/s-1.jsonl");
+  assert.equal(
+    resolveTodoCopyUrl({ identity: { sessionId: "s-1" }, sourcePath: "/tmp/s-1.json" }, null),
+    "/tmp/s-1.json",
+  );
+  assert.equal(resolveTodoCopyUrl(null, null), null);
+
+  // Copy content formats readable Markdown checklist with progress and notes
+  const content = buildTodoContentCopyText(model, "HakunaMatata");
+  assert.match(content, /^# To Do \(1\/5\) — HakunaMatata/m);
+  assert.match(content, /^- \[x\] M0: Done task$/m);
+  assert.match(content, /^- \[ \] \[in_progress\] M1: Generalized payment connectors store, schema & gateway RBAC$/m);
+  assert.match(content, /^  - starting backend connectors store, encryption, schema, and gateway proxy\/RBAC$/m);
+  assert.match(content, /^- \[ \] M2: Mercado Pago Checkout Pro$/m);
+  assert.match(content, /^- \[ \] \[blocked\] M4: Blocked item$/m);
+  assert.match(content, /^  - Waiting on user decision$/m);
+
+  // Completed color is unmistakably green on both dark and light themes
+  assert.equal(resolveDoneColor({ background: "#141418" }), "#4ade80");
+  assert.equal(resolveDoneColor({ background: "#fafafa" }), "#15803d");
+
+  // ODD task file matcher only returns files matching actual todo content
+  assert.equal(
+    matchOddTaskFile(
+      snapshot.todo.items,
+      [
+        { path: "/repo/HakunaMatata/odd/tasks/unrelated.md", content: "# Other feature\nUnrelated tasks" },
+        { path: "/repo/HakunaMatata/odd/tasks/hakuna-mp.md", content: "- M2: Mercado Pago Checkout Pro\n- M1: Generalized payment connectors store" },
+      ],
+    ),
+    "/repo/HakunaMatata/odd/tasks/hakuna-mp.md",
+  );
+  assert.equal(
+    matchOddTaskFile(snapshot.todo.items, [{ path: "/repo/odd/tasks/nope.md", content: "nothing matches" }]),
+    null,
+  );
 });

@@ -1,37 +1,90 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { buildTodosCardModel } from "./todos-model.js";
+import { buildTodoContentCopyText, buildTodosCardModel, resolveDoneColor } from "./todos-model.js";
 
 /**
- * Renders Card 1 (`TODOS`) natively in GPUI, matching the Gentle Shell TUI sidebar card:
- *   ▾ TODOS                          ctrl+shift+t  0/6
- *     ◐ Active task title
+ * Renders Card 1 (`To Do`) natively in GPUI:
+ *   ▾ To Do  ──────────────────────────  4/6  [url] [copy]
+ *     ✓ Completed task (green)
+ *     ◐ Active task (accent)
  *       └ live progress note
- *     ○ Pending task...
+ *     ○ Pending task
  */
-export function renderTodosCard(snapshot, t, { collapsed, onToggle }) {
-  const model = buildTodosCardModel(snapshot);
+export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFile, projectLabel, onToggle, onCopy }) {
+  const model = buildTodosCardModel(snapshot, { oddTaskFile });
   const activeColor = t.accent ?? "#e05697";
-  const doneColor = t.done ?? t.muted;
+  const doneColor = resolveDoneColor(t);
+
+  const stop = (_e, cx) => cx.stop_propagation();
+
+  const urlTooltip = copiedKind === "url" ? "URL copiada" : "Copiar URL del To Do";
+  const contentTooltip = copiedKind === "content" ? "Contenido copiado" : "Copiar contenido del To Do";
+  const canCopyUrl = Boolean(model.copyUrl);
+  const canCopyContent = model.hasSession && model.items.length > 0;
+
+  const actionButton = ({ id, icon, tooltip, enabled, isCopied, onClick }) =>
+    div()
+      .id(id)
+      .size(22)
+      .flex_none()
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(5)
+      .accessibility_label(tooltip)
+      .tooltip(tooltip)
+      .text_color(isCopied ? doneColor : enabled ? t.muted : t.dim)
+      .when(enabled, (el) =>
+        el
+          .cursor_pointer()
+          .hover((s) => s.bg(t.selected).text_color(isCopied ? doneColor : t.foreground))
+          .on_mouse_down("left", stop)
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            onClick(e, cx);
+          }),
+      )
+      .when(!enabled, (el) => el.opacity(0.4).on_mouse_down("left", stop).on_click(stop))
+      .child(svg(isCopied ? "mods/thiscloud-gentle-panel/icons/check.svg" : icon).size(13));
 
   const header = h_flex()
     .id("card-todos-header")
     .w_full()
     .px(10)
-    .py(7)
-    .gap(6)
+    .py(6)
+    .gap(5)
     .items_center()
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
     .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(model.title))
+    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child(model.title))
     .child(div().flex_1().h(1).mx(4).bg(t.border))
-    .child(div().text_size(11).text_color(t.dim).flex_none().child(model.shortcutHint))
-    .child(div().text_size(11.5).font_medium().text_color(t.foreground).flex_none().child(model.counterText));
+    .child(div().text_size(11.5).font_medium().text_color(t.foreground).flex_none().mr(2).child(model.counterText))
+    .child(
+      actionButton({
+        id: "todo-copy-url",
+        icon: "mods/thiscloud-gentle-panel/icons/copy-link.svg",
+        tooltip: urlTooltip,
+        enabled: canCopyUrl,
+        isCopied: copiedKind === "url",
+        onClick: (_e, cx) => onCopy("url", model.copyUrl, cx),
+      }),
+    )
+    .child(
+      actionButton({
+        id: "todo-copy-content",
+        icon: "mods/thiscloud-gentle-panel/icons/copy-content.svg",
+        tooltip: contentTooltip,
+        enabled: canCopyContent,
+        isCopied: copiedKind === "content",
+        onClick: (_e, cx) => onCopy("content", buildTodoContentCopyText(model, projectLabel), cx),
+      }),
+    );
 
   const renderItem = (item, idx) => {
-    if (item.isActive) {
+    if (item.isActive || item.isBlocked) {
+      const highlightColor = item.isBlocked ? (t.blocked ?? "#f59e0b") : activeColor;
       return v_flex()
         .id(`todo-item-${item.id}-${idx}`)
         .w_full()
@@ -42,8 +95,8 @@ export function renderTodosCard(snapshot, t, { collapsed, onToggle }) {
             .w_full()
             .gap(6)
             .items_start()
-            .child(div().text_size(12).text_color(activeColor).flex_none().child(item.glyph))
-            .child(div().flex_1().min_w(0).text_size(12.2).font_medium().text_color(activeColor).child(item.title)),
+            .child(div().text_size(12).text_color(highlightColor).flex_none().child(item.glyph))
+            .child(div().flex_1().min_w(0).text_size(12.2).font_medium().text_color(highlightColor).child(item.title)),
         )
         .when(Boolean(item.note), (el) =>
           el.child(
@@ -58,26 +111,39 @@ export function renderTodosCard(snapshot, t, { collapsed, onToggle }) {
         );
     }
 
+    if (item.isCompleted) {
+      return h_flex()
+        .id(`todo-item-${item.id}-${idx}`)
+        .w_full()
+        .gap(6)
+        .py(1.5)
+        .items_center()
+        .child(div().text_size(12).font_semibold().text_color(doneColor).flex_none().child(item.glyph))
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12)
+            .text_color(doneColor)
+            .child(item.title),
+        );
+    }
+
     return h_flex()
       .id(`todo-item-${item.id}-${idx}`)
       .w_full()
       .gap(6)
       .py(1.5)
       .items_center()
-      .child(
-        div()
-          .text_size(11.5)
-          .text_color(item.isDone ? doneColor : t.dim)
-          .flex_none()
-          .child(item.glyph),
-      )
+      .child(div().text_size(11.5).text_color(t.dim).flex_none().child(item.glyph))
       .child(
         div()
           .flex_1()
           .min_w(0)
           .truncate()
           .text_size(12)
-          .text_color(item.isDone ? t.dim : t.muted)
+          .text_color(item.isCancelled ? t.dim : t.muted)
           .child(item.title),
       );
   };
