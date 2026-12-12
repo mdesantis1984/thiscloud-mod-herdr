@@ -1,0 +1,347 @@
+import { readdir } from "fs/promises";
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import {
+  appHome,
+  checking,
+  exec,
+  focused,
+  hc,
+  home,
+  panes,
+  readTextFile,
+  spaces,
+  theme,
+  watchFolder,
+  window,
+} from "herdr";
+import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
+import { matchSessionSnapshot } from "./matcher.js";
+import { renderTodosCard } from "./cards/todos-view.js";
+
+const PID_CACHE_TTL_MS = 5000;
+const FALLBACK_POLL_MS = 2500;
+const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
+
+function loadCollapsedState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY) ?? "{}");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function saveCollapsedState(state) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(state));
+  } catch {}
+}
+
+function readFocusedContext() {
+  const f = focused();
+  const activeSpace = spaces().find((s) => s.active) ?? null;
+  const activePane = f?.pane ? panes().find((p) => p.pane === f.pane) ?? null : null;
+  const terminal = f?.shown ?? f?.terminal ?? activePane?.terminal ?? null;
+  const cwd = activePane?.cwd ?? f?.cwd ?? activeSpace?.folder ?? null;
+  const machine = f?.pane === null
+    ? (terminal?.includes("/") ? terminal.split("/")[0] : null)
+    : activeSpace?.machine ?? null;
+  return {
+    pane: f?.pane ?? null,
+    terminal,
+    cwd,
+    machine,
+    spaceName: activeSpace?.name ?? null,
+  };
+}
+
+function shortFolder(cwd) {
+  if (typeof cwd !== "string" || !cwd) return null;
+  const parts = cwd.replace(/\/+$/, "").split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : cwd;
+}
+
+export default class ThiscloudGentlePanel extends View {
+  init(_props, cx) {
+    this.scroll = ScrollHandle.new();
+    this.collapsed = loadCollapsedState();
+    this.snapshots = [];
+    this.companions = new Map();
+    this.terminalMeta = new Map();
+    this.pidAlive = new Map();
+    this.pidCheckedAt = 0;
+    this.watchers = new Map();
+    this.roots = resolveRoots(home());
+    this.loading = false;
+    this.lastTerminalKey = null;
+
+    if (checking()) return;
+
+    this.scheduleRefresh(cx, true);
+    cx.timer.every(FALLBACK_POLL_MS, (cx) => {
+      if (window()?.active === false) return;
+      this.scheduleRefresh(cx, false);
+    });
+  }
+
+  toggleCard(cardId, cx) {
+    this.collapsed = { ...this.collapsed, [cardId]: !this.collapsed[cardId] };
+    saveCollapsedState(this.collapsed);
+    cx.notify();
+  }
+
+  ensureWatchers(roots, cx) {
+    const wanted = new Set();
+    for (const root of roots) {
+      wanted.add(`${root}/desktop/sessions`);
+      wanted.add(`${root}/desktop/bridge`);
+    }
+    for (const [dir, handle] of this.watchers) {
+      if (!wanted.has(dir)) {
+        handle.cancel?.();
+        this.watchers.delete(dir);
+      }
+    }
+    for (const dir of wanted) {
+      if (this.watchers.has(dir)) continue;
+      const entry = { active: true, pending: null, cancel: () => { entry.active = false; entry.pending?.cancel?.(); } };
+      this.watchers.set(dir, entry);
+      cx.spawn(async (cx) => {
+        try {
+          while (entry.active && this.watchers.get(dir) === entry) {
+            entry.pending = watchFolder(dir);
+            const changed = await entry.pending;
+            if (!entry.active || this.watchers.get(dir) !== entry) break;
+            if (Array.isArray(changed) && changed.length > 0) {
+              this.scheduleRefresh(cx, false);
+            }
+          }
+        } catch {
+          if (this.watchers.get(dir) === entry) this.watchers.delete(dir);
+        }
+      });
+    }
+  }
+
+  async resolveAlivePids(pids) {
+    const unique = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
+    if (!unique.length) return null;
+    const now = Date.now();
+    const needsCheck = now - this.pidCheckedAt >= PID_CACHE_TTL_MS || unique.some((p) => !this.pidAlive.has(p));
+    if (!needsCheck) return this.pidAlive;
+
+    try {
+      const res = await exec("ps", ["-p", unique.join(","), "-o", "pid="], { timeout: 3000 });
+      if (res.code === 0 || (res.code === 1 && !(res.stderr ?? "").trim())) {
+        const alive = new Set(
+          (res.stdout ?? "")
+            .split(/\s+/)
+            .map((tok) => Number.parseInt(tok, 10))
+            .filter((n) => Number.isInteger(n) && n > 0),
+        );
+        this.pidAlive = new Map(unique.map((p) => [p, alive.has(p)]));
+        this.pidCheckedAt = now;
+        return this.pidAlive;
+      }
+    } catch {
+      // Fail open if `ps` is unavailable: treat snapshots as live.
+    }
+    return null;
+  }
+
+  async fetchTerminalMeta(terminal) {
+    if (!terminal || terminal.includes("/")) return null;
+    try {
+      const res = await hc(["get", terminal, "--json"]);
+      if (res.code !== 0 || !res.stdout) return null;
+      const info = JSON.parse(res.stdout);
+      const meta = {
+        terminalPid: typeof info?.pid === "number" ? info.pid : null,
+        foregroundPid: typeof info?.foreground?.pid === "number" ? info.foreground.pid : null,
+        cwd: typeof info?.foreground?.cwd === "string" ? info.foreground.cwd : (typeof info?.cwd === "string" ? info.cwd : null),
+        fetchedAt: Date.now(),
+      };
+      this.terminalMeta.set(terminal, meta);
+      return meta;
+    } catch {
+      return null;
+    }
+  }
+
+  scheduleRefresh(cx, forceMeta) {
+    if (this.loading) return;
+    this.loading = true;
+    const ctx = readFocusedContext();
+
+    cx.spawn(async (cx) => {
+      try {
+        const rootsOverride = await readTextFile(`${appHome()}/gentle-shell-roots.json`).catch(() => null);
+        const roots = resolveRoots(home(), rootsOverride);
+        this.roots = roots;
+
+        const loaded = [];
+        const companions = new Map();
+
+        for (const root of roots) {
+          const sessionsDir = `${root}/desktop/sessions`;
+          let files = [];
+          try {
+            files = (await readdir(sessionsDir)).filter((name) => name.endsWith(".json"));
+          } catch {
+            files = [];
+          }
+          for (const name of files) {
+            const raw = await readTextFile(`${sessionsDir}/${name}`).catch(() => null);
+            const snap = parseDesktopSnapshot(raw);
+            if (snap) loaded.push(snap);
+          }
+
+          const bridgeDir = `${root}/desktop/bridge`;
+          let bridgeFiles = [];
+          try {
+            bridgeFiles = (await readdir(bridgeDir)).filter((name) => name.endsWith(".json"));
+          } catch {
+            bridgeFiles = [];
+          }
+          for (const name of bridgeFiles) {
+            const raw = await readTextFile(`${bridgeDir}/${name}`).catch(() => null);
+            const companion = parseBridgeCompanion(raw);
+            if (companion) companions.set(companion.sessionId, companion);
+          }
+        }
+
+        const pidMap = await this.resolveAlivePids(loaded.map((s) => s.identity?.pid));
+        const liveSnapshots = pidMap
+          ? loaded.filter((s) => !Number.isInteger(s.identity?.pid) || pidMap.get(s.identity.pid) !== false)
+          : loaded;
+
+        const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+        if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > 5000)) {
+          await this.fetchTerminalMeta(ctx.terminal);
+        }
+
+        this.snapshots = liveSnapshots;
+        this.companions = companions;
+        cx.timer.after(1, (cx) => {
+          this.ensureWatchers(roots, cx);
+          cx.notify();
+        });
+      } finally {
+        this.loading = false;
+      }
+    });
+  }
+
+  renderStatusBadge(snapshot, t) {
+    if (!snapshot) return null;
+    const state = snapshot.activity?.state ?? "idle";
+    const label = snapshot.activity?.label ?? (state === "working" ? "Working" : state === "blocked" ? "Blocked" : "Idle");
+    const color = state === "working"
+      ? (t.working ?? t.accent)
+      : state === "blocked"
+        ? (t.blocked ?? t.accent)
+        : (t.done ?? t.muted);
+
+    return h_flex()
+      .gap(5)
+      .items_center()
+      .flex_none()
+      .child(div().size(6).rounded_full().bg(color))
+      .child(div().text_size(11).text_color(t.muted).child(label));
+  }
+
+  render(cx) {
+    const t = theme();
+    const ctx = readFocusedContext();
+    const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
+    if (!checking() && termKey !== this.lastTerminalKey) {
+      this.lastTerminalKey = termKey;
+      cx.timer.after(1, (cx) => this.scheduleRefresh(cx, true));
+    }
+
+    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+    const target = {
+      pane: ctx.pane,
+      terminal: ctx.terminal,
+      terminalPid: meta?.terminalPid ?? null,
+      foregroundPid: meta?.foregroundPid ?? null,
+      cwd: meta?.cwd ?? ctx.cwd,
+      realCwd: ctx.cwd,
+    };
+
+    const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+    const companion = snapshot ? this.companions.get(snapshot.identity.sessionId) ?? null : null;
+
+    const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
+    const modelId = snapshot?.model?.id ?? null;
+    const isAgyBridge = Boolean(snapshot?.isAgyBridge || companion?.provider === "agy-cli");
+
+    const topHeader = h_flex()
+      .id("gentle-panel-header")
+      .w_full()
+      .px(12)
+      .py(9)
+      .gap(8)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).flex_none().child("Gentle Shell"))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(projectLabel))
+      .when(isAgyBridge, (el) =>
+        el.child(
+          div()
+            .px(6)
+            .py(1.5)
+            .rounded(5)
+            .bg(t.selected)
+            .text_size(10.5)
+            .font_medium()
+            .text_color(t.accent)
+            .flex_none()
+            .child(modelId ? `agy-cli · ${modelId}` : "agy-cli"),
+        ),
+      )
+      .when(Boolean(snapshot), (el) => el.child(this.renderStatusBadge(snapshot, t)));
+
+    return v_flex()
+      .id("thiscloud-gentle-panel")
+      .size_full()
+      .min_h(0)
+      .bg(t.background)
+      .child(topHeader)
+      .child(
+        v_flex()
+          .id("gentle-panel-cards")
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .p(10)
+          .gap(10)
+          .overflow_y_scrollbar()
+          .mode("hover")
+          .track_scroll(this.scroll)
+          .when(Boolean(ctx.machine), (el) =>
+            el.child(
+              div()
+                .w_full()
+                .px(10)
+                .py(8)
+                .rounded(8)
+                .border(1)
+                .border_color(t.border)
+                .bg(t.chrome)
+                .text_size(11.5)
+                .text_color(t.muted)
+                .child(`Remote space (${ctx.machine}): local desktop feeds apply to local sessions.`),
+            ),
+          )
+          .child(
+            renderTodosCard(snapshot, t, {
+              collapsed: Boolean(this.collapsed.todos),
+              onToggle: (_e, cx) => this.toggleCard("todos", cx),
+            }),
+          ),
+      );
+  }
+}

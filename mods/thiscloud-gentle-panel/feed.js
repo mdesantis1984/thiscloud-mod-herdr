@@ -1,0 +1,127 @@
+export const DESKTOP_FEED_SCHEMA = "gentle-shell.desktop-feed/v1";
+export const BRIDGE_FEED_SCHEMA = "thiscloud.bridge-feed/v1";
+export const MAX_AGENT_ROOTS = 8;
+
+function trimTrailingSlash(p) {
+  if (typeof p !== "string") return "";
+  const trimmed = p.trim();
+  if (trimmed === "/") return "/";
+  return trimmed.replace(/\/+$/, "");
+}
+
+function expandRoot(entry, homeDir) {
+  if (typeof entry !== "string") return null;
+  const raw = entry.trim();
+  if (!raw) return null;
+  if (raw === "~") return trimTrailingSlash(homeDir);
+  if (raw.startsWith("~/")) return trimTrailingSlash(`${trimTrailingSlash(homeDir)}/${raw.slice(2)}`);
+  if (raw.startsWith("/")) return trimTrailingSlash(raw);
+  return null;
+}
+
+/**
+ * Resolves agent directories to scan for desktop session feeds.
+ * Order: ~/.gentle-shell/agent, ~/.pi/agent, then valid entries from gentle-shell-roots.json (max 8).
+ */
+export function resolveRoots(homeDir, rootsJsonText = null) {
+  const baseHome = trimTrailingSlash(homeDir);
+  const out = [];
+  const seen = new Set();
+
+  const push = (candidate) => {
+    if (!candidate || seen.has(candidate) || out.length >= MAX_AGENT_ROOTS) return;
+    seen.add(candidate);
+    out.push(candidate);
+  };
+
+  if (baseHome) {
+    push(`${baseHome}/.gentle-shell/agent`);
+    push(`${baseHome}/.pi/agent`);
+  }
+
+  if (typeof rootsJsonText === "string" && rootsJsonText.trim()) {
+    try {
+      const parsed = JSON.parse(rootsJsonText);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.roots) ? parsed.roots : [];
+      for (const item of list) {
+        push(expandRoot(item, baseHome));
+      }
+    } catch {
+      // Ignore malformed roots override file cleanly.
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Parses and validates one `gentle-shell.desktop-feed/v1` session snapshot.
+ */
+export function parseDesktopSnapshot(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let data;
+  try {
+    data = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object") return null;
+  if (data.schema !== DESKTOP_FEED_SCHEMA) return null;
+  if (!data.identity || typeof data.identity !== "object" || typeof data.identity.sessionId !== "string" || !data.identity.sessionId) {
+    return null;
+  }
+
+  const provider = typeof data.model?.provider === "string" ? data.model.provider : null;
+
+  return {
+    schema: data.schema,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+    identity: data.identity,
+    project: data.project ?? null,
+    model: data.model ?? null,
+    persona: data.persona ?? null,
+    context: data.context ?? null,
+    cost: data.cost ?? null,
+    usage: data.usage ?? null,
+    profiles: data.profiles ?? null,
+    permission: data.permission ?? null,
+    todo: data.todo ?? null,
+    changes: data.changes ?? null,
+    agents: data.agents ?? null,
+    jobs: data.jobs ?? null,
+    review: data.review ?? null,
+    stats: data.stats ?? null,
+    activity: data.activity ?? null,
+    pendingQuestion: data.pendingQuestion ?? null,
+    commands: data.commands ?? null,
+    isAgyBridge: provider === "agy-cli",
+  };
+}
+
+/**
+ * Parses an optional companion feed (`thiscloud.bridge-feed/v1`) emitted by
+ * `pi-bridge-cli-agy` or companion Pi extensions for live streaming activity,
+ * integrations, and MCP server metadata not yet exported by `desktop-feed/v1`.
+ */
+export function parseBridgeCompanion(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let data;
+  try {
+    data = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object") return null;
+  if (data.schema !== BRIDGE_FEED_SCHEMA) return null;
+  if (typeof data.sessionId !== "string" || !data.sessionId) return null;
+
+  return {
+    schema: data.schema,
+    sessionId: data.sessionId,
+    provider: typeof data.provider === "string" ? data.provider : null,
+    activity: data.activity ?? null,
+    integrations: Array.isArray(data.integrations) ? data.integrations : null,
+    mcpServers: Array.isArray(data.mcpServers) ? data.mcpServers : null,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+  };
+}

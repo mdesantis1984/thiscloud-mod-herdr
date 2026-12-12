@@ -14,7 +14,8 @@
   },
   "scripts": {
     "docs:check": "node scripts/check-docs.mjs",
-    "test": "node --test scripts/test-pr-policy.mjs scripts/test-docs.mjs",
+    "install:herdr": "node scripts/install.mjs",
+    "test": "node --test scripts/test-pr-policy.mjs scripts/test-docs.mjs scripts/test-gentle-panel.mjs scripts/test-install.mjs",
     "check": "npm run test && npm run docs:check"
   }
 }
