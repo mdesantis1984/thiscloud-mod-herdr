@@ -878,8 +878,10 @@ export function renderComposerBar(
             .text_color(hasAttachments ? (t.accent ?? t.foreground) : t.muted)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
             .tooltip("Adjuntar imagen, audio o video (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((e, cx) => onAttachClick?.(e, cx))
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onAttachClick?.(e, cx);
+            })
             .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(19))
             .when(hasAttachments, (el) =>
               el.child(
@@ -1018,8 +1020,10 @@ export function renderComposerBar(
             .hover((s) => s.bg(t.hover))
             .tooltip(permissionsModel?.tooltip ?? `Permisos: ${permVis.label}`)
             .text_color(permVis.triggerColor)
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((e, cx) => onPermissionsClick?.(e, cx))
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onPermissionsClick?.(e, cx);
+            })
             .child(svg(permVis.icon).size(19));
         })())
         // #1 Context ring gauge + Cost trigger
@@ -1034,8 +1038,10 @@ export function renderComposerBar(
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .tooltip(`Contexto: ${model.context.percentLabel} (${model.context.usedLabel} / ${model.context.windowLabel}) · Clic para ver detalles`)
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((e, cx) => onOpenContextPopover?.(e, cx))
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenContextPopover?.(e, cx);
+            })
             .child(renderContextRingGauge(model.context.percent, ringColor, t.border))
             .child(div().text_size(12).font_medium().text_color(t.muted).child(model.costShort)),
         )

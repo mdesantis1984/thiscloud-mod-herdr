@@ -905,11 +905,18 @@ export default class ThiscloudGentlePanel extends View {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const width = 240;
     const height = 204;
-    const at = event?.position
-      ? {
-          x: Math.max(12, Math.round(event.position.x - 16)),
-          y: Math.max(12, Math.round(event.position.y - height - 10)),
-        }
+    const anchorX = Number.isFinite(event?.bounds?.x)
+      ? event.bounds.x
+      : Number.isFinite(event?.position?.x)
+        ? event.position.x - 16
+        : null;
+    const anchorY = Number.isFinite(event?.bounds?.y)
+      ? event.bounds.y - height - 12
+      : Number.isFinite(event?.position?.y)
+        ? event.position.y - height - 20
+        : null;
+    const at = anchorX !== null && anchorY !== null
+      ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
       : "pointer";
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -943,11 +950,18 @@ export default class ThiscloudGentlePanel extends View {
 
     const width = 340;
     const height = 380;
-    const at = event?.position
-      ? {
-          x: Math.max(12, Math.round(event.position.x - width + 24)),
-          y: Math.max(12, Math.round(event.position.y - height - 10)),
-        }
+    const anchorX = Number.isFinite(event?.bounds?.x) && Number.isFinite(event?.bounds?.width)
+      ? event.bounds.x + event.bounds.width - width
+      : Number.isFinite(event?.position?.x)
+        ? event.position.x - width + 18
+        : null;
+    const anchorY = Number.isFinite(event?.bounds?.y)
+      ? event.bounds.y - height - 12
+      : Number.isFinite(event?.position?.y)
+        ? event.position.y - height - 20
+        : null;
+    const at = anchorX !== null && anchorY !== null
+      ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
       : "pointer";
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -1678,11 +1692,18 @@ export default class ThiscloudGentlePanel extends View {
     if (!snapshot) return;
     const width = 380;
     const height = 580;
-    const at = event?.position
-      ? {
-          x: Math.max(12, Math.round(event.position.x - width / 2)),
-          y: Math.max(12, Math.round(event.position.y - height - 12)),
-        }
+    const anchorX = Number.isFinite(event?.bounds?.x) && Number.isFinite(event?.bounds?.width)
+      ? event.bounds.x + event.bounds.width / 2 - width / 2
+      : Number.isFinite(event?.position?.x)
+        ? event.position.x - width / 2
+        : null;
+    const anchorY = Number.isFinite(event?.bounds?.y)
+      ? event.bounds.y - height - 12
+      : Number.isFinite(event?.position?.y)
+        ? event.position.y - height - 20
+        : null;
+    const at = anchorX !== null && anchorY !== null
+      ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
       : "pointer";
     openOverlay({
       mod: "thiscloud-gentle-panel",
