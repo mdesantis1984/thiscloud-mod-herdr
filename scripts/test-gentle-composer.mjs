@@ -27,6 +27,7 @@ import {
   PERMISSION_MODES,
   PERMISSION_MODE_SCHEMA,
   buildPermissionsPopoverModel,
+  isPermissionModeEscalation,
   normalizePermissionMode,
   resolvePermissionModeVisual,
   resolvePermissionPolicyPath,
@@ -634,9 +635,23 @@ test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERM
   assert.equal(pendingPm.activeRowId, "normal");
   assert.match(pendingPm.footerText, /Cambiará a Normal al terminar el turno/);
 
+  // Differing saved defaultMode on an idle session must NOT be shown as a pending mid-turn switch
+  const divergedDefault = buildPermissionsPopoverModel({
+    identity: { sessionId: "sess-perm", agentDir: "/mock/home/.gentle-shell/agent" },
+    permission: { mode: "yolo", defaultMode: "super-yolo" },
+  });
+  assert.equal(divergedDefault.currentId, "yolo");
+  assert.equal(divergedDefault.pendingId, null);
+  assert.equal(divergedDefault.activeRowId, "yolo");
+  assert.equal(divergedDefault.footerText, "Se aplica ahora a esta conversación y a las nuevas.");
+
+  assert.equal(isPermissionModeEscalation("yolo", "super-yolo"), true);
+  assert.equal(isPermissionModeEscalation("super-yolo", "yolo"), false);
+  assert.equal(isPermissionModeEscalation("normal", "normal"), false);
+
   assert.equal(
     resolvePermissionPolicyPath("/mock/home/.gentle-shell/agent"),
-    "/mock/home/.gentle-shell/permission-mode.json",
+    "/mock/home/.gentle-shell/gentle-ai/permission-mode.json",
   );
   const serialized = JSON.parse(serializePermissionModePolicy("super-yolo"));
   assert.deepEqual(serialized, { schema: PERMISSION_MODE_SCHEMA, mode: "super-yolo" });

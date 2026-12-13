@@ -84,8 +84,23 @@ function withHexAlpha(hexColor, alphaHex) {
   return clean;
 }
 
+const PERMISSION_RANK = {
+  normal: 0,
+  auto: 1,
+  yolo: 2,
+  "super-yolo": 3,
+};
+
+export function isPermissionModeEscalation(fromMode, toMode) {
+  const fromRank = PERMISSION_RANK[normalizePermissionMode(fromMode)] ?? 0;
+  const toRank = PERMISSION_RANK[normalizePermissionMode(toMode)] ?? 0;
+  return toRank > fromRank;
+}
+
 /**
  * Builds the view model for the PERMISOS trigger chip and popover from live desktop-feed state.
+ * Note: `defaultMode !== currentMode` only reflects the saved default for future sessions and
+ * must NEVER be shown as a pending mid-turn switch on an idle session.
  */
 export function buildPermissionsPopoverModel(snapshot, { pendingMode = null, statusNote = null } = {}) {
   const rawMode = snapshot?.permission?.mode ?? (snapshot?.permission?.yolo ? "yolo" : "normal");
@@ -95,9 +110,7 @@ export function buildPermissionsPopoverModel(snapshot, { pendingMode = null, sta
   const effectivePending =
     pendingMode && normalizePermissionMode(pendingMode) !== currentId
       ? normalizePermissionMode(pendingMode)
-      : defaultId !== currentId
-        ? defaultId
-        : null;
+      : null;
 
   const currentMeta = getPermissionModeMeta(currentId);
   const pendingMeta = effectivePending ? getPermissionModeMeta(effectivePending) : null;
@@ -126,13 +139,14 @@ export function buildPermissionsPopoverModel(snapshot, { pendingMode = null, sta
 }
 
 /**
- * Resolves Gentle Shell's official global permission policy path (`<configHome>/permission-mode.json`).
+ * Resolves Gentle Shell's official global permission policy path
+ * (`<gentleConfigHome>/gentle-ai/permission-mode.json`, matching `gentle-pi`).
  */
 export function resolvePermissionPolicyPath(agentDir) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const clean = agentDir.replace(/\/+$/, "");
   const parent = clean.endsWith("/agent") ? clean.slice(0, -"/agent".length) : clean;
-  return `${parent}/permission-mode.json`;
+  return `${parent}/gentle-ai/permission-mode.json`;
 }
 
 export function serializePermissionModePolicy(modeId) {

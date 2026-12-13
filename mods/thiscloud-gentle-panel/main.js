@@ -46,6 +46,8 @@ import {
 } from "./composer/transcription-model.js";
 import {
   buildPermissionsPopoverModel,
+  getPermissionModeMeta,
+  isPermissionModeEscalation,
   normalizePermissionMode,
   resolvePermissionPolicyPath,
   serializePermissionModePolicy,
@@ -911,13 +913,33 @@ export default class ThiscloudGentlePanel extends View {
     const snapshot = this.resolveComposerSnapshot(ctx, cx);
     const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     const terminal = ctx.terminal;
+    const currentMode = normalizePermissionMode(
+      snapshot?.permission?.mode ?? (snapshot?.permission?.yolo ? "yolo" : "normal"),
+    );
+    const isEscalation = isPermissionModeEscalation(currentMode, mode);
+    const isWorking = Boolean(snapshot?.status === "working" || snapshot?.state === "working" || snapshot?.isWorking);
 
     cx.spawn(async (innerCx) => {
       try {
-        // 1. Apply to the live Gentle Shell conversation via official desktop-action inbox.
+        // 1. Apply to the live Gentle Shell conversation:
+        //    - Downgrades/same-rank apply immediately via desktop-action `set_permission_mode`.
+        //    - Escalations while idle use Gentle Shell's `/gentle:mode <mode>` command directly
+        //      (matching Gentle GPUI's single-click switch without stalling on a second TUI dialog).
+        //    - Escalations while working keep the pending indicator until the turn ends.
         let appliedLive = false;
         let busyEscalation = false;
-        if (snapshot) {
+
+        if (isEscalation && isWorking) {
+          busyEscalation = true;
+          this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
+        } else if (isEscalation && terminal) {
+          const r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+          if (r && r.code === 0) {
+            appliedLive = true;
+          }
+        }
+
+        if (!appliedLive && !busyEscalation && snapshot) {
           const res = await dispatchSetPermissionMode(snapshot, mode, writeTextFile);
           if (res.ok && res.outboxPath) {
             const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
@@ -928,22 +950,19 @@ export default class ThiscloudGentlePanel extends View {
               appliedLive = true;
             } else if (receipt?.error?.code === "escalation_while_busy") {
               busyEscalation = true;
-              this.composerPermissionStatusNote = `Cambiará a ${mode} al terminar el turno.`;
+              this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
             }
           }
         }
 
-        // Fallback via Gentle Shell's own `/gentle:mode` command when escalation needs
-        // direct terminal authority (and session is not busy mid-turn).
         if (!appliedLive && !busyEscalation && terminal) {
-          const cmd = `/gentle:mode ${mode}`;
-          const r = await hc(["send", terminal, cmd]).catch(() => null);
+          const r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
           if (r && r.code === 0) {
             appliedLive = true;
           }
         }
 
-        // 2. Persist default mode for new primary sessions (`<configHome>/permission-mode.json`, 0600),
+        // 2. Persist default mode for new primary sessions (`<gentleConfigHome>/gentle-ai/permission-mode.json`, 0600),
         // matching `gentle-pi/lib/permission-mode-policy.ts`.
         const policyPath = resolvePermissionPolicyPath(agentDir);
         if (policyPath) {
