@@ -266,8 +266,8 @@ test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy p
   assert.equal(model.copyUrl, "/repo/HakunaMatata/odd/tasks/hakuna-mp.md");
   assert.equal(resolveTodoCopyUrl(snapshot, null), "/home/user/.gentle-shell/agent/sessions/proj/s-1.jsonl");
   assert.equal(
-    resolveTodoCopyUrl({ identity: { sessionId: "s-1" }, sourcePath: "/tmp/s-1.json" }, null),
-    "/tmp/s-1.json",
+    resolveTodoCopyUrl({ identity: { sessionId: "s-1" }, sourcePath: "/mock/s-1.json" }, null),
+    "/mock/s-1.json",
   );
   assert.equal(resolveTodoCopyUrl(null, null), null);
 
@@ -401,7 +401,7 @@ test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and
     {
       nowMs: 1_700_000_010_000,
       historicalTasks: [
-        { id: "mxko-1", agent: "gentle-ai-verify", label: "Verify mDNS", status: "completed", model: "agy-cli/gemini-4-neon", thinking: "low", startedAt: 1000, endedAt: 4500, threadPath: "/tmp/mxko-1.json" },
+        { id: "mxko-1", agent: "gentle-ai-verify", label: "Verify mDNS", status: "completed", model: "agy-cli/gemini-4-neon", thinking: "low", startedAt: 1000, endedAt: 4500, threadPath: "/mock/mxko-1.json" },
       ],
     },
   );
@@ -419,7 +419,7 @@ test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and
   assert.equal(agyOnly.agents[1].spendText, "3.2s");
   assert.equal(agyOnly.agents[2].source, "gentle");
   assert.equal(agyOnly.agents[2].name, "Verify mDNS");
-  assert.equal(agyOnly.agents[2].threadPath, "/tmp/mxko-1.json");
+  assert.equal(agyOnly.agents[2].threadPath, "/mock/mxko-1.json");
 
   // Historical gentle-agents tasks must strictly match the active sessionId, never leak across sessions via cwd
   assert.equal(
@@ -1162,8 +1162,8 @@ test("sessions-model.js encodes workspace slugs, parses JSONL session summaries,
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].id, "sess-abc-1");
 
-  assert.deepEqual(buildResumeSessionArgv("/tmp/s.jsonl", "resume"), ["gentle-shell", "--session", "/tmp/s.jsonl"]);
-  assert.deepEqual(buildResumeSessionArgv("/tmp/s.jsonl", "fork"), ["gentle-shell", "--fork", "/tmp/s.jsonl"]);
+  assert.deepEqual(buildResumeSessionArgv("/mock/s.jsonl", "resume"), ["gentle-shell", "--session", "/mock/s.jsonl"]);
+  assert.deepEqual(buildResumeSessionArgv("/mock/s.jsonl", "fork"), ["gentle-shell", "--fork", "/mock/s.jsonl"]);
 });
 
 test("sessions-model.js skips synthetic <hc>/reload prompts, guards live sessions from trash, formats 50+ badge, and clamps modal size", () => {
@@ -1183,7 +1183,7 @@ test("sessions-model.js skips synthetic <hc>/reload prompts, guards live session
     }),
   ].join("\n");
 
-  const summary = parseSessionSummary(jsonlWithReload, "/tmp/sess-rel.jsonl");
+  const summary = parseSessionSummary(jsonlWithReload, "/mock/sess-rel.jsonl");
   assert.equal(summary.firstPrompt, "Revisar backups semanales de Proxmox");
   assert.equal(summary.displayTitle, "Revisar backups semanales de Proxmox");
 
