@@ -5,10 +5,13 @@ export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
 export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1";
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
+const SAFE_ACTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
 export function desktopSessionSlug(sessionId) {
-  if (typeof sessionId !== "string" || !sessionId) return "";
-  if (SAFE_SLUG_PATTERN.test(sessionId)) return sessionId;
-  return createHash("sha256").update(sessionId).digest("hex");
+  if (typeof sessionId !== "string" || !sessionId.trim()) return "";
+  const trimmed = sessionId.trim();
+  if (SAFE_SLUG_PATTERN.test(trimmed)) return trimmed;
+  return createHash("sha256").update(trimmed).digest("hex");
 }
 
 export function generateActionId() {
@@ -229,7 +232,7 @@ export function buildAbortTurnAction(
 export function buildThiscloudInboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
-  if (!slug || typeof actionId !== "string" || !actionId.trim()) return null;
+  if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
   const cleanDir = agentDir.replace(/\/+$/, "");
   return `${cleanDir}/desktop/thiscloud-inbox/${slug}/${actionId.trim()}.json`;
 }
@@ -237,7 +240,7 @@ export function buildThiscloudInboxPath(agentDir, sessionId, actionId) {
 export function buildThiscloudOutboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
-  if (!slug || typeof actionId !== "string" || !actionId.trim()) return null;
+  if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
   const cleanDir = agentDir.replace(/\/+$/, "");
   return `${cleanDir}/desktop/thiscloud-outbox/${slug}/${actionId.trim()}.json`;
 }

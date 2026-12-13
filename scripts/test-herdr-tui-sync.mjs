@@ -624,3 +624,101 @@ test("discoverGentleYoloAdapter and processPermissionModeActionFile switch live 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("processPermissionModeActionFile and discoverGentleYoloAdapter enforce session scoping, allowlist, traversal containment, unlink races, and late-adapter disposal", async () => {
+  // Timeout + late responder must dispose the late adapter cleanly.
+  let lateDisposed = false;
+  let capturedRespond = null;
+  const slowPi = {
+    events: {
+      emit(channel, req) {
+        if (channel === "gentle:yolo:host-ui") capturedRespond = req.respond;
+      },
+    },
+  };
+  const timedOut = await discoverGentleYoloAdapter(slowPi, { cwd: "/mock/repo" }, 15);
+  assert.equal(timedOut, null);
+  capturedRespond?.({
+    setMode: async () => true,
+    dispose: () => {
+      lateDisposed = true;
+    },
+  });
+  assert.equal(lateDisposed, true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-perm-sec-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const applied = [];
+    const applyFn = async (mode, persist) => {
+      applied.push({ mode, persist });
+      return { ok: true, mode, defaultMode: mode, persisted: persist };
+    };
+
+    // 1. Missing sessionId must NOT bypass expectedSessionId scoping.
+    const missingSidFile = path.join(tmp, "act_missing_sid.json");
+    fs.writeFileSync(
+      missingSidFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "act_missing_sid", mode: "super-yolo" }),
+    );
+    const missingSidRes = await processPermissionModeActionFile(missingSidFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(missingSidRes.ok, false);
+    assert.equal(missingSidRes.error, "session_mismatch");
+    assert.equal(fs.existsSync(missingSidFile), false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(outboxDir, "act_missing_sid.json"), "utf8")).error.code, "session_mismatch");
+
+    // 2. Mismatched sessionId must be rejected.
+    const wrongSidFile = path.join(tmp, "act_wrong_sid.json");
+    fs.writeFileSync(
+      wrongSidFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "act_wrong_sid", sessionId: "sess-other", mode: "yolo" }),
+    );
+    const wrongSidRes = await processPermissionModeActionFile(wrongSidFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(wrongSidRes.ok, false);
+    assert.equal(wrongSidRes.error, "session_mismatch");
+
+    // 3. Invalid mode rejected by allowlist.
+    const badModeFile = path.join(tmp, "act_bad_mode.json");
+    fs.writeFileSync(
+      badModeFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "act_bad_mode", sessionId: "sess-expected", mode: "god-mode" }),
+    );
+    const badModeRes = await processPermissionModeActionFile(badModeFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(badModeRes.ok, false);
+    assert.equal(badModeRes.error, "invalid_mode");
+
+    // 4. Malformed JSON & wrong schema are cleaned up without executing applyFn.
+    const badJsonFile = path.join(tmp, "act_bad_json.json");
+    fs.writeFileSync(badJsonFile, "{broken");
+    const badJsonRes = await processPermissionModeActionFile(badJsonFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(badJsonRes.ok, false);
+    assert.equal(badJsonRes.error, "invalid_json");
+    assert.equal(fs.existsSync(badJsonFile), false);
+
+    const badSchemaFile = path.join(tmp, "act_bad_schema.json");
+    fs.writeFileSync(badSchemaFile, JSON.stringify({ schema: "evil/v1", id: "act_bad_schema", sessionId: "sess-expected", mode: "yolo" }));
+    const badSchemaRes = await processPermissionModeActionFile(badSchemaFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(badSchemaRes.ok, false);
+    assert.equal(badSchemaRes.error, "invalid_schema");
+    assert.equal(fs.existsSync(badSchemaFile), false);
+
+    // 5. Path-traversal actionId must never write outside outboxDir.
+    const travFile = path.join(tmp, "act_trav.json");
+    fs.writeFileSync(
+      travFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "../escape", sessionId: "sess-expected", mode: "invalid" }),
+    );
+    const travRes = await processPermissionModeActionFile(travFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(travRes.ok, false);
+    assert.equal(fs.existsSync(path.join(tmp, "escape.json")), false);
+
+    // 6. Missing file / concurrent consume race returns read_failed without applying.
+    const raceRes = await processPermissionModeActionFile(path.join(tmp, "nonexistent.json"), outboxDir, "sess-expected", applyFn);
+    assert.equal(raceRes.ok, false);
+    assert.equal(raceRes.error, "read_failed");
+
+    assert.equal(applied.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -685,4 +685,27 @@ test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERM
   assert.match(tcRes.path, /thiscloud-inbox\/sess-perm\//);
   assert.match(tcRes.outboxPath, /thiscloud-outbox\/sess-perm\//);
   assert.equal(JSON.parse(tcWrites[0].content).mode, "super-yolo");
+
+  // Negative & security cases for native permission IPC
+  assert.equal(buildThiscloudSetPermissionAction("sess-perm", "invalid-mode", true), null);
+  assert.equal(buildThiscloudSetPermissionAction("sess-perm", "yolo", true, "2026-12-13T00:00:00Z", "../evil"), null);
+  assert.equal(buildThiscloudSetPermissionAction("", "yolo", true), null);
+  const missingCtxRes = await dispatchThiscloudSetPermissionMode(null, "yolo", async () => {});
+  assert.equal(missingCtxRes.ok, false);
+  assert.equal(missingCtxRes.reason, "missing_session_context");
+  const badModeDispatch = await dispatchThiscloudSetPermissionMode(snap, "invalid-mode", async () => {});
+  assert.equal(badModeDispatch.ok, false);
+  assert.equal(badModeDispatch.reason, "invalid_action");
+
+  // Traversal sessionId must be hashed to a 64-hex SHA-256 slug, never interpolated raw
+  const travSnap = {
+    identity: { sessionId: "../../etc/passwd", agentDir: "/mock/home/.gentle-shell/agent" },
+  };
+  const travWrites = [];
+  const travRes = await dispatchThiscloudSetPermissionMode(travSnap, "normal", async (target, content) => {
+    travWrites.push({ target, content });
+  });
+  assert.equal(travRes.ok, true);
+  assert.match(travRes.path, /\/desktop\/thiscloud-inbox\/[a-f0-9]{64}\/act_/);
+  assert.doesNotMatch(travRes.path, /\.\./);
 });

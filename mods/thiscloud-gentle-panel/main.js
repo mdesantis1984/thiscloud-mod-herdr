@@ -323,13 +323,17 @@ export default class ThiscloudGentlePanel extends View {
     if (permissionsPopover) {
       this.permissionsPopover = {
         permissionsModel: permissionsPopover.permissionsModel ?? null,
+        originId: permissionsPopover.originId ?? null,
       };
       return;
     }
 
     const attachMenuPopover = props()?.attachMenuPopover ?? null;
     if (attachMenuPopover) {
-      this.attachMenuPopover = { open: true };
+      this.attachMenuPopover = {
+        open: true,
+        originId: attachMenuPopover.originId ?? null,
+      };
       return;
     }
 
@@ -520,11 +524,10 @@ export default class ThiscloudGentlePanel extends View {
       this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
       this.composerAttachments = [];
       this.composerAttachMenuOpen = false;
-      this.composerAttachMenuClosedAt = 0;
       this.composerPermissionsMenuOpen = false;
-      this.composerPermissionsMenuClosedAt = 0;
       this.composerPendingPermissionMode = null;
       this.composerPermissionStatusNote = null;
+      this.composerOriginId = `comp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       this.lastComposerPopupActionToken = shared(COMPOSER_POPUP_ACTION_KEY)?.t ?? null;
       this.transcribeJobs = [];
       this.transcribeSessionKey = null;
@@ -915,7 +918,7 @@ export default class ThiscloudGentlePanel extends View {
       width,
       height,
       at,
-      props: { attachMenuPopover: { open: true } },
+      props: { attachMenuPopover: { open: true, originId: this.composerOriginId } },
     });
   }
 
@@ -953,7 +956,7 @@ export default class ThiscloudGentlePanel extends View {
       width,
       height,
       at,
-      props: { permissionsPopover: { permissionsModel } },
+      props: { permissionsPopover: { permissionsModel, originId: this.composerOriginId } },
     });
   }
 
@@ -978,7 +981,13 @@ export default class ThiscloudGentlePanel extends View {
         ?? (snapshot?.permission?.yolo ? "yolo" : "normal"),
     );
     const isEscalation = isPermissionModeEscalation(currentMode, mode);
-    const isWorking = Boolean(snapshot?.status === "working" || snapshot?.state === "working" || snapshot?.isWorking);
+    const isWorking = Boolean(
+      snapshot?.activity?.state === "working"
+        || snapshot?.activity?.working
+        || snapshot?.status === "working"
+        || snapshot?.state === "working"
+        || snapshot?.isWorking,
+    );
 
     this.composerPermissionsMenuOpen = false;
     this.composerPermissionStatusNote = null;
@@ -3397,6 +3406,7 @@ export default class ThiscloudGentlePanel extends View {
             onPickMode: (modeId) => {
               setShared(COMPOSER_POPUP_ACTION_KEY, {
                 t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: pp.originId ?? null,
                 type: "pick-permission",
                 modeId,
               });
@@ -3407,6 +3417,7 @@ export default class ThiscloudGentlePanel extends View {
     }
 
     if (this.attachMenuPopover) {
+      const ap = this.attachMenuPopover;
       const doneColor = t.done ?? "#4ade80";
       const warnColor = t.inProgress ?? "#e5c07b";
       return v_flex()
@@ -3417,6 +3428,7 @@ export default class ThiscloudGentlePanel extends View {
             onPickKind: (kind) => {
               setShared(COMPOSER_POPUP_ACTION_KEY, {
                 t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: ap.originId ?? null,
                 type: "pick-attach",
                 kind,
               });
@@ -3452,7 +3464,12 @@ export default class ThiscloudGentlePanel extends View {
 
     if (this.composerMode) {
       const popupAction = shared(COMPOSER_POPUP_ACTION_KEY);
-      if (!checking() && popupAction?.t && popupAction.t !== this.lastComposerPopupActionToken) {
+      if (
+        !checking()
+        && popupAction?.t
+        && popupAction.t !== this.lastComposerPopupActionToken
+        && (!popupAction.originId || popupAction.originId === this.composerOriginId)
+      ) {
         this.lastComposerPopupActionToken = popupAction.t;
         if (popupAction.type === "pick-permission" && popupAction.modeId) {
           this.handleComposerPickPermissionMode(popupAction.modeId, cx, { fromRender: true });

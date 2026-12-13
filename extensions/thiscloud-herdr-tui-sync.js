@@ -238,10 +238,10 @@ export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId
 function writeThiscloudOutboxReceipt(outboxDir, actionId, payload) {
   if (!outboxDir || !actionId) return;
   try {
-    fs.mkdirSync(outboxDir, { recursive: true });
+    fs.mkdirSync(outboxDir, { recursive: true, mode: 0o700 });
     const target = path.join(outboxDir, `${actionId}.json`);
     const tmp = `${target}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, "utf8");
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, target);
   } catch {
     // Best-effort receipt.
@@ -261,7 +261,6 @@ export function discoverGentleYoloAdapter(pi, context, timeoutMs = 150) {
       settled = true;
       resolve(null);
     }, timeoutMs);
-    timer.unref?.();
     const respond = (adapter) => {
       if (!adapter || typeof adapter !== "object" || typeof adapter.setMode !== "function") return;
       if (settled) {
@@ -304,7 +303,7 @@ export async function processPermissionModeActionFile(
   try {
     fs.unlinkSync(filePath);
   } catch {
-    // Ignore unlink races.
+    return { ok: false, error: "already_consumed" };
   }
   let parsed;
   try {
@@ -316,7 +315,7 @@ export async function processPermissionModeActionFile(
     return { ok: false, error: "invalid_schema" };
   }
   const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
-  if (expectedSessionId && parsed.sessionId && parsed.sessionId !== expectedSessionId) {
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
     writeThiscloudOutboxReceipt(outboxDir, actionId, {
       ok: false,
       id: actionId,
@@ -1182,6 +1181,8 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
   };
 
+  let permissionActionQueue = Promise.resolve();
+
   const drainComposerInbox = () => {
     if (!activeInboxDir) return;
     let entries;
@@ -1203,14 +1204,21 @@ export default function thiscloudHerdrTuiSync(pi) {
       }
       if (schema === THISCLOUD_SET_PERMISSION_SCHEMA) {
         inFlightInbox.add(fullPath);
-        void processPermissionModeActionFile(
-          fullPath,
-          activeOutboxDir,
-          activeSessionId,
-          applyLivePermissionMode,
-        ).finally(() => {
-          inFlightInbox.delete(fullPath);
-        });
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processPermissionModeActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyLivePermissionMode,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
         continue;
       }
       if (typeof pi?.sendUserMessage !== "function") continue;
@@ -1248,8 +1256,8 @@ export default function thiscloudHerdrTuiSync(pi) {
     activeInboxDir = path.join(desktopDir, "thiscloud-inbox", slug);
     activeOutboxDir = path.join(desktopDir, "thiscloud-outbox", slug);
     try {
-      fs.mkdirSync(activeInboxDir, { recursive: true });
-      fs.mkdirSync(activeOutboxDir, { recursive: true });
+      fs.mkdirSync(activeInboxDir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(activeOutboxDir, { recursive: true, mode: 0o700 });
     } catch {
       return;
     }
