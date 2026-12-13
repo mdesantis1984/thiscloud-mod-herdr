@@ -46,6 +46,11 @@ import {
   buildSessionRenameRecord,
   filterAndSortSessions,
   buildResumeSessionArgv,
+  buildNewSessionArgv,
+  canTrashSession,
+  formatSessionsCountBadge,
+  clampSessionsModalSize,
+  computeResizedSessionsModalSize,
 } from "../mods/thiscloud-gentle-panel/cards/sessions-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -1128,4 +1133,38 @@ test("sessions-model.js encodes workspace slugs, parses JSONL session summaries,
 
   assert.deepEqual(buildResumeSessionArgv("/tmp/s.jsonl", "resume"), ["gentle-shell", "--session", "/tmp/s.jsonl"]);
   assert.deepEqual(buildResumeSessionArgv("/tmp/s.jsonl", "fork"), ["gentle-shell", "--fork", "/tmp/s.jsonl"]);
+});
+
+test("sessions-model.js skips synthetic <hc>/reload prompts, guards live sessions from trash, formats 50+ badge, and clamps modal size", () => {
+  const jsonlWithReload = [
+    JSON.stringify({ type: "session", version: 3, id: "sess-rel", timestamp: "2026-12-12T10:00:00.000Z", cwd: "/repo/HomeLab" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      timestamp: "2026-12-12T10:00:05.000Z",
+      message: { role: "user", content: [{ type: "text", text: '<hc from="t1y">/reload</hc>' }] },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "m2",
+      timestamp: "2026-12-12T10:01:00.000Z",
+      message: { role: "user", content: [{ type: "text", text: "Revisar backups semanales de Proxmox" }] },
+    }),
+  ].join("\n");
+
+  const summary = parseSessionSummary(jsonlWithReload, "/tmp/sess-rel.jsonl");
+  assert.equal(summary.firstPrompt, "Revisar backups semanales de Proxmox");
+  assert.equal(summary.displayTitle, "Revisar backups semanales de Proxmox");
+
+  const liveSet = new Set(["sess-live-1"]);
+  assert.equal(canTrashSession({ id: "sess-live-1", isActive: false }, liveSet).allowed, false);
+  assert.equal(canTrashSession({ id: "sess-other", isActive: true }, liveSet).allowed, false);
+  assert.equal(canTrashSession({ id: "sess-idle", isActive: false }, liveSet).allowed, true);
+
+  assert.equal(formatSessionsCountBadge(50, true), "50+");
+  assert.equal(formatSessionsCountBadge(12, false), "12");
+  assert.deepEqual(buildNewSessionArgv(), ["gentle-shell"]);
+
+  assert.deepEqual(clampSessionsModalSize(300, 200), { width: 620, height: 420 });
+  assert.deepEqual(computeResizedSessionsModalSize({ width: 820, height: 620 }, 80, 40, "se"), { width: 900, height: 660 });
 });

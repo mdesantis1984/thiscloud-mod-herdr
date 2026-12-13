@@ -43,12 +43,18 @@ import {
 import { renderFilesCard, renderFilesPopupMenu } from "./cards/files-view.js";
 import { renderFileViewer } from "./cards/file-viewer-view.js";
 import {
+  SESSIONS_MODAL_SIZE_LIMITS,
+  buildNewSessionArgv,
   buildResumeSessionArgv,
   buildSessionRenameRecord,
+  canTrashSession,
+  clampSessionsModalSize,
+  computeResizedSessionsModalSize,
   encodeSessionDirSlug,
+  filterAndSortSessions,
   parseSessionSummary,
 } from "./cards/sessions-model.js";
-import { renderSessionsCard } from "./cards/sessions-view.js";
+import { renderSessionsCard, renderSessionsModal } from "./cards/sessions-view.js";
 import {
   copyEntry,
   createFileOrFolder,
@@ -91,9 +97,26 @@ const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
 const INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.agentInspector.size.v1";
 const DIFF_INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.diffInspector.size.v1";
 const FILE_VIEWER_SIZE_STORAGE_KEY = "thiscloud.fileViewer.size.v1";
+const SESSIONS_MODAL_SIZE_STORAGE_KEY = "thiscloud.sessionsModal.size.v1";
 const SHOW_IGNORED_STORAGE_KEY = "thiscloud.files.showIgnored.v1";
+const SESSIONS_PAGE_SIZE = 50;
 const MAX_VIEWER_FILE_BYTES = 512 * 1024;
 const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
+
+function loadSessionsModalSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSIONS_MODAL_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") return clampSessionsModalSize(raw.width, raw.height);
+  } catch {}
+  return { width: SESSIONS_MODAL_SIZE_LIMITS.defaultWidth, height: SESSIONS_MODAL_SIZE_LIMITS.defaultHeight };
+}
+
+function saveSessionsModalSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(SESSIONS_MODAL_SIZE_STORAGE_KEY, JSON.stringify(clampSessionsModalSize(width, height)));
+  } catch {}
+}
 
 function loadFileViewerSize() {
   try {
@@ -319,6 +342,53 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    const inspectSessions = props()?.inspectSessions ?? null;
+    if (inspectSessions) {
+      const initialSize = loadSessionsModalSize();
+      const searchInput = InputState.new({ placeholder: "Busca por nombre, primer mensaje o ruta" });
+      const renameInput = InputState.new({ placeholder: "Nuevo nombre de sesión" });
+      this.sessionsModal = {
+        agentDir: inspectSessions.agentDir ?? null,
+        cwd: inspectSessions.cwd ?? null,
+        activeSessionId: inspectSessions.activeSessionId ?? null,
+        liveSessionIds: new Set(Array.isArray(inspectSessions.liveSessionIds) ? inspectSessions.liveSessionIds : []),
+        scope: inspectSessions.scope === "all" ? "all" : "project",
+        limit: SESSIONS_PAGE_SIZE,
+        hasMore: false,
+        sessions: [],
+        loading: true,
+        error: null,
+        searchQuery: "",
+        searchInput,
+        renamingSession: null,
+        renameError: null,
+        renameInput,
+        confirmingTrash: null,
+        copiedId: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+        listScroll: ScrollHandle.new(),
+      };
+      searchInput.on("change", (_e, cx) => {
+        const next = searchInput.value();
+        if (next !== this.sessionsModal.searchQuery) {
+          this.sessionsModal.searchQuery = next;
+          cx.notify();
+        }
+      });
+      searchInput.on("submit", (_e, cx) => this.openFirstSessionMatch(this.sessionsModal, cx));
+      renameInput.on("submit", (_e, cx) => this.confirmModalRenameSession(cx));
+      searchInput.focus();
+      if (!checking()) {
+        this.loadModalSessions(cx);
+      }
+      return;
+    }
+
     this.collapsed = loadCollapsedState();
     this.snapshots = [];
     this.companions = new Map();
@@ -378,6 +448,7 @@ export default class ThiscloudGentlePanel extends View {
     // Card 8 (`Sessions`) state
     this.sessionsKey = null;
     this.sessionsList = [];
+    this.sessionsHasMore = false;
     this.sessionsScope = "project";
     this.sessionsLoading = false;
     this.sessionsError = null;
@@ -390,10 +461,17 @@ export default class ThiscloudGentlePanel extends View {
         cx.notify();
       }
     });
+    this.sessionsSearchInput.on("submit", (_e, cx) => {
+      const matched = filterAndSortSessions(this.sessionsList, { query: this.sessionsSearchQuery });
+      const first = matched.find((s) => !s.isActive) ?? matched[0];
+      if (first) this.handleResumeSession(first, "resume");
+      cx.notify();
+    });
     this.renamingSession = null;
     this.renameSessionError = null;
     this.renameSessionInput = InputState.new({ placeholder: "Nuevo nombre de sesión" });
     this.renameSessionInput.on("submit", (_e, cx) => this.confirmRenameSession(cx));
+    this.confirmingTrashSession = null;
     this.sessionsCopiedId = null;
     this.sessionsCopiedTimer = null;
     this.sessionsListScroll = ScrollHandle.new();
@@ -1320,13 +1398,61 @@ export default class ThiscloudGentlePanel extends View {
     }, event?.position ? { x: Math.max(8, event.position.x - 190), y: event.position.y + 4 } : null);
   }
 
-  // ---- Card 8 (`Sessions`) methods ----
+  // ---- Card 8 (`Sessions`) & Floating `Sesiones` Modal methods ----
+
+  async fetchSessionFiles(agentDir, cwd, scope, limit) {
+    const baseRoot = agentDir || this.roots?.[0] || `${home()}/.gentle-shell/agent`;
+    if (!baseRoot) return { items: [], hasMore: false };
+    const sessionsBase = `${baseRoot.replace(/\/+$/, "")}/sessions`;
+    const candidateFiles = [];
+    let hasMore = false;
+
+    if (scope === "project" && cwd) {
+      const slug = encodeSessionDirSlug(cwd);
+      if (slug) {
+        const dir = `${sessionsBase}/${slug}`;
+        const names = (await readdir(dir).catch(() => [])).filter((x) => x.endsWith(".jsonl")).sort().reverse();
+        hasMore = names.length > limit;
+        for (const n of names.slice(0, limit)) {
+          candidateFiles.push(`${dir}/${n}`);
+        }
+      }
+    } else {
+      const res = await exec(
+        "sh",
+        [
+          "-c",
+          'find "$1" -maxdepth 2 -type f -name "*.jsonl" -printf "%T@ %p\\n" 2>/dev/null | sort -rn | head -n "$2" | cut -d" " -f2-',
+          "sess",
+          sessionsBase,
+          String(limit + 1),
+        ],
+        { timeout: 5000 },
+      ).catch(() => null);
+      if (res?.code === 0 && res.stdout) {
+        const all = res.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+        hasMore = all.length > limit;
+        for (const line of all.slice(0, limit)) {
+          candidateFiles.push(line);
+        }
+      }
+    }
+
+    const parsed = [];
+    const nowMs = Date.now();
+    for (const filePath of candidateFiles) {
+      const raw = await readTextFile(filePath).catch(() => null);
+      if (!raw) continue;
+      const summary = parseSessionSummary(raw, filePath, { nowMs });
+      if (summary) parsed.push(summary);
+    }
+    return { items: parsed, hasMore };
+  }
 
   loadSessionsList(agentDir, cwd, scope, cx) {
     const baseRoot = agentDir || this.roots?.[0] || `${home()}/.gentle-shell/agent`;
     if (!baseRoot) return;
-    const sessionsBase = `${baseRoot.replace(/\/+$/, "")}/sessions`;
-    const reqKey = `${sessionsBase}|${cwd || ""}|${scope}`;
+    const reqKey = `${baseRoot.replace(/\/+$/, "")}/sessions|${cwd || ""}|${scope}`;
     this.sessionsKey = reqKey;
     this.sessionsLoading = true;
     this.sessionsError = null;
@@ -1334,42 +1460,10 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (cx) => {
       try {
-        const candidateFiles = [];
-        if (scope === "project" && cwd) {
-          const slug = encodeSessionDirSlug(cwd);
-          if (slug) {
-            const dir = `${sessionsBase}/${slug}`;
-            const names = await readdir(dir).catch(() => []);
-            for (const n of names.filter((x) => x.endsWith(".jsonl")).sort().reverse().slice(0, 30)) {
-              candidateFiles.push(`${dir}/${n}`);
-            }
-          }
-        } else {
-          // Across all workspaces: list newest `.jsonl` files via `ls -1t` / find quickly
-          const res = await exec(
-            "sh",
-            ["-c", 'find "$1" -maxdepth 2 -type f -name "*.jsonl" -printf "%T@ %p\\n" 2>/dev/null | sort -rn | head -n 40 | cut -d" " -f2-', "sess", sessionsBase],
-            { timeout: 5000 },
-          ).catch(() => null);
-          if (res?.code === 0 && res.stdout) {
-            for (const line of res.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
-              candidateFiles.push(line);
-            }
-          }
-        }
-
-        const parsed = [];
-        const nowMs = Date.now();
-        for (const filePath of candidateFiles) {
-          if (this.sessionsKey !== reqKey) return;
-          const raw = await readTextFile(filePath).catch(() => null);
-          if (!raw) continue;
-          const summary = parseSessionSummary(raw, filePath, { nowMs });
-          if (summary) parsed.push(summary);
-        }
-
+        const { items, hasMore } = await this.fetchSessionFiles(baseRoot, cwd, scope, SESSIONS_PAGE_SIZE);
         if (this.sessionsKey === reqKey) {
-          this.sessionsList = parsed;
+          this.sessionsList = items;
+          this.sessionsHasMore = hasMore;
           this.sessionsError = null;
         }
       } catch (err) {
@@ -1385,6 +1479,78 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  loadModalSessions(cx) {
+    const sm = this.sessionsModal;
+    if (!sm) return;
+    const reqToken = `${sm.scope}|${sm.limit}|${Date.now()}`;
+    sm.reqToken = reqToken;
+    sm.loading = true;
+    sm.error = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const { items, hasMore } = await this.fetchSessionFiles(sm.agentDir, sm.cwd, sm.scope, sm.limit);
+        if (sm.reqToken === reqToken) {
+          sm.sessions = items;
+          sm.hasMore = hasMore;
+          sm.error = null;
+        }
+      } catch (err) {
+        if (sm.reqToken === reqToken) {
+          sm.error = String(err?.message ?? err ?? "Error leyendo sesiones");
+        }
+      } finally {
+        if (sm.reqToken === reqToken) {
+          sm.loading = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  openSessionsModal(agentDir, cwd, activeSessionId) {
+    const liveIds = this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean);
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-sessions-modal",
+      props: {
+        inspectSessions: {
+          agentDir,
+          cwd,
+          activeSessionId,
+          liveSessionIds: liveIds,
+          scope: this.sessionsScope,
+        },
+      },
+    });
+  }
+
+  handleNewSession(folder) {
+    const argv = buildNewSessionArgv();
+    run("tab.new", {
+      ...(folder ? { folder } : {}),
+      argv,
+      focus: true,
+    });
+  }
+
+  openFirstSessionMatch(sm, cx) {
+    if (!sm) return;
+    const matched = filterAndSortSessions(sm.sessions, {
+      query: sm.searchQuery,
+      activeSessionId: sm.activeSessionId,
+    });
+    const first = matched.find((s) => !s.isActive) ?? matched[0];
+    if (first && !first.isActive) {
+      this.handleResumeSession(first, "resume");
+      closeOverlay(props().overlay);
+    }
+    cx.notify();
+  }
+
   handleResumeSession(session, mode) {
     if (!session?.filePath) return;
     const argv = buildResumeSessionArgv(session.filePath, mode);
@@ -1398,8 +1564,151 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  async trashSessionFile(session, liveSessionIds) {
+    const guard = canTrashSession(session, liveSessionIds);
+    if (!guard.allowed) {
+      throw new Error(guard.reason || "Sesión protegida");
+    }
+    const res = await exec("gio", ["trash", "--", session.filePath], { timeout: 5000 });
+    if (res.code !== 0) {
+      throw new Error((res.stderr || "").trim() || "No se pudo mover la sesión a la papelera (requiere gio trash)");
+    }
+  }
+
+  confirmTrashSession(session, liveSessionIds, cx) {
+    this.confirmingTrashSession = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.trashSessionFile(session, liveSessionIds);
+        this.sessionsList = this.sessionsList.filter((s) => s.id !== session.id);
+        this.sessionsError = null;
+      } catch (err) {
+        this.sessionsError = String(err?.message ?? err ?? "Error moviendo sesión a la papelera");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  confirmModalTrashSession(session, cx) {
+    const sm = this.sessionsModal;
+    if (!sm || !session) return;
+    sm.confirmingTrash = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.trashSessionFile(session, sm.liveSessionIds);
+        sm.sessions = sm.sessions.filter((s) => s.id !== session.id);
+        sm.error = null;
+      } catch (err) {
+        sm.error = String(err?.message ?? err ?? "Error moviendo sesión a la papelera");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  confirmModalRenameSession(cx) {
+    const sm = this.sessionsModal;
+    const sess = sm?.renamingSession;
+    if (!sm || !sess || !sess.filePath) return;
+    const record = buildSessionRenameRecord(sm.renameInput.value(), sess.lastEntryId);
+    if (!record) {
+      sm.renameError = "Ingresá un nombre válido";
+      cx.notify();
+      return;
+    }
+    sm.renamingSession = null;
+    sm.renameError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec(
+          "sh",
+          ["-c", 'printf "%s\\n" "$1" >> "$2"', "sess-ren", JSON.stringify(record), sess.filePath],
+          { timeout: 4000 },
+        );
+        if (res.code !== 0) throw new Error((res.stderr || "").trim() || "No se pudo guardar el nombre");
+        sm.sessions = sm.sessions.map((s) =>
+          s.id === sess.id
+            ? { ...s, name: record.name, isNamed: true, displayTitle: record.name, lastEntryId: record.id }
+            : s,
+        );
+        sm.error = null;
+      } catch (err) {
+        sm.error = String(err?.message ?? err ?? "Error renombrando sesión");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  handleSessionsModalToggleExpand(cx) {
+    const sm = this.sessionsModal;
+    if (!sm) return;
+    const isExpanded = Boolean(sm.restoreSize)
+      || (sm.width >= SESSIONS_MODAL_SIZE_LIMITS.expandedWidth && sm.height >= SESSIONS_MODAL_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = sm.restoreSize ?? {
+        width: SESSIONS_MODAL_SIZE_LIMITS.defaultWidth,
+        height: SESSIONS_MODAL_SIZE_LIMITS.defaultHeight,
+      };
+      sm.width = target.width;
+      sm.height = target.height;
+      sm.restoreSize = null;
+    } else {
+      sm.restoreSize = { width: sm.width, height: sm.height };
+      sm.width = SESSIONS_MODAL_SIZE_LIMITS.expandedWidth;
+      sm.height = SESSIONS_MODAL_SIZE_LIMITS.expandedHeight;
+    }
+    saveSessionsModalSize(sm.width, sm.height);
+    cx.notify();
+  }
+
+  handleSessionsModalResizeStart(axis, event, cx) {
+    const sm = this.sessionsModal;
+    if (!sm || !event?.position) return;
+    sm.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: sm.width,
+      startHeight: sm.height,
+    };
+    sm.restoreSize = null;
+    cx.notify();
+  }
+
+  handleSessionsModalResizeMove(event, cx) {
+    const sm = this.sessionsModal;
+    if (!sm?.resize || !event?.position) return;
+    const dx = event.position.x - sm.resize.startX;
+    const dy = event.position.y - sm.resize.startY;
+    const next = computeResizedSessionsModalSize(
+      { width: sm.resize.startWidth, height: sm.resize.startHeight },
+      dx,
+      dy,
+      sm.resize.axis,
+    );
+    if (next.width !== sm.width || next.height !== sm.height) {
+      sm.width = next.width;
+      sm.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleSessionsModalResizeEnd(cx) {
+    const sm = this.sessionsModal;
+    if (!sm?.resize) return;
+    sm.resize = null;
+    saveSessionsModalSize(sm.width, sm.height);
+    cx.notify();
+  }
+
   startRenameSession(session, cx) {
     if (!session) return;
+    this.confirmingTrashSession = null;
     this.renamingSession = session;
     this.renameSessionError = null;
     this.renameSessionInput.set_value(session.name || session.displayTitle || "");
@@ -1462,8 +1771,12 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
   }
 
-  openSessionContextMenu(session, event, cx) {
+  openSessionContextMenu(session, event, cx, modalRef = null) {
     if (!session) return;
+    const liveIds = modalRef
+      ? modalRef.liveSessionIds
+      : new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean));
+    const trashCheck = canTrashSession(session, liveIds);
     const items = [
       { id: "resume", label: "Reanudar en nueva pestaña", disabled: session.isActive },
       { id: "fork", label: "Forkear en nueva pestaña" },
@@ -1472,12 +1785,34 @@ export default class ThiscloudGentlePanel extends View {
       { separator: true },
       { id: "copy-id", label: "Copiar ID de sesión" },
       { id: "copy-path", label: "Copiar ruta del archivo .jsonl" },
+      { separator: true },
+      { id: "trash", label: "Mover a la papelera", danger: true, disabled: !trashCheck.allowed },
     ];
     this.openFilesMenuPopup(items, (item, menuCx) => {
       if (item.id === "resume") this.handleResumeSession(session, "resume");
       else if (item.id === "fork") this.handleResumeSession(session, "fork");
-      else if (item.id === "rename") this.startRenameSession(session, cx);
-      else if (item.id === "copy-id") this.setSessionCopied(session.id, session.id, cx);
+      else if (item.id === "rename") {
+        if (modalRef) {
+          modalRef.confirmingTrash = null;
+          modalRef.renamingSession = session;
+          modalRef.renameError = null;
+          modalRef.renameInput.set_value(session.name || session.displayTitle || "");
+          modalRef.renameInput.focus();
+          cx.notify();
+        } else {
+          this.startRenameSession(session, cx);
+        }
+      } else if (item.id === "trash" && trashCheck.allowed) {
+        if (modalRef) {
+          modalRef.renamingSession = null;
+          modalRef.confirmingTrash = session;
+          cx.notify();
+        } else {
+          this.renamingSession = null;
+          this.confirmingTrashSession = session;
+          cx.notify();
+        }
+      } else if (item.id === "copy-id") this.setSessionCopied(session.id, session.id, cx);
       else if (item.id === "copy-path") this.setSessionCopied(session.id, session.filePath, cx);
       menuCx.notify?.();
     }, event?.position ? { x: Math.max(8, event.position.x - 200), y: event.position.y + 4 } : null);
@@ -2028,6 +2363,90 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.sessionsModal) {
+      const sm = this.sessionsModal;
+      const isExpanded = Boolean(sm.restoreSize)
+        || (sm.width >= SESSIONS_MODAL_SIZE_LIMITS.expandedWidth && sm.height >= SESSIONS_MODAL_SIZE_LIMITS.expandedHeight);
+      return renderSessionsModal({
+        cwd: sm.cwd,
+        sessions: sm.sessions,
+        hasMore: sm.hasMore,
+        activeSessionId: sm.activeSessionId,
+        liveSessionIds: sm.liveSessionIds,
+        scope: sm.scope,
+        loading: sm.loading,
+        error: sm.error,
+        searchInput: sm.searchInput,
+        searchQuery: sm.searchQuery,
+        renamingSession: sm.renamingSession,
+        renameInput: sm.renameInput,
+        renameError: sm.renameError,
+        confirmingTrash: sm.confirmingTrash,
+        copiedId: sm.copiedId,
+        width: sm.width,
+        height: sm.height,
+        isExpanded,
+        isResizing: Boolean(sm.resize),
+        focusHandle: sm.focus,
+        listScroll: sm.listScroll,
+        t,
+        onSetScope: (nextScope, cx) => {
+          if (sm.scope === nextScope) return;
+          sm.scope = nextScope;
+          sm.limit = SESSIONS_PAGE_SIZE;
+          this.loadModalSessions(cx);
+        },
+        onRefresh: (cx) => this.loadModalSessions(cx),
+        onClearSearch: (_e, cx) => {
+          sm.searchInput.set_value("");
+          sm.searchQuery = "";
+          cx.notify();
+        },
+        onLoadOlder: (cx) => {
+          sm.limit += SESSIONS_PAGE_SIZE;
+          this.loadModalSessions(cx);
+        },
+        onNewSession: () => {
+          this.handleNewSession(sm.cwd);
+          closeOverlay(props().overlay);
+        },
+        onResumeSession: (sess, mode) => {
+          this.handleResumeSession(sess, mode);
+          closeOverlay(props().overlay);
+        },
+        onStartRename: (sess, cx) => {
+          sm.confirmingTrash = null;
+          sm.renamingSession = sess;
+          sm.renameError = null;
+          sm.renameInput.set_value(sess.name || sess.displayTitle || "");
+          sm.renameInput.focus();
+          cx.notify();
+        },
+        onConfirmRename: (cx) => this.confirmModalRenameSession(cx),
+        onCancelRename: (cx) => {
+          sm.renamingSession = null;
+          sm.renameError = null;
+          cx.notify();
+        },
+        onRequestTrash: (sess, cx) => {
+          sm.renamingSession = null;
+          sm.confirmingTrash = sess;
+          cx.notify();
+        },
+        onConfirmTrash: (sess, cx) => this.confirmModalTrashSession(sess, cx),
+        onCancelTrash: (cx) => {
+          sm.confirmingTrash = null;
+          cx.notify();
+        },
+        onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx, sm),
+        onToggleExpand: (_e, cx) => this.handleSessionsModalToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleSessionsModalResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleSessionsModalResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleSessionsModalResizeEnd(cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
     const ctx = readFocusedContext();
     const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
     if (!checking() && termKey !== this.lastTerminalKey) {
@@ -2244,7 +2663,9 @@ export default class ThiscloudGentlePanel extends View {
           .child(
             renderSessionsCard({
               sessions: this.sessionsList,
+              hasMore: this.sessionsHasMore,
               activeSessionId: snapshot?.identity?.sessionId ?? null,
+              liveSessionIds: new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)),
               scope: this.sessionsScope,
               loading: this.sessionsLoading,
               error: this.sessionsError,
@@ -2253,11 +2674,14 @@ export default class ThiscloudGentlePanel extends View {
               renamingSession: this.renamingSession,
               renameInput: this.renameSessionInput,
               renameError: this.renameSessionError,
+              confirmingTrash: this.confirmingTrashSession,
               copiedId: this.sessionsCopiedId,
               collapsed: Boolean(this.collapsed.sessions),
               listScroll: this.sessionsListScroll,
               t,
               onToggle: (_e, cx) => this.toggleCard("sessions", cx),
+              onNewSession: () => this.handleNewSession(activeFilesRoot),
+              onOpenModal: () => this.openSessionsModal(activeAgentDir, activeFilesRoot, snapshot?.identity?.sessionId ?? null),
               onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx),
               onSetScope: (nextScope, cx) => {
                 if (this.sessionsScope === nextScope) return;
@@ -2275,6 +2699,17 @@ export default class ThiscloudGentlePanel extends View {
               onCancelRename: (cx) => {
                 this.renamingSession = null;
                 this.renameSessionError = null;
+                cx.notify();
+              },
+              onRequestTrash: (sess, cx) => {
+                this.renamingSession = null;
+                this.confirmingTrashSession = sess;
+                cx.notify();
+              },
+              onConfirmTrash: (sess, cx) =>
+                this.confirmTrashSession(sess, new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx),
+              onCancelTrash: (cx) => {
+                this.confirmingTrashSession = null;
                 cx.notify();
               },
               onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),

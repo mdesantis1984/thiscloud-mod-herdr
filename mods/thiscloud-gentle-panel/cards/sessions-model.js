@@ -1,5 +1,17 @@
 const MAX_TITLE_CHARS = 120;
 const MAX_PROMPT_CHARS = 140;
+const SYNTHETIC_CONTROL_PROMPT_RE = /^(?:<hc\b[^>]*>\s*\/[a-z0-9:_-]+\s*<\/hc>|\/(?:reload|compact|new|resume)\b.*)$/i;
+
+export const SESSIONS_MODAL_SIZE_LIMITS = {
+  minWidth: 620,
+  maxWidth: 1400,
+  minHeight: 420,
+  maxHeight: 960,
+  defaultWidth: 820,
+  defaultHeight: 620,
+  expandedWidth: 1120,
+  expandedHeight: 780,
+};
 
 function clip(raw, maxLen) {
   if (typeof raw !== "string") return "";
@@ -75,6 +87,7 @@ export function parseSessionSummary(jsonlText, filePath = "", opts = {}) {
   let cwd = null;
   let name = null;
   let firstPrompt = null;
+  let fallbackPrompt = null;
   let lastEntryId = null;
   let messageCount = 0;
   let createdAtMs = 0;
@@ -116,10 +129,21 @@ export function parseSessionSummary(jsonlText, filePath = "", opts = {}) {
     if (entry.type === "message") {
       messageCount += 1;
       if (!firstPrompt && entry.message?.role === "user") {
-        const cleaned = cleanUserPrompt(extractUserText(entry.message.content));
-        if (cleaned) firstPrompt = cleaned;
+        const rawUser = extractUserText(entry.message.content).trim();
+        const cleaned = cleanUserPrompt(rawUser);
+        if (cleaned) {
+          if (SYNTHETIC_CONTROL_PROMPT_RE.test(rawUser) || SYNTHETIC_CONTROL_PROMPT_RE.test(cleaned)) {
+            if (!fallbackPrompt) fallbackPrompt = cleaned;
+          } else {
+            firstPrompt = cleaned;
+          }
+        }
       }
     }
+  }
+
+  if (!firstPrompt && fallbackPrompt) {
+    firstPrompt = fallbackPrompt;
   }
 
   if (!id && typeof filePath === "string") {
@@ -207,4 +231,44 @@ export function buildResumeSessionArgv(sessionFile, mode = "resume") {
   if (typeof sessionFile !== "string" || !sessionFile.trim()) return null;
   const flag = mode === "fork" ? "--fork" : "--session";
   return ["gentle-shell", flag, sessionFile.trim()];
+}
+
+export function buildNewSessionArgv() {
+  return ["gentle-shell"];
+}
+
+/**
+ * Safety guard (matching `gentle-shell-gpui`): blocks trashing any session currently open or live
+ * in any Gentle Shell tab/process.
+ */
+export function canTrashSession(session, liveSessionIds = new Set()) {
+  if (!session || typeof session.id !== "string") {
+    return { allowed: false, reason: "Sesión inválida." };
+  }
+  if (session.isActive || liveSessionIds?.has?.(session.id)) {
+    return { allowed: false, reason: "No se puede eliminar una sesión que está abierta en una pestaña activa." };
+  }
+  return { allowed: true, reason: null };
+}
+
+export function formatSessionsCountBadge(count, hasMore = false) {
+  const n = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  return hasMore && n >= 50 ? "50+" : String(n);
+}
+
+export function clampSessionsModalSize(width, height) {
+  const wNum = Number.isFinite(width) ? Math.round(width) : SESSIONS_MODAL_SIZE_LIMITS.defaultWidth;
+  const hNum = Number.isFinite(height) ? Math.round(height) : SESSIONS_MODAL_SIZE_LIMITS.defaultHeight;
+  return {
+    width: Math.min(SESSIONS_MODAL_SIZE_LIMITS.maxWidth, Math.max(SESSIONS_MODAL_SIZE_LIMITS.minWidth, wNum)),
+    height: Math.min(SESSIONS_MODAL_SIZE_LIMITS.maxHeight, Math.max(SESSIONS_MODAL_SIZE_LIMITS.minHeight, hNum)),
+  };
+}
+
+export function computeResizedSessionsModalSize(start, dx, dy, axis = "se") {
+  const baseW = Number.isFinite(start?.width) ? start.width : SESSIONS_MODAL_SIZE_LIMITS.defaultWidth;
+  const baseH = Number.isFinite(start?.height) ? start.height : SESSIONS_MODAL_SIZE_LIMITS.defaultHeight;
+  const nextW = axis === "e" || axis === "se" ? baseW + (Number.isFinite(dx) ? dx : 0) : baseW;
+  const nextH = axis === "s" || axis === "se" ? baseH + (Number.isFinite(dy) ? dy : 0) : baseH;
+  return clampSessionsModalSize(nextW, nextH);
 }
