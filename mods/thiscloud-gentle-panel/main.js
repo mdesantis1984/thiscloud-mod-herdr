@@ -909,7 +909,7 @@ export default class ThiscloudGentlePanel extends View {
   handleComposerAttachClick(event) {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const width = 240;
-    const height = 204;
+    const height = 240;
     const at = computeAnchoredPopupAt({
       event,
       width,
@@ -950,13 +950,13 @@ export default class ThiscloudGentlePanel extends View {
     });
 
     const width = 340;
-    const height = 380;
+    const height = 440;
     const at = computeAnchoredPopupAt({
       event,
       width,
       height,
       zoom: readHerdrZoom(settings()),
-      align: "right",
+      align: "left",
       placement: "above",
       gap: 10,
     });
