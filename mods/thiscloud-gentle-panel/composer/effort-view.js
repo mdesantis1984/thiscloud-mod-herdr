@@ -1,4 +1,4 @@
-import { Background, div, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   EFFORT_KNOB,
@@ -19,21 +19,26 @@ function withAlphaHex(color, alphaHex) {
   return color;
 }
 
-function resolveRoseGradient(accentColor) {
-  const petal = typeof accentColor === "string" && /^#[0-9a-fA-F]{6}$/.test(accentColor)
-    ? accentColor
-    : "#f48fb1";
-  const deepWine = "#5c1f35";
-  try {
-    return Background.linear_gradient(
-      90,
-      Background.stop(deepWine, 0),
-      Background.stop(petal, 1),
-    );
-  } catch {
-    return petal;
-  }
+function parseHexRgb(hex, fallback) {
+  const src = typeof hex === "string" && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : fallback;
+  return [
+    Number.parseInt(src.slice(1, 3), 16),
+    Number.parseInt(src.slice(3, 5), 16),
+    Number.parseInt(src.slice(5, 7), 16),
+  ];
 }
+
+function interpolateHex(fromHex, toHex, t) {
+  const [r1, g1, b1] = parseHexRgb(fromHex, "#5c1f35");
+  const [r2, g2, b2] = parseHexRgb(toHex, "#f48fb1");
+  const k = Math.max(0, Math.min(1, t));
+  const r = Math.round(r1 + (r2 - r1) * k).toString(16).padStart(2, "0");
+  const g = Math.round(g1 + (g2 - g1) * k).toString(16).padStart(2, "0");
+  const b = Math.round(b1 + (b2 - b1) * k).toString(16).padStart(2, "0");
+  return `#${r}${g}${b}`;
+}
+
+const GRADIENT_STEPS = 24;
 
 /**
  * Renders the pixel-faithful "ESFUERZO" slider popover matching `gentle-shell-gpui`
@@ -50,13 +55,20 @@ export function renderEffortPopover(
   const em = effortModel ?? {};
   const levels = Array.isArray(em.levels) ? em.levels : [];
   const count = levels.length;
-  const accent = t.accent ?? "#f48fb1";
+  const accent = typeof t.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(t.accent) ? t.accent : "#f48fb1";
   const deepWine = "#5c1f35";
   const sparkleColor = "#fde4ee";
   const knobBg = "#fff2f7";
   const fillW = Math.round(em.fillWidth ?? (EFFORT_KNOB + 6));
   const knobLeft = Math.round(em.knobLeft ?? 3);
   const thinkingShown = em.thinkingShown !== false;
+
+  const gradientBands = Array.from({ length: GRADIENT_STEPS }, (_, i) =>
+    div()
+      .flex_1()
+      .h_full()
+      .bg(interpolateHex(deepWine, accent, i / (GRADIENT_STEPS - 1))),
+  );
 
   const sliderFill = div()
     .absolute()
@@ -66,7 +78,16 @@ export function renderEffortPopover(
     .w(fillW)
     .rounded(EFFORT_TRACK_H / 2)
     .overflow_hidden()
-    .bg(resolveRoseGradient(accent))
+    .bg(deepWine)
+    .child(
+      h_flex()
+        .absolute()
+        .left(0)
+        .top(0)
+        .w(fillW)
+        .h(EFFORT_TRACK_H)
+        .children(gradientBands),
+    )
     .children(
       EFFORT_SPARKLES.map(([xFrac, yPx, sizePx, alpha], i) =>
         div()
@@ -151,7 +172,7 @@ export function renderEffortPopover(
           .cursor_pointer()
           .text_color(lv.active ? accent : t.dim)
           .hover((s) => s.text_color(t.foreground))
-          .on_mouse_down("left", (e, cx) => {
+          .on_mouse_down("left", (_e, cx) => {
             cx.stop_propagation();
             onSelectLevel?.(lv.id, cx);
           })
