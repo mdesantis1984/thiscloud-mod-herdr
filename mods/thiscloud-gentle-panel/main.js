@@ -1,6 +1,6 @@
 import { readdir } from "fs/promises";
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle, InputState, EditorState } from "gpui-base";
+import { h_flex, v_flex, ScrollHandle, InputState, EditorState, TextareaState } from "gpui-base";
 import {
   appHome,
   checking,
@@ -21,7 +21,16 @@ import {
   window,
   writeTextFile,
 } from "herdr";
-import { dispatchCancelSubagent, dispatchRefreshUsage } from "./actions.js";
+import { dispatchCancelSubagent, dispatchRefreshUsage, dispatchSendPrompt, dispatchAbortTurn } from "./actions.js";
+import {
+  buildComposerModel,
+  normalizeComposerPrompt,
+  parseSessionMessageBreakdown,
+  readAutoCompactEnabled,
+  toggleAutoCompactInSettings,
+} from "./composer/composer-model.js";
+import { renderComposerBar } from "./composer/composer-view.js";
+import { renderContextPopover } from "./composer/context-popover-view.js";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
@@ -238,6 +247,28 @@ function shortFolder(cwd) {
 export default class ThiscloudGentlePanel extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
+    const contextPopover = props()?.contextPopover ?? null;
+    if (contextPopover) {
+      this.contextPopover = {
+        snapshot: contextPopover.snapshot ?? null,
+        terminal: contextPopover.terminal ?? null,
+        machine: contextPopover.machine ?? null,
+        messageBreakdown: null,
+        autoCompactEnabled: true,
+        savingAutoCompact: false,
+        sessionInfoOpen: false,
+        compactSent: false,
+        compactTimer: null,
+        copiedField: null,
+        copiedTimer: null,
+        scroll: ScrollHandle.new(),
+      };
+      if (!checking()) {
+        this.loadContextPopoverDetails(cx);
+      }
+      return;
+    }
+
     const inspectAgent = props()?.inspectAgent ?? null;
     if (inspectAgent) {
       const initialSize = loadInspectorSize();
@@ -390,6 +421,34 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    this.composerMode = props()?.view === "composer";
+    if (this.composerMode) {
+      this.composerText = "";
+      this.composerFocused = false;
+      this.composerSending = false;
+      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 2 });
+      this.composerInput.set_auto_grow(1, 5);
+      this.composerInput.set_soft_wrap(true);
+      this.composerInput.on("change", (_e, cx) => {
+        const next = this.composerInput.value();
+        if (next !== this.composerText) {
+          this.composerText = next;
+          cx.notify();
+        }
+      });
+      this.composerInput.on("focus", (_e, cx) => {
+        this.composerFocused = true;
+        cx.notify();
+      });
+      this.composerInput.on("blur", (_e, cx) => {
+        this.composerFocused = false;
+        cx.notify();
+      });
+      this.composerInput.on("submit", (_e, cx) => {
+        this.handleComposerSubmit(cx);
+      });
+    }
+
     this.collapsed = loadCollapsedState();
     this.snapshots = [];
     this.companions = new Map();
@@ -480,10 +539,187 @@ export default class ThiscloudGentlePanel extends View {
     if (checking()) return;
 
     this.scheduleRefresh(cx, true);
-    this.detectEditorsOnce(cx);
+    if (!this.composerMode) {
+      this.detectEditorsOnce(cx);
+    }
     cx.timer.every(FALLBACK_POLL_MS, (cx) => {
       if (window()?.active === false) return;
       this.scheduleRefresh(cx, false);
+    });
+  }
+
+  loadContextPopoverDetails(cx) {
+    const cp = this.contextPopover;
+    if (!cp) return;
+    const snap = cp.snapshot;
+    const sessionFile = snap?.identity?.sessionFile ?? null;
+    const agentDir = snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    cx.spawn(async (cx) => {
+      const [jsonlRaw, settingsRaw] = await Promise.all([
+        sessionFile ? readTextFile(sessionFile).catch(() => null) : Promise.resolve(null),
+        readTextFile(settingsPath).catch(() => null),
+      ]);
+      if (jsonlRaw) {
+        cp.messageBreakdown = parseSessionMessageBreakdown(jsonlRaw);
+      }
+      cp.autoCompactEnabled = readAutoCompactEnabled(settingsRaw);
+      cx.notify();
+    });
+  }
+
+  handleContextCompactNow(cx) {
+    const cp = this.contextPopover;
+    if (!cp || !cp.terminal) return;
+    cp.compactSent = true;
+    cp.compactTimer?.cancel?.();
+    cp.compactTimer = cx.timer.after(2200, (cx) => {
+      if (!this.contextPopover) return;
+      this.contextPopover.compactSent = false;
+      this.contextPopover.compactTimer = null;
+      cx.notify();
+    });
+    cx.notify();
+    const targetTerminal = cp.terminal;
+    cx.spawn(async () => {
+      const r = await hc(["keys", targetTerminal, "/", "c", "o", "m", "p", "a", "c", "t", "enter"]).catch(() => null);
+      if (!r || r.code !== 0) {
+        await hc(["send", targetTerminal, "/compact"]).catch(() => {});
+      }
+    });
+  }
+
+  handleContextToggleAutoCompact(nextEnabled, cx) {
+    const cp = this.contextPopover;
+    if (!cp || cp.savingAutoCompact) return;
+    const agentDir = cp.snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    cp.savingAutoCompact = true;
+    cp.autoCompactEnabled = Boolean(nextEnabled);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(settingsPath).catch(() => null);
+        const updated = toggleAutoCompactInSettings(raw, nextEnabled);
+        await writeTextFile(settingsPath, updated, raw);
+      } catch {
+        // Re-read real value if write failed.
+        const raw = await readTextFile(settingsPath).catch(() => null);
+        cp.autoCompactEnabled = readAutoCompactEnabled(raw);
+      } finally {
+        cp.savingAutoCompact = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleContextCopyField(fieldId, value, cx) {
+    const cp = this.contextPopover;
+    if (!cp || !value) return;
+    cx.write_to_clipboard(String(value));
+    cp.copiedField = fieldId;
+    cp.copiedTimer?.cancel?.();
+    cp.copiedTimer = cx.timer.after(1500, (cx) => {
+      if (!this.contextPopover) return;
+      this.contextPopover.copiedField = null;
+      this.contextPopover.copiedTimer = null;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  handleComposerSubmit(cx) {
+    if (!this.composerMode || !this.composerInput || this.composerSending) return;
+    const prompt = normalizeComposerPrompt(this.composerInput.value());
+    if (!prompt) return;
+
+    const ctx = readFocusedContext();
+    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+    const { snapshot } = matchSessionSnapshot(
+      {
+        pane: ctx.pane,
+        terminal: ctx.terminal,
+        terminalPid: meta?.terminalPid ?? null,
+        foregroundPid: meta?.foregroundPid ?? null,
+        cwd: meta?.cwd ?? ctx.cwd,
+        realCwd: ctx.cwd,
+      },
+      this.snapshots,
+    );
+
+    const terminal = ctx.terminal;
+    this.composerInput.set_value("");
+    this.composerText = "";
+    this.composerSending = true;
+    cx.notify();
+
+    const isSlashOrBang = prompt.startsWith("/") || prompt.startsWith("!");
+    cx.spawn(async (cx) => {
+      try {
+        if (!isSlashOrBang && snapshot) {
+          const res = await dispatchSendPrompt(snapshot, prompt, writeTextFile);
+          if (res.ok) return;
+        }
+        if (terminal) {
+          await hc(["send", terminal, prompt]).catch(() => {});
+        }
+      } finally {
+        this.composerSending = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleComposerStop(cx) {
+    const ctx = readFocusedContext();
+    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+    const { snapshot } = matchSessionSnapshot(
+      {
+        pane: ctx.pane,
+        terminal: ctx.terminal,
+        terminalPid: meta?.terminalPid ?? null,
+        foregroundPid: meta?.foregroundPid ?? null,
+        cwd: meta?.cwd ?? ctx.cwd,
+        realCwd: ctx.cwd,
+      },
+      this.snapshots,
+    );
+    const terminal = ctx.terminal;
+    cx.spawn(async () => {
+      if (snapshot) {
+        const res = await dispatchAbortTurn(snapshot, writeTextFile);
+        if (res.ok) return;
+      }
+      if (terminal) {
+        await hc(["interrupt", terminal]).catch(() => {});
+      }
+    });
+  }
+
+  openContextPopover(snapshot, ctx, event) {
+    if (!snapshot) return;
+    const width = 380;
+    const height = 580;
+    const at = event?.position
+      ? {
+          x: Math.max(12, Math.round(event.position.x - width / 2)),
+          y: Math.max(12, Math.round(event.position.y - height - 12)),
+        }
+      : "pointer";
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        contextPopover: {
+          snapshot,
+          terminal: ctx?.terminal ?? null,
+          machine: ctx?.machine ?? null,
+        },
+      },
     });
   }
 
@@ -2112,7 +2348,7 @@ export default class ThiscloudGentlePanel extends View {
           },
           liveSnapshots,
         );
-        if (activeSnap) {
+        if (activeSnap && !this.composerMode) {
           await this.resolveOddTaskFileForSnapshot(activeSnap);
           const comp = companions.get(activeSnap.identity.sessionId) ?? null;
           const liveSteps = new Map();
@@ -2179,6 +2415,68 @@ export default class ThiscloudGentlePanel extends View {
 
   render(cx) {
     const t = theme();
+    if (this.contextPopover) {
+      const cp = this.contextPopover;
+      const model = buildComposerModel(cp.snapshot, {
+        messageBreakdown: cp.messageBreakdown,
+        machine: cp.machine,
+        autoCompactEnabled: cp.autoCompactEnabled,
+      });
+      return renderContextPopover(model, t, {
+        scrollHandle: cp.scroll,
+        sessionInfoOpen: cp.sessionInfoOpen,
+        compactSent: cp.compactSent,
+        copiedField: cp.copiedField,
+        savingAutoCompact: cp.savingAutoCompact,
+        onToggleSessionInfo: (cx) => {
+          cp.sessionInfoOpen = !cp.sessionInfoOpen;
+          cx.notify();
+        },
+        onCompactNow: (cx) => this.handleContextCompactNow(cx),
+        onToggleAutoCompact: (next, cx) => this.handleContextToggleAutoCompact(next, cx),
+        onCopyField: (id, value, cx) => this.handleContextCopyField(id, value, cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
+    if (this.composerMode) {
+      const ctx = readFocusedContext();
+      const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
+      if (!checking() && termKey !== this.lastTerminalKey) {
+        this.lastTerminalKey = termKey;
+        this.scheduleRefresh(cx, true);
+      }
+      const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+      const { snapshot } = matchSessionSnapshot(
+        {
+          pane: ctx.pane,
+          terminal: ctx.terminal,
+          terminalPid: meta?.terminalPid ?? null,
+          foregroundPid: meta?.foregroundPid ?? null,
+          cwd: meta?.cwd ?? ctx.cwd,
+          realCwd: ctx.cwd,
+        },
+        this.snapshots,
+      );
+      const model = buildComposerModel(snapshot, { machine: ctx.machine });
+      return renderComposerBar(model, t, {
+        textareaState: this.composerInput,
+        hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
+        focused: this.composerFocused,
+        sending: this.composerSending,
+        onSubmit: (cx) => this.handleComposerSubmit(cx),
+        onStop: (cx) => this.handleComposerStop(cx),
+        onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
+        onOpenChanges: () => {
+          run("layout.select", { stack: "panel-body", child: "changes" });
+          run("layout.show", { id: "panel" });
+        },
+        onPlusClick: () => {
+          this.composerInput?.focus?.();
+        },
+      });
+    }
+
     if (this.inspector) {
       const ins = this.inspector;
       const isExpanded = Boolean(ins.restoreSize)

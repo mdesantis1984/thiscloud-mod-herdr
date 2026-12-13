@@ -32,6 +32,13 @@ export function resolveHerdrPanelStatePaths(homeDir, rootsOverrideRaw = null) {
   return roots.map((root) => `${root}/desktop/herdr-panel-state.json`);
 }
 
+export function isGentleShellPane(pane) {
+  if (!pane || typeof pane !== "object") return false;
+  const key = typeof pane.program?.key === "string" ? pane.program.key.toLowerCase() : "";
+  const name = typeof pane.program?.name === "string" ? pane.program.name.toLowerCase() : "";
+  return key === "gentle-shell" || key === "pi" || name.includes("gentle-shell") || name.includes("gentle shell");
+}
+
 /**
  * Builds the per-pane Herdr panel state snapshot published for live Gentle Shell TUI sessions.
  */
@@ -41,6 +48,7 @@ export function buildHerdrPanelState({
   spacesList = [],
   panesList = [],
   savedPanelsMap = {},
+  composerActive = false,
   updatedAt = new Date().toISOString(),
 } = {}) {
   const tabToSpace = new Map();
@@ -58,6 +66,7 @@ export function buildHerdrPanelState({
 
   const panelByPane = {};
   const panelByTerminal = {};
+  const composerByTerminal = {};
   if (Array.isArray(panesList)) {
     for (const pane of panesList) {
       if (!pane) continue;
@@ -79,6 +88,7 @@ export function buildHerdrPanelState({
           : null;
       if (termId) {
         panelByTerminal[termId] = resolved;
+        composerByTerminal[termId] = resolved === "gentle-shell" && isGentleShellPane(pane);
       }
     }
   }
@@ -88,9 +98,11 @@ export function buildHerdrPanelState({
     schema: HERDR_PANEL_STATE_SCHEMA,
     activePanel: normalizedPanel,
     gentleShellActive: normalizedPanel === "gentle-shell",
+    composerActive: normalizedPanel === "gentle-shell" && Boolean(composerActive),
     activeSpaceId: typeof activeSpaceId === "string" && activeSpaceId ? activeSpaceId : null,
     panelByPane,
     panelByTerminal,
+    composerByTerminal,
     updatedAt,
   };
 }

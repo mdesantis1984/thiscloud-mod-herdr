@@ -11,7 +11,9 @@ import {
 } from "../mods/thiscloud-tabs/panel-state.js";
 import {
   createHerdrSidebarController,
+  isHerdrComposerActive,
   isHerdrGentleShellPanelActive,
+  isPlainEditorContainer,
   parseHerdrPanelState,
 } from "../extensions/thiscloud-herdr-tui-sync.js";
 
@@ -221,6 +223,72 @@ test("createHerdrSidebarController suppresses below-editor status bar and gentle
   controller.dispose();
   assert.deepEqual(editorContainer.render(120), ["AVATAR | [input width=108]"]);
   assert.deepEqual(widgetsBelow.render(120), ["✿ Gentle Shell ⟡ gemini-4-neon · high · ctx 25%"]);
+});
+
+test("createHerdrSidebarController hides plain TUI editor when Herdr composer is active while preserving interactive dialogs", () => {
+  class MockContainer {
+    constructor(children = []) {
+      this.children = children;
+    }
+    render(width) {
+      return this.children.flatMap((c) => c.render(width));
+    }
+  }
+
+  const plainEditor = {
+    getText: () => "",
+    setText: () => {},
+    render: (w) => [`[plain editor ${w}]`],
+  };
+  const askDialog = {
+    render: (w) => [`[ask_user_choice dialog ${w}]`],
+  };
+  const anchor = { render: () => [], invalidate() {} };
+  const widgetsAbove = new MockContainer([]);
+  const editorContainer = new MockContainer([plainEditor]);
+  const widgetsBelow = new MockContainer([anchor]);
+
+  const tui = {
+    children: [widgetsAbove, editorContainer, widgetsBelow],
+    terminal: {
+      [SIDEBAR_STATE_SYM]: { active: true, compactWork: () => false, parts: new Map() },
+      [SIDEBAR_CACHE_SYM]: { revision: 1 },
+    },
+    requestRender() {},
+  };
+
+  assert.equal(isPlainEditorContainer(editorContainer), true);
+
+  const controller = createHerdrSidebarController();
+  controller.attach(tui, anchor);
+  controller.setSuppressed(true, true);
+
+  // Plain TUI input box is hidden when Herdr composer is active
+  assert.deepEqual(editorContainer.render(120), []);
+
+  // Interactive ask_user_choice / confirmation dialog swaps into editorContainer -> MUST render
+  editorContainer.children = [askDialog];
+  assert.equal(isPlainEditorContainer(editorContainer), false);
+  assert.deepEqual(editorContainer.render(120), ["[ask_user_choice dialog 120]"]);
+
+  // Back to plain editor -> hidden again; closing composer restores plain editor
+  editorContainer.children = [plainEditor];
+  assert.deepEqual(editorContainer.render(120), []);
+  controller.setSuppressed(false, false);
+  assert.deepEqual(editorContainer.render(120), ["[plain editor 120]"]);
+
+  const parsed = parseHerdrPanelState(
+    JSON.stringify({
+      schema: HERDR_PANEL_STATE_SCHEMA,
+      activePanel: "gentle-shell",
+      gentleShellActive: true,
+      composerActive: true,
+      panelByTerminal: { t13: "gentle-shell", t1: "gentle-shell" },
+      composerByTerminal: { t13: true, t1: false },
+    }),
+  );
+  assert.equal(isHerdrComposerActive(parsed, { HC_TERMINAL_ID: "t13" }), true);
+  assert.equal(isHerdrComposerActive(parsed, { HC_TERMINAL_ID: "t1" }), false);
 });
 
 test("thiscloud-herdr-tui-sync reads live state file from disk cleanly", () => {

@@ -2,7 +2,7 @@ import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { buildHerdrPanelState, resolveHerdrPanelStatePaths } from "./panel-state.js";
+import { buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths } from "./panel-state.js";
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
@@ -124,10 +124,16 @@ export default class ThiscloudTabs extends View {
   choosePanel(space, value, cx) {
     if (space) this.savePanel(space.id, value);
     this.showPanel(value, cx);
-    this.publishPanelState(space, value, panes(), cx);
+    const allPanes = panes();
+    const activeTabId = space?.tabs?.find((t) => t.active)?.id;
+    const onTab = allPanes.filter((p) => p.tab === activeTabId);
+    const activePane = onTab.find((p) => p.active || p.focused) ?? onTab[0] ?? null;
+    const composerOn = value === "gentle-shell" && isGentleShellPane(activePane);
+    run(composerOn ? "layout.show" : "layout.hide", { id: "composer" });
+    this.publishPanelState(space, value, allPanes, composerOn, cx);
   }
 
-  publishPanelState(space, activePanel, allPanes, cx) {
+  publishPanelState(space, activePanel, allPanes, composerActive, cx) {
     if (checking()) return;
     const payload = buildHerdrPanelState({
       activeSpaceId: space?.id ?? null,
@@ -135,13 +141,16 @@ export default class ThiscloudTabs extends View {
       spacesList: spaces(),
       panesList: allPanes ?? panes(),
       savedPanelsMap: savedPanels(),
+      composerActive: Boolean(composerActive),
     });
     const sig = JSON.stringify({
       activePanel: payload.activePanel,
       gentleShellActive: payload.gentleShellActive,
+      composerActive: payload.composerActive,
       activeSpaceId: payload.activeSpaceId,
       panelByPane: payload.panelByPane,
       panelByTerminal: payload.panelByTerminal,
+      composerByTerminal: payload.composerByTerminal,
     });
     if (sig === this.lastPanelStateSig) return;
     this.lastPanelStateSig = sig;
@@ -152,7 +161,19 @@ export default class ThiscloudTabs extends View {
     cx.spawn(async () => {
       const rootsOverride = await readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null);
       const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride);
-      await Promise.all(targets.map((target) => writeTextFile(target, serialized, null).catch(() => {})));
+      await Promise.all(
+        targets.map(async (target) => {
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const current = await readTextFile(target).catch(() => null);
+            try {
+              await writeTextFile(target, serialized, current);
+              return;
+            } catch {
+              // Retry once if another writer updated the snapshot concurrently.
+            }
+          }
+        }),
+      );
     });
   }
 
@@ -208,7 +229,16 @@ export default class ThiscloudTabs extends View {
     if (now !== null || typeof stored !== "string" || enabled.includes(stored)) {
       this.savePanel(space.id, now);
     }
-    this.publishPanelState(space, now, panes(), cx);
+    const allPanes = panes();
+    const activeTabId = space?.tabs?.find((t) => t.active)?.id;
+    const onTab = allPanes.filter((p) => p.tab === activeTabId);
+    const activePane = onTab.find((p) => p.active || p.focused) ?? onTab[0] ?? null;
+    const composerOn = now === "gentle-shell" && isGentleShellPane(activePane);
+    const composerNode = findNode(layout(), "composer");
+    if (composerNode && Boolean(composerNode.hidden) === composerOn) {
+      run(composerOn ? "layout.show" : "layout.hide", { id: "composer" });
+    }
+    this.publishPanelState(space, now, allPanes, composerOn, cx);
   }
 
   renderMenu(t) {
