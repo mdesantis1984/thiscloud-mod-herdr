@@ -57,17 +57,28 @@ export function buildHerdrPanelState({
   }
 
   const panelByPane = {};
+  const panelByTerminal = {};
   if (Array.isArray(panesList)) {
     for (const pane of panesList) {
-      if (!pane || typeof pane.pane !== "string" || !pane.pane) continue;
+      if (!pane) continue;
       const ownerSpace = typeof pane.tab === "string" ? tabToSpace.get(pane.tab) : undefined;
+      let resolved = activePanel ?? null;
       if (ownerSpace && ownerSpace === activeSpaceId) {
-        panelByPane[pane.pane] = activePanel ?? null;
+        resolved = activePanel ?? null;
       } else if (ownerSpace && savedPanelsMap && Object.prototype.hasOwnProperty.call(savedPanelsMap, ownerSpace)) {
         const stored = savedPanelsMap[ownerSpace];
-        panelByPane[pane.pane] = typeof stored === "string" ? stored : null;
-      } else {
-        panelByPane[pane.pane] = activePanel ?? null;
+        resolved = typeof stored === "string" ? stored : null;
+      }
+      if (typeof pane.pane === "string" && pane.pane) {
+        panelByPane[pane.pane] = resolved;
+      }
+      const termId = typeof pane.terminal === "string" && pane.terminal
+        ? pane.terminal
+        : typeof pane.shown === "string" && pane.shown
+          ? pane.shown
+          : null;
+      if (termId) {
+        panelByTerminal[termId] = resolved;
       }
     }
   }
@@ -79,6 +90,7 @@ export function buildHerdrPanelState({
     gentleShellActive: normalizedPanel === "gentle-shell",
     activeSpaceId: typeof activeSpaceId === "string" && activeSpaceId ? activeSpaceId : null,
     panelByPane,
+    panelByTerminal,
     updatedAt,
   };
 }

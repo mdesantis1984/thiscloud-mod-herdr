@@ -29,12 +29,21 @@ export function parseHerdrPanelState(raw) {
         }
       }
     }
+    const panelByTerminal = {};
+    if (parsed.panelByTerminal && typeof parsed.panelByTerminal === "object" && !Array.isArray(parsed.panelByTerminal)) {
+      for (const [k, v] of Object.entries(parsed.panelByTerminal)) {
+        if (typeof k === "string" && k) {
+          panelByTerminal[k] = typeof v === "string" ? v : null;
+        }
+      }
+    }
     return {
       schema: HERDR_PANEL_STATE_SCHEMA,
       activePanel: typeof parsed.activePanel === "string" ? parsed.activePanel : null,
       gentleShellActive: Boolean(parsed.gentleShellActive),
       activeSpaceId: typeof parsed.activeSpaceId === "string" ? parsed.activeSpaceId : null,
       panelByPane,
+      panelByTerminal,
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined,
     };
   } catch {
@@ -42,10 +51,22 @@ export function parseHerdrPanelState(raw) {
   }
 }
 
+export function isRunningInsideHerdr(env = process.env) {
+  if (env.GENTLE_PI_AGENTS_CHILD === "1") return false;
+  return Boolean(
+    (typeof env.HC_TERMINAL_ID === "string" && env.HC_TERMINAL_ID.trim())
+    || (typeof env.HC_TERMINAL_SOCKET === "string" && env.HC_TERMINAL_SOCKET.trim())
+    || env.HERDR_ENV === "1",
+  );
+}
+
 export function isHerdrGentleShellPanelActive(state, env = process.env) {
   if (!state) return false;
-  if (env.HERDR_ENV !== "1") return false;
-  if (env.GENTLE_PI_AGENTS_CHILD === "1") return false;
+  if (!isRunningInsideHerdr(env)) return false;
+  const terminalId = typeof env.HC_TERMINAL_ID === "string" ? env.HC_TERMINAL_ID.trim() : "";
+  if (terminalId && state.panelByTerminal && Object.prototype.hasOwnProperty.call(state.panelByTerminal, terminalId)) {
+    return state.panelByTerminal[terminalId] === "gentle-shell";
+  }
   const paneId = typeof env.HERDR_PANE_ID === "string" ? env.HERDR_PANE_ID.trim() : "";
   if (paneId && state.panelByPane && Object.prototype.hasOwnProperty.call(state.panelByPane, paneId)) {
     return state.panelByPane[paneId] === "gentle-shell";
@@ -194,7 +215,7 @@ export function createHerdrSidebarController() {
 }
 
 export default function thiscloudHerdrTuiSync(pi) {
-  if (process.env.HERDR_ENV !== "1" || process.env.GENTLE_PI_AGENTS_CHILD === "1") {
+  if (!isRunningInsideHerdr(process.env)) {
     return;
   }
 

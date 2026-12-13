@@ -27,9 +27,9 @@ test("panel-state.js builds accurate per-pane Herdr panel state across spaces", 
       { id: "space-b", tabs: [{ id: "tab-3" }] },
     ],
     panesList: [
-      { pane: "pane-1", tab: "tab-1" },
-      { pane: "pane-2", tab: "tab-2" },
-      { pane: "pane-3", tab: "tab-3" },
+      { pane: "pane-1", tab: "tab-1", terminal: "t13" },
+      { pane: "pane-2", tab: "tab-2", terminal: "t1q" },
+      { pane: "pane-3", tab: "tab-3", terminal: "t20" },
     ],
     savedPanelsMap: { "space-a": "files", "space-b": "changes" },
     updatedAt: "2026-12-13T16:00:00.000Z",
@@ -42,6 +42,11 @@ test("panel-state.js builds accurate per-pane Herdr panel state across spaces", 
     "pane-1": "gentle-shell",
     "pane-2": "gentle-shell",
     "pane-3": "changes",
+  });
+  assert.deepEqual(state.panelByTerminal, {
+    t13: "gentle-shell",
+    t1q: "gentle-shell",
+    t20: "changes",
   });
 
   const paths = resolveHerdrPanelStatePaths("/home/test");
@@ -58,6 +63,10 @@ test("thiscloud-herdr-tui-sync resolves per-pane Gentle Shell panel state safely
       "pane-files": "files",
       "pane-closed": null,
     },
+    panelByTerminal: {
+      t13: "gentle-shell",
+      t20: "files",
+    },
   });
   const parsed = parseHerdrPanelState(raw);
   assert.ok(parsed);
@@ -65,11 +74,13 @@ test("thiscloud-herdr-tui-sync resolves per-pane Gentle Shell panel state safely
   // Disabled outside Herdr or inside subagent children
   assert.equal(isHerdrGentleShellPanelActive(parsed, { HERDR_ENV: "0", HERDR_PANE_ID: "pane-gs" }), false);
   assert.equal(
-    isHerdrGentleShellPanelActive(parsed, { HERDR_ENV: "1", HERDR_PANE_ID: "pane-gs", GENTLE_PI_AGENTS_CHILD: "1" }),
+    isHerdrGentleShellPanelActive(parsed, { HC_TERMINAL_ID: "t13", GENTLE_PI_AGENTS_CHILD: "1" }),
     false,
   );
 
-  // Exact per-pane matching
+  // Exact per-terminal (Herdr HC_TERMINAL_ID) and per-pane matching
+  assert.equal(isHerdrGentleShellPanelActive(parsed, { HC_TERMINAL_ID: "t13" }), true);
+  assert.equal(isHerdrGentleShellPanelActive(parsed, { HC_TERMINAL_ID: "t20" }), false);
   assert.equal(isHerdrGentleShellPanelActive(parsed, { HERDR_ENV: "1", HERDR_PANE_ID: "pane-gs" }), true);
   assert.equal(isHerdrGentleShellPanelActive(parsed, { HERDR_ENV: "1", HERDR_PANE_ID: "pane-files" }), false);
   assert.equal(isHerdrGentleShellPanelActive(parsed, { HERDR_ENV: "1", HERDR_PANE_ID: "pane-closed" }), false);

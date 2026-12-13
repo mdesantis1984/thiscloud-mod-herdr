@@ -141,6 +141,7 @@ export default class ThiscloudTabs extends View {
       gentleShellActive: payload.gentleShellActive,
       activeSpaceId: payload.activeSpaceId,
       panelByPane: payload.panelByPane,
+      panelByTerminal: payload.panelByTerminal,
     });
     if (sig === this.lastPanelStateSig) return;
     this.lastPanelStateSig = sig;
