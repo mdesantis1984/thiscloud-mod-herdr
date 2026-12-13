@@ -1,6 +1,7 @@
 import { div, image, svg, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex, Textarea } from "gpui-base";
+import { h_flex, v_flex, Popup, Textarea } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
+import { renderAutocompletePopup } from "./autocomplete-view.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -58,20 +59,21 @@ function resolveMascotColor(accentRole, t, doneColor, warnColor) {
   if (accentRole === "done") return doneColor;
   if (accentRole === "warning") return warnColor;
   if (accentRole === "info") return t.ansi4 ?? t.accent ?? t.foreground;
+  if (accentRole === "tools") return t.ansi6 ?? t.ansi5 ?? t.accent ?? t.foreground;
   if (accentRole === "accent") return t.accent ?? t.foreground;
   return t.muted;
 }
 
 /**
  * Renders the full-height 3D chibi AI Mascot avatar anchored cleanly beside the composer card.
- * Matches the composer card height and corner radius (`18px`), with 0% CPU when idle and
- * GPU-accelerated halo + role badge while working.
+ * While active/thinking, a GPU-accelerated glowing light beam orbits the entire rounded border
+ * and changes color automatically when a subagent takes over. Zero CPU/GPU cost when idle.
  */
 function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
   const active = Boolean(mascot?.active);
   const roleColor = resolveMascotColor(mascot?.accentRole, t, doneColor, warnColor);
   const iconPath = mascot?.icon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-orchestrator-idle.png";
-  const ringPath = mascot?.ringIcon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-ring.svg";
+  const beamPath = mascot?.beamIcon ?? "mods/thiscloud-gentle-panel/icons/mascots/avatar-border-beam.svg";
   const badgeCount = typeof mascot?.count === "number" && mascot.count > 1 ? mascot.count : 0;
 
   return div()
@@ -80,62 +82,188 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
     .w(104)
     .h_full()
     .flex_none()
-    .flex()
-    .items_center()
-    .justify_center()
     .rounded(18)
     .overflow_hidden()
-    .border(active ? 2 : 1)
-    .border_color(active ? roleColor : t.border)
-    .bg("#201420")
+    .p(active ? 2.5 : 1)
+    .bg(active ? (t.raised ?? t.border) : t.border)
     .cursor_pointer()
-    .hover((s) => s.opacity(0.95))
+    .hover((s) => s.opacity(0.96))
     .tooltip(mascot?.tooltip ?? "Agente en reposo")
     .on_mouse_down("left", stopMouseDown)
     .on_click((_e, cx) => onMascotClick?.(mascot, cx))
-    .child(
-      mascot?.isImage !== false
-        ? image(iconPath).size_full().rounded(16)
-        : svg(iconPath).size(42).text_color(active ? roleColor : t.muted),
-    )
+    // GPU-accelerated traveling light beam orbiting the avatar frame while thinking/working
     .when(active, (el) =>
       el.child(
         div()
+          .id("composer-mascot-border-beam")
           .absolute()
-          .top(5)
-          .right(5)
-          .size(18)
-          .rounded(9)
-          .bg("#1a101ad9")
+          .top(0)
+          .left(0)
+          .size_full()
           .flex()
           .items_center()
           .justify_center()
-          .child(svg(ringPath).size(14).text_color(roleColor).spin(1100)),
+          .child(svg(beamPath).size(172).text_color(roleColor).spin(1800)),
       ),
     )
-    .when(active && Boolean(mascot?.roleTitle), (el) =>
-      el.child(
-        div()
-          .absolute()
-          .bottom(4)
-          .left(5)
-          .right(5)
-          .px(5)
-          .py(1)
-          .rounded(7)
-          .bg("#1a101ae0")
+    // Inner clipped avatar container masking the beam center so only the glowing perimeter shows
+    .child(
+      div()
+        .relative()
+        .size_full()
+        .rounded(active ? 15.5 : 17)
+        .overflow_hidden()
+        .bg("#201420")
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+          mascot?.isImage !== false
+            ? image(iconPath).size_full().rounded(active ? 15.5 : 17)
+            : svg(iconPath).size(42).text_color(active ? roleColor : t.muted),
+        )
+        .when(active && Boolean(mascot?.roleTitle), (el) =>
+          el.child(
+            div()
+              .absolute()
+              .bottom(4)
+              .left(5)
+              .right(5)
+              .px(5)
+              .py(1)
+              .rounded(7)
+              .bg("#1a101ae0")
+              .flex()
+              .items_center()
+              .justify_center()
+              .child(
+                div()
+                  .truncate()
+                  .text_size(9.5)
+                  .font_semibold()
+                  .text_color(roleColor)
+                  .child(badgeCount > 0 ? `${mascot.roleTitle} +${badgeCount - 1}` : mascot.roleTitle),
+              ),
+          ),
+        ),
+    );
+}
+
+/**
+ * Renders the floating numbered attachment preview tray directly above the composer input.
+ * Displays images side-by-side as thumbnails with `Imagen 1`, `Imagen 2`... tags, documents
+ * as `Doc N` chips, and videos as `Video N` hyperlink/path chips.
+ */
+function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttachment }) {
+  const items = Array.isArray(attachments) ? attachments : [];
+  if (!items.length) return div();
+
+  return h_flex()
+    .id("thiscloud-composer-attachments-strip")
+    .flex_wrap()
+    .px(9)
+    .py(8)
+    .gap(8)
+    .items_center()
+    .rounded(14)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_md()
+    .children(
+      items.map((item) => {
+        const removeBtn = div()
+          .id(`composer-att-remove-${item.uid}`)
+          .size(18)
+          .flex_none()
           .flex()
           .items_center()
           .justify_center()
+          .rounded(9)
+          .bg("#1a101ae6")
+          .text_size(11.5)
+          .font_semibold()
+          .text_color(t.foreground)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.blocked ?? "#e06c75").text_color(t.background))
+          .tooltip(`Quitar ${item.label}`)
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onRemoveAttachment?.(item.uid, cx))
+          .child("×");
+
+        if (item.kind === "image" && item.previewRelPath) {
+          return div()
+            .id(`composer-att-${item.uid}`)
+            .relative()
+            .w(92)
+            .h(76)
+            .flex_none()
+            .rounded(10)
+            .overflow_hidden()
+            .border(1)
+            .border_color(t.border)
+            .bg(t.background)
+            .tooltip(`${item.label} · ${item.name} (${item.fromClipboard ? "portapapeles" : item.sourcePath})`)
+            .child(image(item.previewRelPath).size_full().rounded(9))
+            .child(
+              div()
+                .absolute()
+                .top(4)
+                .left(4)
+                .px(5)
+                .py(1)
+                .rounded(5)
+                .bg("#1a101ae6")
+                .text_size(9.5)
+                .font_semibold()
+                .text_color(t.accent ?? t.foreground)
+                .child(item.label),
+            )
+            .child(div().absolute().top(4).right(4).child(removeBtn));
+        }
+
+        const isVideo = item.kind === "video";
+        const iconPath = isVideo
+          ? "mods/thiscloud-gentle-panel/icons/video.svg"
+          : "mods/thiscloud-gentle-panel/icons/file-doc.svg";
+        const badgeColor = isVideo ? warnColor : (t.accent ?? t.foreground);
+
+        return h_flex()
+          .id(`composer-att-${item.uid}`)
+          .h(46)
+          .max_w(220)
+          .px(9)
+          .gap(7)
+          .flex_none()
+          .items_center()
+          .rounded(10)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.raised ?? t.chrome ?? t.background)
+          .tooltip(`${item.label} · ${item.sourcePath}`)
+          .child(svg(iconPath).size(16).flex_none().text_color(badgeColor))
           .child(
-            div()
-              .truncate()
-              .text_size(9.5)
-              .font_semibold()
-              .text_color(roleColor)
-              .child(badgeCount > 0 ? `${mascot.roleTitle} +${badgeCount - 1}` : mascot.roleTitle),
-          ),
-      ),
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(1)
+              .child(
+                div()
+                  .text_size(9.5)
+                  .font_semibold()
+                  .text_color(badgeColor)
+                  .child(isVideo ? `${item.label} · enlace` : item.label),
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(11)
+                  .text_color(t.foreground)
+                  .child(item.name),
+              ),
+          )
+          .child(removeBtn);
+      }),
     );
 }
 
@@ -150,6 +278,7 @@ export function renderComposerBar(
     mascot,
     voice,
     autocomplete,
+    attachments = [],
     textareaState,
     hasText,
     focused,
@@ -159,6 +288,10 @@ export function renderComposerBar(
     onOpenContextPopover,
     onOpenChanges,
     onPlusClick,
+    onAttachClick,
+    onRemoveAttachment,
+    onDropPaths,
+    onAutocompletePick,
     onMascotClick,
     onVoiceToggle,
     onVoiceCancel,
@@ -177,10 +310,13 @@ export function renderComposerBar(
 
   const liveText = textareaState?.value?.() ?? "";
   const liveHasText = hasText || liveText.trim().length > 0;
-  const canSend = liveHasText && !sending;
+  const attachmentList = Array.isArray(attachments) ? attachments : [];
+  const hasAttachments = attachmentList.length > 0;
+  const canSend = (liveHasText || hasAttachments) && !sending;
   const isShellMode = liveText.startsWith("!");
   const voiceActive = Boolean(voice && voice.state && voice.state !== "idle" && voice.state !== "error");
   const acOpen = Boolean(autocomplete?.open && Array.isArray(autocomplete.items) && autocomplete.items.length > 0);
+  const hasAboveContent = acOpen || hasAttachments;
 
   const card = v_flex()
     .id("thiscloud-composer-card")
@@ -203,6 +339,11 @@ export function renderComposerBar(
     .pt(9)
     .pb(7)
     .gap(5)
+    .on_drop((e, cx) => {
+      if (Array.isArray(e?.paths) && e.paths.length > 0) {
+        onDropPaths?.(e.paths, cx);
+      }
+    })
     .child(
       div()
         .flex_1()
@@ -268,7 +409,7 @@ export function renderComposerBar(
         .flex_none()
         .items_center()
         .gap(7)
-        // #2 Plus action button
+        // #2 Commands action button (replaces legacy `+` icon)
         .child(
           div()
             .id("composer-plus-btn")
@@ -279,12 +420,46 @@ export function renderComposerBar(
             .justify_center()
             .rounded(8)
             .cursor_pointer()
-            .text_color(t.muted)
+            .text_color(acOpen ? (t.accent ?? t.foreground) : t.muted)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip("Acciones rápidas (/ comandos · @ archivos · ! consola)")
+            .tooltip("Comandos y skills (/ comandos · @ archivos · ! consola)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onPlusClick?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/plus.svg").size(19)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(19)),
+        )
+        // Paperclip attachment button (images, documents, video links)
+        .child(
+          div()
+            .id("composer-attach-btn")
+            .relative()
+            .size(32)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(8)
+            .cursor_pointer()
+            .text_color(hasAttachments ? (t.accent ?? t.foreground) : t.muted)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("Adjuntar imágenes, documentos o videos (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, cx) => onAttachClick?.(cx))
+            .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(18))
+            .when(hasAttachments, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .top(2)
+                  .right(2)
+                  .px(3.5)
+                  .rounded(6)
+                  .bg(t.accent ?? t.selected)
+                  .text_size(8.5)
+                  .font_semibold()
+                  .text_color(t.background)
+                  .child(String(attachmentList.length)),
+              ),
+            ),
         )
         // PI Voice To Text microphone button (F8)
         .child(
@@ -479,6 +654,50 @@ export function renderComposerBar(
         ),
     );
 
+  // Zero-height anchor sitting flush along the top edge of the composer card so
+  // `Popup.anchor("bottom_left")` ALWAYS floats directly above the input (never top-left of window).
+  const composerColumn = v_flex()
+    .flex_1()
+    .min_w(0)
+    .h_full()
+    .child(
+      Popup.new("composer-above-popup", div().w_full().h(0))
+        .anchor("bottom_left")
+        .when(hasAboveContent, (el) =>
+          el.content(
+            v_flex()
+              .w(736)
+              .pb(8)
+              .gap(8)
+              .when(acOpen, (col) =>
+                col.child(
+                  div()
+                    .w(560)
+                    .child(
+                      renderAutocompletePopup(
+                        {
+                          mode: autocomplete?.trigger?.mode ?? "command",
+                          items: autocomplete?.items ?? [],
+                          selectedIndex: autocomplete?.selectedIndex ?? 0,
+                        },
+                        t,
+                        { onPick: onAutocompletePick },
+                      ),
+                    ),
+                ),
+              )
+              .when(hasAttachments, (col) =>
+                col.child(
+                  renderAttachmentPreviewStrip(attachmentList, t, warnColor, {
+                    onRemoveAttachment,
+                  }),
+                ),
+              ),
+          ),
+        ),
+    )
+    .child(card);
+
   return h_flex()
     .id("thiscloud-gentle-composer-root")
     .size_full()
@@ -496,6 +715,6 @@ export function renderComposerBar(
         .gap(10)
         .items_stretch()
         .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
-        .child(card),
+        .child(composerColumn),
     );
 }

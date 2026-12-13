@@ -22,13 +22,14 @@ export function renderAutocompletePopup(acState, t, { onPick }) {
 
   return v_flex()
     .id("thiscloud-composer-ac-popup")
-    .size_full()
+    .w_full()
     .p(6)
     .gap(3)
     .rounded(12)
     .border(1)
     .border_color(t.border)
     .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_lg()
     .child(
       h_flex()
         .w_full()

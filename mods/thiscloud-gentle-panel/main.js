@@ -11,6 +11,7 @@ import {
   home,
   openOverlay,
   panes,
+  pickFiles,
   props,
   readTextFile,
   run,
@@ -21,7 +22,21 @@ import {
   window,
   writeTextFile,
 } from "herdr";
-import { dispatchCancelSubagent, dispatchRefreshUsage, dispatchSendPrompt, dispatchAbortTurn, waitForActionResult } from "./actions.js";
+import {
+  dispatchCancelSubagent,
+  dispatchRefreshUsage,
+  dispatchSendPrompt,
+  dispatchMultimodalPrompt,
+  dispatchAbortTurn,
+  waitForActionResult,
+} from "./actions.js";
+import {
+  appendComposerAttachments,
+  basenameOfPath,
+  buildPromptWithAttachments,
+  classifyAttachmentPath,
+  removeComposerAttachment,
+} from "./composer/attachments-model.js";
 import {
   buildComposerModel,
   normalizeComposerPrompt,
@@ -38,7 +53,6 @@ import {
   detectAutocompleteTrigger,
   extractSnapshotCommands,
 } from "./composer/autocomplete-model.js";
-import { renderAutocompletePopup } from "./composer/autocomplete-view.js";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
@@ -246,17 +260,26 @@ function readFocusedContext() {
   };
 }
 
-const COMPOSER_AC_BRIDGE = {
-  state: null,
-  onPick: null,
-  overlayCx: null,
-};
-
 const SHARED_FEED_CACHE = {
   snapshots: [],
   companions: new Map(),
   terminalMeta: new Map(),
 };
+
+const COMPOSER_ATTACHMENTS_REL_DIR = "mods/thiscloud-gentle-panel/attachments";
+
+function makeAttachmentUid() {
+  return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function safeExtForImage(filePath) {
+  const clean = typeof filePath === "string" ? filePath.split("?")[0].split("#")[0] : "";
+  const dot = clean.lastIndexOf(".");
+  if (dot < 0) return ".png";
+  const ext = clean.slice(dot).toLowerCase();
+  if (/^\.(png|jpe?g|webp|gif|bmp|svg)$/.test(ext)) return ext === ".jpeg" ? ".jpg" : ext;
+  return ".png";
+}
 
 function shortFolder(cwd) {
   if (typeof cwd !== "string" || !cwd) return null;
@@ -267,11 +290,6 @@ function shortFolder(cwd) {
 export default class ThiscloudGentlePanel extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
-    if (props()?.composerAutocomplete) {
-      this.composerAutocompletePopup = true;
-      COMPOSER_AC_BRIDGE.overlayCx = cx;
-      return;
-    }
 
     const contextPopover = props()?.contextPopover ?? null;
     if (contextPopover) {
@@ -457,7 +475,8 @@ export default class ThiscloudGentlePanel extends View {
       this.mascotRotation = 0;
       this.mascotTimer = null;
       this.lastSnapshotByTerminal = new Map();
-      this.composerAc = { open: false, overlayId: null, trigger: null, items: [], selectedIndex: 0 };
+      this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
+      this.composerAttachments = [];
       this.composerShellHistory = [];
       this.composerFilesRoot = null;
       this.composerFilesList = [];
@@ -484,6 +503,9 @@ export default class ThiscloudGentlePanel extends View {
           cx.notify();
         }
       });
+      this.composerInput.on("paste_other", (_e, cx) => {
+        this.handleComposerPasteImage(cx);
+      });
       this.composerInput.on("focus", (_e, cx) => {
         this.composerFocused = true;
         cx.notify();
@@ -504,6 +526,9 @@ export default class ThiscloudGentlePanel extends View {
         }
         this.handleComposerSubmit(cx);
       });
+      if (!checking()) {
+        this.cleanupOldStagedAttachments(cx);
+      }
     }
 
     this.collapsed = loadCollapsedState();
@@ -752,24 +777,170 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  closeComposerAutocomplete() {
-    if (this.composerAc?.overlayId) {
-      try {
-        closeOverlay(this.composerAc.overlayId);
-      } catch {
-        // Ignore already-closed overlay.
+  cleanupOldStagedAttachments(cx) {
+    const dir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+    cx.spawn(async () => {
+      await exec("sh", ["-c", 'if [ -d "$1" ]; then find "$1" -type f -mmin +1440 -delete 2>/dev/null || true; fi', "_", dir], {
+        timeout_ms: 3000,
+      }).catch(() => {});
+    });
+  }
+
+  stageComposerAttachmentPaths(paths, cx) {
+    const list = Array.isArray(paths)
+      ? paths.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim())
+      : [];
+    if (!list.length) return;
+    const destDir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+
+    cx.spawn(async (innerCx) => {
+      const ready = [];
+      for (const srcPath of list) {
+        const kind = classifyAttachmentPath(srcPath);
+        const uid = makeAttachmentUid();
+        if (kind === "image") {
+          const ext = safeExtForImage(srcPath);
+          const stagedFile = `${uid}${ext}`;
+          const stagedAbsPath = `${destDir}/${stagedFile}`;
+          const previewRelPath = `${COMPOSER_ATTACHMENTS_REL_DIR}/${stagedFile}`;
+          const res = await exec(
+            "sh",
+            ["-c", 'mkdir -p "$1" && cp -- "$2" "$3"', "_", destDir, srcPath, stagedAbsPath],
+            { timeout_ms: 4000 },
+          ).catch(() => null);
+          if (res && res.code === 0) {
+            ready.push({
+              uid,
+              kind: "image",
+              name: basenameOfPath(srcPath),
+              sourcePath: srcPath,
+              stagedAbsPath,
+              previewRelPath,
+              fromClipboard: false,
+            });
+          } else {
+            ready.push({
+              uid,
+              kind: "image",
+              name: basenameOfPath(srcPath),
+              sourcePath: srcPath,
+              fromClipboard: false,
+            });
+          }
+        } else {
+          ready.push({
+            uid,
+            kind,
+            name: basenameOfPath(srcPath),
+            sourcePath: srcPath,
+            fromClipboard: false,
+          });
+        }
       }
-    }
-    this.composerAc = { open: false, overlayId: null, trigger: null, items: [], selectedIndex: 0 };
-    COMPOSER_AC_BRIDGE.state = null;
-    COMPOSER_AC_BRIDGE.onPick = null;
-    COMPOSER_AC_BRIDGE.overlayCx = null;
+      if (ready.length > 0) {
+        this.composerAttachments = appendComposerAttachments(this.composerAttachments, ready);
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerAttachClick(cx) {
+    cx.spawn(async (innerCx) => {
+      try {
+        const picked = await pickFiles({
+          prompt: "Adjuntar imágenes, documentos o videos",
+          multiple: true,
+        });
+        if (Array.isArray(picked) && picked.length > 0) {
+          this.stageComposerAttachmentPaths(picked, innerCx);
+        }
+      } catch {
+        // Ignore picker cancellation / errors.
+      } finally {
+        this.composerInput?.focus?.();
+      }
+    });
+  }
+
+  handleComposerPasteImage(cx) {
+    const destDir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+    const uid = makeAttachmentUid();
+    const script = [
+      'dest_dir="$1"',
+      'base="$2"',
+      'mkdir -p "$dest_dir"',
+      'if command -v wl-paste >/dev/null 2>&1; then',
+      '  types="$(wl-paste --list-types 2>/dev/null || true)"',
+      '  for mime in image/png image/jpeg image/webp image/gif; do',
+      '    if printf "%s\\n" "$types" | grep -qx "$mime"; then',
+      '      ext="${mime#image/}"',
+      '      [ "$ext" = "jpeg" ] && ext="jpg"',
+      '      out="$dest_dir/$base.$ext"',
+      '      if wl-paste --no-newline --type "$mime" > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
+      '        exit 0',
+      '      fi',
+      '      rm -f "$out"',
+      '    fi',
+      '  done',
+      'fi',
+      'if command -v xclip >/dev/null 2>&1; then',
+      '  types="$(xclip -selection clipboard -t TARGETS -o 2>/dev/null || true)"',
+      '  for mime in image/png image/jpeg image/webp image/gif; do',
+      '    if printf "%s\\n" "$types" | grep -qx "$mime"; then',
+      '      ext="${mime#image/}"',
+      '      [ "$ext" = "jpeg" ] && ext="jpg"',
+      '      out="$dest_dir/$base.$ext"',
+      '      if xclip -selection clipboard -t "$mime" -o > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
+      '        exit 0',
+      '      fi',
+      '      rm -f "$out"',
+      '    fi',
+      '  done',
+      'fi',
+      'exit 1',
+    ].join("\n");
+
+    cx.spawn(async (innerCx) => {
+      const res = await exec("sh", ["-c", script, "_", destDir, uid], { timeout_ms: 4000 }).catch(() => null);
+      const line = typeof res?.stdout === "string" ? res.stdout.trim().split("\n")[0] : "";
+      if (!res || res.code !== 0 || !line) return;
+      const [mimeType, stagedAbsPath, stagedFile] = line.split("|");
+      if (!stagedAbsPath || !stagedFile) return;
+      const ext = stagedFile.includes(".") ? stagedFile.slice(stagedFile.lastIndexOf(".")) : ".png";
+      this.composerAttachments = appendComposerAttachments(this.composerAttachments, [
+        {
+          uid,
+          kind: "image",
+          name: `portapapeles${ext}`,
+          sourcePath: stagedAbsPath,
+          stagedAbsPath,
+          previewRelPath: `${COMPOSER_ATTACHMENTS_REL_DIR}/${stagedFile}`,
+          mimeType,
+          fromClipboard: true,
+        },
+      ]);
+      innerCx.notify();
+    });
+  }
+
+  handleComposerRemoveAttachment(uid, cx) {
+    this.composerAttachments = removeComposerAttachment(this.composerAttachments, uid);
+    cx.notify();
+  }
+
+  closeComposerAutocomplete() {
+    this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
   }
 
   updateComposerAutocomplete(text, cx) {
     const trigger = detectAutocompleteTrigger(text);
     if (!trigger) {
-      if (this.composerAc?.open) this.closeComposerAutocomplete();
+      if (this.composerAc?.open) {
+        this.closeComposerAutocomplete();
+        cx?.notify?.();
+      }
       return;
     }
     const ctx = readFocusedContext();
@@ -785,41 +956,17 @@ export default class ThiscloudGentlePanel extends View {
       limit: 8,
     });
     if (!items.length) {
-      if (this.composerAc?.open) this.closeComposerAutocomplete();
+      if (this.composerAc?.open) {
+        this.closeComposerAutocomplete();
+        cx?.notify?.();
+      }
       return;
     }
 
     const prevSelected = this.composerAc?.selectedIndex ?? 0;
     const selectedIndex = Math.max(0, Math.min(items.length - 1, prevSelected));
-    const popupHeight = Math.min(310, items.length * 33 + 42);
-    const winSize = window()?.bounds ?? window()?.size ?? null;
-    const winW = winSize?.width ?? 1440;
-    const winH = winSize?.height ?? 900;
-    const popupWidth = 540;
-    const at = {
-      x: Math.max(24, Math.round((winW - 384 - popupWidth) / 2)),
-      y: Math.max(24, Math.round(winH - 126 - popupHeight)),
-    };
-
-    COMPOSER_AC_BRIDGE.state = { mode: trigger.mode, items, selectedIndex };
-    COMPOSER_AC_BRIDGE.onPick = (picked, pickCx) => this.acceptComposerAutocomplete(picked, pickCx ?? cx);
-
-    let overlayId = this.composerAc?.overlayId ?? null;
-    if (!overlayId || !this.composerAc?.open) {
-      overlayId = openOverlay({
-        mod: "thiscloud-gentle-panel",
-        kind: "popup",
-        frame: "none",
-        width: popupWidth,
-        height: popupHeight,
-        at,
-        props: { composerAutocomplete: true },
-      });
-    } else {
-      COMPOSER_AC_BRIDGE.overlayCx?.notify?.();
-    }
-
-    this.composerAc = { open: true, overlayId, trigger, items, selectedIndex };
+    this.composerAc = { open: true, trigger, items, selectedIndex };
+    cx?.notify?.();
   }
 
   acceptComposerAutocomplete(item, cx) {
@@ -843,10 +990,6 @@ export default class ThiscloudGentlePanel extends View {
     if (key === "down" || key === "up") {
       const len = ac.items.length;
       ac.selectedIndex = (ac.selectedIndex + (key === "down" ? 1 : len - 1)) % len;
-      if (COMPOSER_AC_BRIDGE.state) {
-        COMPOSER_AC_BRIDGE.state = { ...COMPOSER_AC_BRIDGE.state, selectedIndex: ac.selectedIndex };
-        COMPOSER_AC_BRIDGE.overlayCx?.notify?.();
-      }
       cx.notify();
       return;
     }
@@ -995,7 +1138,8 @@ export default class ThiscloudGentlePanel extends View {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const rawText = this.composerInput.value() || this.composerText || "";
     const prompt = normalizeComposerPrompt(rawText);
-    if (!prompt) return;
+    const pendingAttachments = Array.isArray(this.composerAttachments) ? this.composerAttachments.slice() : [];
+    if (!prompt && pendingAttachments.length === 0) return;
 
     if (prompt.startsWith("!")) {
       const cmd = prompt.slice(1).trim();
@@ -1004,22 +1148,43 @@ export default class ThiscloudGentlePanel extends View {
       }
     }
 
+    const payload = buildPromptWithAttachments(prompt, pendingAttachments);
+    const finalPrompt = payload.text || prompt;
+    if (!finalPrompt && payload.images.length === 0) return;
+
     const ctx = readFocusedContext();
     const snapshot = this.resolveComposerSnapshot(ctx, cx);
 
     const terminal = ctx.terminal;
     this.composerInput.set_value("");
     this.composerText = "";
+    this.composerAttachments = [];
     this.composerSending = true;
     cx.notify();
 
-    const isSlashOrBang = prompt.startsWith("/") || prompt.startsWith("!");
+    const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
     const hasPendingQuestion = Boolean(snapshot?.pendingQuestion);
     cx.spawn(async (cx) => {
       let delivered = false;
       try {
-        if (!isSlashOrBang && !hasPendingQuestion && snapshot) {
-          const res = await dispatchSendPrompt(snapshot, prompt, writeTextFile);
+        if (payload.hasAttachments && !hasPendingQuestion && snapshot) {
+          const multiRes = await dispatchMultimodalPrompt(
+            snapshot,
+            { text: finalPrompt, images: payload.images },
+            writeTextFile,
+          );
+          if (multiRes.ok && multiRes.outboxPath) {
+            const receipt = await waitForActionResult(multiRes.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 60,
+            });
+            if (receipt.ok) {
+              delivered = true;
+            }
+          }
+        }
+        if (!delivered && !isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+          const res = await dispatchSendPrompt(snapshot, finalPrompt, writeTextFile);
           if (res.ok && res.outboxPath) {
             const receipt = await waitForActionResult(res.outboxPath, readTextFile);
             if (receipt.ok) {
@@ -1027,10 +1192,10 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
         }
-        if (!delivered && terminal) {
-          let r = await hc(["send", terminal, prompt]).catch(() => null);
+        if (!delivered && terminal && finalPrompt) {
+          let r = await hc(["send", terminal, finalPrompt]).catch(() => null);
           if (!r || r.code !== 0) {
-            r = await hc(["send", "--force", terminal, prompt]).catch(() => null);
+            r = await hc(["send", "--force", terminal, finalPrompt]).catch(() => null);
           }
           if (r && r.code === 0) {
             delivered = true;
@@ -1039,6 +1204,7 @@ export default class ThiscloudGentlePanel extends View {
         if (!delivered && this.composerInput) {
           this.composerInput.set_value(prompt);
           this.composerText = prompt;
+          this.composerAttachments = pendingAttachments;
         }
       } finally {
         this.composerSending = false;
@@ -1085,16 +1251,16 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
     if (!this.mascotTimer) {
-      this.mascotTimer = cx.timer.every(550, (cx) => {
+      this.mascotTimer = cx.timer.every(850, (cx) => {
         if (window()?.active === false) {
           this.mascotTimer?.cancel?.();
           this.mascotTimer = null;
           this.mascotFrame = 0;
           return;
         }
-        this.mascotFrame = (this.mascotFrame + 1) % 2;
+        this.mascotFrame = (this.mascotFrame + 1) % 60;
         this.mascotTick += 1;
-        if (this.mascotTick % 6 === 0) {
+        if (this.mascotTick % 4 === 0) {
           this.mascotRotation += 1;
         }
         cx.notify();
@@ -2836,13 +3002,6 @@ export default class ThiscloudGentlePanel extends View {
 
   render(cx) {
     const t = theme();
-    if (this.composerAutocompletePopup) {
-      COMPOSER_AC_BRIDGE.overlayCx = cx;
-      return renderAutocompletePopup(COMPOSER_AC_BRIDGE.state, t, {
-        onPick: (item, pickCx) => COMPOSER_AC_BRIDGE.onPick?.(item, pickCx),
-      });
-    }
-
     if (this.contextPopover) {
       const cp = this.contextPopover;
       const model = buildComposerModel(cp.snapshot, {
@@ -2888,6 +3047,7 @@ export default class ThiscloudGentlePanel extends View {
         mascot,
         voice: this.voice,
         autocomplete: this.composerAc,
+        attachments: this.composerAttachments,
         textareaState: this.composerInput,
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
         focused: this.composerFocused,
@@ -2906,13 +3066,23 @@ export default class ThiscloudGentlePanel extends View {
         },
         onPlusClick: (cx) => {
           if (this.composerInput) {
-            this.composerInput.set_value("/");
-            this.composerText = "/";
-            this.updateComposerAutocomplete("/", cx);
+            if (this.composerAc?.open && this.composerText.trim() === "/") {
+              this.closeComposerAutocomplete();
+              this.composerInput.set_value("");
+              this.composerText = "";
+            } else {
+              this.composerInput.set_value("/");
+              this.composerText = "/";
+              this.updateComposerAutocomplete("/", cx);
+            }
             this.composerInput.focus?.();
             cx.notify();
           }
         },
+        onAttachClick: (cx) => this.handleComposerAttachClick(cx),
+        onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
+        onDropPaths: (paths, cx) => this.stageComposerAttachmentPaths(paths, cx),
+        onAutocompletePick: (item, cx) => this.acceptComposerAutocomplete(item, cx),
         onMascotClick: (m) => this.handleComposerMascotClick(m, snapshot),
         onVoiceToggle: (cx) => this.handleComposerVoiceToggle(cx),
         onVoiceCancel: (cx) => this.handleComposerVoiceCancel(cx),
