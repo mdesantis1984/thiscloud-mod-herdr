@@ -152,6 +152,77 @@ test("createHerdrSidebarController suppresses all TUI cards when Gentle Shell pa
   assert.equal(state.compactWork(), false);
 });
 
+test("createHerdrSidebarController suppresses below-editor status bar and gentle-emote editor gutter while active and restores both when closed", () => {
+  class MockContainer {
+    constructor(children = []) {
+      this.children = children;
+    }
+    render(width) {
+      return this.children.flatMap((c) => c.render(width));
+    }
+    handleMouse(ev) {
+      return { handled: true, x: ev.x };
+    }
+  }
+
+  const anchor = { render: () => [], invalidate() {} };
+  const belowHeader = { render: () => ["✿ Gentle Shell ⟡ gemini-4-neon · high · ctx 25%"] };
+  const editorInner = { render: (w) => [`[input width=${w}]`] };
+  const emoteFallback = { render: () => [" \u{10eeee}\u{10eeee} avatar"] };
+  const normalAbove = { render: () => ["image attachment preview"] };
+
+  const widgetsAbove = new MockContainer([emoteFallback, normalAbove]);
+  const editorContainer = new MockContainer([editorInner]);
+  const widgetsBelow = new MockContainer([belowHeader, anchor]);
+
+  const state = {
+    active: true,
+    compactWork: () => false,
+    parts: new Map([
+      ["header", { render: () => ["top header"], digest: () => "h1" }],
+      ["statusbar", { render: () => ["bottom status"], digest: () => "s1" }],
+    ]),
+  };
+  const cache = { revision: 1 };
+  const tui = {
+    children: [widgetsAbove, editorContainer, widgetsBelow],
+    terminal: {
+      [SIDEBAR_STATE_SYM]: state,
+      [SIDEBAR_CACHE_SYM]: cache,
+    },
+    requestRender() {},
+  };
+
+  const controller = createHerdrSidebarController();
+  controller.attach(tui, anchor);
+  controller.setSuppressed(true);
+
+  // Simulate gentle-emote installing its avatar gutter onto editorContainer after attach()
+  const baseRender = editorContainer.render;
+  editorContainer.render = function emoteGutterRender(width) {
+    return baseRender.call(this, width - 12).map((line) => `AVATAR | ${line}`);
+  };
+
+  // Trigger hook sync via belowEditor render pass
+  assert.deepEqual(widgetsBelow.render(120), []);
+  assert.deepEqual(state.parts.get("header").render(120), []);
+  assert.deepEqual(state.parts.get("statusbar").render(120), []);
+  assert.deepEqual(editorContainer.render(120), ["[input width=120]"]);
+  assert.deepEqual(widgetsAbove.render(120), ["image attachment preview"]);
+
+  // Closing the Herdr panel restores the below-editor bar, avatar gutter, and header/statusbar
+  controller.setSuppressed(false);
+  assert.deepEqual(widgetsBelow.render(120), ["✿ Gentle Shell ⟡ gemini-4-neon · high · ctx 25%"]);
+  assert.deepEqual(state.parts.get("header").render(120), ["top header"]);
+  assert.deepEqual(state.parts.get("statusbar").render(120), ["bottom status"]);
+  assert.deepEqual(editorContainer.render(120), ["AVATAR | [input width=108]"]);
+  assert.deepEqual(widgetsAbove.render(120), [" \u{10eeee}\u{10eeee} avatar", "image attachment preview"]);
+
+  controller.dispose();
+  assert.deepEqual(editorContainer.render(120), ["AVATAR | [input width=108]"]);
+  assert.deepEqual(widgetsBelow.render(120), ["✿ Gentle Shell ⟡ gemini-4-neon · high · ctx 25%"]);
+});
+
 test("thiscloud-herdr-tui-sync reads live state file from disk cleanly", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tui-sync-test-"));
   try {

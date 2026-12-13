@@ -11,8 +11,12 @@ const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
 const WRAPPED_PART_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-part");
 const WRAPPED_COMPACT_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-compact");
 const WRAPPED_PARTS_SET_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-parts-set");
+const WRAPPED_BELOW_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-below");
+const WRAPPED_ABOVE_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-above");
+const WRAPPED_EDITOR_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-editor");
 const WIDGET_KEY = "thiscloud-herdr-tui-sync";
-const SUPPRESSED_CARD_KEYS = new Set(["todo", "jobs", "agents", "footer", "changes"]);
+const SUPPRESSED_CARD_KEYS = new Set(["todo", "jobs", "agents", "footer", "changes", "header", "statusbar"]);
+const EMOTE_LINE_PATTERN = /\x1b_G|\u{10eeee}/u;
 
 export function parseHerdrPanelState(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
@@ -80,9 +84,22 @@ function resolveAgentDir(env = process.env) {
   return path.join(os.homedir(), ".gentle-shell", "agent");
 }
 
+function isContainerLike(value) {
+  return Boolean(
+    value
+    && typeof value === "object"
+    && Array.isArray(value.children)
+    && typeof value.render === "function",
+  );
+}
+
 export function createHerdrSidebarController() {
   let suppressed = false;
   let currentTui = null;
+  let currentAnchor = null;
+  let hookedBelow = null;
+  let hookedAbove = null;
+  let hookedEditor = null;
   const wrappedParts = new Set();
 
   const wrapPart = (part) => {
@@ -119,9 +136,96 @@ export function createHerdrSidebarController() {
     tui?.requestRender?.();
   };
 
+  const findRootContainers = (tui) => {
+    const roots = tui?.children;
+    if (!Array.isArray(roots) || !currentAnchor) {
+      return { below: null, editor: null, above: null };
+    }
+    const belowIdx = roots.findIndex((c) => isContainerLike(c) && c.children.includes(currentAnchor));
+    if (belowIdx < 0) return { below: null, editor: null, above: null };
+    const below = roots[belowIdx];
+    const editor = belowIdx > 0 && isContainerLike(roots[belowIdx - 1]) ? roots[belowIdx - 1] : null;
+    const above = belowIdx > 1 && isContainerLike(roots[belowIdx - 2]) ? roots[belowIdx - 2] : null;
+    return { below, editor, above };
+  };
+
+  const ensureEditorHook = (editor) => {
+    if (!editor) return;
+    hookedEditor = editor;
+    const proto = Object.getPrototypeOf(editor);
+    const protoRender = typeof proto?.render === "function" ? proto.render : null;
+    const protoMouse = typeof proto?.handleMouse === "function" ? proto.handleMouse : null;
+
+    if (Object.prototype.hasOwnProperty.call(editor, "render") && !editor.render?.[WRAPPED_EDITOR_SYM]) {
+      const emoteRender = editor.render;
+      const wrappedRender = function wrappedEditorRender(width) {
+        if (suppressed && protoRender) {
+          return protoRender.call(this, width);
+        }
+        return emoteRender.call(this, width);
+      };
+      wrappedRender[WRAPPED_EDITOR_SYM] = emoteRender;
+      editor.render = wrappedRender;
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(editor, "handleMouse")
+      && typeof editor.handleMouse === "function"
+      && !editor.handleMouse?.[WRAPPED_EDITOR_SYM]
+    ) {
+      const emoteMouse = editor.handleMouse;
+      const wrappedMouse = function wrappedEditorMouse(event) {
+        if (suppressed && protoMouse) {
+          return protoMouse.call(this, event);
+        }
+        return emoteMouse.call(this, event);
+      };
+      wrappedMouse[WRAPPED_EDITOR_SYM] = emoteMouse;
+      editor.handleMouse = wrappedMouse;
+    }
+  };
+
+  const ensureContainerHooks = (tui) => {
+    const { below, editor, above } = findRootContainers(tui);
+
+    if (below && !below[WRAPPED_BELOW_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(below, "render") ? below.render : undefined;
+      const ownMouse = Object.prototype.hasOwnProperty.call(below, "handleMouse") ? below.handleMouse : undefined;
+      const baseRender = below.render;
+      const baseMouse = typeof below.handleMouse === "function" ? below.handleMouse : null;
+      below[WRAPPED_BELOW_SYM] = { ownRender, ownMouse };
+      below.render = function wrappedBelowRender(width) {
+        ensureHooks(currentTui);
+        return suppressed ? [] : baseRender.call(this, width);
+      };
+      if (baseMouse) {
+        below.handleMouse = function wrappedBelowMouse(event) {
+          return suppressed ? undefined : baseMouse.call(this, event);
+        };
+      }
+      hookedBelow = below;
+    }
+
+    if (above && !above[WRAPPED_ABOVE_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(above, "render") ? above.render : undefined;
+      const baseRender = above.render;
+      above[WRAPPED_ABOVE_SYM] = { ownRender };
+      above.render = function wrappedAboveRender(width) {
+        const lines = baseRender.call(this, width);
+        ensureEditorHook(editor ?? hookedEditor);
+        if (!suppressed || !Array.isArray(lines)) return lines;
+        return lines.filter((line) => typeof line === "string" && !EMOTE_LINE_PATTERN.test(line));
+      };
+      hookedAbove = above;
+    }
+
+    ensureEditorHook(editor);
+  };
+
   const ensureHooks = (tui) => {
     if (!tui) return;
     currentTui = tui;
+    ensureContainerHooks(tui);
     const state = getState(tui);
     if (!state) return;
 
@@ -161,7 +265,8 @@ export function createHerdrSidebarController() {
     }
   };
 
-  const attach = (tui) => {
+  const attach = (tui, anchor = null) => {
+    if (anchor) currentAnchor = anchor;
     ensureHooks(tui);
     if (suppressed) {
       bumpCacheAndRender(tui);
@@ -175,6 +280,31 @@ export function createHerdrSidebarController() {
 
   const dispose = () => {
     suppressed = false;
+    if (hookedBelow && hookedBelow[WRAPPED_BELOW_SYM]) {
+      const { ownRender, ownMouse } = hookedBelow[WRAPPED_BELOW_SYM];
+      if (ownRender) hookedBelow.render = ownRender;
+      else delete hookedBelow.render;
+      if (ownMouse) hookedBelow.handleMouse = ownMouse;
+      else delete hookedBelow.handleMouse;
+      delete hookedBelow[WRAPPED_BELOW_SYM];
+      hookedBelow = null;
+    }
+    if (hookedAbove && hookedAbove[WRAPPED_ABOVE_SYM]) {
+      const { ownRender } = hookedAbove[WRAPPED_ABOVE_SYM];
+      if (ownRender) hookedAbove.render = ownRender;
+      else delete hookedAbove.render;
+      delete hookedAbove[WRAPPED_ABOVE_SYM];
+      hookedAbove = null;
+    }
+    if (hookedEditor) {
+      if (hookedEditor.render?.[WRAPPED_EDITOR_SYM]) {
+        hookedEditor.render = hookedEditor.render[WRAPPED_EDITOR_SYM];
+      }
+      if (hookedEditor.handleMouse?.[WRAPPED_EDITOR_SYM]) {
+        hookedEditor.handleMouse = hookedEditor.handleMouse[WRAPPED_EDITOR_SYM];
+      }
+      hookedEditor = null;
+    }
     const state = getState(currentTui);
     if (state) {
       if (state.parts[WRAPPED_PARTS_SET_SYM]) {
@@ -278,11 +408,9 @@ export default function thiscloudHerdrTuiSync(pi) {
     ctx.ui.setWidget(
       WIDGET_KEY,
       (tui) => {
-        controller.attach(tui);
-        refreshFromDisk(true);
-        return {
-          render(width) {
-            return controller.renderBottomBar(width);
+        const widget = {
+          render() {
+            return controller.renderBottomBar();
           },
           invalidate() {},
           dispose() {
@@ -290,6 +418,9 @@ export default function thiscloudHerdrTuiSync(pi) {
             controller.dispose();
           },
         };
+        controller.attach(tui, widget);
+        refreshFromDisk(true);
+        return widget;
       },
       { placement: "belowEditor" },
     );
