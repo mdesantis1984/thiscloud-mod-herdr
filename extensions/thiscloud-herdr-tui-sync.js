@@ -28,6 +28,8 @@ const EMOTE_LINE_PATTERN = /\x1b_G|\u{10eeee}/u;
 const ANSI_ESCAPE_PATTERN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[_P^X][^\x1b]*\x1b\\|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
 const YOLO_BANNER_PATTERN = /(?:SUPER\s+YOLO|YOLO)\s+ON\b/i;
 const YOLO_BANNER_CONT_PATTERN = /\bno\s+permission\s+prompts\b|private\s+paths\s+stay\s+blocked/i;
+const DEV_BINARY_BOX_START_PATTERN = /╭[^\n]*gentle-ai\s*·\s*dev\s+binary\s+override/i;
+const DEV_BINARY_BOX_END_PATTERN = /^\s*╰[─━═]+╯\s*$/;
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -46,11 +48,28 @@ export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = f
   if (!Array.isArray(lines)) return lines;
   const out = [];
   let skipNextContinuation = false;
+  let skippingDevBinaryBox = false;
   for (const line of lines) {
     if (typeof line !== "string") continue;
     if (dropEmotes && EMOTE_LINE_PATTERN.test(line)) continue;
     const plain = stripAnsi(line);
     const trimmed = plain.trim();
+    if (DEV_BINARY_BOX_START_PATTERN.test(plain)) {
+      skippingDevBinaryBox = true;
+      continue;
+    }
+    if (skippingDevBinaryBox) {
+      if (DEV_BINARY_BOX_END_PATTERN.test(plain)) {
+        skippingDevBinaryBox = false;
+        skipNextContinuation = true;
+        continue;
+      }
+      if (!trimmed) {
+        skippingDevBinaryBox = false;
+        continue;
+      }
+      continue;
+    }
     if (YOLO_BANNER_PATTERN.test(plain)) {
       skipNextContinuation = true;
       continue;
