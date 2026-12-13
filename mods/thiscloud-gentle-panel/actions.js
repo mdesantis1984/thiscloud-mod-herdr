@@ -107,3 +107,86 @@ export async function dispatchRefreshUsage(snapshot, provider, writeTextFile) {
     return { ok: false, reason: String(err ?? "write_failed") };
   }
 }
+
+export function buildSendPromptAction(
+  sessionId,
+  text,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof text !== "string" || !text.trim() || text.length > 4000) return null;
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) return null;
+  if (typeof actionId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(actionId)) return null;
+
+  return {
+    schema: DESKTOP_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: "send_prompt",
+    args: { text },
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchSendPrompt(snapshot, text, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildSendPromptAction(sessionId, text);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildInboxActionPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return { ok: true, id: action.id, path: targetPath };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
+export function buildAbortTurnAction(
+  sessionId,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof actionId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(actionId)) return null;
+
+  return {
+    schema: DESKTOP_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: "abort_turn",
+    args: {},
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchAbortTurn(snapshot, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildAbortTurnAction(sessionId);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildInboxActionPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return { ok: true, id: action.id, path: targetPath };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
