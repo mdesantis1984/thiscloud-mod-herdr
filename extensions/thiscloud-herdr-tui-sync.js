@@ -19,6 +19,7 @@ const WRAPPED_FOOTER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-footer");
 const WIDGET_KEY = "thiscloud-herdr-tui-sync";
 const SUPPRESSED_CARD_KEYS = new Set(["todo", "jobs", "agents", "footer", "changes", "header", "statusbar"]);
 const EMOTE_LINE_PATTERN = /\x1b_G|\u{10eeee}/u;
+const YOLO_BANNER_PATTERN = /(?:SUPER\s+YOLO|YOLO)\s+ON\s+[—-]/i;
 
 export function parseHerdrPanelState(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
@@ -322,6 +323,7 @@ export function createHerdrSidebarController() {
         return lines.filter((line) => {
           if (typeof line !== "string") return false;
           if (EMOTE_LINE_PATTERN.test(line)) return false;
+          if (YOLO_BANNER_PATTERN.test(line)) return false;
           if (editorSuppressed && line.trim().length === 0) return false;
           return true;
         });

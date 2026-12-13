@@ -30,6 +30,7 @@ import {
   toggleAutoCompactInSettings,
 } from "./composer/composer-model.js";
 import { renderComposerBar } from "./composer/composer-view.js";
+import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
@@ -426,6 +427,10 @@ export default class ThiscloudGentlePanel extends View {
       this.composerText = "";
       this.composerFocused = false;
       this.composerSending = false;
+      this.mascotFrame = 0;
+      this.mascotTick = 0;
+      this.mascotRotation = 0;
+      this.mascotTimer = null;
       this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 1 });
       this.composerInput.set_auto_grow(1, 3);
       this.composerInput.set_soft_wrap(true);
@@ -713,6 +718,47 @@ export default class ThiscloudGentlePanel extends View {
         await hc(["interrupt", terminal]).catch(() => {});
       }
     });
+  }
+
+  syncMascotTimer(isActive, cx) {
+    if (checking()) return;
+    const windowVisible = window()?.active !== false;
+    if (!isActive || !windowVisible) {
+      if (this.mascotTimer) {
+        this.mascotTimer.cancel?.();
+        this.mascotTimer = null;
+      }
+      this.mascotFrame = 0;
+      return;
+    }
+    if (!this.mascotTimer) {
+      this.mascotTimer = cx.timer.every(550, (cx) => {
+        if (window()?.active === false) {
+          this.mascotTimer?.cancel?.();
+          this.mascotTimer = null;
+          this.mascotFrame = 0;
+          return;
+        }
+        this.mascotFrame = (this.mascotFrame + 1) % 2;
+        this.mascotTick += 1;
+        if (this.mascotTick % 6 === 0) {
+          this.mascotRotation += 1;
+        }
+        cx.notify();
+      });
+    }
+  }
+
+  handleComposerMascotClick(mascot, snapshot) {
+    if (mascot?.agentRef) {
+      this.handleInspectAgent(mascot.agentRef);
+      return;
+    }
+    run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+    run("layout.show", { id: "panel" });
+    if (snapshot && this.collapsed?.agents) {
+      this.collapsed.agents = false;
+    }
   }
 
   openContextPopover(snapshot, ctx, event) {
@@ -2477,8 +2523,17 @@ export default class ThiscloudGentlePanel extends View {
         },
         this.snapshots,
       );
+      const companion = snapshot?.identity?.sessionId
+        ? this.companions.get(snapshot.identity.sessionId) ?? null
+        : null;
       const model = buildComposerModel(snapshot, { machine: ctx.machine });
+      const mascot = resolveMascotState(snapshot, companion, {
+        frameIndex: this.mascotFrame,
+        rotationTick: this.mascotRotation,
+      });
+      this.syncMascotTimer(mascot.active, cx);
       return renderComposerBar(model, t, {
+        mascot,
         textareaState: this.composerInput,
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
         focused: this.composerFocused,
@@ -2498,6 +2553,7 @@ export default class ThiscloudGentlePanel extends View {
         onPlusClick: () => {
           this.composerInput?.focus?.();
         },
+        onMascotClick: (m) => this.handleComposerMascotClick(m, snapshot),
       });
     }
 

@@ -16,6 +16,11 @@ import {
   dispatchSendPrompt,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
+import {
+  classifyMascotRole,
+  collectActiveMascots,
+  resolveMascotState,
+} from "../mods/thiscloud-gentle-panel/composer/mascot-model.js";
 
 test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
   const jsonl = [
@@ -184,4 +189,50 @@ test("rosefall-pink theme matches official Gentle-Shell / Gentle-gpui palette to
   assert.equal(parsed.colors.accent, "#f4a1b5");
   assert.equal(Array.isArray(parsed.ansi), true);
   assert.equal(parsed.ansi.length, 16);
+});
+
+test("mascot-model classifies subagents, rotates parallel mascots, stays idle with zero animation, and references existing SVGs", () => {
+  assert.equal(classifyMascotRole({ role: "Codebase Researcher", typeName: "research" }), "explorer");
+  assert.equal(classifyMascotRole({ name: "gentle-ai-worker" }), "worker");
+  assert.equal(classifyMascotRole({ name: "jd-judge-a", role: "Adversarial Reviewer" }), "verifier");
+  assert.equal(classifyMascotRole({ name: "codemode" }), "tools");
+  assert.equal(classifyMascotRole({ name: "main" }), "orchestrator");
+
+  // Idle -> active: false
+  const idle = resolveMascotState({ activity: { working: false, streaming: false, state: "idle" } }, null);
+  assert.equal(idle.active, false);
+  assert.equal(idle.kind, "orchestrator");
+  assert.match(idle.icon, /mascot-orchestrator-idle\.svg$/);
+
+  // Main working (no subagents) -> orchestrator work frames a/b
+  const workingA = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: 0 });
+  const workingB = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: 1 });
+  assert.equal(workingA.active, true);
+  assert.equal(workingA.kind, "orchestrator");
+  assert.notEqual(workingA.icon, workingB.icon);
+
+  // Parallel subagents -> rotates cleanly between explorer and verifier
+  const snap = {
+    activity: { working: true },
+    agents: [{ id: "a1", name: "gentle-ai-explore", status: "running", task: "Map files" }],
+  };
+  const companion = {
+    subagents: [{ id: "b1", role: "Security Verifier", status: "running", currentStep: "Check diff" }],
+  };
+  assert.equal(collectActiveMascots(snap, companion).length, 2);
+
+  const first = resolveMascotState(snap, companion, { frameIndex: 0, rotationTick: 0 });
+  const second = resolveMascotState(snap, companion, { frameIndex: 1, rotationTick: 1 });
+  assert.equal(first.kind, "explorer");
+  assert.equal(first.count, 2);
+  assert.match(first.label, /\(\+1\)$/);
+  assert.equal(second.kind, "verifier");
+  assert.equal(second.count, 2);
+
+  // Verify every mascot SVG file referenced exists on disk
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const state of [idle, workingA, workingB, first, second]) {
+    assert.equal(fs.existsSync(path.join(repoRoot, state.icon)), true, `missing ${state.icon}`);
+    assert.equal(fs.existsSync(path.join(repoRoot, state.ringIcon)), true, `missing ${state.ringIcon}`);
+  }
 });

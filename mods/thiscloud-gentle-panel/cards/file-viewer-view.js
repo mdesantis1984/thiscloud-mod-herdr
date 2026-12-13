@@ -61,7 +61,7 @@ export function renderFileViewer({
     .border_color(t.border)
     .bg(t.chrome)
     .cursor_grab()
-    .child(svg(iconInfo.icon).size(15).flex_none().text_color(iconInfo.color))
+    .child(svg(iconInfo.icon).size(18).flex_none().text_color(iconInfo.color))
     .child(
       div()
         .flex_1()
@@ -147,7 +147,7 @@ export function renderFileViewer({
         .hover((s) => s.bg(t.hover).text_color(copiedKind === "path" ? doneColor : t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onCopyPath)
-        .child(svg(copiedKind === "path" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(13)),
+        .child(svg(copiedKind === "path" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(16.5)),
     )
     .when(Boolean(editorState), (el) =>
       el.child(
@@ -165,7 +165,7 @@ export function renderFileViewer({
           .hover((s) => s.bg(t.hover).text_color(copiedKind === "content" ? doneColor : t.foreground))
           .on_mouse_down("left", stopMouseDown)
           .on_click(onCopyContent)
-          .child(svg(copiedKind === "content" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-content.svg").size(13)),
+          .child(svg(copiedKind === "content" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-content.svg").size(16.5)),
       ),
     )
     .child(
@@ -200,7 +200,7 @@ export function renderFileViewer({
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onToggleExpand)
-        .child(svg(isExpanded ? "mods/thiscloud-gentle-panel/icons/shrink.svg" : "mods/thiscloud-gentle-panel/icons/expand.svg").size(13)),
+        .child(svg(isExpanded ? "mods/thiscloud-gentle-panel/icons/shrink.svg" : "mods/thiscloud-gentle-panel/icons/expand.svg").size(16.5)),
     )
     .child(
       div()
@@ -217,7 +217,7 @@ export function renderFileViewer({
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onClose)
-        .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(13)),
+        .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(16.5)),
     );
 
   return v_flex()
@@ -320,6 +320,6 @@ export function renderFileViewer({
           cx.stop_propagation();
           onResizeStart?.("se", e, cx);
         })
-        .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(12)),
+        .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(15)),
     );
 }

@@ -309,7 +309,7 @@ function renderSessionItem({
               cx.stop_propagation();
               onStartRename?.(sess, cx);
             })
-            .child(svg("mods/thiscloud-gentle-panel/icons/edit.svg").size(compact ? 10.5 : 11.5)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/edit.svg").size(compact ? 14 : 15)),
         )
         .child(
           div()
@@ -336,7 +336,7 @@ function renderSessionItem({
                 .opacity(0.3)
                 .tooltip(trashCheck.reason || "Sesión abierta en pestaña activa"),
             )
-            .child(svg("mods/thiscloud-gentle-panel/icons/trash.svg").size(compact ? 10.5 : 11.5)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/trash.svg").size(compact ? 14 : 15)),
         ),
     );
 }
@@ -405,7 +405,7 @@ export function renderSessionsCard({
         cx.stop_propagation();
         onClick?.(e, cx);
       })
-      .child(svg(iconPath).size(12));
+      .child(svg(iconPath).size(15.5));
 
   const header = h_flex()
     .id("card-sessions-header")
@@ -501,7 +501,7 @@ export function renderSessionsCard({
             .bg(t.chrome)
             .cursor_text()
             .on_mouse_down("left", stopMouseDown)
-            .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(12).flex_none().text_color(t.dim))
+            .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(15).flex_none().text_color(t.dim))
             .child(Input.new(searchInput).flex_1().min_w(0).h_full().text_size(11.2).text_color(t.foreground))
             .when(Boolean(searchQuery), (box) =>
               box.child(
@@ -518,7 +518,7 @@ export function renderSessionsCard({
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
                   .on_mouse_down("left", stopMouseDown)
                   .on_click(onClearSearch)
-                  .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(10)),
+                  .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(13.5)),
               ),
             ),
         )
@@ -680,7 +680,7 @@ export function renderSessionsModal({
     .border_color(t.border)
     .bg(t.chrome)
     .cursor_grab()
-    .child(svg("mods/thiscloud-gentle-panel/icons/files/folder.svg").size(15).flex_none().text_color(t.accent ?? t.foreground))
+    .child(svg("mods/thiscloud-gentle-panel/icons/files/folder.svg").size(18).flex_none().text_color(t.accent ?? t.foreground))
     .child(div().text_size(14).font_semibold().text_color(t.foreground).flex_none().child("Sesiones"))
     .when(Boolean(cwd), (el) =>
       el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(cwd).child(cwd)),
@@ -715,7 +715,7 @@ export function renderSessionsModal({
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onToggleExpand)
-        .child(svg(isExpanded ? "mods/thiscloud-gentle-panel/icons/shrink.svg" : "mods/thiscloud-gentle-panel/icons/expand.svg").size(13)),
+        .child(svg(isExpanded ? "mods/thiscloud-gentle-panel/icons/shrink.svg" : "mods/thiscloud-gentle-panel/icons/expand.svg").size(16.5)),
     )
     .child(
       div()
@@ -732,7 +732,7 @@ export function renderSessionsModal({
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onClose)
-        .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(13)),
+        .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(16.5)),
     );
 
   const scopeBtn = (id, label, iconPath) => {
@@ -752,7 +752,7 @@ export function renderSessionsModal({
       .hover((s) => s.bg(t.hover))
       .on_mouse_down("left", stopMouseDown)
       .on_click((_e, cx) => onSetScope?.(id, cx))
-      .child(svg(iconPath).size(12.5).flex_none())
+      .child(svg(iconPath).size(16).flex_none())
       .child(div().text_size(11.5).font_medium().child(label));
   };
 
@@ -777,7 +777,7 @@ export function renderSessionsModal({
         .border_color(searchQuery ? (t.accent ?? t.border) : t.border)
         .bg(t.chrome)
         .cursor_text()
-        .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(13).flex_none().text_color(t.dim))
+        .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(16).flex_none().text_color(t.dim))
         .child(Input.new(searchInput).flex_1().min_w(0).h_full().text_size(12).text_color(t.foreground))
         .when(Boolean(searchQuery), (box) =>
           box.child(
@@ -794,7 +794,7 @@ export function renderSessionsModal({
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", stopMouseDown)
               .on_click(onClearSearch)
-              .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(11)),
+              .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(14.5)),
           ),
         ),
     )
@@ -857,7 +857,7 @@ export function renderSessionsModal({
         .hover((s) => s.bg(t.hover))
         .on_mouse_down("left", stopMouseDown)
         .on_click((_e, cx) => onNewSession?.(cx))
-        .child(svg("mods/thiscloud-gentle-panel/icons/plus.svg").size(12.5).flex_none())
+        .child(svg("mods/thiscloud-gentle-panel/icons/plus.svg").size(16).flex_none())
         .child(div().text_size(11.8).font_semibold().child("Nueva sesión")),
     );
 
@@ -1047,6 +1047,6 @@ export function renderSessionsModal({
           cx.stop_propagation();
           onResizeStart?.("se", e, cx);
         })
-        .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(12)),
+        .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(15)),
     );
 }

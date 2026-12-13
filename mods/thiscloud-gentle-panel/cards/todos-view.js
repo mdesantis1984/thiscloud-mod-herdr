@@ -45,7 +45,7 @@ export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFil
           }),
       )
       .when(!enabled, (el) => el.opacity(0.4).on_mouse_down("left", stop).on_click(stop))
-      .child(svg(isCopied ? "mods/thiscloud-gentle-panel/icons/check.svg" : icon).size(13));
+      .child(svg(isCopied ? "mods/thiscloud-gentle-panel/icons/check.svg" : icon).size(16));
 
   const header = h_flex()
     .id("card-todos-header")

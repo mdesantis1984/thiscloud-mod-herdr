@@ -1,0 +1,226 @@
+const MASCOT_ICON_BASE = "mods/thiscloud-gentle-panel/icons/mascots";
+
+const MASCOT_DEFS = {
+  orchestrator: {
+    title: "Orquestador",
+    accentRole: "accent",
+    idleIcon: `${MASCOT_ICON_BASE}/mascot-orchestrator-idle.svg`,
+    frames: [
+      `${MASCOT_ICON_BASE}/mascot-orchestrator-work-a.svg`,
+      `${MASCOT_ICON_BASE}/mascot-orchestrator-work-b.svg`,
+    ],
+  },
+  explorer: {
+    title: "Explorer",
+    accentRole: "info",
+    idleIcon: `${MASCOT_ICON_BASE}/mascot-explorer-a.svg`,
+    frames: [
+      `${MASCOT_ICON_BASE}/mascot-explorer-a.svg`,
+      `${MASCOT_ICON_BASE}/mascot-explorer-b.svg`,
+    ],
+  },
+  worker: {
+    title: "Worker",
+    accentRole: "warning",
+    idleIcon: `${MASCOT_ICON_BASE}/mascot-worker-a.svg`,
+    frames: [
+      `${MASCOT_ICON_BASE}/mascot-worker-a.svg`,
+      `${MASCOT_ICON_BASE}/mascot-worker-b.svg`,
+    ],
+  },
+  verifier: {
+    title: "Verifier",
+    accentRole: "done",
+    idleIcon: `${MASCOT_ICON_BASE}/mascot-verifier-a.svg`,
+    frames: [
+      `${MASCOT_ICON_BASE}/mascot-verifier-a.svg`,
+      `${MASCOT_ICON_BASE}/mascot-verifier-b.svg`,
+    ],
+  },
+  tools: {
+    title: "Herramientas",
+    accentRole: "accent",
+    idleIcon: `${MASCOT_ICON_BASE}/mascot-tools-a.svg`,
+    frames: [
+      `${MASCOT_ICON_BASE}/mascot-tools-a.svg`,
+      `${MASCOT_ICON_BASE}/mascot-tools-b.svg`,
+    ],
+  },
+};
+
+function cleanText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * Classifies a running subagent into one of our minimalist robot mascot roles.
+ */
+export function classifyMascotRole(agent) {
+  const haystack = [
+    agent?.role,
+    agent?.typeName,
+    agent?.agent,
+    agent?.name,
+    agent?.label,
+    agent?.title,
+  ]
+    .filter((v) => typeof v === "string" && v.trim())
+    .join(" ")
+    .toLowerCase();
+
+  if (!haystack) return "orchestrator";
+  if (/(verify|verif|judge|review|audit|security|sec|test|qa|check)/i.test(haystack)) {
+    return "verifier";
+  }
+  if (/(explore|research|scout|search|map|read|discover|analyze|investigat)/i.test(haystack)) {
+    return "explorer";
+  }
+  if (/(mcp|tool|bash|shell|terminal|codemode|browser|playwright)/i.test(haystack)) {
+    return "tools";
+  }
+  if (/(worker|fix|coder|\bcode\b|implement|build|write|edit|refactor|migrate|patch|dev)/i.test(haystack)) {
+    return "worker";
+  }
+  return "orchestrator";
+}
+
+function isRunningStatus(status) {
+  const normalized = cleanText(status).toLowerCase();
+  return normalized === "running" || normalized === "working" || normalized === "active" || normalized === "in_progress";
+}
+
+/**
+ * Collects all currently active subagents from both Gentle Shell (`snapshot.agents`)
+ * and `pi-bridge-cli-agy` companion feed (`companion.subagents`).
+ */
+export function collectActiveMascots(snapshot, companion) {
+  const active = [];
+  const seen = new Set();
+
+  const gentleAgents = Array.isArray(snapshot?.agents) ? snapshot.agents : [];
+  for (const agent of gentleAgents) {
+    if (!agent || !isRunningStatus(agent.status ?? agent.state)) continue;
+    const id = cleanText(agent.id) || cleanText(agent.name) || cleanText(agent.agent);
+    if (id && seen.has(`g:${id}`)) continue;
+    if (id) seen.add(`g:${id}`);
+    const kind = classifyMascotRole(agent);
+    const label = cleanText(agent.name) || cleanText(agent.agent) || MASCOT_DEFS[kind].title;
+    const detail = cleanText(agent.task) || cleanText(agent.currentStep) || cleanText(agent.step) || null;
+    active.push({
+      id: id || `g:${active.length}`,
+      kind,
+      label,
+      detail,
+      source: "gentle",
+      agent,
+    });
+  }
+
+  const bridgeSubagents = Array.isArray(companion?.subagents) ? companion.subagents : [];
+  for (const sub of bridgeSubagents) {
+    if (!sub || !isRunningStatus(sub.status ?? sub.state)) continue;
+    const id = cleanText(sub.id) || cleanText(sub.conversationId) || cleanText(sub.role);
+    if (id && seen.has(`b:${id}`)) continue;
+    if (id) seen.add(`b:${id}`);
+    const kind = classifyMascotRole(sub);
+    const label = cleanText(sub.role) || cleanText(sub.typeName) || cleanText(sub.label) || MASCOT_DEFS[kind].title;
+    const detail = cleanText(sub.currentStep) || cleanText(sub.prompt) || null;
+    active.push({
+      id: id || `b:${active.length}`,
+      kind,
+      label,
+      detail,
+      source: "bridge",
+      agent: sub,
+    });
+  }
+
+  return active;
+}
+
+/**
+ * Resolves the live AI Mascot avatar view model for the left side of the Herdr composer.
+ * Zero animations run when `active === false` (idle).
+ */
+export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotationTick = 0 } = {}) {
+  const activeSubagents = collectActiveMascots(snapshot, companion);
+  const frameSlot = Math.abs(Math.floor(frameIndex)) % 2;
+
+  if (activeSubagents.length > 0) {
+    const idx = Math.abs(Math.floor(rotationTick)) % activeSubagents.length;
+    const current = activeSubagents[idx];
+    const def = MASCOT_DEFS[current.kind] ?? MASCOT_DEFS.orchestrator;
+    const countSuffix = activeSubagents.length > 1 ? ` (+${activeSubagents.length - 1})` : "";
+    const detailText = current.detail ? ` — ${current.detail.slice(0, 72)}` : "";
+    return {
+      active: true,
+      kind: current.kind,
+      icon: def.frames[frameSlot],
+      ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+      accentRole: def.accentRole,
+      label: `${current.label}${countSuffix}`,
+      detail: current.detail,
+      count: activeSubagents.length,
+      agentRef: current.agent,
+      tooltip: `${current.label}${countSuffix}${detailText}`,
+    };
+  }
+
+  const activeTools = Array.isArray(companion?.active) ? companion.active.filter(Boolean) : [];
+  if (activeTools.length > 0) {
+    const tool = activeTools[Math.abs(Math.floor(rotationTick)) % activeTools.length];
+    const def = MASCOT_DEFS.tools;
+    const toolLabel = cleanText(tool.label) || cleanText(tool.name) || cleanText(tool.tool) || "Herramienta";
+    return {
+      active: true,
+      kind: "tools",
+      icon: def.frames[frameSlot],
+      ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+      accentRole: def.accentRole,
+      label: toolLabel,
+      detail: cleanText(tool.detail) || null,
+      count: activeTools.length,
+      agentRef: null,
+      tooltip: `Ejecutando: ${toolLabel}`,
+    };
+  }
+
+  const activity = snapshot?.activity ?? {};
+  const isWorking = Boolean(
+    activity.working
+    || activity.streaming
+    || activity.state === "working"
+    || (typeof activity.agents === "number" && activity.agents > 0),
+  );
+
+  if (isWorking) {
+    const def = MASCOT_DEFS.orchestrator;
+    const statusLabel = cleanText(activity.phaseLabel) || cleanText(activity.label) || "Trabajando…";
+    return {
+      active: true,
+      kind: "orchestrator",
+      icon: def.frames[frameSlot],
+      ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+      accentRole: def.accentRole,
+      label: statusLabel === "Idle" ? "Trabajando…" : statusLabel,
+      detail: null,
+      count: 0,
+      agentRef: null,
+      tooltip: `Agente activo: ${statusLabel === "Idle" ? "Trabajando…" : statusLabel}`,
+    };
+  }
+
+  const def = MASCOT_DEFS.orchestrator;
+  return {
+    active: false,
+    kind: "orchestrator",
+    icon: def.idleIcon,
+    ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+    accentRole: "muted",
+    label: "Listo",
+    detail: null,
+    count: 0,
+    agentRef: null,
+    tooltip: "Agente en reposo · Clic para ver Agents",
+  };
+}

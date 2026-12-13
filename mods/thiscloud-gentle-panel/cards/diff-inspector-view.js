@@ -182,7 +182,7 @@ export function renderDiffInspector({
           .hover((s) => s.bg(t.hover).text_color(copiedKind === "path" ? doneColor : t.foreground))
           .on_mouse_down("left", stopMouseDown)
           .on_click(onCopyPath)
-          .child(svg(copiedKind === "path" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(13)),
+          .child(svg(copiedKind === "path" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(16.5)),
       ),
     )
     .when(Boolean(parsed?.rawDiff), (el) =>
@@ -201,7 +201,7 @@ export function renderDiffInspector({
           .hover((s) => s.bg(t.hover).text_color(copiedKind === "diff" ? doneColor : t.foreground))
           .on_mouse_down("left", stopMouseDown)
           .on_click(onCopyDiff)
-          .child(svg(copiedKind === "diff" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-content.svg").size(13)),
+          .child(svg(copiedKind === "diff" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-content.svg").size(16.5)),
       ),
     )
     .child(
@@ -219,7 +219,7 @@ export function renderDiffInspector({
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onToggleExpand)
-        .child(svg(isExpanded ? "mods/thiscloud-gentle-panel/icons/shrink.svg" : "mods/thiscloud-gentle-panel/icons/expand.svg").size(13)),
+        .child(svg(isExpanded ? "mods/thiscloud-gentle-panel/icons/shrink.svg" : "mods/thiscloud-gentle-panel/icons/expand.svg").size(16.5)),
     )
     .child(
       div()
@@ -236,7 +236,7 @@ export function renderDiffInspector({
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onClose)
-        .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(13)),
+        .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(16.5)),
     );
 
   const filterPill = (id, label, count) => {
@@ -893,6 +893,6 @@ export function renderDiffInspector({
           cx.stop_propagation();
           onResizeStart?.("se", e, cx);
         })
-        .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(12)),
+        .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(15)),
     );
 }

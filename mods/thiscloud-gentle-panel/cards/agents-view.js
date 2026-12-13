@@ -122,7 +122,7 @@ export function renderAgentsCard(
                     }),
                 )
                 .when(isCancelling, (btn) => btn.opacity(0.45).on_mouse_down("left", stop).on_click(stop))
-                .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(12)),
+                .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(15)),
             ),
           )
           .child(div().text_size(11).text_color(t.dim).flex_none().child("›")),

@@ -244,7 +244,9 @@ test("createHerdrSidebarController hides plain TUI editor when Herdr composer is
     render: (w) => [`[ask_user_choice dialog ${w}]`],
   };
   const anchor = { render: () => [], invalidate() {} };
-  const widgetsAbove = new MockContainer([{ render: () => [""] }]);
+  const widgetsAbove = new MockContainer([
+    { render: () => ["", "💥 SUPER YOLO ON — no permission prompts; private paths stay blocked"] },
+  ]);
   const editorContainer = new MockContainer([plainEditor]);
   const widgetsBelow = new MockContainer([anchor]);
   const footerContainer = new MockContainer([{ render: () => ["footer status"] }]);

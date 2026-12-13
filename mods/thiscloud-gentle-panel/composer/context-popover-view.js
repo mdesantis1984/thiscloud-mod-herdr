@@ -44,7 +44,7 @@ function renderSessionInfoRow(id, label, value, copiedField, t, doneColor, onCop
       el.child(
         div()
           .id(`ctx-copy-${id}`)
-          .size(22)
+          .size(26)
           .flex_none()
           .flex()
           .items_center()
@@ -61,7 +61,7 @@ function renderSessionInfoRow(id, label, value, copiedField, t, doneColor, onCop
               isCopied
                 ? "mods/thiscloud-gentle-panel/icons/check.svg"
                 : "mods/thiscloud-gentle-panel/icons/copy-content.svg",
-            ).size(12.5),
+            ).size(16),
           ),
       ),
     );
@@ -119,7 +119,7 @@ export function renderContextPopover(
         .items_center()
         .gap(6)
         .text_color(t.foreground)
-        .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(14))
+        .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(18))
         .child(div().flex_1().text_size(12.5).font_semibold().text_color(t.foreground).child("Contexto"))
         .child(
           div()
@@ -190,7 +190,7 @@ export function renderContextPopover(
                 compactSent
                   ? "mods/thiscloud-gentle-panel/icons/check.svg"
                   : "mods/thiscloud-gentle-panel/icons/scissors.svg",
-              ).size(12.5),
+              ).size(16),
             )
             .child(
               div()
@@ -215,7 +215,7 @@ export function renderContextPopover(
         })
         .child(
           div()
-            .size(15)
+            .size(18)
             .flex_none()
             .flex()
             .items_center()
@@ -226,7 +226,7 @@ export function renderContextPopover(
             .bg(model.autoCompactEnabled ? accentColor : t.background)
             .text_color(t.background)
             .when(model.autoCompactEnabled, (box) =>
-              box.child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(10.5)),
+              box.child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(13)),
             ),
         )
         .child(

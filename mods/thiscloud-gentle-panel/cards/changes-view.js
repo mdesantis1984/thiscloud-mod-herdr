@@ -111,7 +111,7 @@ export function renderChangesCard(
             cx.stop_propagation();
             onCopyFilePath?.(file.path, cx);
           })
-          .child(svg(isCopied ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(10.5)),
+          .child(svg(isCopied ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(14.5)),
       );
   };
 
