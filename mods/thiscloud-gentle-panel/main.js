@@ -46,6 +46,7 @@ import {
 import { buildIsolatedVoiceLaunch } from "./composer/voice-isolation.js";
 import {
   buildComposerModel,
+  isBlockingPendingQuestion,
   normalizeComposerPrompt,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
@@ -795,7 +796,7 @@ export default class ThiscloudGentlePanel extends View {
   cleanupOldStagedAttachments(cx) {
     const dir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
     cx.spawn(async () => {
-      await exec("sh", ["-c", 'if [ -d "$1" ]; then find "$1" -type f -mmin +1440 -delete 2>/dev/null || true; fi', "_", dir], {
+      await exec("sh", ["-c", 'if [ -d "$1" ]; then find "$1" -type f -mmin +360 -delete 2>/dev/null || true; fi', "_", dir], {
         timeout_ms: 3000,
       }).catch(() => {});
     });
@@ -820,7 +821,7 @@ export default class ThiscloudGentlePanel extends View {
           const previewRelPath = `${COMPOSER_ATTACHMENTS_REL_DIR}/${stagedFile}`;
           const res = await exec(
             "sh",
-            ["-c", 'mkdir -p "$1" && cp -- "$2" "$3"', "_", destDir, srcPath, stagedAbsPath],
+            ["-c", 'mkdir -p "$1" && cp -- "$2" "$3" && chmod 600 "$3"', "_", destDir, srcPath, stagedAbsPath],
             { timeout_ms: 4000 },
           ).catch(() => null);
           if (res && res.code === 0) {
@@ -999,6 +1000,34 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
   }
 
+  handleTranscribeAttachment(item, cx) {
+    if (!item?.sourcePath) return;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const sessionId = snapshot?.identity?.sessionId ?? "global";
+    const runnerPath = `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/transcribe/runner.mjs`;
+    cx.spawn(async (innerCx) => {
+      await exec(
+        "node",
+        [
+          runnerPath,
+          "--start",
+          "--agent-dir",
+          agentDir,
+          "--session-id",
+          sessionId,
+          "--input",
+          item.sourcePath,
+          "--label",
+          item.label || item.name || "Media",
+        ],
+        { timeout_ms: 10_000 },
+      ).catch(() => null);
+      this.refreshComposerTranscribeJobs(agentDir, sessionId, innerCx);
+    });
+  }
+
   handleComposerPasteImage(cx) {
     const destDir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
     const uid = makeAttachmentUid();
@@ -1014,6 +1043,7 @@ export default class ThiscloudGentlePanel extends View {
       '      [ "$ext" = "jpeg" ] && ext="jpg"',
       '      out="$dest_dir/$base.$ext"',
       '      if wl-paste --no-newline --type "$mime" > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        chmod 600 "$out" 2>/dev/null || true',
       '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
       '        exit 0',
       '      fi',
@@ -1029,6 +1059,7 @@ export default class ThiscloudGentlePanel extends View {
       '      [ "$ext" = "jpeg" ] && ext="jpg"',
       '      out="$dest_dir/$base.$ext"',
       '      if xclip -selection clipboard -t "$mime" -o > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        chmod 600 "$out" 2>/dev/null || true',
       '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
       '        exit 0',
       '      fi',
@@ -1301,7 +1332,7 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
 
     const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
-    const hasPendingQuestion = Boolean(snapshot?.pendingQuestion);
+    const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
     cx.spawn(async (cx) => {
       let delivered = false;
       try {
@@ -3228,6 +3259,7 @@ export default class ThiscloudGentlePanel extends View {
         onAttachPickKind: (kind, cx) => this.handleComposerAttachPickKind(kind, cx),
         onCloseAttachMenu: (cx) => this.handleComposerCloseAttachMenu(cx),
         onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
+        onTranscribeAttachment: (item, cx) => this.handleTranscribeAttachment(item, cx),
         onDismissTranscribe: (jobId, cx) => this.handleDismissTranscribeJob(jobId, cx),
         onCopyTranscribeOutput: (outPath, cx) => this.handleCopyTranscribeOutput(outPath, cx),
         onDropPaths: (paths, cx) => this.stageComposerAttachmentPaths(paths, cx),

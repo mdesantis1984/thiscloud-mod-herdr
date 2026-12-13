@@ -156,7 +156,12 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
  * in the top-right corner) and an integrated 1-line ID footer (`#1` pill + `Imagen 1` /
  * `Doc 1` / `Video 1`) below so nothing obscures the image and the tray hugs its content.
  */
-function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttachment }) {
+function renderAttachmentPreviewStrip(
+  attachments,
+  t,
+  warnColor,
+  { onRemoveAttachment, onTranscribeAttachment },
+) {
   const items = Array.isArray(attachments) ? attachments : [];
   if (!items.length) return div();
 
@@ -239,9 +244,22 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
               .when(isAudio || isVideo, (el) =>
                 el.child(
                   div()
+                    .id(`composer-att-transcribe-${item.uid}`)
+                    .px(7)
+                    .py(1.5)
+                    .rounded(6)
+                    .bg(t.raised ?? t.hover)
+                    .border(1)
+                    .border_color(pillBg)
                     .text_size(9)
-                    .text_color(t.dim)
-                    .child(isAudio ? "audio · transcribible" : "video · transcribible"),
+                    .font_semibold()
+                    .text_color(pillBg)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(pillBg).text_color(t.background))
+                    .tooltip(`Transcribir ${item.label} en GPU en segundo plano (sin bloquear el chat)`)
+                    .on_mouse_down("left", stopMouseDown)
+                    .on_click((_e, cx) => onTranscribeAttachment?.(item, cx))
+                    .child("Transcribir"),
                 ),
               )
               .child(div().absolute().top(4).right(4).child(removeBtn));
@@ -586,6 +604,7 @@ export function renderComposerBar(
     onAttachPickKind,
     onCloseAttachMenu,
     onRemoveAttachment,
+    onTranscribeAttachment,
     onDismissTranscribe,
     onCopyTranscribeOutput,
     onDropPaths,
@@ -1017,6 +1036,7 @@ export function renderComposerBar(
                 col.child(
                   renderAttachmentPreviewStrip(attachmentList, t, warnColor, {
                     onRemoveAttachment,
+                    onTranscribeAttachment,
                   }),
                 ),
               ),

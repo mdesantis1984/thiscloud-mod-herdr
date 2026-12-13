@@ -357,3 +357,39 @@ export function listSessionTranscribeJobs(agentDir, sessionId) {
   }
   return results;
 }
+
+function runCliIfMain() {
+  const entry = process.argv[1] ? path.resolve(process.argv[1]) : "";
+  const self = path.resolve(new URL(import.meta.url).pathname);
+  if (!entry || entry !== self) return;
+
+  const argv = process.argv.slice(2);
+  const opts = {
+    start: false,
+    agentDir: process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".gentle-shell", "agent"),
+    sessionId: "global",
+    inputPath: "",
+    label: "",
+    language: "es",
+    model: DEFAULT_TRANSCRIBE_MODEL,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--start") opts.start = true;
+    else if (arg === "--agent-dir") opts.agentDir = argv[++i] || opts.agentDir;
+    else if (arg === "--session-id") opts.sessionId = argv[++i] || opts.sessionId;
+    else if (arg === "--input") opts.inputPath = argv[++i] || "";
+    else if (arg === "--label") opts.label = argv[++i] || "";
+    else if (arg === "--language") opts.language = argv[++i] || opts.language;
+    else if (arg === "--model") opts.model = argv[++i] || opts.model;
+  }
+  if (!opts.start || !opts.inputPath) {
+    process.stderr.write("Usage: runner.mjs --start --input <path> [--agent-dir <dir>] [--session-id <id>] [--label <label>]\n");
+    process.exit(2);
+  }
+  const res = startBackgroundTranscriptionJob(opts);
+  process.stdout.write(`${JSON.stringify(res)}\n`);
+  process.exit(res.ok ? 0 : 1);
+}
+
+runCliIfMain();

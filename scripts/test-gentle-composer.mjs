@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   buildComposerModel,
   formatFriendlyModelName,
+  isBlockingPendingQuestion,
   normalizeComposerPrompt,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
@@ -475,7 +476,30 @@ test("clip attachment dropdown defines Imagen/Audio/Video with filtered file pic
   assert.equal(built.hasTranscribableMedia, true);
   assert.match(built.text, /\[Audio 1\] llamada\.m4a/);
   assert.match(built.text, /thiscloud_transcribe_media/);
+  assert.match(built.text, /NO uses Read sobre archivos de audio\/video/);
   assert.match(built.text, /\[Video 1\] demo\.mp4/);
+});
+
+test("isBlockingPendingQuestion ignores empty synthetic TUI prompts so multimodal image delivery is never bypassed", () => {
+  assert.equal(isBlockingPendingQuestion(null), false);
+  assert.equal(isBlockingPendingQuestion(undefined), false);
+  assert.equal(
+    isBlockingPendingQuestion({
+      kind: "prompt",
+      tool: null,
+      toolCallId: null,
+      question: "",
+      header: null,
+      options: [],
+      questions: [{ question: "", header: null, options: [] }],
+      promptKind: "custom",
+      terminalOnly: true,
+    }),
+    false,
+  );
+  assert.equal(isBlockingPendingQuestion({ kind: "prompt", question: "¿Continuar?", options: [] }), true);
+  assert.equal(isBlockingPendingQuestion({ kind: "choice", question: "", options: ["Sí", "No"] }), true);
+  assert.equal(isBlockingPendingQuestion({ kind: "prompt", tool: "ask_user_choice", question: "" }), true);
 });
 
 test("transcription-model parses live progress/ETA jobs and runner builds isolated faster-whisper uv launch", () => {

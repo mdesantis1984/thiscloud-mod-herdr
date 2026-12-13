@@ -269,3 +269,25 @@ export function buildComposerModel(snapshot, options = {}) {
     },
   };
 }
+
+/**
+ * Returns true ONLY when `snapshot.pendingQuestion` represents a real interactive
+ * blocking question (non-empty question text, selectable options, or an active tool call).
+ * Empty synthetic TUI prompts (`promptKind: "custom"`, `question: ""`, `options: []`)
+ * must NOT bypass multimodal `thiscloud-inbox` image delivery.
+ */
+export function isBlockingPendingQuestion(pendingQuestion) {
+  if (!pendingQuestion || typeof pendingQuestion !== "object") return false;
+  if (typeof pendingQuestion.tool === "string" && pendingQuestion.tool.trim().length > 0) return true;
+  if (typeof pendingQuestion.toolCallId === "string" && pendingQuestion.toolCallId.trim().length > 0) return true;
+  if (typeof pendingQuestion.question === "string" && pendingQuestion.question.trim().length > 0) return true;
+  if (Array.isArray(pendingQuestion.options) && pendingQuestion.options.length > 0) return true;
+  if (Array.isArray(pendingQuestion.questions)) {
+    for (const q of pendingQuestion.questions) {
+      if (!q || typeof q !== "object") continue;
+      if (typeof q.question === "string" && q.question.trim().length > 0) return true;
+      if (Array.isArray(q.options) && q.options.length > 0) return true;
+    }
+  }
+  return false;
+}

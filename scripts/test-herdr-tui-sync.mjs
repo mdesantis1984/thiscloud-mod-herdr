@@ -21,7 +21,9 @@ import {
   isPlainEditorContainer,
   parseHerdrPanelState,
   processComposerSubmitFile,
+  removeEmptyDirSafe,
   stripAnsi,
+  sweepStaleComposerDirs,
 } from "../extensions/thiscloud-herdr-tui-sync.js";
 
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
@@ -512,6 +514,10 @@ test("thiscloud_transcribe_media starts non-blocking background job and delivers
   const statusTool = tools.find((t) => t.name === "thiscloud_transcribe_status");
   assert.ok(mediaTool);
   assert.ok(statusTool);
+  assert.equal(mediaTool.exposure, "direct");
+  assert.equal(mediaTool.defaultActive, true);
+  assert.equal(statusTool.exposure, "direct");
+  assert.equal(statusTool.defaultActive, true);
 
   // Returns immediately without waiting for transcription to finish
   const res = await mediaTool.execute("call-1", { filePath: "/mock/voz.m4a", label: "Audio 1" });
@@ -544,4 +550,26 @@ test("thiscloud_transcribe_media starts non-blocking background job and delivers
   assert.equal(followUps[0].opts.deliverAs, "followUp");
   assert.match(followUps[0].msg.content, /Hola equipo, repasemos el sprint/);
   assert.match(buildTranscriptionCompletionMessage({ ok: false, label: "Video 1", error: "missing" }), /falló/);
+});
+
+test("sweepStaleComposerDirs removes empty orphaned inbox/outbox session dirs while keeping active and non-empty dirs", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-sweep-test-"));
+  try {
+    fs.mkdirSync(path.join(tmp, "thiscloud-inbox", "stale-empty"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "thiscloud-inbox", "active-sess"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "thiscloud-inbox", "non-empty"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "thiscloud-inbox", "non-empty", "msg.json"), "{}\n");
+    fs.mkdirSync(path.join(tmp, "thiscloud-outbox", "stale-empty"), { recursive: true });
+
+    const removed = sweepStaleComposerDirs(tmp, "active-sess");
+    assert.equal(removed, 2);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "stale-empty")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-outbox", "stale-empty")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "active-sess")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "non-empty")), true);
+    assert.equal(removeEmptyDirSafe(path.join(tmp, "thiscloud-inbox", "non-empty")), false);
+    assert.equal(removeEmptyDirSafe(path.join(tmp, "thiscloud-inbox", "active-sess")), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

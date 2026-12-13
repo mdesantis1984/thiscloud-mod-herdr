@@ -338,7 +338,11 @@ export function buildPromptWithAttachments(userText, attachments) {
     ? "Adjuntos referenciados por ID (las imágenes adjuntas siguen exactamente este orden):"
     : "Adjuntos referenciados por ID:";
 
-  const prefix = `${header}\n${manifestLines.join("\n")}`;
+  const transcribeDirective = hasTranscribableMedia
+    ? "\nNota para audio/video: si el usuario pide transcribir [Audio N] o [Video N], usá SIEMPRE la herramienta nativa `thiscloud_transcribe_media` (corre localmente en GPU en segundo plano con indicador de ETA en vivo en Herdr sin bloquear el diálogo; NO uses Read sobre archivos de audio/video)."
+    : "";
+
+  const prefix = `${header}\n${manifestLines.join("\n")}${transcribeDirective}`;
   const combinedText = cleanUserText
     ? `${prefix}\n\n${cleanUserText}`
     : `${prefix}\n\nAnalizá los adjuntos enviados.`;

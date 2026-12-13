@@ -32,6 +32,8 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/transcribe/runner.mjs")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/transcribe/herdr-transcribe.py")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/cards/todos-view.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-transcribe/herdr-transcribe.py")), true);

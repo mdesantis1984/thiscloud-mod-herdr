@@ -130,6 +130,11 @@ function install(target, agentDir, dryRun) {
       src: path.join(REPO_ROOT, "scripts", "herdr-voice-bridge.mjs"),
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-voice-bridge.mjs"),
     },
+    {
+      kind: "dir",
+      src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-transcribe"),
+      dest: path.join(target, "mods", "thiscloud-gentle-panel", "transcribe"),
+    },
     ...(agentDir
       ? [
           ...PI_EXTENSIONS.map((ext) => ({

@@ -793,6 +793,8 @@ export function createTranscriptionTools({
   const transcribeMediaTool = {
     name: "thiscloud_transcribe_media",
     label: "Transcribir audio o video (GPU/local)",
+    exposure: "direct",
+    defaultActive: true,
     description:
       "Starts a non-blocking local audio or video transcription job using Thiscloud Mod Herdr's native faster-whisper (large-v3 GPU/CUDA with automatic CPU fallback) engine. Returns immediately with jobId, statusPath, and outputPath so the orchestrator can keep conversing freely while Herdr displays a live ETA indicator. When finished, the completed transcript is delivered back to the session automatically.",
     promptSnippet:
@@ -899,6 +901,8 @@ export function createTranscriptionTools({
   const transcribeStatusTool = {
     name: "thiscloud_transcribe_status",
     label: "Estado de transcripciones",
+    exposure: "direct",
+    defaultActive: true,
     description:
       "Checks live progress, ETA, or final output path of active or recent background transcription jobs for this session.",
     promptSnippet: "Check progress/ETA or output of background audio/video transcription jobs",
@@ -937,6 +941,45 @@ export function createTranscriptionTools({
   };
 
   return [transcribeMediaTool, transcribeStatusTool];
+}
+
+export function removeEmptyDirSafe(dirPath) {
+  if (!dirPath) return false;
+  try {
+    const entries = fs.readdirSync(dirPath);
+    if (entries.length === 0) {
+      fs.rmdirSync(dirPath);
+      return true;
+    }
+  } catch {
+    // Ignore missing or busy directories.
+  }
+  return false;
+}
+
+/**
+ * Removes orphaned empty per-session directories under `desktop/thiscloud-inbox/` and
+ * `desktop/thiscloud-outbox/` (skipping `activeSlug`) so closed sessions leave zero clutter.
+ */
+export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
+  if (!desktopDir) return 0;
+  let removed = 0;
+  for (const sub of ["thiscloud-inbox", "thiscloud-outbox"]) {
+    const root = path.join(desktopDir, sub);
+    let entries;
+    try {
+      entries = fs.readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (activeSlug && name === activeSlug) continue;
+      if (removeEmptyDirSafe(path.join(root, name))) {
+        removed += 1;
+      }
+    }
+  }
+  return removed;
 }
 
 export default function thiscloudHerdrTuiSync(pi) {
@@ -1007,6 +1050,8 @@ export default function thiscloudHerdrTuiSync(pi) {
       clearInterval(inboxPollTimer);
       inboxPollTimer = null;
     }
+    removeEmptyDirSafe(activeInboxDir);
+    removeEmptyDirSafe(activeOutboxDir);
     activeSessionId = null;
     activeInboxDir = null;
     activeOutboxDir = null;
@@ -1016,6 +1061,7 @@ export default function thiscloudHerdrTuiSync(pi) {
     stopComposerInbox();
     const slug = sessionSlugForInbox(sessionId);
     if (!slug) return;
+    sweepStaleComposerDirs(desktopDir, slug);
     activeSessionId = sessionId;
     activeInboxDir = path.join(desktopDir, "thiscloud-inbox", slug);
     activeOutboxDir = path.join(desktopDir, "thiscloud-outbox", slug);
