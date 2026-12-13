@@ -1,4 +1,5 @@
 const MASCOT_ICON_BASE = "mods/thiscloud-gentle-panel/icons/mascots";
+export const MASCOT_BORDER_BEAM_ICON = `${MASCOT_ICON_BASE}/avatar-border-beam.svg`;
 
 const MASCOT_DEFS = {
   orchestrator: {
@@ -7,8 +8,11 @@ const MASCOT_DEFS = {
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-orchestrator-idle.png`,
     frames: [
+      `${MASCOT_ICON_BASE}/mascot-orchestrator-think.png`,
+      `${MASCOT_ICON_BASE}/mascot-orchestrator-code.png`,
+      `${MASCOT_ICON_BASE}/mascot-orchestrator-scan.png`,
       `${MASCOT_ICON_BASE}/mascot-orchestrator-work.png`,
-      `${MASCOT_ICON_BASE}/mascot-orchestrator-idle.png`,
+      `${MASCOT_ICON_BASE}/mascot-orchestrator-idea.png`,
     ],
   },
   explorer: {
@@ -17,7 +21,6 @@ const MASCOT_DEFS = {
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-explorer.png`,
     frames: [
-      `${MASCOT_ICON_BASE}/mascot-explorer.png`,
       `${MASCOT_ICON_BASE}/mascot-explorer.png`,
     ],
   },
@@ -28,7 +31,6 @@ const MASCOT_DEFS = {
     idleIcon: `${MASCOT_ICON_BASE}/mascot-worker.png`,
     frames: [
       `${MASCOT_ICON_BASE}/mascot-worker.png`,
-      `${MASCOT_ICON_BASE}/mascot-worker.png`,
     ],
   },
   verifier: {
@@ -38,20 +40,22 @@ const MASCOT_DEFS = {
     idleIcon: `${MASCOT_ICON_BASE}/mascot-verifier.png`,
     frames: [
       `${MASCOT_ICON_BASE}/mascot-verifier.png`,
-      `${MASCOT_ICON_BASE}/mascot-verifier.png`,
     ],
   },
   tools: {
     title: "Herramientas",
-    accentRole: "accent",
+    accentRole: "tools",
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-tools.png`,
     frames: [
       `${MASCOT_ICON_BASE}/mascot-tools.png`,
-      `${MASCOT_ICON_BASE}/mascot-tools.png`,
     ],
   },
 };
+
+export function getOrchestratorWorkFrameCount() {
+  return MASCOT_DEFS.orchestrator.frames.length;
+}
 
 function cleanText(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -143,13 +147,18 @@ export function collectActiveMascots(snapshot, companion) {
   return active;
 }
 
+function pickMascotFrame(def, frameIndex) {
+  const frames = Array.isArray(def?.frames) && def.frames.length > 0 ? def.frames : [def?.idleIcon];
+  const slot = Math.abs(Math.floor(frameIndex)) % frames.length;
+  return frames[slot] ?? def?.idleIcon;
+}
+
 /**
  * Resolves the live AI Mascot avatar view model for the left side of the Herdr composer.
  * Zero animations run when `active === false` (idle).
  */
 export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotationTick = 0 } = {}) {
   const activeSubagents = collectActiveMascots(snapshot, companion);
-  const frameSlot = Math.abs(Math.floor(frameIndex)) % 2;
 
   if (activeSubagents.length > 0) {
     const idx = Math.abs(Math.floor(rotationTick)) % activeSubagents.length;
@@ -161,8 +170,8 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
       active: true,
       kind: current.kind,
       isImage: Boolean(def.isImage),
-      icon: def.frames[frameSlot],
-      ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+      icon: pickMascotFrame(def, frameIndex),
+      beamIcon: MASCOT_BORDER_BEAM_ICON,
       accentRole: def.accentRole,
       roleTitle: def.title,
       label: `${current.label}${countSuffix}`,
@@ -182,8 +191,8 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
       active: true,
       kind: "tools",
       isImage: Boolean(def.isImage),
-      icon: def.frames[frameSlot],
-      ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+      icon: pickMascotFrame(def, frameIndex),
+      beamIcon: MASCOT_BORDER_BEAM_ICON,
       accentRole: def.accentRole,
       roleTitle: def.title,
       label: toolLabel,
@@ -209,8 +218,8 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
       active: true,
       kind: "orchestrator",
       isImage: Boolean(def.isImage),
-      icon: def.frames[frameSlot],
-      ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+      icon: pickMascotFrame(def, frameIndex),
+      beamIcon: MASCOT_BORDER_BEAM_ICON,
       accentRole: def.accentRole,
       roleTitle: def.title,
       label: statusLabel === "Idle" ? "Trabajando…" : statusLabel,
@@ -227,7 +236,7 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
     kind: "orchestrator",
     isImage: Boolean(def.isImage),
     icon: def.idleIcon,
-    ringIcon: `${MASCOT_ICON_BASE}/mascot-ring.svg`,
+    beamIcon: MASCOT_BORDER_BEAM_ICON,
     accentRole: "muted",
     roleTitle: def.title,
     label: "Listo",

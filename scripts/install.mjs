@@ -55,7 +55,7 @@ function copyDirClean(src, dest) {
     recursive: true,
     filter: (sourcePath) => {
       const base = path.basename(sourcePath);
-      return base !== "gpui-kit.d.ts" && base !== "jsconfig.json";
+      return base !== "gpui-kit.d.ts" && base !== "jsconfig.json" && base !== "attachments";
     },
   });
 }

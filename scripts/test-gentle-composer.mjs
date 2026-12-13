@@ -12,13 +12,23 @@ import {
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
+  THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   buildOutboxActionPath,
+  buildThiscloudOutboxPath,
+  dispatchMultimodalPrompt,
   dispatchSendPrompt,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
 import {
+  appendComposerAttachments,
+  buildPromptWithAttachments,
+  classifyAttachmentPath,
+  removeComposerAttachment,
+} from "../mods/thiscloud-gentle-panel/composer/attachments-model.js";
+import {
   classifyMascotRole,
   collectActiveMascots,
+  getOrchestratorWorkFrameCount,
   resolveMascotState,
 } from "../mods/thiscloud-gentle-panel/composer/mascot-model.js";
 import {
@@ -212,14 +222,16 @@ test("mascot-model classifies subagents, rotates parallel mascots, stays idle wi
   assert.equal(idle.isImage, true);
   assert.match(idle.icon, /mascot-orchestrator-idle\.png$/);
 
-  // Main working (no subagents) -> orchestrator work/idle PNG alternation
-  const workingA = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: 0 });
-  const workingB = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: 1 });
-  assert.equal(workingA.active, true);
-  assert.equal(workingA.kind, "orchestrator");
-  assert.notEqual(workingA.icon, workingB.icon);
+  // Main working (no subagents) -> at least 5 distinct working poses cycling smoothly
+  assert.ok(getOrchestratorWorkFrameCount() >= 5, "orchestrator must have >= 5 working movements");
+  const workFrames = Array.from({ length: getOrchestratorWorkFrameCount() }, (_, i) =>
+    resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: i }),
+  );
+  assert.equal(workFrames[0].active, true);
+  assert.equal(workFrames[0].kind, "orchestrator");
+  assert.equal(new Set(workFrames.map((f) => f.icon)).size, workFrames.length);
 
-  // Parallel subagents -> rotates cleanly between explorer and verifier
+  // Parallel subagents -> rotates cleanly between explorer and verifier with distinct border beam colors
   const snap = {
     activity: { working: true },
     agents: [{ id: "a1", name: "gentle-ai-explore", status: "running", task: "Map files" }],
@@ -231,17 +243,81 @@ test("mascot-model classifies subagents, rotates parallel mascots, stays idle wi
 
   const first = resolveMascotState(snap, companion, { frameIndex: 0, rotationTick: 0 });
   const second = resolveMascotState(snap, companion, { frameIndex: 1, rotationTick: 1 });
+  const toolsState = resolveMascotState(
+    { activity: { working: true } },
+    { active: [{ name: "mcp_search", label: "Search" }] },
+    { frameIndex: 0 },
+  );
   assert.equal(first.kind, "explorer");
   assert.equal(first.count, 2);
   assert.match(first.label, /\(\+1\)$/);
   assert.equal(second.kind, "verifier");
   assert.equal(second.count, 2);
+  assert.equal(toolsState.kind, "tools");
+  // Every role has a distinct accentRole so switching subagents changes the border beam color
+  assert.equal(new Set([workFrames[0].accentRole, first.accentRole, second.accentRole, toolsState.accentRole]).size, 4);
 
-  // Verify every mascot PNG & ring SVG referenced exists on disk
+  // Verify every mascot PNG & border beam SVG referenced exists on disk
   const repoRoot = path.resolve(import.meta.dirname, "..");
-  for (const state of [idle, workingA, workingB, first, second]) {
+  for (const state of [idle, ...workFrames, first, second, toolsState]) {
     assert.equal(fs.existsSync(path.join(repoRoot, state.icon)), true, `missing ${state.icon}`);
-    assert.equal(fs.existsSync(path.join(repoRoot, state.ringIcon)), true, `missing ${state.ringIcon}`);
+    assert.equal(fs.existsSync(path.join(repoRoot, state.beamIcon)), true, `missing ${state.beamIcon}`);
+  }
+});
+
+test("attachments-model classifies images/documents/videos, numbers sequentially, renumbers on delete, and builds unambiguous ID prompt", async () => {
+  assert.equal(classifyAttachmentPath("/tmp/shot.PNG"), "image");
+  assert.equal(classifyAttachmentPath("/tmp/demo.mp4"), "video");
+  assert.equal(classifyAttachmentPath("/tmp/spec.pdf"), "document");
+
+  let list = appendComposerAttachments([], [
+    { uid: "u1", sourcePath: "/tmp/a.png", stagedAbsPath: "/staged/u1.png", previewRelPath: "mods/thiscloud-gentle-panel/attachments/u1.png" },
+    { uid: "u2", sourcePath: "/tmp/b.jpg", stagedAbsPath: "/staged/u2.jpg", previewRelPath: "mods/thiscloud-gentle-panel/attachments/u2.jpg" },
+    { uid: "u3", sourcePath: "/staged/clip1.png", stagedAbsPath: "/staged/clip1.png", previewRelPath: "mods/thiscloud-gentle-panel/attachments/clip1.png", fromClipboard: true, name: "portapapeles.png" },
+    { uid: "u4", sourcePath: "/tmp/report.pdf" },
+    { uid: "u5", sourcePath: "/tmp/walkthrough.mp4" },
+  ]);
+  assert.deepEqual(
+    list.map((i) => i.label),
+    ["Imagen 1", "Imagen 2", "Imagen 3", "Doc 1", "Video 1"],
+  );
+
+  // Removing Imagen 2 renumbers cleanly with no gaps
+  list = removeComposerAttachment(list, "u2");
+  assert.deepEqual(
+    list.map((i) => i.label),
+    ["Imagen 1", "Imagen 2", "Doc 1", "Video 1"],
+  );
+
+  const built = buildPromptWithAttachments("Compará Imagen 1 con Imagen 2 y revisá el video", list);
+  assert.equal(built.hasAttachments, true);
+  assert.equal(built.hasImages, true);
+  assert.equal(built.images.length, 2);
+  assert.equal(built.images[0].id, "Imagen 1");
+  assert.equal(built.images[1].id, "Imagen 2");
+  assert.match(built.text, /\[Imagen 1\] \/tmp\/a\.png/);
+  assert.match(built.text, /\[Imagen 2\] portapapeles\.png \(portapapeles\)/);
+  assert.match(built.text, /\[Doc 1\] \/tmp\/report\.pdf/);
+  assert.match(built.text, /\[Video 1\] walkthrough\.mp4 — enlace\/ruta: file:\/\/\/tmp\/walkthrough\.mp4/);
+  assert.match(built.text, /Compará Imagen 1 con Imagen 2/);
+
+  // Multimodal dispatch writes thiscloud.composer-submit/v1 into desktop/thiscloud-inbox
+  const writes = [];
+  const snapshot = { identity: { sessionId: "sess-multi", agentDir: "/tmp/agent" } };
+  const res = await dispatchMultimodalPrompt(snapshot, { text: built.text, images: built.images }, async (target, content) => {
+    writes.push({ target, content });
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.outboxPath, buildThiscloudOutboxPath("/tmp/agent", "sess-multi", res.id));
+  assert.equal(writes.length, 1);
+  const parsed = JSON.parse(writes[0].content);
+  assert.equal(parsed.schema, THISCLOUD_COMPOSER_SUBMIT_SCHEMA);
+  assert.equal(parsed.images.length, 2);
+
+  // Verify new composer icons exist on disk
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const icon of ["commands.svg", "paperclip.svg", "file-doc.svg", "video.svg", "mascots/avatar-border-beam.svg"]) {
+    assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons", icon)), true, `missing ${icon}`);
   }
 });
 
