@@ -17,6 +17,9 @@ import {
 import {
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
+  THISCLOUD_SET_THINKING_SCHEMA,
+  buildThiscloudSetThinkingAction,
+  dispatchThiscloudSetThinkingLevel,
   buildOutboxActionPath,
   buildSetPermissionModeAction,
   buildThiscloudOutboxPath,
@@ -57,6 +60,15 @@ import {
   subscriptionBarTone,
 } from "../mods/thiscloud-gentle-panel/composer/usage-modal-model.js";
 import { collectLocalStatsForDirs } from "../mods/thiscloud-gentle-panel/composer/local-stats-collector.mjs";
+import {
+  buildEffortPopoverModel,
+  effortFillWidth,
+  effortFraction,
+  effortKnobLeft,
+  effortStep,
+  readHideThinkingBlock,
+  toggleHideThinkingBlockInSettings,
+} from "../mods/thiscloud-gentle-panel/composer/effort-model.js";
 import {
   ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
@@ -1058,4 +1070,56 @@ test("local-stats-collector streams session JSONL files and computes exact total
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("effort-model and dispatchThiscloudSetThinkingLevel replicate Gentle GPUI ESFUERZO slider and settings toggle", async () => {
+  const levels = ["low", "medium", "high", "xhigh"];
+  assert.equal(effortFraction(levels, "low"), 0);
+  assert.equal(effortFraction(levels, "xhigh"), 1);
+  assert.equal(effortStep(levels, "medium", true), "high");
+  assert.equal(effortStep(levels, "medium", false), "low");
+  assert.equal(effortStep(levels, "low", false), "low");
+  assert.equal(effortStep(levels, "xhigh", true), "xhigh");
+  assert.ok(effortKnobLeft(1) > effortKnobLeft(0));
+  assert.ok(effortFillWidth(1) > effortFillWidth(0));
+
+  const medModel = buildEffortPopoverModel({ model: { effort: "medium" } });
+  assert.equal(medModel.currentId, "medium");
+  assert.equal(medModel.title, "Equilibrado");
+  assert.equal(medModel.detail, "Lo piensa bien sin tardar");
+  assert.match(medModel.icon, /bulb\.svg$/);
+  assert.deepEqual(medModel.levels.map((l) => l.short), ["low", "med", "high", "xhigh"]);
+
+  const highModel = buildEffortPopoverModel({ model: { effort: "high" } });
+  assert.equal(highModel.title, "Pensamiento profundo");
+  assert.match(highModel.icon, /atom\.svg$/);
+
+  const xhighModel = buildEffortPopoverModel({ model: { effort: "xhigh" } });
+  assert.equal(xhighModel.title, "Extra profundo");
+  assert.match(xhighModel.icon, /zap\.svg$/);
+
+  const lowModel = buildEffortPopoverModel({ model: { effort: "low" } });
+  assert.equal(lowModel.title, "Pensamiento liviano");
+  assert.match(lowModel.icon, /leaf\.svg$/);
+
+  assert.equal(readHideThinkingBlock('{"theme":"Rose"}'), false);
+  const hiddenRaw = toggleHideThinkingBlockInSettings('{"theme":"Rose"}', true);
+  assert.equal(readHideThinkingBlock(hiddenRaw), true);
+  assert.equal(JSON.parse(hiddenRaw).theme, "Rose");
+
+  assert.equal(buildThiscloudSetThinkingAction("sess-1", "invalid"), null);
+  assert.equal(buildThiscloudSetThinkingAction("sess-1", "high", "2026-12-13T00:00:00Z", "../bad"), null);
+  const act = buildThiscloudSetThinkingAction("sess-1", "xhigh");
+  assert.equal(act.schema, THISCLOUD_SET_THINKING_SCHEMA);
+  assert.equal(act.level, "xhigh");
+
+  const writes = [];
+  const res = await dispatchThiscloudSetThinkingLevel(
+    { identity: { sessionId: "sess-1", agentDir: "/mock/home/.gentle-shell/agent" } },
+    "high",
+    async (target, content) => writes.push({ target, content }),
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.path, /thiscloud-inbox\/sess-1\//);
+  assert.equal(JSON.parse(writes[0].content).level, "high");
 });

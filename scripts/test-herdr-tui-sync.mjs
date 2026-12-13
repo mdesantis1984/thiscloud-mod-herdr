@@ -12,6 +12,7 @@ import {
 import {
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
+  THISCLOUD_SET_THINKING_SCHEMA,
   buildMultimodalUserContent,
   buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
@@ -24,6 +25,7 @@ import {
   parseHerdrPanelState,
   processComposerSubmitFile,
   processPermissionModeActionFile,
+  processThinkingLevelActionFile,
   removeEmptyDirSafe,
   stripAnsi,
   sweepStaleComposerDirs,
@@ -718,6 +720,51 @@ test("processPermissionModeActionFile and discoverGentleYoloAdapter enforce sess
     assert.equal(raceRes.error, "read_failed");
 
     assert.equal(applied.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("processThinkingLevelActionFile applies valid levels and rejects invalid level or session mismatch", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-think-action-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const applied = [];
+    const applyFn = async (level) => {
+      applied.push(level);
+      return { ok: true, requested: level, level };
+    };
+
+    const okFile = path.join(tmp, "act_think_1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({ schema: THISCLOUD_SET_THINKING_SCHEMA, id: "act_think_1", sessionId: "sess-42", level: "xhigh" }),
+    );
+    const okRes = await processThinkingLevelActionFile(okFile, outboxDir, "sess-42", applyFn);
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(applied, ["xhigh"]);
+    const receipt = JSON.parse(fs.readFileSync(path.join(outboxDir, "act_think_1.json"), "utf8"));
+    assert.equal(receipt.ok, true);
+    assert.equal(receipt.result.level, "xhigh");
+
+    const missingSid = path.join(tmp, "act_think_nosid.json");
+    fs.writeFileSync(
+      missingSid,
+      JSON.stringify({ schema: THISCLOUD_SET_THINKING_SCHEMA, id: "act_think_nosid", level: "low" }),
+    );
+    const missingRes = await processThinkingLevelActionFile(missingSid, outboxDir, "sess-42", applyFn);
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.error, "session_mismatch");
+
+    const badLevel = path.join(tmp, "act_think_bad.json");
+    fs.writeFileSync(
+      badLevel,
+      JSON.stringify({ schema: THISCLOUD_SET_THINKING_SCHEMA, id: "act_think_bad", sessionId: "sess-42", level: "turbo" }),
+    );
+    const badRes = await processThinkingLevelActionFile(badLevel, outboxDir, "sess-42", applyFn);
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.error, "invalid_level");
+    assert.deepEqual(applied, ["xhigh"]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

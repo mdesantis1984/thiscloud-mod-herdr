@@ -14,8 +14,10 @@ import {
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
 export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1";
+export const THISCLOUD_SET_THINKING_SCHEMA = "thiscloud.set-thinking-level/v1";
 const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
 const ALLOWED_PERMISSION_MODES = new Set(["normal", "auto", "yolo", "super-yolo"]);
+const ALLOWED_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
 const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
 const LAYOUT_NODE_SYM = Symbol.for("@earendil-works/pi-tui/layout-node");
@@ -340,6 +342,81 @@ export async function processPermissionModeActionFile(
         ok: false,
         id: actionId,
         error: { code: result?.code || "apply_failed", message: result?.error || "No se pudo cambiar el modo" },
+      });
+      return { ok: false, error: result?.code || "apply_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "apply_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "apply_exception" };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.set-thinking-level/v1` inbox file, applies the requested
+ * reasoning effort level via Pi's official `pi.setThinkingLevel(level)` API,
+ * and writes an atomic `0600` receipt to `outboxDir`.
+ */
+export async function processThinkingLevelActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  applyThinkingLevel,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SET_THINKING_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const level = typeof parsed.level === "string" ? parsed.level.trim().toLowerCase() : "";
+  if (!ALLOWED_THINKING_LEVELS.has(level)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_level", message: `Nivel de esfuerzo inválido: ${level}` },
+    });
+    return { ok: false, error: "invalid_level" };
+  }
+  try {
+    const result = await applyThinkingLevel(level);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "apply_failed", message: result?.error || "No se pudo cambiar el esfuerzo" },
       });
       return { ok: false, error: result?.code || "apply_failed" };
     }
@@ -1181,6 +1258,24 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
   };
 
+  const applyLiveThinkingLevel = async (level) => {
+    if (typeof pi?.setThinkingLevel !== "function") {
+      return { ok: false, code: "unsupported", error: "pi.setThinkingLevel no disponible" };
+    }
+    pi.setThinkingLevel(level);
+    const effective = typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : level;
+    try {
+      activeSessionCtx?.ui?.requestRender?.();
+    } catch {
+      // Best-effort UI refresh.
+    }
+    return {
+      ok: true,
+      requested: level,
+      level: typeof effective === "string" && effective ? effective : level,
+    };
+  };
+
   let permissionActionQueue = Promise.resolve();
 
   const drainComposerInbox = () => {
@@ -1213,6 +1308,25 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               applyLivePermissionMode,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (schema === THISCLOUD_SET_THINKING_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processThinkingLevelActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyLiveThinkingLevel,
             ),
           )
           .catch(() => null)

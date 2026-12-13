@@ -31,6 +31,7 @@ import {
   dispatchMultimodalPrompt,
   dispatchSetPermissionMode,
   dispatchThiscloudSetPermissionMode,
+  dispatchThiscloudSetThinkingLevel,
   dispatchAbortTurn,
   waitForActionResult,
 } from "./actions.js";
@@ -73,6 +74,14 @@ import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
 import { renderPlanLimitsPopover } from "./composer/plan-limits-view.js";
+import {
+  buildEffortPopoverModel,
+  effortStep,
+  normalizeEffortLevel,
+  readHideThinkingBlock,
+  toggleHideThinkingBlockInSettings,
+} from "./composer/effort-model.js";
+import { renderEffortPopover } from "./composer/effort-view.js";
 import {
   buildLocalStatsSummary,
   buildUsageSubscriptionCards,
@@ -303,6 +312,7 @@ const SHARED_FEED_CACHE = {
   companions: new Map(),
   terminalMeta: new Map(),
   optimisticPermission: new Map(),
+  optimisticEffort: new Map(),
   localStats: null,
 };
 
@@ -361,6 +371,30 @@ export default class ThiscloudGentlePanel extends View {
       };
       if (!checking() && this.planLimitsPopover.refreshing && this.planLimitsPopover.snapshotPath) {
         this.schedulePlanLimitsPopoverReload(cx, 1200);
+      }
+      return;
+    }
+
+    const effortPopover = props()?.effortPopover ?? null;
+    if (effortPopover) {
+      this.effortPopover = {
+        snapshot: effortPopover.snapshot ?? null,
+        currentLevel: normalizeEffortLevel(effortPopover.currentLevel ?? effortPopover.snapshot?.model?.effort ?? "medium"),
+        thinkingShown: effortPopover.thinkingShown !== false,
+        settingsPath: effortPopover.settingsPath ?? null,
+        originId: effortPopover.originId ?? null,
+        focus: cx.focus_handle(),
+      };
+      this.effortPopover.focus.focus();
+      if (!checking() && this.effortPopover.settingsPath) {
+        const sp = this.effortPopover.settingsPath;
+        cx.spawn(async (innerCx) => {
+          const raw = await readTextFile(sp).catch(() => null);
+          if (raw !== null && this.effortPopover) {
+            this.effortPopover.thinkingShown = !readHideThinkingBlock(raw);
+            innerCx.notify();
+          }
+        });
       }
       return;
     }
@@ -579,6 +613,7 @@ export default class ThiscloudGentlePanel extends View {
       this.composerPermissionsMenuOpen = false;
       this.composerPendingPermissionMode = null;
       this.composerPermissionStatusNote = null;
+      this.composerThinkingShown = true;
       this.composerOriginId = `comp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       this.lastComposerPopupActionToken = shared(COMPOSER_POPUP_ACTION_KEY)?.t ?? null;
       this.transcribeJobs = [];
@@ -1238,6 +1273,120 @@ export default class ThiscloudGentlePanel extends View {
           agentDir,
         },
       },
+    });
+  }
+
+  handleComposerEffortClick(snapshot, event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const optimistic = sid ? SHARED_FEED_CACHE.optimisticEffort.get(sid) : null;
+    const currentLevel = normalizeEffortLevel(
+      (optimistic && Date.now() - optimistic.at < 8000 ? optimistic.level : null)
+        ?? snapshot?.model?.effort
+        ?? "medium",
+    );
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    const width = 320;
+    const height = 316;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        effortPopover: {
+          snapshot: snapshot ?? null,
+          currentLevel,
+          thinkingShown: this.composerThinkingShown !== false,
+          settingsPath,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  handleComposerSetThinkingLevel(levelId, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    const level = normalizeEffortLevel(levelId);
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const sid = snapshot?.identity?.sessionId ?? null;
+    if (sid) {
+      SHARED_FEED_CACHE.optimisticEffort.set(sid, { level, at: Date.now() });
+    }
+    if (!fromRender) cx.notify();
+
+    if (!snapshot) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await dispatchThiscloudSetThinkingLevel(snapshot, level, writeTextFile);
+        if (res.ok && res.outboxPath) {
+          const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+            timeoutMs: 1200,
+            intervalMs: 50,
+          });
+          if (receipt?.ok && typeof receipt.result?.level === "string" && sid) {
+            SHARED_FEED_CACHE.optimisticEffort.set(sid, {
+              level: normalizeEffortLevel(receipt.result.level),
+              at: Date.now(),
+            });
+          } else if (!receipt?.ok && sid) {
+            SHARED_FEED_CACHE.optimisticEffort.delete(sid);
+          }
+        }
+        this.scheduleRefresh(innerCx, true);
+        innerCx.timer.after(450, (tCx) => this.scheduleRefresh(tCx, true));
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerSetThinkingShown(shown, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    const nextShown = Boolean(shown);
+    const desiredHide = !nextShown;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    const terminal = ctx.terminal;
+
+    this.composerThinkingShown = nextShown;
+    if (!fromRender) cx.notify();
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const raw = await readTextFile(settingsPath).catch(() => null);
+        const currentHide = readHideThinkingBlock(raw);
+        if (currentHide === desiredHide) return;
+
+        // Prefer Pi's live keybinding (`ctrl+t` = `app.thinking.toggle`), which updates
+        // both visible assistant thinking blocks in the TUI and `settings.json` atomically.
+        let toggledLive = false;
+        if (terminal) {
+          const r = await hc(["keys", terminal, "ctrl+t"]).catch(() => null);
+          if (r && r.code === 0) toggledLive = true;
+        }
+        if (!toggledLive) {
+          const updated = toggleHideThinkingBlockInSettings(raw, desiredHide);
+          await writeTextFile(settingsPath, updated, raw).catch(() => {});
+        }
+      } finally {
+        innerCx.notify();
+      }
     });
   }
 
@@ -3775,6 +3924,52 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.effortPopover) {
+      const ep = this.effortPopover;
+      const effortModel = buildEffortPopoverModel(ep.snapshot, {
+        levelOverride: ep.currentLevel,
+        thinkingShown: ep.thinkingShown,
+      });
+      const emitLevel = (nextLevel, innerCx) => {
+        const normalized = normalizeEffortLevel(nextLevel);
+        if (ep.currentLevel === normalized) return;
+        ep.currentLevel = normalized;
+        setShared(COMPOSER_POPUP_ACTION_KEY, {
+          t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          originId: ep.originId ?? null,
+          type: "pick-effort",
+          level: normalized,
+        });
+        innerCx.notify();
+      };
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderEffortPopover(effortModel, t, {
+            focusHandle: ep.focus,
+            onSelectLevel: (levelId, innerCx) => emitLevel(levelId, innerCx),
+            onStepLevel: (up, innerCx) => {
+              const ids = effortModel.levels.map((l) => l.id);
+              const next = effortStep(ids, ep.currentLevel, up);
+              if (next) emitLevel(next, innerCx);
+            },
+            onToggleThinkingShown: (shown, innerCx) => {
+              if (ep.thinkingShown === Boolean(shown)) return;
+              ep.thinkingShown = Boolean(shown);
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: ep.originId ?? null,
+                type: "toggle-thinking-shown",
+                shown: Boolean(shown),
+              });
+              innerCx.notify();
+            },
+            onClose: () => closeOverlay(props().overlay),
+          }),
+        );
+    }
+
     if (this.planLimitsPopover) {
       const pp = this.planLimitsPopover;
       return v_flex()
@@ -3849,6 +4044,10 @@ export default class ThiscloudGentlePanel extends View {
         } else if (popupAction.type === "plan-refresh") {
           const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
           this.handleComposerRefreshPlanUsage(snapNow, popupAction.providerId ?? null, cx);
+        } else if (popupAction.type === "pick-effort" && popupAction.level) {
+          this.handleComposerSetThinkingLevel(popupAction.level, cx, { fromRender: true });
+        } else if (popupAction.type === "toggle-thinking-shown" && typeof popupAction.shown === "boolean") {
+          this.handleComposerSetThinkingShown(popupAction.shown, cx, { fromRender: true });
         }
       }
       const ctx = readFocusedContext();
@@ -3891,6 +4090,20 @@ export default class ThiscloudGentlePanel extends View {
         pendingMode: this.composerPendingPermissionMode,
         statusNote: this.composerPermissionStatusNote,
       });
+      const optimisticEff = sid ? SHARED_FEED_CACHE.optimisticEffort.get(sid) : null;
+      let effectiveEffortLevel = snapshot?.model?.effort ?? "medium";
+      if (optimisticEff && snapshot) {
+        const liveEff = normalizeEffortLevel(snapshot?.model?.effort ?? "medium");
+        if (liveEff === optimisticEff.level || Date.now() - optimisticEff.at > 8000) {
+          SHARED_FEED_CACHE.optimisticEffort.delete(sid);
+        } else {
+          effectiveEffortLevel = optimisticEff.level;
+        }
+      }
+      const effortModel = buildEffortPopoverModel(snapshot, {
+        levelOverride: effectiveEffortLevel,
+        thinkingShown: this.composerThinkingShown !== false,
+      });
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
@@ -3899,6 +4112,7 @@ export default class ThiscloudGentlePanel extends View {
         attachMenuOpen: this.composerAttachMenuOpen,
         permissionsModel,
         permissionsMenuOpen: this.composerPermissionsMenuOpen,
+        effortModel,
         transcriptionBanner,
         textareaState: this.composerInput,
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
@@ -3908,6 +4122,7 @@ export default class ThiscloudGentlePanel extends View {
         onStop: (cx) => this.handleComposerStop(cx),
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
         onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
+        onOpenEffort: (e) => this.handleComposerEffortClick(snapshot, e),
         onOpenChanges: () => {
           const firstFile = snapshot?.changes?.files?.[0] ?? null;
           if (snapshot && firstFile) {

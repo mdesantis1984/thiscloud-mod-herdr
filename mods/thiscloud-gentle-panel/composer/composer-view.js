@@ -697,6 +697,7 @@ export function renderComposerBar(
     attachMenuOpen = false,
     permissionsModel = null,
     permissionsMenuOpen = false,
+    effortModel = null,
     transcriptionBanner = null,
     textareaState,
     hasText,
@@ -706,6 +707,7 @@ export function renderComposerBar(
     onStop,
     onOpenContextPopover,
     onOpenPlanLimits,
+    onOpenEffort,
     onOpenChanges,
     onPlusClick,
     onAttachClick,
@@ -933,20 +935,29 @@ export function renderComposerBar(
             .child(div().text_size(12.5).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
             .child(div().text_size(11).text_color(t.muted).child("▾")),
         )
-        // Reasoning effort indicator
-        .child(
-          h_flex()
+        // Reasoning effort selector trigger (opens "ESFUERZO" slider popover)
+        .child((() => {
+          const effIcon = effortModel?.icon ?? "mods/thiscloud-gentle-panel/icons/bulb.svg";
+          const effName = effortModel?.name ?? model.effortLabel;
+          const effTip = effortModel?.tooltip ?? `Esfuerzo de razonamiento: ${effName}`;
+          return h_flex()
             .id("composer-effort-pill")
-            .px(5)
-            .py(3)
+            .px(7)
+            .py(3.5)
             .gap(5)
             .items_center()
-            .rounded(7)
-            .tooltip(`Esfuerzo de razonamiento: ${model.effortLabel}`)
+            .rounded(8)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.raised ?? t.hover).text_color(t.foreground))
+            .tooltip(`${effTip} · Clic para ajustar`)
             .text_color(t.muted)
-            .child(svg("mods/thiscloud-gentle-panel/icons/bulb.svg").size(17))
-            .child(div().text_size(12.5).text_color(t.muted).child(model.effortLabel)),
-        )
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenEffort?.(e, cx);
+            })
+            .child(svg(effIcon).size(17))
+            .child(div().text_size(12.5).text_color(t.muted).child(effName));
+        })())
         // Plan usage limits gauge percentage (clickable — opens "Límites de uso del plan" popover)
         .when(Boolean(model.planLimits?.hasWindows), (el) => {
           const planTone = model.planLimits.tone === "danger"

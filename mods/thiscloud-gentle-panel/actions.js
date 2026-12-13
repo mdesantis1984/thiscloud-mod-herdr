@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "crypto";
 export const DESKTOP_ACTION_SCHEMA = "gentle-shell.desktop-action/v1";
 export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
 export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1";
+export const THISCLOUD_SET_THINKING_SCHEMA = "thiscloud.set-thinking-level/v1";
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 const SAFE_ACTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -361,6 +362,62 @@ export async function dispatchThiscloudSetPermissionMode(
     return { ok: false, reason: "missing_session_context" };
   }
   const action = buildThiscloudSetPermissionAction(sessionId, mode, persist);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildThiscloudInboxPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildThiscloudOutboxPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
+export function buildThiscloudSetThinkingAction(
+  sessionId,
+  level,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const normalized = typeof level === "string" ? level.trim().toLowerCase() : "";
+  if (
+    normalized !== "off"
+    && normalized !== "minimal"
+    && normalized !== "low"
+    && normalized !== "medium"
+    && normalized !== "high"
+    && normalized !== "xhigh"
+    && normalized !== "max"
+  ) {
+    return null;
+  }
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_SET_THINKING_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    level: normalized,
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchThiscloudSetThinkingLevel(snapshot, level, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildThiscloudSetThinkingAction(sessionId, level);
   if (!action) {
     return { ok: false, reason: "invalid_action" };
   }
