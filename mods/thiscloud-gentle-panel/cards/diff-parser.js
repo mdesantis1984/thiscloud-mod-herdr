@@ -246,3 +246,87 @@ export function computeResizedDiffSize(start, dx, dy, axis = "se") {
   const nextH = axis === "s" || axis === "se" ? baseH + (Number.isFinite(dy) ? dy : 0) : baseH;
   return clampDiffInspectorSize(nextW, nextH);
 }
+
+/**
+ * Parses an SSH or HTTPS GitHub remote URL into normalized `{ owner, repo, slug, webUrl }`.
+ * Strips any embedded credentials and rejects non-GitHub hosts.
+ */
+export function parseGitHubRemote(remoteUrl) {
+  if (typeof remoteUrl !== "string") return null;
+  const trimmed = remoteUrl.trim();
+  if (!trimmed) return null;
+
+  let pathPart = null;
+  const scpMatch = trimmed.match(/^git@github\.com:([^/]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+  if (scpMatch) {
+    pathPart = [scpMatch[1], scpMatch[2]];
+  } else {
+    const urlMatch = trimmed.match(/^(?:https?|ssh):\/\/(?:[^@/\s]+@)?github\.com\/([^/]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+    if (urlMatch) {
+      pathPart = [urlMatch[1], urlMatch[2]];
+    }
+  }
+  if (!pathPart) return null;
+  const [owner, repo] = pathPart;
+  if (!owner || !repo || /[\s?#]/.test(owner) || /[\s?#]/.test(repo)) return null;
+  return {
+    owner,
+    repo,
+    slug: `${owner}/${repo}`,
+    webUrl: `https://github.com/${owner}/${repo}`,
+  };
+}
+
+/**
+ * Builds a safe GitHub blob URL for a tracked file on a branch.
+ */
+export function buildGitHubBlobUrl(remoteInfo, branch, relPath) {
+  if (!remoteInfo?.webUrl || typeof branch !== "string" || !branch.trim() || typeof relPath !== "string" || !relPath.trim()) {
+    return null;
+  }
+  const encodedBranch = branch.trim().split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  const encodedPath = relPath.trim().replace(/^\/+/, "").split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  return `${remoteInfo.webUrl}/blob/${encodedBranch}/${encodedPath}`;
+}
+
+/**
+ * Parses `git rev-list --left-right --count @{u}...HEAD` output (`<behind>\t<ahead>`).
+ */
+export function parseAheadBehind(stdout) {
+  if (typeof stdout !== "string" || !stdout.trim()) return null;
+  const parts = stdout.trim().split(/\s+/);
+  if (parts.length < 2) return null;
+  const behind = Number.parseInt(parts[0], 10);
+  const ahead = Number.parseInt(parts[1], 10);
+  if (!Number.isFinite(behind) || !Number.isFinite(ahead) || behind < 0 || ahead < 0) return null;
+  if (ahead === 0 && behind === 0) return { behind: 0, ahead: 0, label: "al día" };
+  const tokens = [];
+  if (ahead > 0) tokens.push(`↑${ahead}`);
+  if (behind > 0) tokens.push(`↓${behind}`);
+  return { behind, ahead, label: tokens.join(" ") };
+}
+
+/**
+ * Returns the parent directory of an absolute POSIX path.
+ */
+export function resolveParentDir(absPath) {
+  if (typeof absPath !== "string" || !absPath.trim()) return null;
+  const clean = absPath.trim().replace(/\/+$/, "");
+  const idx = clean.lastIndexOf("/");
+  if (idx < 0) return null;
+  return idx === 0 ? "/" : clean.slice(0, idx);
+}
+
+/**
+ * Aggregates total files, added lines, and deleted lines across the repo change list.
+ */
+export function summarizeRepoChanges(files) {
+  const list = Array.isArray(files) ? files : [];
+  let added = 0;
+  let deleted = 0;
+  for (const f of list) {
+    if (typeof f?.added === "number" && Number.isFinite(f.added)) added += f.added;
+    if (typeof f?.deleted === "number" && Number.isFinite(f.deleted)) deleted += f.deleted;
+  }
+  return { fileCount: list.length, added, deleted };
+}

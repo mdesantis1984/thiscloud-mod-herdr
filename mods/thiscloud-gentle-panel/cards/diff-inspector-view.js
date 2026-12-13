@@ -2,7 +2,12 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildChangesTree, flattenChangesTree } from "./changes-tree.js";
-import { DIFF_INSPECTOR_SIZE_LIMITS } from "./diff-parser.js";
+import {
+  DIFF_INSPECTOR_SIZE_LIMITS,
+  buildGitHubBlobUrl,
+  resolveParentDir,
+  summarizeRepoChanges,
+} from "./diff-parser.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -20,9 +25,11 @@ const HUNK_BG = "#60a5fa18";
  * right pane = Git context bar + Side-by-Side (Antes | Después) or Unified diff view.
  */
 export function renderDiffInspector({
+  cwd,
   files,
   selectedPath,
   branch,
+  repoContext,
   treeFilter,
   collapsedDirs,
   viewMode,
@@ -41,7 +48,10 @@ export function renderDiffInspector({
   onSetFilter,
   onSetViewMode,
   onCopyPath,
+  onCopyAbsPath,
   onCopyDiff,
+  onOpenUrl,
+  onOpenFolder,
   onToggleExpand,
   onResizeStart,
   onResizeMove,
@@ -355,57 +365,206 @@ export function renderDiffInspector({
 
   const stageLabel = diffState?.stageState || selectedFile?.status || null;
   const lastCommit = diffState?.lastCommit || null;
+  const repoSummary = summarizeRepoChanges(files);
+  const github = repoContext?.github ?? null;
+  const syncLabel = repoContext?.syncLabel ?? null;
+  const pr = repoContext?.pr ?? null;
+  const absFilePath = cwd && selectedPath
+    ? `${cwd.replace(/\/+$/, "")}/${selectedPath.replace(/^\/+/, "")}`
+    : selectedPath || null;
+  const parentDir = absFilePath ? resolveParentDir(absFilePath) : null;
+  const isUntrackedFile = stageLabel === "untracked" || selectedFile?.status === "untracked";
+  const githubFileUrl = !isUntrackedFile ? buildGitHubBlobUrl(github, branch, selectedPath) : null;
 
-  const contextBar = h_flex()
+  const topBanner = v_flex()
+    .id("diff-top-banner")
     .w_full()
-    .px(12)
-    .py(6)
-    .gap(8)
-    .items_center()
+    .px(14)
+    .py(7)
+    .gap(5)
     .border_b(1)
     .border_color(t.border)
     .bg(t.background)
-    .when(Boolean(branch), (el) =>
-      el.child(
-        div()
-          .px(6)
-          .py(1.5)
-          .rounded(4)
-          .bg(t.chrome)
-          .text_size(10.5)
-          .font_medium()
-          .text_color(t.muted)
-          .flex_none()
-          .child(`⎇ ${branch}`),
-      ),
+    .on_mouse_down("left", stopMouseDown)
+    .child(
+      h_flex()
+        .w_full()
+        .gap(8)
+        .items_center()
+        .when(Boolean(github), (el) =>
+          el.child(
+            div()
+              .id("diff-banner-github-repo")
+              .px(7)
+              .py(2)
+              .rounded(5)
+              .bg(t.chrome)
+              .border(1)
+              .border_color(t.border)
+              .cursor_pointer()
+              .text_size(11)
+              .font_semibold()
+              .text_color(t.foreground)
+              .hover((s) => s.bg(t.hover).text_color(t.accent ?? t.foreground))
+              .tooltip(`Abrir ${github.webUrl} en el navegador`)
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onOpenUrl?.(github.webUrl, cx))
+              .flex_none()
+              .child(`GitHub · ${github.slug} ↗`),
+          ),
+        )
+        .when(Boolean(branch), (el) =>
+          el.child(
+            div()
+              .px(7)
+              .py(2)
+              .rounded(5)
+              .bg(t.selected)
+              .text_size(11)
+              .font_medium()
+              .text_color(t.accent ?? t.foreground)
+              .flex_none()
+              .child(`⎇ ${branch}`),
+          ),
+        )
+        .when(Boolean(syncLabel), (el) =>
+          el.child(
+            div()
+              .px(6)
+              .py(2)
+              .rounded(5)
+              .bg(t.chrome)
+              .text_size(10.5)
+              .font_medium()
+              .text_color(syncLabel === "al día" ? doneColor : t.muted)
+              .flex_none()
+              .child(syncLabel),
+          ),
+        )
+        .when(Boolean(pr?.url), (el) =>
+          el.child(
+            div()
+              .id("diff-banner-github-pr")
+              .px(7)
+              .py(2)
+              .rounded(5)
+              .bg(t.chrome)
+              .border(1)
+              .border_color(t.border)
+              .cursor_pointer()
+              .text_size(10.5)
+              .font_semibold()
+              .text_color(pr.state === "OPEN" ? doneColor : t.accent ?? t.muted)
+              .hover((s) => s.bg(t.hover))
+              .tooltip(pr.title ? `PR #${pr.number}: ${pr.title}` : `Abrir PR #${pr.number}`)
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onOpenUrl?.(pr.url, cx))
+              .flex_none()
+              .child(`PR #${pr.number} · ${pr.state} ↗`),
+          ),
+        )
+        .child(div().flex_1())
+        .child(
+          h_flex()
+            .gap(6)
+            .items_center()
+            .flex_none()
+            .child(div().text_size(10.8).text_color(t.muted).child(`${repoSummary.fileCount} archivos`))
+            .child(div().text_size(10.8).font_semibold().text_color(repoSummary.added > 0 ? doneColor : t.dim).child(`+${repoSummary.added}`))
+            .child(div().text_size(10.8).font_semibold().text_color(repoSummary.deleted > 0 ? failColor : t.dim).child(`-${repoSummary.deleted}`)),
+        ),
     )
-    .when(Boolean(stageLabel), (el) =>
+    .when(Boolean(absFilePath), (el) =>
       el.child(
-        div()
-          .px(6)
-          .py(1.5)
-          .rounded(4)
-          .bg(t.selected)
-          .text_size(10.5)
-          .font_medium()
-          .text_color(stageLabel === "untracked" ? t.muted : stageLabel === "deleted" ? failColor : t.accent)
-          .flex_none()
-          .child(stageLabel),
+        h_flex()
+          .w_full()
+          .gap(8)
+          .items_center()
+          .child(
+            div()
+              .id("diff-banner-abs-path")
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .px(6)
+              .py(2)
+              .rounded(4)
+              .bg(t.chrome)
+              .cursor_pointer()
+              .text_size(10.8)
+              .text_color(copiedKind === "absPath" ? doneColor : t.muted)
+              .hover((s) => s.bg(t.hover).text_color(copiedKind === "absPath" ? doneColor : t.foreground))
+              .tooltip(copiedKind === "absPath" ? "Ubicación absoluta copiada" : `${absFilePath} (clic para copiar ubicación)`)
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onCopyAbsPath?.(absFilePath, cx))
+              .child(copiedKind === "absPath" ? `✓ Copiado: ${absFilePath}` : absFilePath),
+          )
+          .when(Boolean(parentDir), (row) =>
+            row.child(
+              div()
+                .id("diff-banner-open-folder")
+                .px(6)
+                .py(2)
+                .rounded(4)
+                .cursor_pointer()
+                .text_size(10.5)
+                .font_medium()
+                .text_color(t.muted)
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .tooltip(`Abrir carpeta ${parentDir}`)
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onOpenFolder?.(parentDir, cx))
+                .flex_none()
+                .child("Abrir carpeta"),
+            ),
+          )
+          .when(Boolean(githubFileUrl), (row) =>
+            row.child(
+              div()
+                .id("diff-banner-github-file")
+                .px(6)
+                .py(2)
+                .rounded(4)
+                .cursor_pointer()
+                .text_size(10.5)
+                .font_medium()
+                .text_color(t.accent ?? t.muted)
+                .hover((s) => s.bg(t.hover))
+                .tooltip("Ver este archivo en GitHub")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onOpenUrl?.(githubFileUrl, cx))
+                .flex_none()
+                .child("Ver en GitHub ↗"),
+            ),
+          )
+          .when(Boolean(stageLabel), (row) =>
+            row.child(
+              div()
+                .px(6)
+                .py(1.5)
+                .rounded(4)
+                .bg(t.selected)
+                .text_size(10.5)
+                .font_medium()
+                .text_color(stageLabel === "untracked" ? t.muted : stageLabel === "deleted" ? failColor : t.accent)
+                .flex_none()
+                .child(stageLabel),
+            ),
+          )
+          .when(Boolean(lastCommit), (row) =>
+            row.child(
+              div()
+                .max_w(320)
+                .truncate()
+                .text_size(10.5)
+                .text_color(t.dim)
+                .tooltip(`Último commit: ${lastCommit}`)
+                .flex_none()
+                .child(lastCommit),
+            ),
+          ),
       ),
-    )
-    .when(Boolean(lastCommit), (el) =>
-      el.child(
-        div()
-          .flex_1()
-          .min_w(0)
-          .truncate()
-          .text_size(10.8)
-          .text_color(t.dim)
-          .tooltip(lastCommit)
-          .child(`Último commit: ${lastCommit}`),
-      ),
-    )
-    .when(!lastCommit, (el) => el.child(div().flex_1()));
+    );
 
   const renderSplitCell = (cell, side) => {
     if (!cell) {
@@ -567,7 +726,6 @@ export function renderDiffInspector({
     .h_full()
     .min_h(0)
     .bg(t.background)
-    .child(contextBar)
     .when(viewMode === "split" && !diffState?.loading && !diffState?.error && !parsed?.isBinary && rows.length > 0, (el) =>
       el.child(
         h_flex()
@@ -678,6 +836,7 @@ export function renderDiffInspector({
     .on_window_mouse_move((e, cx) => onResizeMove?.(e, cx))
     .on_window_mouse_up("left", (_e, cx) => onResizeEnd?.(cx))
     .child(header)
+    .child(topBanner)
     .child(
       h_flex()
         .id("diff-inspector-body")

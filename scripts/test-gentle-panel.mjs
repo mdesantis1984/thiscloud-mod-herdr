@@ -13,6 +13,11 @@ import {
   parseUnifiedDiff,
   buildUntrackedDiffModel,
   parsePorcelainStageState,
+  parseGitHubRemote,
+  buildGitHubBlobUrl,
+  parseAheadBehind,
+  resolveParentDir,
+  summarizeRepoChanges,
   clampDiffInspectorSize,
   computeResizedDiffSize,
 } from "../mods/thiscloud-gentle-panel/cards/diff-parser.js";
@@ -710,4 +715,50 @@ test("diff-parser.js aligns side-by-side pairs, handles unified rows, untracked 
 
   assert.deepEqual(clampDiffInspectorSize(200, 200), { width: 700, height: 420 });
   assert.deepEqual(computeResizedDiffSize({ width: 1060, height: 680 }, 100, -50, "se"), { width: 1160, height: 630 });
+});
+
+test("diff-parser.js parses GitHub remotes, blob URLs, ahead/behind sync, parent dir, and repo summary", () => {
+  assert.deepEqual(parseGitHubRemote("git@github.com:ThisCloudServices/HomeLab.git"), {
+    owner: "ThisCloudServices",
+    repo: "HomeLab",
+    slug: "ThisCloudServices/HomeLab",
+    webUrl: "https://github.com/ThisCloudServices/HomeLab",
+  });
+  assert.deepEqual(parseGitHubRemote("https://user:token@github.com/ThisCloudServices/Thiscloud-Mod-Herdr.git"), {
+    owner: "ThisCloudServices",
+    repo: "Thiscloud-Mod-Herdr",
+    slug: "ThisCloudServices/Thiscloud-Mod-Herdr",
+    webUrl: "https://github.com/ThisCloudServices/Thiscloud-Mod-Herdr",
+  });
+  assert.deepEqual(parseGitHubRemote("ssh://git@github.com/foo/bar"), {
+    owner: "foo",
+    repo: "bar",
+    slug: "foo/bar",
+    webUrl: "https://github.com/foo/bar",
+  });
+  assert.equal(parseGitHubRemote("https://gitlab.com/foo/bar.git"), null);
+
+  const remote = parseGitHubRemote("git@github.com:ThisCloudServices/HomeLab.git");
+  assert.equal(
+    buildGitHubBlobUrl(remote, "feature/titan-driver-trial", "Proxmox-Homelab/runbooks/my file.md"),
+    "https://github.com/ThisCloudServices/HomeLab/blob/feature/titan-driver-trial/Proxmox-Homelab/runbooks/my%20file.md",
+  );
+  assert.equal(buildGitHubBlobUrl(null, "main", "README.md"), null);
+
+  assert.deepEqual(parseAheadBehind("0\t0\n"), { behind: 0, ahead: 0, label: "al día" });
+  assert.deepEqual(parseAheadBehind("2\t5\n"), { behind: 2, ahead: 5, label: "↑5 ↓2" });
+  assert.deepEqual(parseAheadBehind("0\t3\n"), { behind: 0, ahead: 3, label: "↑3" });
+  assert.equal(parseAheadBehind(""), null);
+
+  assert.equal(resolveParentDir("/mnt/repo/Proxmox-Homelab/runbooks/doc.md"), "/mnt/repo/Proxmox-Homelab/runbooks");
+  assert.equal(resolveParentDir("/README.md"), "/");
+
+  assert.deepEqual(
+    summarizeRepoChanges([
+      { path: "a.js", added: 10, deleted: 2 },
+      { path: "b.png", added: null, deleted: null },
+      { path: "c.js", added: 5, deleted: 0 },
+    ]),
+    { fileCount: 3, added: 15, deleted: 2 },
+  );
 });

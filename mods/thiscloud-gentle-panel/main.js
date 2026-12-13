@@ -42,6 +42,8 @@ import {
   buildUntrackedDiffModel,
   clampDiffInspectorSize,
   computeResizedDiffSize,
+  parseAheadBehind,
+  parseGitHubRemote,
   parsePorcelainStageState,
   parseUnifiedDiff,
 } from "./cards/diff-parser.js";
@@ -183,6 +185,7 @@ export default class ThiscloudGentlePanel extends View {
         treeFilter: "all",
         collapsedDirs: new Set(),
         viewMode: "split",
+        repoContext: { github: null, syncLabel: null, pr: null },
         diffCache: new Map(),
         copiedKind: null,
         copiedTimer: null,
@@ -195,8 +198,11 @@ export default class ThiscloudGentlePanel extends View {
         diffScroll: ScrollHandle.new(),
       };
       this.diffInspector.focus.focus();
-      if (!checking() && this.diffInspector.selectedPath) {
-        this.loadDiffForPath(this.diffInspector.selectedPath, cx);
+      if (!checking()) {
+        this.loadDiffRepoContext(cx);
+        if (this.diffInspector.selectedPath) {
+          this.loadDiffForPath(this.diffInspector.selectedPath, cx);
+        }
       }
       return;
     }
@@ -435,6 +441,52 @@ export default class ThiscloudGentlePanel extends View {
           selectedPath: file?.path ?? files[0].path,
         },
       },
+    });
+  }
+
+  loadDiffRepoContext(cx) {
+    const di = this.diffInspector;
+    if (!di || !di.cwd) return;
+    const cwd = di.cwd;
+
+    cx.spawn(async (cx) => {
+      try {
+        const [remoteRes, syncRes] = await Promise.all([
+          exec("git", [...GIT_READ_FLAGS, "remote", "get-url", "origin"], { cwd, timeout: 3000 }).catch(() => null),
+          exec("git", [...GIT_READ_FLAGS, "rev-list", "--left-right", "--count", "@{u}...HEAD"], { cwd, timeout: 3000 }).catch(() => null),
+        ]);
+        const github = remoteRes?.code === 0 ? parseGitHubRemote(remoteRes.stdout ?? "") : null;
+        const aheadBehind = syncRes?.code === 0 ? parseAheadBehind(syncRes.stdout ?? "") : null;
+        di.repoContext = {
+          ...di.repoContext,
+          github,
+          syncLabel: aheadBehind ? aheadBehind.label : "solo local",
+        };
+        cx.notify();
+
+        if (github) {
+          const prRes = await exec("gh", ["pr", "view", "--json", "number,state,url,title"], { cwd, timeout: 4500 }).catch(() => null);
+          if (prRes?.code === 0 && (prRes.stdout ?? "").trim()) {
+            try {
+              const prData = JSON.parse(prRes.stdout);
+              if (prData && typeof prData.number === "number" && typeof prData.url === "string" && prData.url.startsWith("https://")) {
+                di.repoContext = {
+                  ...di.repoContext,
+                  pr: {
+                    number: prData.number,
+                    state: typeof prData.state === "string" ? prData.state : "OPEN",
+                    url: prData.url,
+                    title: typeof prData.title === "string" ? prData.title : "",
+                  },
+                };
+                cx.notify();
+              }
+            } catch {}
+          }
+        }
+      } catch {
+        // Fail-silent: banner context is optional enrichment.
+      }
     });
   }
 
@@ -948,9 +1000,11 @@ export default class ThiscloudGentlePanel extends View {
       const isExpanded = Boolean(di.restoreSize)
         || (di.width >= DIFF_INSPECTOR_SIZE_LIMITS.expandedWidth && di.height >= DIFF_INSPECTOR_SIZE_LIMITS.expandedHeight);
       return renderDiffInspector({
+        cwd: di.cwd,
         files: di.files,
         selectedPath: di.selectedPath,
         branch: di.branch,
+        repoContext: di.repoContext,
         treeFilter: di.treeFilter,
         collapsedDirs: di.collapsedDirs,
         viewMode: di.viewMode,
@@ -988,10 +1042,24 @@ export default class ThiscloudGentlePanel extends View {
           if (!di.selectedPath) return;
           this.setDiffCopied("path", di.selectedPath, cx);
         },
+        onCopyAbsPath: (absPath, cx) => {
+          if (!absPath) return;
+          this.setDiffCopied("absPath", absPath, cx);
+        },
         onCopyDiff: (_e, cx) => {
           const rawDiff = diffState?.parsed?.rawDiff;
           if (!rawDiff) return;
           this.setDiffCopied("diff", rawDiff, cx);
+        },
+        onOpenUrl: (url, cx) => {
+          if (typeof url === "string" && url.startsWith("https://")) {
+            cx.open_url(url);
+          }
+        },
+        onOpenFolder: (dir) => {
+          if (typeof dir === "string" && dir.startsWith("/")) {
+            exec("xdg-open", [dir]).catch(() => {});
+          }
         },
         onToggleExpand: (_e, cx) => this.handleDiffToggleExpand(cx),
         onResizeStart: (axis, e, cx) => this.handleDiffResizeStart(axis, e, cx),
