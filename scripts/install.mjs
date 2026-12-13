@@ -8,13 +8,17 @@ const MANIFEST_NAME = ".thiscloud-mod-herdr-manifest.json";
 
 const LAYOUTS = ["thiscloud-herdr.json"];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
+const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js"];
 
 function parseArgs(argv) {
+  const defaultTarget = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
   const opts = {
     dryRun: false,
     status: false,
     uninstall: false,
-    target: process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app"),
+    target: defaultTarget,
+    customTarget: false,
+    agentDir: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -25,12 +29,20 @@ function parseArgs(argv) {
       const next = argv[++i];
       if (!next) throw new Error("--target requires a directory path");
       opts.target = path.resolve(next);
+      opts.customTarget = true;
+    } else if (arg === "--agent-dir") {
+      const next = argv[++i];
+      if (!next) throw new Error("--agent-dir requires a directory path");
+      opts.agentDir = path.resolve(next);
     } else if (arg === "-h" || arg === "--help") {
-      console.log("Usage: node scripts/install.mjs [--dry-run] [--status] [--uninstall] [--target <dir>]");
+      console.log("Usage: node scripts/install.mjs [--dry-run] [--status] [--uninstall] [--target <dir>] [--agent-dir <dir>]");
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+  if (!opts.agentDir && !opts.customTarget) {
+    opts.agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".gentle-shell", "agent");
   }
   return opts;
 }
@@ -47,7 +59,7 @@ function copyDirClean(src, dest) {
   });
 }
 
-function showStatus(target) {
+function showStatus(target, agentDir) {
   const manifestPath = path.join(target, MANIFEST_NAME);
   const layoutExists = LAYOUTS.every((f) => fs.existsSync(path.join(target, "layouts", f)));
   const modsExist = MODS.every((m) => fs.existsSync(path.join(target, "mods", m, "main.js")));
@@ -61,12 +73,18 @@ function showStatus(target) {
   for (const m of MODS) {
     console.log(`  mod mods/${m}: ${fs.existsSync(path.join(target, "mods", m, "main.js")) ? "ok" : "missing"}`);
   }
+  if (agentDir) {
+    for (const ext of PI_EXTENSIONS) {
+      console.log(`  pi extension ${path.join(agentDir, "extensions", ext)}: ${fs.existsSync(path.join(agentDir, "extensions", ext)) ? "ok" : "missing"}`);
+    }
+  }
 }
 
-function uninstall(target, dryRun) {
+function uninstall(target, agentDir, dryRun) {
   const targets = [
     ...LAYOUTS.map((f) => path.join(target, "layouts", f)),
     ...MODS.map((m) => path.join(target, "mods", m)),
+    ...(agentDir ? PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)) : []),
     path.join(target, MANIFEST_NAME),
   ];
   for (const p of targets) {
@@ -79,7 +97,7 @@ function uninstall(target, dryRun) {
   }
 }
 
-function install(target, dryRun) {
+function install(target, agentDir, dryRun) {
   const plan = [
     ...LAYOUTS.map((f) => ({
       kind: "file",
@@ -91,6 +109,13 @@ function install(target, dryRun) {
       src: path.join(REPO_ROOT, "mods", m),
       dest: path.join(target, "mods", m),
     })),
+    ...(agentDir
+      ? PI_EXTENSIONS.map((ext) => ({
+          kind: "file",
+          src: path.join(REPO_ROOT, "extensions", ext),
+          dest: path.join(agentDir, "extensions", ext),
+        }))
+      : []),
   ];
 
   for (const step of plan) {
@@ -116,12 +141,13 @@ function install(target, dryRun) {
       installedAt: new Date().toISOString(),
       layouts: LAYOUTS,
       mods: MODS,
+      piExtensions: agentDir ? PI_EXTENSIONS : [],
     };
     fs.writeFileSync(path.join(target, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
   }
 }
 
 const opts = parseArgs(process.argv.slice(2));
-if (opts.status) showStatus(opts.target);
-else if (opts.uninstall) uninstall(opts.target, opts.dryRun);
-else install(opts.target, opts.dryRun);
+if (opts.status) showStatus(opts.target, opts.agentDir);
+else if (opts.uninstall) uninstall(opts.target, opts.agentDir, opts.dryRun);
+else install(opts.target, opts.agentDir, opts.dryRun);

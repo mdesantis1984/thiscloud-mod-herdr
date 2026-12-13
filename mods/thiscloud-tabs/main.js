@@ -1,7 +1,8 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings } from "herdr";
+import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+import { buildHerdrPanelState, resolveHerdrPanelStatePaths } from "./panel-state.js";
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
@@ -71,6 +72,7 @@ export default class ThiscloudTabs extends View {
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
+    this.lastPanelStateSig = null;
   }
 
   measure(cx) {
@@ -122,6 +124,35 @@ export default class ThiscloudTabs extends View {
   choosePanel(space, value, cx) {
     if (space) this.savePanel(space.id, value);
     this.showPanel(value, cx);
+    this.publishPanelState(space, value, panes(), cx);
+  }
+
+  publishPanelState(space, activePanel, allPanes, cx) {
+    if (checking()) return;
+    const payload = buildHerdrPanelState({
+      activeSpaceId: space?.id ?? null,
+      activePanel,
+      spacesList: spaces(),
+      panesList: allPanes ?? panes(),
+      savedPanelsMap: savedPanels(),
+    });
+    const sig = JSON.stringify({
+      activePanel: payload.activePanel,
+      gentleShellActive: payload.gentleShellActive,
+      activeSpaceId: payload.activeSpaceId,
+      panelByPane: payload.panelByPane,
+    });
+    if (sig === this.lastPanelStateSig) return;
+    this.lastPanelStateSig = sig;
+
+    const homeDir = home();
+    const appHomeDir = appHome();
+    const serialized = `${JSON.stringify(payload)}\n`;
+    cx.spawn(async () => {
+      const rootsOverride = await readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null);
+      const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride);
+      await Promise.all(targets.map((target) => writeTextFile(target, serialized, null).catch(() => {})));
+    });
   }
 
   syncSidebar(sidebar) {
@@ -176,6 +207,7 @@ export default class ThiscloudTabs extends View {
     if (now !== null || typeof stored !== "string" || enabled.includes(stored)) {
       this.savePanel(space.id, now);
     }
+    this.publishPanelState(space, now, panes(), cx);
   }
 
   renderMenu(t) {

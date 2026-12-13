@@ -26,20 +26,22 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
     assert.match(dry, /thiscloud-herdr\.json/);
     assert.equal(fs.existsSync(path.join(tmp, "layouts/thiscloud-herdr.json")), false);
 
-    runInstall(["--target", tmp]);
+    runInstall(["--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
     assert.equal(fs.existsSync(path.join(tmp, "layouts/thiscloud-herdr.json")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/cards/todos-view.js")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), true);
     assert.equal(fs.readFileSync(path.join(tmp, "layouts/main.json"), "utf8"), '{"shipped":true}\n');
 
-    const status = runInstall(["--status", "--target", tmp]);
+    const status = runInstall(["--status", "--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
     assert.match(status, /installed/i);
 
-    runInstall(["--uninstall", "--target", tmp]);
+    runInstall(["--uninstall", "--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
     assert.equal(fs.existsSync(path.join(tmp, "layouts/thiscloud-herdr.json")), false);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs")), false);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), false);
     assert.equal(fs.readFileSync(path.join(tmp, "layouts/main.json"), "utf8"), '{"shipped":true}\n');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
