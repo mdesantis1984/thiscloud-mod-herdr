@@ -169,6 +169,8 @@ export function buildComposerModel(snapshot, options = {}) {
   const project = snapshot?.project ?? {};
   const permission = snapshot?.permission ?? {};
   const changes = snapshot?.changes ?? {};
+  const usage = snapshot?.usage ?? null;
+  const review = snapshot?.review ?? null;
   const breakdown = options.messageBreakdown ?? null;
 
   const rawPercent = typeof ctx.percent === "number" && Number.isFinite(ctx.percent)
@@ -206,6 +208,40 @@ export function buildComposerModel(snapshot, options = {}) {
 
   const changesCount = Array.isArray(changes.files) ? changes.files.length : 0;
   const isWorking = snapshot?.activity?.state === "working";
+  const planLimitWindows = [];
+  if (usage && Array.isArray(usage.limits)) {
+    for (const group of usage.limits) {
+      if (!group || !Array.isArray(group.windows)) continue;
+      for (const win of group.windows) {
+        if (win && typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
+          planLimitWindows.push({
+            group: typeof group.name === "string" ? group.name : "",
+            label: typeof win.label === "string" ? win.label : "",
+            usedPercent: Math.max(0, Math.min(100, Math.round(win.usedPercent))),
+          });
+        }
+      }
+    }
+  }
+  const maxPlanPercent = planLimitWindows.length > 0
+    ? Math.max(...planLimitWindows.map((w) => w.usedPercent))
+    : null;
+  const planLimitsTone = maxPlanPercent === null
+    ? "ok"
+    : maxPlanPercent >= 90
+      ? "danger"
+      : maxPlanPercent >= 75
+        ? "warning"
+        : "ok";
+  const planLimitsTooltip = planLimitWindows.length > 0
+    ? `Cuota del plan${usage?.plan ? ` · ${usage.plan}` : ""}: ${planLimitWindows
+        .slice(0, 4)
+        .map((w) => `${w.group ? `${w.group} ` : ""}${w.label}: ${w.usedPercent}%`.trim())
+        .join(" · ")}`
+    : "Cuota del plan sin datos aún";
+  const reviewEnabled = Boolean(
+    review && (review.effective === "enabled" || review.enabled === true),
+  );
   const cwd = project.cwd || identity.realCwd || identity.cwd || "";
   const backend = typeof options.machine === "string" && options.machine.trim()
     ? options.machine.trim()
@@ -251,6 +287,19 @@ export function buildComposerModel(snapshot, options = {}) {
     provider,
     modelLabel,
     effortLabel,
+    planLimits: {
+      hasWindows: planLimitWindows.length > 0,
+      percent: maxPlanPercent,
+      percentLabel: maxPlanPercent !== null ? `${maxPlanPercent}%` : `${percentRounded}%`,
+      tone: planLimitsTone,
+      tooltip: planLimitsTooltip,
+    },
+    reviewMode: {
+      enabled: reviewEnabled,
+      tooltip: reviewEnabled
+        ? "Modo revisión (RDD): activo"
+        : "Modo revisión (RDD): desactivado",
+    },
     changesCount,
     isYolo,
     isSuperYolo,

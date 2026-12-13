@@ -770,3 +770,32 @@ test("overlay-geometry scales anchored popups and floating resize deltas cleanly
   assert.equal(Math.round(delta.dx), 100);
   assert.equal(Math.round(delta.dy), 50);
 });
+
+test("buildComposerModel extracts planLimits max usedPercent and reviewMode state for Gentle GPUI toolbar", () => {
+  const model = buildComposerModel({
+    model: { id: "gemini-4-neon", provider: "agy-cli", effort: "medium" },
+    context: { percent: 12, tokens: 120_000, window: 1_000_000 },
+    stats: { cost: 1.09 },
+    changes: { files: [{ path: "a.js" }, { path: "b.js" }] },
+    usage: {
+      plan: "Antigravity CLI",
+      limits: [
+        { name: "Gemini", windows: [{ label: "Weekly", usedPercent: 4 }, { label: "5h", usedPercent: 19 }] },
+        { name: "Claude", windows: [{ label: "5h", usedPercent: 12 }] },
+      ],
+    },
+    review: { effective: "enabled" },
+  });
+  assert.equal(model.planLimits.hasWindows, true);
+  assert.equal(model.planLimits.percent, 19);
+  assert.equal(model.planLimits.percentLabel, "19%");
+  assert.equal(model.planLimits.tone, "ok");
+  assert.match(model.planLimits.tooltip, /19%/);
+  assert.equal(model.reviewMode.enabled, true);
+  assert.equal(model.costShort, "$ 1.09");
+  assert.equal(model.changesCount, 2);
+
+  const offModel = buildComposerModel({ usage: null, review: null });
+  assert.equal(offModel.planLimits.hasWindows, false);
+  assert.equal(offModel.reviewMode.enabled, false);
+});

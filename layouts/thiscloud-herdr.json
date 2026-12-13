@@ -384,7 +384,7 @@
                       "type": "block",
                       "hidden": true,
                       "size": {
-                        "px": 118
+                        "px": 142
                       },
                       "content": {
                         "mod": "thiscloud-gentle-panel",

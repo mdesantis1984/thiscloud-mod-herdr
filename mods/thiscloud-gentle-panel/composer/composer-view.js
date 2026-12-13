@@ -845,7 +845,7 @@ export function renderComposerBar(
         .flex_none()
         .items_center()
         .gap(7)
-        // #2 Commands action button (replaces legacy `+` icon)
+        // Left toolbar group: Commands, Paperclip, Voice (preserved) + Model, Effort, Plan Limits (Gentle GPUI layout)
         .child(
           div()
             .id("composer-plus-btn")
@@ -861,7 +861,7 @@ export function renderComposerBar(
             .tooltip("Comandos y skills (/ comandos · @ archivos · ! consola)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onPlusClick?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(20)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(19)),
         )
         // Paperclip attachment button (opens native Herdr `popup` overlay right above the clip)
         .child(
@@ -918,6 +918,55 @@ export function renderComposerBar(
             .on_click((_e, cx) => onVoiceToggle?.(cx))
             .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(19)),
         )
+        // Model indicator (dot + model name + chevron, matching Gentle GPUI)
+        .child(
+          h_flex()
+            .id("composer-model-pill")
+            .px(6)
+            .py(3)
+            .gap(6)
+            .items_center()
+            .rounded(7)
+            .tooltip(model.sessionInfo.model)
+            .child(div().size(8).rounded(4).flex_none().bg(warnColor))
+            .child(div().text_size(12.5).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
+            .child(div().text_size(11).text_color(t.muted).child("▾")),
+        )
+        // Reasoning effort indicator
+        .child(
+          h_flex()
+            .id("composer-effort-pill")
+            .px(5)
+            .py(3)
+            .gap(5)
+            .items_center()
+            .rounded(7)
+            .tooltip(`Esfuerzo de razonamiento: ${model.effortLabel}`)
+            .text_color(t.muted)
+            .child(svg("mods/thiscloud-gentle-panel/icons/bulb.svg").size(17))
+            .child(div().text_size(12.5).text_color(t.muted).child(model.effortLabel)),
+        )
+        // Plan usage limits gauge percentage (matching Gentle GPUI `plan_limits.rs`)
+        .when(Boolean(model.planLimits?.hasWindows), (el) => {
+          const planTone = model.planLimits.tone === "danger"
+            ? dangerColor
+            : model.planLimits.tone === "warning"
+              ? warnColor
+              : t.muted;
+          return el.child(
+            h_flex()
+              .id("composer-plan-limits-pill")
+              .px(5)
+              .py(3)
+              .gap(5)
+              .items_center()
+              .rounded(7)
+              .tooltip(model.planLimits.tooltip)
+              .text_color(planTone)
+              .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(17))
+              .child(div().text_size(12.5).text_color(planTone).child(model.planLimits.percentLabel)),
+          );
+        })
         // Live Voice recording/transcribing status pill
         .when(voiceActive, (el) =>
           el.child(
@@ -927,7 +976,7 @@ export function renderComposerBar(
               .py(3)
               .gap(6)
               .min_w(0)
-              .max_w(240)
+              .max_w(220)
               .items_center()
               .rounded(8)
               .bg(t.raised ?? t.hover)
@@ -966,7 +1015,7 @@ export function renderComposerBar(
               .py(2.5)
               .gap(5)
               .min_w(0)
-              .max_w(200)
+              .max_w(180)
               .items_center()
               .rounded(7)
               .bg(t.raised ?? t.hover)
@@ -986,31 +1035,12 @@ export function renderComposerBar(
               ),
           ),
         )
-        .child(div().flex_1())
-        // Dirty changes + YOLO badges
-        .when(model.changesCount > 0, (el) =>
-          el.child(
-            h_flex()
-              .id("composer-changes-pill")
-              .px(6)
-              .py(3)
-              .items_center()
-              .rounded(7)
-              .cursor_pointer()
-              .tooltip(`${model.changesCount} archivos modificados — abrir Diff Inspector`)
-              .hover((s) => s.bg(t.hover))
-              .on_mouse_down("left", stopMouseDown)
-              .on_click((_e, cx) => onOpenChanges?.(cx))
-              .child(div().text_size(12).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
-          ),
-        )
-        // Permission mode trigger (opens native Herdr `popup` overlay right above the button)
-        .child((() => {
-          const activePermId = permissionsModel?.currentId ?? model.permissionMode ?? "normal";
-          const permVis = resolvePermissionModeVisual(activePermId, t);
-          return div()
-            .id("composer-permissions-btn")
-            .size(30)
+        .child(div().flex_1().min_w(0))
+        // Right toolbar group: Context ring gauge + rounded Cost pill + circular Send/Stop button
+        .child(
+          div()
+            .id("composer-context-trigger")
+            .size(28)
             .flex_none()
             .flex()
             .items_center()
@@ -1018,59 +1048,30 @@ export function renderComposerBar(
             .rounded(8)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
-            .tooltip(permissionsModel?.tooltip ?? `Permisos: ${permVis.label}`)
-            .text_color(permVis.triggerColor)
-            .on_mouse_down("left", (e, cx) => {
-              cx.stop_propagation();
-              onPermissionsClick?.(e, cx);
-            })
-            .child(svg(permVis.icon).size(19));
-        })())
-        // #1 Context ring gauge + Cost trigger
-        .child(
-          h_flex()
-            .id("composer-context-trigger")
-            .px(7)
-            .py(3)
-            .gap(7)
-            .items_center()
-            .rounded(7)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
             .tooltip(`Contexto: ${model.context.percentLabel} (${model.context.usedLabel} / ${model.context.windowLabel}) · Clic para ver detalles`)
             .on_mouse_down("left", (e, cx) => {
               cx.stop_propagation();
               onOpenContextPopover?.(e, cx);
             })
-            .child(renderContextRingGauge(model.context.percent, ringColor, t.border))
-            .child(div().text_size(12).font_medium().text_color(t.muted).child(model.costShort)),
-        )
-        // #4 Model + Effort indicators
-        .child(
-          h_flex()
-            .id("composer-model-pill")
-            .px(6)
-            .py(3)
-            .gap(5)
-            .items_center()
-            .rounded(7)
-            .tooltip(model.sessionInfo.model)
-            .child(div().size(7).rounded(3.5).flex_none().bg(warnColor))
-            .child(div().text_size(12).font_medium().text_color(t.foreground).child(model.modelLabel))
-            .child(div().text_size(11).text_color(t.muted).child("▾")),
+            .child(renderContextRingGauge(model.context.percent, ringColor, t.border)),
         )
         .child(
           h_flex()
-            .id("composer-effort-pill")
-            .px(5)
-            .py(3)
-            .gap(5)
+            .id("composer-cost-pill")
+            .px(11)
+            .py(4)
+            .flex_none()
             .items_center()
-            .rounded(7)
-            .tooltip(`Esfuerzo de razonamiento: ${model.effortLabel}`)
-            .text_color(t.muted)
-            .child(svg("mods/thiscloud-gentle-panel/icons/bulb.svg").size(18))
-            .child(div().text_size(12).text_color(t.muted).child(model.effortLabel)),
+            .rounded(9)
+            .bg(t.raised ?? t.hover)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip(`Costo de la sesión: ${model.totals.costUsd} · Clic para ver detalles`)
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenContextPopover?.(e, cx);
+            })
+            .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(model.costShort)),
         )
         // #5 Send / Stop circular button
         .child(
@@ -1099,6 +1100,75 @@ export function renderComposerBar(
               ).size(19),
             ),
         ),
+    );
+
+  // Top-right status strip sitting cleanly above the composer card (matching Gentle GPUI):
+  // `± N` changes + review mode eye indicator + dynamic permission trigger (`PERMISOS`).
+  const activePermId = permissionsModel?.currentId ?? model.permissionMode ?? "normal";
+  const permVis = resolvePermissionModeVisual(activePermId, t);
+  const reviewOn = Boolean(model.reviewMode?.enabled);
+  const topStatusStrip = h_flex()
+    .id("composer-top-status-strip")
+    .w_full()
+    .h(22)
+    .flex_none()
+    .pr(6)
+    .gap(8)
+    .justify_end()
+    .items_center()
+    .when(model.changesCount > 0, (el) =>
+      el.child(
+        h_flex()
+          .id("composer-changes-pill")
+          .px(5)
+          .py(1.5)
+          .items_center()
+          .rounded(6)
+          .cursor_pointer()
+          .tooltip(`${model.changesCount} archivos modificados — abrir Diff Inspector`)
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onOpenChanges?.(cx))
+          .child(div().text_size(12).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
+      ),
+    )
+    .child(
+      div()
+        .id("composer-review-indicator")
+        .size(24)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(6)
+        .tooltip(model.reviewMode?.tooltip ?? "Modo revisión (RDD)")
+        .text_color(reviewOn ? t.muted : (t.accent ?? warnColor))
+        .child(
+          svg(
+            reviewOn
+              ? "mods/thiscloud-gentle-panel/icons/eye.svg"
+              : "mods/thiscloud-gentle-panel/icons/eye-off.svg",
+          ).size(17),
+        ),
+    )
+    .child(
+      div()
+        .id("composer-permissions-btn")
+        .size(24)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(6)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .tooltip(permissionsModel?.tooltip ?? `Permisos: ${permVis.label}`)
+        .text_color(permVis.triggerColor)
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          onPermissionsClick?.(e, cx);
+        })
+        .child(svg(permVis.icon).size(17)),
     );
 
   // Zero-height anchor sitting flush along the top edge of the composer card so
@@ -1162,19 +1232,28 @@ export function renderComposerBar(
     .id("thiscloud-gentle-composer-root")
     .size_full()
     .px(16)
-    .py(6)
+    .pt(3)
+    .pb(6)
     .justify_center()
     .items_center()
     .bg(t.background)
     .child(
-      h_flex()
+      v_flex()
         .id("thiscloud-composer-shell")
         .w_full()
-        .max_w(860)
+        .max_w(900)
         .h_full()
-        .gap(10)
-        .items_stretch()
-        .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
-        .child(composerColumn),
+        .gap(4)
+        .child(topStatusStrip)
+        .child(
+          h_flex()
+            .w_full()
+            .flex_1()
+            .min_h(0)
+            .gap(10)
+            .items_stretch()
+            .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
+            .child(composerColumn),
+        ),
     );
 }

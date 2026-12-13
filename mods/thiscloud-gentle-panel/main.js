@@ -956,7 +956,7 @@ export default class ThiscloudGentlePanel extends View {
       width,
       height,
       zoom: readHerdrZoom(settings()),
-      align: "left",
+      align: "right",
       placement: "above",
       gap: 10,
     });
