@@ -13,6 +13,7 @@ import {
   panes,
   props,
   readTextFile,
+  run,
   spaces,
   theme,
   watchFolder,
@@ -25,6 +26,7 @@ import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
+import { renderChangesCard } from "./cards/changes-view.js";
 import {
   INSPECTOR_SIZE_LIMITS,
   clampInspectorSize,
@@ -147,6 +149,9 @@ export default class ThiscloudGentlePanel extends View {
     this.lastTerminalKey = null;
     this.copiedKind = null;
     this.copiedTimer = null;
+    this.copiedChangePath = null;
+    this.copiedChangeTimer = null;
+    this.changesShowAll = false;
     this.cancellingAgents = new Set();
 
     if (checking()) return;
@@ -316,6 +321,26 @@ export default class ThiscloudGentlePanel extends View {
       }
     });
     cx.notify();
+  }
+
+  handleCopyChangePath(relPath, cx) {
+    if (typeof relPath !== "string" || !relPath) return;
+    cx.write_to_clipboard(relPath);
+    this.copiedChangePath = relPath;
+    this.copiedChangeTimer?.cancel?.();
+    this.copiedChangeTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.copiedChangePath === relPath) {
+        this.copiedChangePath = null;
+        this.copiedChangeTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleOpenChangesTab() {
+    run("layout.select", { stack: "panel-body", child: "changes" });
+    run("layout.show", { id: "panel" });
   }
 
   handleCancelAgent(snapshot, agentId, cx) {
@@ -676,6 +701,7 @@ export default class ThiscloudGentlePanel extends View {
     const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
     if (!checking() && termKey !== this.lastTerminalKey) {
       this.lastTerminalKey = termKey;
+      this.changesShowAll = false;
       cx.timer.after(1, (cx) => this.scheduleRefresh(cx, true));
     }
 
@@ -776,6 +802,20 @@ export default class ThiscloudGentlePanel extends View {
               onToggle: (_e, cx) => this.toggleCard("agents", cx),
               onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
               onInspectAgent: (agent) => this.handleInspectAgent(agent),
+            }),
+          )
+          .child(
+            renderChangesCard(snapshot, t, {
+              collapsed: Boolean(this.collapsed.changes),
+              showAll: Boolean(this.changesShowAll),
+              copiedPath: this.copiedChangePath,
+              onToggle: (_e, cx) => this.toggleCard("changes", cx),
+              onToggleShowAll: (_e, cx) => {
+                this.changesShowAll = !this.changesShowAll;
+                cx.notify();
+              },
+              onOpenChangesTab: () => this.handleOpenChangesTab(),
+              onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
             }),
           ),
       );

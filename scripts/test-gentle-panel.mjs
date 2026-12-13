@@ -7,6 +7,7 @@ import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mod
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
 import { buildAgentsCardModel } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
+import { buildChangesCardModel } from "../mods/thiscloud-gentle-panel/cards/changes-model.js";
 import {
   parseAgyTranscript,
   parseGentleAgentTask,
@@ -538,4 +539,76 @@ test("agent-thread.js clamps and computes floating inspector resize geometry", (
   assert.deepEqual(computeResizedInspectorSize({ width: 780, height: 560 }, 120, 80, "s"), { width: 780, height: 640 });
   assert.deepEqual(computeResizedInspectorSize({ width: 780, height: 560 }, 120, 80, "se"), { width: 900, height: 640 });
   assert.deepEqual(computeResizedInspectorSize({ width: 500, height: 360 }, -100, -100, "se"), { width: 480, height: 340 });
+});
+
+test("buildChangesCardModel formats clean, pre-scan, dirty files, tracked-first priority, worktrees, and expand cap", () => {
+  const empty = buildChangesCardModel(null);
+  assert.equal(empty.title, "Changes");
+  assert.equal(empty.statusLabel, "idle");
+  assert.equal(empty.emptyText, "No active session");
+
+  const scanning = buildChangesCardModel({ project: { branch: "main" }, changes: null });
+  assert.equal(scanning.statusLabel, "scanning");
+  assert.equal(scanning.branch, "main");
+  assert.equal(scanning.isScanning, true);
+
+  const clean = buildChangesCardModel({
+    project: { branch: "feat/herdr-gentle-panel" },
+    changes: { files: [], summary: { files: 0, added: 0, deleted: 0 }, worktrees: [], truncated: false },
+  });
+  assert.equal(clean.statusLabel, "clean");
+  assert.equal(clean.isClean, true);
+  assert.equal(clean.totalFiles, 0);
+
+  const files = [
+    { path: "assets/logo.png", status: "untracked", added: null, deleted: null },
+    { path: "docs/a.md", status: "untracked", added: 10, deleted: 0 },
+    { path: "docs/b.md", status: "untracked", added: 20, deleted: 0 },
+    { path: "docs/c.md", status: "untracked", added: 30, deleted: 0 },
+    { path: "docs/d.md", status: "untracked", added: 40, deleted: 0 },
+    { path: "docs/e.md", status: "untracked", added: 50, deleted: 0 },
+    { path: "src/app.js", status: "modified", added: 42, deleted: 7 },
+    { path: "src/old.js", status: "deleted", added: 0, deleted: 15 },
+  ];
+  const dirty = buildChangesCardModel(
+    {
+      project: { branch: "feature/titan-driver-trial" },
+      changes: {
+        files,
+        summary: { files: 8, added: 192, deleted: 22 },
+        worktrees: [{ root: "/repo/.worktrees/hotfix-auth", branch: "fix/auth", files: 3 }],
+        truncated: true,
+      },
+    },
+    { showAll: false },
+  );
+
+  assert.equal(dirty.statusLabel, "8 files");
+  assert.equal(dirty.isClean, false);
+  assert.equal(dirty.addedText, "+192");
+  assert.equal(dirty.deletedText, "-22");
+  assert.equal(dirty.visibleFiles.length, 6);
+  assert.equal(dirty.hiddenCount, 2);
+  // Tracked modified/deleted files must surface before untracked files
+  assert.equal(dirty.visibleFiles[0].path, "src/app.js");
+  assert.equal(dirty.visibleFiles[0].badge, "M");
+  assert.equal(dirty.visibleFiles[0].addedText, "+42");
+  assert.equal(dirty.visibleFiles[0].deletedText, "-7");
+  assert.equal(dirty.visibleFiles[1].path, "src/old.js");
+  assert.equal(dirty.visibleFiles[1].badge, "D");
+  assert.equal(dirty.visibleFiles[2].path, "assets/logo.png");
+  assert.equal(dirty.visibleFiles[2].badge, "?");
+  assert.equal(dirty.visibleFiles[2].isBinaryOrUncounted, true);
+  assert.equal(dirty.worktrees.length, 1);
+  assert.equal(dirty.worktrees[0].label, "fix/auth");
+  assert.equal(dirty.worktrees[0].name, "hotfix-auth");
+  assert.equal(dirty.worktrees[0].filesLabel, "3 files");
+  assert.equal(dirty.truncated, true);
+
+  const expanded = buildChangesCardModel(
+    { project: { branch: "main" }, changes: { files, summary: { files: 8, added: 192, deleted: 22 }, worktrees: [], truncated: false } },
+    { showAll: true },
+  );
+  assert.equal(expanded.visibleFiles.length, 8);
+  assert.equal(expanded.hiddenCount, 0);
 });
