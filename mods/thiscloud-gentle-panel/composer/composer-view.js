@@ -317,7 +317,7 @@ function renderAttachmentPreviewStrip(
  * Renders the floating dropdown menu anchored directly above the paperclip button
  * with dedicated icon options for Image, Audio, and Video.
  */
-function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
+function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind, onCloseAttachMenu }) {
   const colorByKind = {
     image: t.accent ?? t.selected,
     audio: doneColor,
@@ -334,6 +334,7 @@ function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
     .border_color(t.border)
     .bg(t.popover ?? t.chrome ?? t.background)
     .shadow_md()
+    .on_mouse_down_out((_e, cx) => onCloseAttachMenu?.(cx))
     .child(
       div()
         .px(8)
@@ -585,7 +586,7 @@ function renderTranscriptionProgressStrip(
  * soft-tinted rounded icon tiles, active surface highlight + accent checkmark,
  * and persistence footer.
  */
-function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
+function renderPermissionsPopover(permissionsModel, t, { onPickMode, onClosePermissionsMenu }) {
   const pm = permissionsModel ?? {};
   const modes = Array.isArray(pm.modes) ? pm.modes : [];
   const activeRowId = pm.activeRowId ?? pm.currentId ?? "normal";
@@ -600,6 +601,7 @@ function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
     .border_color(t.border)
     .bg(t.popover ?? t.chrome ?? t.background)
     .shadow_md()
+    .on_mouse_down_out((_e, cx) => onClosePermissionsMenu?.(cx))
     .child(
       div()
         .px(10)
@@ -905,7 +907,12 @@ export function renderComposerBar(
               el.content(
                 div()
                   .pb(8)
-                  .child(renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind: onAttachPickKind })),
+                  .child(
+                    renderAttachMenuPopup(t, doneColor, warnColor, {
+                      onPickKind: onAttachPickKind,
+                      onCloseAttachMenu,
+                    }),
+                  ),
               ),
             ),
         )
@@ -1045,6 +1052,7 @@ export function renderComposerBar(
                   .child(
                     renderPermissionsPopover(permissionsModel, t, {
                       onPickMode: onPickPermissionMode,
+                      onClosePermissionsMenu,
                     }),
                   ),
               ),

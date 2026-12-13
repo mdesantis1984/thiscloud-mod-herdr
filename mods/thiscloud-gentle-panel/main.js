@@ -497,7 +497,9 @@ export default class ThiscloudGentlePanel extends View {
       this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
       this.composerAttachments = [];
       this.composerAttachMenuOpen = false;
+      this.composerAttachMenuClosedAt = 0;
       this.composerPermissionsMenuOpen = false;
+      this.composerPermissionsMenuClosedAt = 0;
       this.composerPendingPermissionMode = null;
       this.composerPermissionStatusNote = null;
       this.transcribeJobs = [];
@@ -873,10 +875,15 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleComposerAttachClick(cx) {
+    if (!this.composerAttachMenuOpen && Date.now() - (this.composerAttachMenuClosedAt || 0) < 220) {
+      return;
+    }
     this.composerAttachMenuOpen = !this.composerAttachMenuOpen;
     if (this.composerAttachMenuOpen) {
       this.composerPermissionsMenuOpen = false;
       if (this.composerAc?.open) this.closeComposerAutocomplete();
+    } else {
+      this.composerAttachMenuClosedAt = Date.now();
     }
     cx.notify();
   }
@@ -884,14 +891,20 @@ export default class ThiscloudGentlePanel extends View {
   handleComposerCloseAttachMenu(cx) {
     if (!this.composerAttachMenuOpen) return;
     this.composerAttachMenuOpen = false;
+    this.composerAttachMenuClosedAt = Date.now();
     cx.notify();
   }
 
   handleComposerPermissionsClick(cx) {
+    if (!this.composerPermissionsMenuOpen && Date.now() - (this.composerPermissionsMenuClosedAt || 0) < 220) {
+      return;
+    }
     this.composerPermissionsMenuOpen = !this.composerPermissionsMenuOpen;
     if (this.composerPermissionsMenuOpen) {
       this.composerAttachMenuOpen = false;
       if (this.composerAc?.open) this.closeComposerAutocomplete();
+    } else {
+      this.composerPermissionsMenuClosedAt = Date.now();
     }
     cx.notify();
   }
@@ -899,6 +912,7 @@ export default class ThiscloudGentlePanel extends View {
   handleComposerClosePermissionsMenu(cx) {
     if (!this.composerPermissionsMenuOpen) return;
     this.composerPermissionsMenuOpen = false;
+    this.composerPermissionsMenuClosedAt = Date.now();
     cx.notify();
   }
 
@@ -933,7 +947,10 @@ export default class ThiscloudGentlePanel extends View {
           busyEscalation = true;
           this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
         } else if (isEscalation && terminal) {
-          const r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+          let r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+          if (!r || r.code !== 0) {
+            r = await hc(["send", "--force", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+          }
           if (r && r.code === 0) {
             appliedLive = true;
           }
@@ -956,7 +973,10 @@ export default class ThiscloudGentlePanel extends View {
         }
 
         if (!appliedLive && !busyEscalation && terminal) {
-          const r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+          let r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+          if (!r || r.code !== 0) {
+            r = await hc(["send", "--force", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+          }
           if (r && r.code === 0) {
             appliedLive = true;
           }
@@ -990,6 +1010,7 @@ export default class ThiscloudGentlePanel extends View {
           this.composerPermissionStatusNote = null;
         }
         this.scheduleRefresh(innerCx, true);
+        innerCx.timer.after(600, (tCx) => this.scheduleRefresh(tCx, true));
       } finally {
         this.composerInput?.focus?.();
         innerCx.notify();
