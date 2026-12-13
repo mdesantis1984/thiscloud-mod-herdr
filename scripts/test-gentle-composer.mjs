@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -38,6 +39,11 @@ import {
   extractSnapshotCommands,
 } from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
 import { resolveVoicePluginDir } from "../scripts/herdr-voice-bridge.mjs";
+import {
+  DEFAULT_VOICE_SLICE,
+  buildIsolatedVoiceLaunch,
+  sanitizeVoiceUnitId,
+} from "../mods/thiscloud-gentle-panel/composer/voice-isolation.js";
 
 test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
   const jsonl = [
@@ -367,5 +373,29 @@ test("herdr-voice-bridge resolves local PI Voice To Text package from settings.j
     if (resolved) {
       assert.equal(fs.existsSync(path.join(resolved, "controller.mjs")), true);
     }
+  }
+});
+
+test("voice-isolation launches voice bridge inside dedicated pi-voice.slice outside Herdr cgroup", () => {
+  assert.equal(sanitizeVoiceUnitId("Take_123!@#"), "thiscloud-voice-take_123");
+  const launch = buildIsolatedVoiceLaunch("/tmp/bridge.mjs", ["--state", "/tmp/s.json"], { takeId: "abc_99" });
+  assert.equal(launch.command, "sh");
+  assert.equal(launch.unitName, "thiscloud-voice-abc_99");
+  assert.equal(launch.slice, DEFAULT_VOICE_SLICE);
+  assert.equal(launch.args[0], "-c");
+  assert.equal(launch.args[3], "thiscloud-voice-abc_99");
+  assert.equal(launch.args[4], "pi-voice.slice");
+  assert.equal(launch.args[5], "/tmp/bridge.mjs");
+  assert.deepEqual(launch.args.slice(6), ["--state", "/tmp/s.json"]);
+
+  // Live systemd cgroup check when running under Linux user systemd
+  const runtimeDir = process.env.XDG_RUNTIME_DIR || "";
+  if (runtimeDir && fs.existsSync(path.join(runtimeDir, "systemd", "private"))) {
+    const probeLaunch = buildIsolatedVoiceLaunch("-e", ['console.log(require("fs").readFileSync("/proc/self/cgroup","utf8").trim())'], {
+      takeId: `test_${process.pid}`,
+    });
+    const out = execFileSync(probeLaunch.command, probeLaunch.args, { encoding: "utf8" }).trim();
+    assert.match(out, /pi-voice\.slice/);
+    assert.doesNotMatch(out, /herdr/i);
   }
 });

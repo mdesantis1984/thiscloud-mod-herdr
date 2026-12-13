@@ -37,6 +37,7 @@ import {
   classifyAttachmentPath,
   removeComposerAttachment,
 } from "./composer/attachments-model.js";
+import { buildIsolatedVoiceLaunch } from "./composer/voice-isolation.js";
 import {
   buildComposerModel,
   normalizeComposerPrompt,
@@ -1085,10 +1086,9 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (innerCx) => {
       try {
-        const res = await exec(
-          "node",
+        const launch = buildIsolatedVoiceLaunch(
+          bridgeScript,
           [
-            bridgeScript,
             "--state",
             stateFile,
             "--stop",
@@ -1098,8 +1098,9 @@ export default class ThiscloudGentlePanel extends View {
             "--agent-dir",
             agentDir,
           ],
-          { timeout_ms: 190_000 },
+          { takeId },
         );
+        const res = await exec(launch.command, launch.args, { timeout_ms: 190_000 });
         const rawOut = typeof res?.stdout === "string" ? res.stdout.trim() : "";
         const lastLine = rawOut ? rawOut.split("\n").pop() : "";
         let parsed = null;
