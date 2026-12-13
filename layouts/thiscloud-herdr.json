@@ -1,5 +1,7 @@
 {
   "id": "root",
+  "title": "Thiscloud Herdr",
+  "theme": "rosefall-pink",
   "type": "row",
   "cloned_from": {
     "name": "main",
@@ -382,7 +384,7 @@
                       "type": "block",
                       "hidden": true,
                       "size": {
-                        "px": 122
+                        "px": 92
                       },
                       "content": {
                         "mod": "thiscloud-gentle-panel",

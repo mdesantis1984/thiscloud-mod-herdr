@@ -8,12 +8,14 @@ import path from "node:path";
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
 const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
+const LAYOUT_NODE_SYM = Symbol.for("@earendil-works/pi-tui/layout-node");
 const WRAPPED_PART_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-part");
 const WRAPPED_COMPACT_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-compact");
 const WRAPPED_PARTS_SET_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-parts-set");
 const WRAPPED_BELOW_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-below");
 const WRAPPED_ABOVE_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-above");
 const WRAPPED_EDITOR_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-editor");
+const WRAPPED_FOOTER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-footer");
 const WIDGET_KEY = "thiscloud-herdr-tui-sync";
 const SUPPRESSED_CARD_KEYS = new Set(["todo", "jobs", "agents", "footer", "changes", "header", "statusbar"]);
 const EMOTE_LINE_PATTERN = /\x1b_G|\u{10eeee}/u;
@@ -134,6 +136,11 @@ export function createHerdrSidebarController() {
   let hookedBelow = null;
   let hookedAbove = null;
   let hookedEditor = null;
+  let hookedFooter = null;
+  let hookedDockEntry = null;
+  let hookedEditorEntry = null;
+  let origDockMinSize = null;
+  let origEditorMinSize = null;
   const wrappedParts = new Set();
 
   const wrapPart = (part) => {
@@ -173,19 +180,77 @@ export function createHerdrSidebarController() {
   const findRootContainers = (tui) => {
     const roots = tui?.children;
     if (!Array.isArray(roots) || !currentAnchor) {
-      return { below: null, editor: null, above: null };
+      return { below: null, editor: null, above: null, footer: null };
     }
     const belowIdx = roots.findIndex((c) => isContainerLike(c) && c.children.includes(currentAnchor));
-    if (belowIdx < 0) return { below: null, editor: null, above: null };
+    if (belowIdx < 0) return { below: null, editor: null, above: null, footer: null };
     const below = roots[belowIdx];
     const editor = belowIdx > 0 && isContainerLike(roots[belowIdx - 1]) ? roots[belowIdx - 1] : null;
     const above = belowIdx > 1 && isContainerLike(roots[belowIdx - 2]) ? roots[belowIdx - 2] : null;
-    return { below, editor, above };
+    const footer = belowIdx + 1 < roots.length && isContainerLike(roots[belowIdx + 1]) ? roots[belowIdx + 1] : null;
+    return { below, editor, above, footer };
+  };
+
+  const findDockAndEditorEntries = (node, targetEditor, visited = new Set()) => {
+    if (!node || typeof node !== "object" || visited.has(node)) return null;
+    visited.add(node);
+    const layoutInfo = typeof node[LAYOUT_NODE_SYM] === "function" ? node[LAYOUT_NODE_SYM]() : null;
+    const entries = Array.isArray(layoutInfo?.entries)
+      ? layoutInfo.entries
+      : Array.isArray(node.entries)
+        ? node.entries
+        : null;
+    if (!entries) return null;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue;
+      const child = entry.component;
+      if (!child || typeof child !== "object") continue;
+      const childLayout = typeof child[LAYOUT_NODE_SYM] === "function" ? child[LAYOUT_NODE_SYM]() : null;
+      const subEntries = Array.isArray(childLayout?.entries)
+        ? childLayout.entries
+        : Array.isArray(child.entries)
+          ? child.entries
+          : null;
+      if (subEntries) {
+        const editorEntry = subEntries.find((sub) => sub?.component === targetEditor);
+        if (editorEntry) {
+          return { dockEntry: entry, editorEntry };
+        }
+      }
+      const deeper = findDockAndEditorEntries(child, targetEditor, visited);
+      if (deeper) return deeper;
+    }
+    return null;
+  };
+
+  const syncFullscreenDockMinSize = (tui, editor) => {
+    if (!tui?.layoutRoot || !editor) return;
+    if (!hookedEditorEntry || hookedEditorEntry.component !== editor) {
+      const found = findDockAndEditorEntries(tui.layoutRoot, editor);
+      if (found) {
+        hookedDockEntry = found.dockEntry;
+        hookedEditorEntry = found.editorEntry;
+        origDockMinSize = typeof found.dockEntry.minSize === "number" ? found.dockEntry.minSize : 1;
+        origEditorMinSize = typeof found.editorEntry.minSize === "number" ? found.editorEntry.minSize : 3;
+      }
+    }
+    if (!hookedDockEntry || !hookedEditorEntry) return;
+    const collapseDock = editorSuppressed && isPlainEditorContainer(editor);
+    const nextDockMin = collapseDock ? 0 : origDockMinSize;
+    const nextEditorMin = collapseDock ? 0 : origEditorMinSize;
+    if (hookedDockEntry.minSize !== nextDockMin || hookedEditorEntry.minSize !== nextEditorMin) {
+      hookedDockEntry.minSize = nextDockMin;
+      hookedEditorEntry.minSize = nextEditorMin;
+      if (tui && "currentLayout" in tui) {
+        tui.currentLayout = undefined;
+      }
+    }
   };
 
   const ensureEditorHook = (editor) => {
     if (!editor) return;
     hookedEditor = editor;
+    syncFullscreenDockMinSize(currentTui, editor);
     const proto = Object.getPrototypeOf(editor);
     const protoRender = typeof proto?.render === "function" ? proto.render : null;
     const protoMouse = typeof proto?.handleMouse === "function" ? proto.handleMouse : null;
@@ -193,6 +258,7 @@ export function createHerdrSidebarController() {
     if (!editor.render?.[WRAPPED_EDITOR_SYM]) {
       const ownRender = Object.prototype.hasOwnProperty.call(editor, "render") ? editor.render : null;
       const wrappedRender = function wrappedEditorRender(width) {
+        syncFullscreenDockMinSize(currentTui, this);
         if (editorSuppressed && isPlainEditorContainer(this)) {
           return [];
         }
@@ -225,7 +291,7 @@ export function createHerdrSidebarController() {
   };
 
   const ensureContainerHooks = (tui) => {
-    const { below, editor, above } = findRootContainers(tui);
+    const { below, editor, above, footer } = findRootContainers(tui);
 
     if (below && !below[WRAPPED_BELOW_SYM]) {
       const ownRender = Object.prototype.hasOwnProperty.call(below, "render") ? below.render : undefined;
@@ -253,9 +319,24 @@ export function createHerdrSidebarController() {
         const lines = baseRender.call(this, width);
         ensureEditorHook(editor ?? hookedEditor);
         if (!suppressed || !Array.isArray(lines)) return lines;
-        return lines.filter((line) => typeof line === "string" && !EMOTE_LINE_PATTERN.test(line));
+        return lines.filter((line) => {
+          if (typeof line !== "string") return false;
+          if (EMOTE_LINE_PATTERN.test(line)) return false;
+          if (editorSuppressed && line.trim().length === 0) return false;
+          return true;
+        });
       };
       hookedAbove = above;
+    }
+
+    if (footer && !footer[WRAPPED_FOOTER_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(footer, "render") ? footer.render : undefined;
+      const baseRender = footer.render;
+      footer[WRAPPED_FOOTER_SYM] = { ownRender };
+      footer.render = function wrappedFooterRender(width) {
+        return suppressed ? [] : baseRender.call(this, width);
+      };
+      hookedFooter = footer;
     }
 
     ensureEditorHook(editor);
@@ -338,6 +419,13 @@ export function createHerdrSidebarController() {
       delete hookedAbove[WRAPPED_ABOVE_SYM];
       hookedAbove = null;
     }
+    if (hookedFooter && hookedFooter[WRAPPED_FOOTER_SYM]) {
+      const { ownRender } = hookedFooter[WRAPPED_FOOTER_SYM];
+      if (ownRender) hookedFooter.render = ownRender;
+      else delete hookedFooter.render;
+      delete hookedFooter[WRAPPED_FOOTER_SYM];
+      hookedFooter = null;
+    }
     if (hookedEditor) {
       if (hookedEditor.render?.[WRAPPED_EDITOR_SYM]) {
         const saved = hookedEditor.render[WRAPPED_EDITOR_SYM];
@@ -350,6 +438,19 @@ export function createHerdrSidebarController() {
         else delete hookedEditor.handleMouse;
       }
       hookedEditor = null;
+    }
+    if (hookedDockEntry && origDockMinSize !== null) {
+      hookedDockEntry.minSize = origDockMinSize;
+      hookedDockEntry = null;
+      origDockMinSize = null;
+    }
+    if (hookedEditorEntry && origEditorMinSize !== null) {
+      hookedEditorEntry.minSize = origEditorMinSize;
+      hookedEditorEntry = null;
+      origEditorMinSize = null;
+    }
+    if (currentTui && "currentLayout" in currentTui) {
+      currentTui.currentLayout = undefined;
     }
     const state = getState(currentTui);
     if (state) {

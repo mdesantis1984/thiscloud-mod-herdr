@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 import {
   buildComposerModel,
@@ -9,6 +11,11 @@ import {
   readAutoCompactEnabled,
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
+import {
+  buildOutboxActionPath,
+  dispatchSendPrompt,
+  waitForActionResult,
+} from "../mods/thiscloud-gentle-panel/actions.js";
 
 test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
   const jsonl = [
@@ -137,4 +144,44 @@ test("settings.json compaction.enabled reader and toggle preserve unrelated sett
   assert.equal(readAutoCompactEnabled(reEnabledRaw), true);
   assert.equal(normalizeComposerPrompt("  \n  hola mundo \n  "), "hola mundo");
   assert.equal(normalizeComposerPrompt("   \n  "), null);
+});
+
+test("dispatchSendPrompt returns outboxPath and waitForActionResult detects rejected actions for hc send fallback", async () => {
+  const writes = [];
+  const snapshot = {
+    identity: { sessionId: "01a2700c-d79f-7062-8247-e74cd67fd593", agentDir: "/tmp/agent" },
+  };
+  const res = await dispatchSendPrompt(snapshot, "hola chat", async (target, content) => {
+    writes.push({ target, content });
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.outboxPath, buildOutboxActionPath("/tmp/agent", snapshot.identity.sessionId, res.id));
+  assert.equal(writes.length, 1);
+
+  const rejected = await waitForActionResult(
+    res.outboxPath,
+    async () => JSON.stringify({ ok: false, error: { code: "question_open", message: "Answer first" } }),
+    { timeoutMs: 100, intervalMs: 10 },
+  );
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.timedOut, false);
+  assert.equal(rejected.error.code, "question_open");
+
+  const accepted = await waitForActionResult(
+    res.outboxPath,
+    async () => JSON.stringify({ ok: true, result: { queued: false } }),
+    { timeoutMs: 100, intervalMs: 10 },
+  );
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.timedOut, false);
+});
+
+test("rosefall-pink theme matches official Gentle-Shell / Gentle-gpui palette tokens", () => {
+  const themePath = path.resolve(import.meta.dirname, "../themes/rosefall-pink.json");
+  const parsed = JSON.parse(fs.readFileSync(themePath, "utf8"));
+  assert.equal(parsed.background, "#1a101a");
+  assert.equal(parsed.foreground, "#f7eaf0");
+  assert.equal(parsed.colors.accent, "#f4a1b5");
+  assert.equal(Array.isArray(parsed.ansi), true);
+  assert.equal(parsed.ansi.length, 16);
 });

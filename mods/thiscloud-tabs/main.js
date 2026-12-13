@@ -8,8 +8,6 @@ const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").repla
 const TAB_HEIGHT = 35;
 
 const PANEL_DEFS = [
-  { id: "files", label: "Files", icon: "mods/files/file.svg", width: 64 },
-  { id: "changes", label: "Changes", icon: "mods/changes/changes.svg", width: 86 },
   { id: "gentle-shell", label: "Gentle Shell", icon: "mods/thiscloud-tabs/gentle-shell.svg", width: 112 },
 ];
 
@@ -51,12 +49,7 @@ function savedPanels() {
 }
 
 function resolveEnabledPanels() {
-  const base = shared("workspace.panels");
-  const list = Array.isArray(base) ? [...base] : ["files", "changes"];
-  if (!list.includes("gentle-shell") && shared("thiscloud.panels.gentle-shell") !== false) {
-    list.push("gentle-shell");
-  }
-  return list;
+  return shared("thiscloud.panels.gentle-shell") === false ? [] : ["gentle-shell"];
 }
 
 export default class ThiscloudTabs extends View {
@@ -226,6 +219,10 @@ export default class ThiscloudTabs extends View {
     }
     if (this.pending && this.pending.want !== now) return;
     this.pending = null;
+    if (now && !enabled.includes(now) && enabled.includes("gentle-shell")) {
+      this.showPanel("gentle-shell", cx);
+      return;
+    }
     if (now !== null || typeof stored !== "string" || enabled.includes(stored)) {
       this.savePanel(space.id, now);
     }

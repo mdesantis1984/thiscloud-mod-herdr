@@ -28,6 +28,7 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
 
     runInstall(["--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
     assert.equal(fs.existsSync(path.join(tmp, "layouts/thiscloud-herdr.json")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "themes/rosefall-pink.json")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/cards/todos-view.js")), true);
@@ -39,6 +40,7 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
 
     runInstall(["--uninstall", "--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
     assert.equal(fs.existsSync(path.join(tmp, "layouts/thiscloud-herdr.json")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "themes/rosefall-pink.json")), false);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs")), false);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel")), false);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), false);

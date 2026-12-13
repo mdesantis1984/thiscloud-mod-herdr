@@ -83,8 +83,8 @@ export function renderComposerBar(
 
   const topStrip = h_flex()
     .w_full()
-    .px(14)
-    .pb(4)
+    .px(12)
+    .pb(2)
     .items_center()
     .justify_end()
     .gap(10)
@@ -118,24 +118,31 @@ export function renderComposerBar(
       ),
     );
 
-  const canSend = hasText && !sending;
+  const liveHasText = hasText || Boolean((textareaState?.value?.() ?? "").trim().length > 0);
+  const canSend = liveHasText && !sending;
 
   const card = v_flex()
     .id("thiscloud-composer-card")
     .w_full()
-    .rounded(14)
+    .rounded(12)
     .border(1)
     .border_color(focused ? (t.accent ?? t.border) : t.border)
     .bg(t.chrome ?? t.background)
     .px(12)
-    .pt(9)
-    .pb(8)
-    .gap(6)
+    .pt(7)
+    .pb(6)
+    .gap(4)
     .child(
       div()
         .w_full()
         .min_w(0)
         .on_mouse_down("left", stopMouseDown)
+        .on_key_down((e, cx) => {
+          if (e.key === "enter" && !e.shift && !e.ctrl && !e.alt && !e.meta) {
+            cx.stop_propagation();
+            onSubmit?.(cx);
+          }
+        })
         .child(
           Textarea.new(textareaState)
             .w_full()
@@ -244,9 +251,9 @@ export function renderComposerBar(
   return v_flex()
     .id("thiscloud-gentle-composer-root")
     .size_full()
-    .px(12)
-    .pt(4)
-    .pb(8)
+    .px(10)
+    .pt(2)
+    .pb(6)
     .justify_end()
     .bg(t.background)
     .child(topStrip)

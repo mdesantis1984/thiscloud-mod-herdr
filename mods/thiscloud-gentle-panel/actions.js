@@ -36,6 +36,46 @@ export function buildInboxActionPath(agentDir, sessionId, actionId) {
   return `${cleanDir}/desktop/inbox/${slug}/${actionId.trim()}.json`;
 }
 
+export function buildOutboxActionPath(agentDir, sessionId, actionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug || typeof actionId !== "string" || !actionId.trim()) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/outbox/${slug}/${actionId.trim()}.json`;
+}
+
+export async function waitForActionResult(
+  outboxPath,
+  readTextFile,
+  { timeoutMs = 650, intervalMs = 80, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+) {
+  if (!outboxPath || typeof readTextFile !== "function") {
+    return { ok: false, error: null, timedOut: true };
+  }
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (Date.now() <= deadline) {
+    try {
+      const raw = await readTextFile(outboxPath);
+      if (typeof raw === "string" && raw.trim()) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && typeof parsed.ok === "boolean") {
+          return {
+            ok: parsed.ok === true,
+            error: parsed.error ?? null,
+            result: parsed.result ?? null,
+            timedOut: false,
+          };
+        }
+      }
+    } catch {
+      // File may not exist yet or still be written.
+    }
+    if (Date.now() >= deadline) break;
+    await sleepFn(intervalMs);
+  }
+  return { ok: false, error: null, timedOut: true };
+}
+
 /**
  * Dispatches `cancel_subagent` to the Gentle Shell session's existing private inbox.
  * Never creates inbox directories (per desktop-feed.md: absent inbox = session rejects actions).
@@ -56,7 +96,12 @@ export async function dispatchCancelSubagent(snapshot, agentId, writeTextFile) {
   }
   try {
     await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
-    return { ok: true, id: action.id, path: targetPath };
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildOutboxActionPath(agentDir, sessionId, action.id),
+    };
   } catch (err) {
     return { ok: false, reason: String(err ?? "write_failed") };
   }
@@ -102,7 +147,12 @@ export async function dispatchRefreshUsage(snapshot, provider, writeTextFile) {
   }
   try {
     await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
-    return { ok: true, id: action.id, path: targetPath };
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildOutboxActionPath(agentDir, sessionId, action.id),
+    };
   } catch (err) {
     return { ok: false, reason: String(err ?? "write_failed") };
   }
@@ -145,7 +195,12 @@ export async function dispatchSendPrompt(snapshot, text, writeTextFile) {
   }
   try {
     await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
-    return { ok: true, id: action.id, path: targetPath };
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildOutboxActionPath(agentDir, sessionId, action.id),
+    };
   } catch (err) {
     return { ok: false, reason: String(err ?? "write_failed") };
   }
@@ -185,7 +240,12 @@ export async function dispatchAbortTurn(snapshot, writeTextFile) {
   }
   try {
     await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
-    return { ok: true, id: action.id, path: targetPath };
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildOutboxActionPath(agentDir, sessionId, action.id),
+    };
   } catch (err) {
     return { ok: false, reason: String(err ?? "write_failed") };
   }

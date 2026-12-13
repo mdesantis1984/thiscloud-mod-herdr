@@ -21,7 +21,7 @@ import {
   window,
   writeTextFile,
 } from "herdr";
-import { dispatchCancelSubagent, dispatchRefreshUsage, dispatchSendPrompt, dispatchAbortTurn } from "./actions.js";
+import { dispatchCancelSubagent, dispatchRefreshUsage, dispatchSendPrompt, dispatchAbortTurn, waitForActionResult } from "./actions.js";
 import {
   buildComposerModel,
   normalizeComposerPrompt,
@@ -426,8 +426,8 @@ export default class ThiscloudGentlePanel extends View {
       this.composerText = "";
       this.composerFocused = false;
       this.composerSending = false;
-      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 2 });
-      this.composerInput.set_auto_grow(1, 5);
+      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 1 });
+      this.composerInput.set_auto_grow(1, 3);
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
         const next = this.composerInput.value();
@@ -444,7 +444,8 @@ export default class ThiscloudGentlePanel extends View {
         this.composerFocused = false;
         cx.notify();
       });
-      this.composerInput.on("submit", (_e, cx) => {
+      this.composerInput.on("submit", (e, cx) => {
+        if (e?.shift) return;
         this.handleComposerSubmit(cx);
       });
     }
@@ -630,7 +631,8 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerSubmit(cx) {
     if (!this.composerMode || !this.composerInput || this.composerSending) return;
-    const prompt = normalizeComposerPrompt(this.composerInput.value());
+    const rawText = this.composerInput.value() || this.composerText || "";
+    const prompt = normalizeComposerPrompt(rawText);
     if (!prompt) return;
 
     const ctx = readFocusedContext();
@@ -654,14 +656,31 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
 
     const isSlashOrBang = prompt.startsWith("/") || prompt.startsWith("!");
+    const hasPendingQuestion = Boolean(snapshot?.pendingQuestion);
     cx.spawn(async (cx) => {
+      let delivered = false;
       try {
-        if (!isSlashOrBang && snapshot) {
+        if (!isSlashOrBang && !hasPendingQuestion && snapshot) {
           const res = await dispatchSendPrompt(snapshot, prompt, writeTextFile);
-          if (res.ok) return;
+          if (res.ok && res.outboxPath) {
+            const receipt = await waitForActionResult(res.outboxPath, readTextFile);
+            if (receipt.ok) {
+              delivered = true;
+            }
+          }
         }
-        if (terminal) {
-          await hc(["send", terminal, prompt]).catch(() => {});
+        if (!delivered && terminal) {
+          let r = await hc(["send", terminal, prompt]).catch(() => null);
+          if (!r || r.code !== 0) {
+            r = await hc(["send", "--force", terminal, prompt]).catch(() => null);
+          }
+          if (r && r.code === 0) {
+            delivered = true;
+          }
+        }
+        if (!delivered && this.composerInput) {
+          this.composerInput.set_value(prompt);
+          this.composerText = prompt;
         }
       } finally {
         this.composerSending = false;
@@ -2468,8 +2487,13 @@ export default class ThiscloudGentlePanel extends View {
         onStop: (cx) => this.handleComposerStop(cx),
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
         onOpenChanges: () => {
-          run("layout.select", { stack: "panel-body", child: "changes" });
-          run("layout.show", { id: "panel" });
+          const firstFile = snapshot?.changes?.files?.[0] ?? null;
+          if (snapshot && firstFile) {
+            this.handleInspectChange(snapshot, firstFile);
+          } else {
+            run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+            run("layout.show", { id: "panel" });
+          }
         },
         onPlusClick: () => {
           this.composerInput?.focus?.();

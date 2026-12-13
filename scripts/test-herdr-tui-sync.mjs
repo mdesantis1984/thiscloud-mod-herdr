@@ -244,12 +244,19 @@ test("createHerdrSidebarController hides plain TUI editor when Herdr composer is
     render: (w) => [`[ask_user_choice dialog ${w}]`],
   };
   const anchor = { render: () => [], invalidate() {} };
-  const widgetsAbove = new MockContainer([]);
+  const widgetsAbove = new MockContainer([{ render: () => [""] }]);
   const editorContainer = new MockContainer([plainEditor]);
   const widgetsBelow = new MockContainer([anchor]);
+  const footerContainer = new MockContainer([{ render: () => ["footer status"] }]);
+
+  const dockEditorEntry = { component: editorContainer, shrink: 1, minSize: 3 };
+  const dock = { entries: [dockEditorEntry] };
+  const dockEntry = { component: dock, basis: "auto", grow: 0, shrink: 1, minSize: 1 };
 
   const tui = {
-    children: [widgetsAbove, editorContainer, widgetsBelow],
+    children: [widgetsAbove, editorContainer, widgetsBelow, footerContainer],
+    layoutRoot: { entries: [{ component: {}, minSize: 1 }, dockEntry] },
+    currentLayout: { cached: true },
     terminal: {
       [SIDEBAR_STATE_SYM]: { active: true, compactWork: () => false, parts: new Map() },
       [SIDEBAR_CACHE_SYM]: { revision: 1 },
@@ -263,19 +270,29 @@ test("createHerdrSidebarController hides plain TUI editor when Herdr composer is
   controller.attach(tui, anchor);
   controller.setSuppressed(true, true);
 
-  // Plain TUI input box is hidden when Herdr composer is active
+  // Plain TUI input box, footer, spacer, and fullscreen dock minSize are collapsed when Herdr composer is active
   assert.deepEqual(editorContainer.render(120), []);
+  assert.deepEqual(footerContainer.render(120), []);
+  assert.deepEqual(widgetsAbove.render(120), []);
+  assert.equal(dockEditorEntry.minSize, 0);
+  assert.equal(dockEntry.minSize, 0);
 
-  // Interactive ask_user_choice / confirmation dialog swaps into editorContainer -> MUST render
+  // Interactive ask_user_choice / confirmation dialog swaps into editorContainer -> MUST render and restore minSize
   editorContainer.children = [askDialog];
   assert.equal(isPlainEditorContainer(editorContainer), false);
   assert.deepEqual(editorContainer.render(120), ["[ask_user_choice dialog 120]"]);
+  assert.equal(dockEditorEntry.minSize, 3);
+  assert.equal(dockEntry.minSize, 1);
 
-  // Back to plain editor -> hidden again; closing composer restores plain editor
+  // Back to plain editor -> hidden again; closing composer restores plain editor and dock minSize
   editorContainer.children = [plainEditor];
   assert.deepEqual(editorContainer.render(120), []);
+  assert.equal(dockEditorEntry.minSize, 0);
   controller.setSuppressed(false, false);
   assert.deepEqual(editorContainer.render(120), ["[plain editor 120]"]);
+  assert.deepEqual(footerContainer.render(120), ["footer status"]);
+  assert.equal(dockEditorEntry.minSize, 3);
+  assert.equal(dockEntry.minSize, 1);
 
   const parsed = parseHerdrPanelState(
     JSON.stringify({

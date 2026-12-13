@@ -7,6 +7,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MANIFEST_NAME = ".thiscloud-mod-herdr-manifest.json";
 
 const LAYOUTS = ["thiscloud-herdr.json"];
+const THEMES = ["rosefall-pink.json"];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js"];
 
@@ -62,13 +63,17 @@ function copyDirClean(src, dest) {
 function showStatus(target, agentDir) {
   const manifestPath = path.join(target, MANIFEST_NAME);
   const layoutExists = LAYOUTS.every((f) => fs.existsSync(path.join(target, "layouts", f)));
+  const themesExist = THEMES.every((f) => fs.existsSync(path.join(target, "themes", f)));
   const modsExist = MODS.every((m) => fs.existsSync(path.join(target, "mods", m, "main.js")));
-  const installed = layoutExists && modsExist;
+  const installed = layoutExists && themesExist && modsExist;
   console.log(`Target: ${target}`);
   console.log(`Status: ${installed ? "installed" : "not installed"}`);
   console.log(`Manifest: ${fs.existsSync(manifestPath) ? "present" : "absent"}`);
   for (const f of LAYOUTS) {
     console.log(`  layout layouts/${f}: ${fs.existsSync(path.join(target, "layouts", f)) ? "ok" : "missing"}`);
+  }
+  for (const f of THEMES) {
+    console.log(`  theme themes/${f}: ${fs.existsSync(path.join(target, "themes", f)) ? "ok" : "missing"}`);
   }
   for (const m of MODS) {
     console.log(`  mod mods/${m}: ${fs.existsSync(path.join(target, "mods", m, "main.js")) ? "ok" : "missing"}`);
@@ -83,6 +88,7 @@ function showStatus(target, agentDir) {
 function uninstall(target, agentDir, dryRun) {
   const targets = [
     ...LAYOUTS.map((f) => path.join(target, "layouts", f)),
+    ...THEMES.map((f) => path.join(target, "themes", f)),
     ...MODS.map((m) => path.join(target, "mods", m)),
     ...(agentDir ? PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)) : []),
     path.join(target, MANIFEST_NAME),
@@ -103,6 +109,11 @@ function install(target, agentDir, dryRun) {
       kind: "file",
       src: path.join(REPO_ROOT, "layouts", f),
       dest: path.join(target, "layouts", f),
+    })),
+    ...THEMES.map((f) => ({
+      kind: "file",
+      src: path.join(REPO_ROOT, "themes", f),
+      dest: path.join(target, "themes", f),
     })),
     ...MODS.map((m) => ({
       kind: "dir",
@@ -140,6 +151,7 @@ function install(target, agentDir, dryRun) {
       name: "thiscloud-mod-herdr",
       installedAt: new Date().toISOString(),
       layouts: LAYOUTS,
+      themes: THEMES,
       mods: MODS,
       piExtensions: agentDir ? PI_EXTENSIONS : [],
     };
