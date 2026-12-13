@@ -317,7 +317,7 @@ function renderAttachmentPreviewStrip(
  * Renders the floating dropdown menu anchored directly above the paperclip button
  * with dedicated icon options for Image, Audio, and Video.
  */
-function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind, onCloseAttachMenu }) {
+export function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
   const colorByKind = {
     image: t.accent ?? t.selected,
     audio: doneColor,
@@ -326,7 +326,7 @@ function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind, onCloseAtt
 
   return v_flex()
     .id("thiscloud-composer-attach-menu")
-    .w(236)
+    .w_full()
     .p(6)
     .gap(2)
     .rounded(12)
@@ -334,7 +334,6 @@ function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind, onCloseAtt
     .border_color(t.border)
     .bg(t.popover ?? t.chrome ?? t.background)
     .shadow_md()
-    .on_mouse_down_out((_e, cx) => onCloseAttachMenu?.(cx))
     .child(
       div()
         .px(8)
@@ -586,14 +585,14 @@ function renderTranscriptionProgressStrip(
  * soft-tinted rounded icon tiles, active surface highlight + accent checkmark,
  * and persistence footer.
  */
-function renderPermissionsPopover(permissionsModel, t, { onPickMode, onClosePermissionsMenu }) {
+export function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
   const pm = permissionsModel ?? {};
   const modes = Array.isArray(pm.modes) ? pm.modes : [];
   const activeRowId = pm.activeRowId ?? pm.currentId ?? "normal";
 
   return v_flex()
     .id("thiscloud-composer-permissions-menu")
-    .w(340)
+    .w_full()
     .p(6)
     .gap(2)
     .rounded(14)
@@ -601,7 +600,6 @@ function renderPermissionsPopover(permissionsModel, t, { onPickMode, onClosePerm
     .border_color(t.border)
     .bg(t.popover ?? t.chrome ?? t.background)
     .shadow_md()
-    .on_mouse_down_out((_e, cx) => onClosePermissionsMenu?.(cx))
     .child(
       div()
         .px(10)
@@ -865,54 +863,37 @@ export function renderComposerBar(
             .on_click((_e, cx) => onPlusClick?.(cx))
             .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(20)),
         )
-        // Paperclip attachment button with dropdown menu anchored directly above it
+        // Paperclip attachment button (opens native Herdr `popup` overlay right above the clip)
         .child(
-          Popup.new(
-            "composer-attach-menu-popup",
-            div()
-              .id("composer-attach-btn")
-              .relative()
-              .size(32)
-              .flex_none()
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded(8)
-              .cursor_pointer()
-              .when(attachMenuOpen, (el) => el.bg(t.hover))
-              .text_color(attachMenuOpen || hasAttachments ? (t.accent ?? t.foreground) : t.muted)
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip("Adjuntar imagen, audio o video (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
-              .on_mouse_down("left", stopMouseDown)
-              .on_click((_e, cx) => onAttachClick?.(cx))
-              .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(19))
-              .when(hasAttachments, (el) =>
-                el.child(
-                  div()
-                    .absolute()
-                    .top(2)
-                    .right(2)
-                    .px(3.5)
-                    .rounded(6)
-                    .bg(t.accent ?? t.selected)
-                    .text_size(8.5)
-                    .font_semibold()
-                    .text_color(t.background)
-                    .child(String(attachmentList.length)),
-                ),
-              ),
-          )
-            .anchor("bottom_left")
-            .when(attachMenuOpen, (el) =>
-              el.content(
+          div()
+            .id("composer-attach-btn")
+            .relative()
+            .size(32)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(8)
+            .cursor_pointer()
+            .text_color(hasAttachments ? (t.accent ?? t.foreground) : t.muted)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("Adjuntar imagen, audio o video (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((e, cx) => onAttachClick?.(e, cx))
+            .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(19))
+            .when(hasAttachments, (el) =>
+              el.child(
                 div()
-                  .pb(8)
-                  .child(
-                    renderAttachMenuPopup(t, doneColor, warnColor, {
-                      onPickKind: onAttachPickKind,
-                      onCloseAttachMenu,
-                    }),
-                  ),
+                  .absolute()
+                  .top(2)
+                  .right(2)
+                  .px(3.5)
+                  .rounded(6)
+                  .bg(t.accent ?? t.selected)
+                  .text_size(8.5)
+                  .font_semibold()
+                  .text_color(t.background)
+                  .child(String(attachmentList.length)),
               ),
             ),
         )
@@ -1021,42 +1002,25 @@ export function renderComposerBar(
               .child(div().text_size(12).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
           ),
         )
-        // Permission mode trigger + pixel-faithful Gentle GPUI `PERMISOS` popover
+        // Permission mode trigger (opens native Herdr `popup` overlay right above the button)
         .child((() => {
           const activePermId = permissionsModel?.currentId ?? model.permissionMode ?? "normal";
           const permVis = resolvePermissionModeVisual(activePermId, t);
-          return Popup.new(
-            "composer-permissions-popup",
-            div()
-              .id("composer-permissions-btn")
-              .size(30)
-              .flex_none()
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded(8)
-              .cursor_pointer()
-              .when(permissionsMenuOpen, (el) => el.bg(t.hover))
-              .hover((s) => s.bg(t.hover))
-              .tooltip(permissionsModel?.tooltip ?? `Permisos: ${permVis.label}`)
-              .text_color(permVis.triggerColor)
-              .on_mouse_down("left", stopMouseDown)
-              .on_click((_e, cx) => onPermissionsClick?.(cx))
-              .child(svg(permVis.icon).size(19)),
-          )
-            .anchor("bottom_right")
-            .when(permissionsMenuOpen, (el) =>
-              el.content(
-                div()
-                  .pb(8)
-                  .child(
-                    renderPermissionsPopover(permissionsModel, t, {
-                      onPickMode: onPickPermissionMode,
-                      onClosePermissionsMenu,
-                    }),
-                  ),
-              ),
-            );
+          return div()
+            .id("composer-permissions-btn")
+            .size(30)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(8)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip(permissionsModel?.tooltip ?? `Permisos: ${permVis.label}`)
+            .text_color(permVis.triggerColor)
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((e, cx) => onPermissionsClick?.(e, cx))
+            .child(svg(permVis.icon).size(19));
         })())
         // #1 Context ring gauge + Cost trigger
         .child(

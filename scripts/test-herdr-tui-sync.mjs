@@ -11,16 +11,19 @@ import {
 } from "../mods/thiscloud-tabs/panel-state.js";
 import {
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  THISCLOUD_SET_PERMISSION_SCHEMA,
   buildMultimodalUserContent,
   buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
   createTranscriptionTools,
+  discoverGentleYoloAdapter,
   filterYoloBannerLines,
   isHerdrComposerActive,
   isHerdrGentleShellPanelActive,
   isPlainEditorContainer,
   parseHerdrPanelState,
   processComposerSubmitFile,
+  processPermissionModeActionFile,
   removeEmptyDirSafe,
   stripAnsi,
   sweepStaleComposerDirs,
@@ -569,6 +572,54 @@ test("sweepStaleComposerDirs removes empty orphaned inbox/outbox session dirs wh
     assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "non-empty")), true);
     assert.equal(removeEmptyDirSafe(path.join(tmp, "thiscloud-inbox", "non-empty")), false);
     assert.equal(removeEmptyDirSafe(path.join(tmp, "thiscloud-inbox", "active-sess")), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("discoverGentleYoloAdapter and processPermissionModeActionFile switch live mode and persist default via gentle:yolo:host-ui", async () => {
+  const fakeAdapter = {
+    setMode: async () => true,
+    saveDefault: async () => true,
+    readSnapshot: async () => ({ yolo: "ON", mode: "super-yolo", defaultMode: "super-yolo" }),
+    dispose: () => {},
+  };
+  const pi = {
+    events: {
+      emit(channel, req) {
+        if (channel === "gentle:yolo:host-ui") req.respond(fakeAdapter);
+      },
+    },
+  };
+  const found = await discoverGentleYoloAdapter(pi, { cwd: "/mock/repo" });
+  assert.equal(found, fakeAdapter);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-perm-action-"));
+  try {
+    const inboxFile = path.join(tmp, "act_perm_1.json");
+    const outboxDir = path.join(tmp, "outbox");
+    fs.writeFileSync(
+      inboxFile,
+      JSON.stringify({
+        schema: THISCLOUD_SET_PERMISSION_SCHEMA,
+        id: "act_perm_1",
+        sessionId: "sess-99",
+        mode: "super-yolo",
+        persist: true,
+      }),
+    );
+    const applied = [];
+    const res = await processPermissionModeActionFile(inboxFile, outboxDir, "sess-99", async (mode, persist) => {
+      applied.push({ mode, persist });
+      return { ok: true, mode, defaultMode: mode, persisted: persist };
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(applied, [{ mode: "super-yolo", persist: true }]);
+    assert.equal(fs.existsSync(inboxFile), false);
+    const receipt = JSON.parse(fs.readFileSync(path.join(outboxDir, "act_perm_1.json"), "utf8"));
+    assert.equal(receipt.ok, true);
+    assert.equal(receipt.result.mode, "super-yolo");
+    assert.equal(receipt.result.persisted, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

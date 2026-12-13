@@ -15,7 +15,9 @@ import {
   props,
   readTextFile,
   run,
+  setShared,
   settings,
+  shared,
   spaces,
   theme,
   watchFolder,
@@ -28,6 +30,7 @@ import {
   dispatchSendPrompt,
   dispatchMultimodalPrompt,
   dispatchSetPermissionMode,
+  dispatchThiscloudSetPermissionMode,
   dispatchAbortTurn,
   waitForActionResult,
 } from "./actions.js";
@@ -61,7 +64,11 @@ import {
   readAutoCompactEnabled,
   toggleAutoCompactInSettings,
 } from "./composer/composer-model.js";
-import { renderComposerBar } from "./composer/composer-view.js";
+import {
+  renderAttachMenuPopup,
+  renderComposerBar,
+  renderPermissionsPopover,
+} from "./composer/composer-view.js";
 import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import {
@@ -151,6 +158,7 @@ const SHOW_IGNORED_STORAGE_KEY = "thiscloud.files.showIgnored.v1";
 const SESSIONS_PAGE_SIZE = 50;
 const MAX_VIEWER_FILE_BYTES = 512 * 1024;
 const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
+const COMPOSER_POPUP_ACTION_KEY = "thiscloud.composer.popupAction.v1";
 
 function loadSessionsModalSize() {
   try {
@@ -281,6 +289,7 @@ const SHARED_FEED_CACHE = {
   snapshots: [],
   companions: new Map(),
   terminalMeta: new Map(),
+  optimisticPermission: new Map(),
 };
 
 // Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
@@ -309,6 +318,20 @@ function shortFolder(cwd) {
 export default class ThiscloudGentlePanel extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
+
+    const permissionsPopover = props()?.permissionsPopover ?? null;
+    if (permissionsPopover) {
+      this.permissionsPopover = {
+        permissionsModel: permissionsPopover.permissionsModel ?? null,
+      };
+      return;
+    }
+
+    const attachMenuPopover = props()?.attachMenuPopover ?? null;
+    if (attachMenuPopover) {
+      this.attachMenuPopover = { open: true };
+      return;
+    }
 
     const contextPopover = props()?.contextPopover ?? null;
     if (contextPopover) {
@@ -502,6 +525,7 @@ export default class ThiscloudGentlePanel extends View {
       this.composerPermissionsMenuClosedAt = 0;
       this.composerPendingPermissionMode = null;
       this.composerPermissionStatusNote = null;
+      this.lastComposerPopupActionToken = shared(COMPOSER_POPUP_ACTION_KEY)?.t ?? null;
       this.transcribeJobs = [];
       this.transcribeSessionKey = null;
       this.transcribePollTimer = null;
@@ -874,143 +898,189 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerAttachClick(cx) {
-    if (!this.composerAttachMenuOpen && Date.now() - (this.composerAttachMenuClosedAt || 0) < 220) {
-      return;
-    }
-    this.composerAttachMenuOpen = !this.composerAttachMenuOpen;
-    if (this.composerAttachMenuOpen) {
-      this.composerPermissionsMenuOpen = false;
-      if (this.composerAc?.open) this.closeComposerAutocomplete();
-    } else {
-      this.composerAttachMenuClosedAt = Date.now();
-    }
-    cx.notify();
+  handleComposerAttachClick(event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const width = 240;
+    const height = 204;
+    const at = event?.position
+      ? {
+          x: Math.max(12, Math.round(event.position.x - 16)),
+          y: Math.max(12, Math.round(event.position.y - height - 10)),
+        }
+      : "pointer";
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: { attachMenuPopover: { open: true } },
+    });
   }
 
   handleComposerCloseAttachMenu(cx) {
     if (!this.composerAttachMenuOpen) return;
     this.composerAttachMenuOpen = false;
-    this.composerAttachMenuClosedAt = Date.now();
     cx.notify();
   }
 
-  handleComposerPermissionsClick(cx) {
-    if (!this.composerPermissionsMenuOpen && Date.now() - (this.composerPermissionsMenuClosedAt || 0) < 220) {
-      return;
-    }
-    this.composerPermissionsMenuOpen = !this.composerPermissionsMenuOpen;
-    if (this.composerPermissionsMenuOpen) {
-      this.composerAttachMenuOpen = false;
-      if (this.composerAc?.open) this.closeComposerAutocomplete();
-    } else {
-      this.composerPermissionsMenuClosedAt = Date.now();
-    }
-    cx.notify();
+  handleComposerPermissionsClick(snapshot, event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const optimistic = sid ? SHARED_FEED_CACHE.optimisticPermission.get(sid) : null;
+    const effectiveSnapshot =
+      optimistic && Date.now() - optimistic.at < 8000 && snapshot
+        ? { ...snapshot, permission: { ...(snapshot.permission ?? {}), mode: optimistic.mode } }
+        : snapshot;
+    const permissionsModel = buildPermissionsPopoverModel(effectiveSnapshot, {
+      pendingMode: this.composerPendingPermissionMode,
+      statusNote: this.composerPermissionStatusNote,
+    });
+
+    const width = 340;
+    const height = 380;
+    const at = event?.position
+      ? {
+          x: Math.max(12, Math.round(event.position.x - width + 24)),
+          y: Math.max(12, Math.round(event.position.y - height - 10)),
+        }
+      : "pointer";
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: { permissionsPopover: { permissionsModel } },
+    });
   }
 
   handleComposerClosePermissionsMenu(cx) {
     if (!this.composerPermissionsMenuOpen) return;
     this.composerPermissionsMenuOpen = false;
-    this.composerPermissionsMenuClosedAt = Date.now();
     cx.notify();
   }
 
-  handleComposerPickPermissionMode(modeId, cx) {
+  handleComposerPickPermissionMode(modeId, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
     const mode = normalizePermissionMode(modeId);
-    this.composerPermissionsMenuOpen = false;
-    this.composerPendingPermissionMode = mode;
-    this.composerPermissionStatusNote = null;
-    cx.notify();
-
     const ctx = readFocusedContext();
     const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const sid = snapshot?.identity?.sessionId ?? null;
     const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     const terminal = ctx.terminal;
+    const optimisticPrev = sid ? SHARED_FEED_CACHE.optimisticPermission.get(sid) : null;
     const currentMode = normalizePermissionMode(
-      snapshot?.permission?.mode ?? (snapshot?.permission?.yolo ? "yolo" : "normal"),
+      (optimisticPrev && Date.now() - optimisticPrev.at < 8000 ? optimisticPrev.mode : null)
+        ?? snapshot?.permission?.mode
+        ?? (snapshot?.permission?.yolo ? "yolo" : "normal"),
     );
     const isEscalation = isPermissionModeEscalation(currentMode, mode);
     const isWorking = Boolean(snapshot?.status === "working" || snapshot?.state === "working" || snapshot?.isWorking);
 
+    this.composerPermissionsMenuOpen = false;
+    this.composerPermissionStatusNote = null;
+
+    if (isEscalation && isWorking) {
+      this.composerPendingPermissionMode = mode;
+      this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
+      if (!fromRender) cx.notify();
+    } else {
+      // Optimistically update the icon immediately so the user sees instant visual feedback.
+      if (sid) {
+        SHARED_FEED_CACHE.optimisticPermission.set(sid, { mode, at: Date.now() });
+      }
+      this.composerPendingPermissionMode = null;
+      if (!fromRender) cx.notify();
+    }
+
     cx.spawn(async (innerCx) => {
       try {
-        // 1. Apply to the live Gentle Shell conversation:
-        //    - Downgrades/same-rank apply immediately via desktop-action `set_permission_mode`.
-        //    - Escalations while idle use Gentle Shell's `/gentle:mode <mode>` command directly
-        //      (matching Gentle GPUI's single-click switch without stalling on a second TUI dialog).
-        //    - Escalations while working keep the pending indicator until the turn ends.
         let appliedLive = false;
-        let busyEscalation = false;
+        let persistedByAdapter = false;
+        let busyEscalation = isEscalation && isWorking;
 
-        if (isEscalation && isWorking) {
-          busyEscalation = true;
-          this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
-        } else if (isEscalation && terminal) {
-          let r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
-          if (!r || r.code !== 0) {
-            r = await hc(["send", "--force", terminal, `/gentle:mode ${mode}`]).catch(() => null);
-          }
-          if (r && r.code === 0) {
-            appliedLive = true;
-          }
-        }
-
-        if (!appliedLive && !busyEscalation && snapshot) {
-          const res = await dispatchSetPermissionMode(snapshot, mode, writeTextFile);
-          if (res.ok && res.outboxPath) {
-            const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
-              timeoutMs: 2500,
-              intervalMs: 80,
+        // 1. Primary path (<50ms): native `thiscloud.set-permission-mode/v1` handled directly
+        //    inside Pi by `thiscloud-herdr-tui-sync.js` via Gentle Shell's `gentle:yolo:host-ui`
+        //    YoloUiAdapter (`adapter.setMode(mode)` + `adapter.saveDefault(mode)`).
+        if (!busyEscalation && snapshot) {
+          const directRes = await dispatchThiscloudSetPermissionMode(snapshot, mode, writeTextFile, { persist: true });
+          if (directRes.ok && directRes.outboxPath) {
+            const receipt = await waitForActionResult(directRes.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 50,
             });
             if (receipt?.ok) {
               appliedLive = true;
-            } else if (receipt?.error?.code === "escalation_while_busy") {
-              busyEscalation = true;
-              this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
+              persistedByAdapter = Boolean(receipt.result?.persisted);
             }
           }
         }
 
-        if (!appliedLive && !busyEscalation && terminal) {
-          let r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
-          if (!r || r.code !== 0) {
-            r = await hc(["send", "--force", terminal, `/gentle:mode ${mode}`]).catch(() => null);
-          }
-          if (r && r.code === 0) {
-            appliedLive = true;
-          }
-        }
-
-        // 2. Persist default mode for new primary sessions (`<gentleConfigHome>/gentle-ai/permission-mode.json`, 0600),
-        // matching `gentle-pi/lib/permission-mode-policy.ts`.
-        const policyPath = resolvePermissionPolicyPath(agentDir);
-        if (policyPath) {
-          const existing = await readTextFile(policyPath).catch(() => null);
-          let canWrite = existing === null;
-          if (existing !== null) {
-            try {
-              const parsed = JSON.parse(existing);
-              if (parsed && parsed.schema === "gentle-pi.permission-mode/v1" && typeof parsed.mode === "string") {
-                canWrite = true;
+        // 2. Fallback for sessions that haven't reloaded the extension yet:
+        //    - Downgrades: Gentle Shell desktop-action `set_permission_mode`.
+        //    - Escalations while idle: `hc send --force <terminal> "/gentle:mode <mode>"`.
+        if (!appliedLive && !busyEscalation) {
+          if (isEscalation && terminal) {
+            let r = await hc(["send", "--force", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+            if (!r || r.code !== 0) {
+              r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+            }
+            if (r && r.code === 0) {
+              appliedLive = true;
+            }
+          } else if (snapshot) {
+            const res = await dispatchSetPermissionMode(snapshot, mode, writeTextFile);
+            if (res.ok && res.outboxPath) {
+              const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+                timeoutMs: 2000,
+                intervalMs: 80,
+              });
+              if (receipt?.ok) {
+                appliedLive = true;
+              } else if (receipt?.error?.code === "escalation_while_busy") {
+                busyEscalation = true;
+                this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
               }
-            } catch {
-              canWrite = false;
             }
-          }
-          if (canWrite) {
-            const body = serializePermissionModePolicy(mode);
-            await writeTextFile(policyPath, body, existing).catch(() => {});
-            await exec("chmod", ["600", policyPath], { timeout_ms: 2000 }).catch(() => {});
           }
         }
 
+        // 3. Persist default mode if adapter didn't already persist it (`<configHome>/gentle-ai/permission-mode.json`, 0600).
+        if (!persistedByAdapter) {
+          const policyPath = resolvePermissionPolicyPath(agentDir);
+          if (policyPath) {
+            const existing = await readTextFile(policyPath).catch(() => null);
+            let canWrite = existing === null;
+            if (existing !== null) {
+              try {
+                const parsed = JSON.parse(existing);
+                if (parsed && parsed.schema === "gentle-pi.permission-mode/v1" && typeof parsed.mode === "string") {
+                  canWrite = true;
+                }
+              } catch {
+                canWrite = false;
+              }
+            }
+            if (canWrite) {
+              const body = serializePermissionModePolicy(mode);
+              await writeTextFile(policyPath, body, existing).catch(() => {});
+              await exec("chmod", ["600", policyPath], { timeout_ms: 2000 }).catch(() => {});
+            }
+          }
+        }
+
+        if (!appliedLive && !busyEscalation && sid) {
+          SHARED_FEED_CACHE.optimisticPermission.delete(sid);
+        }
         if (!busyEscalation) {
           this.composerPendingPermissionMode = null;
           this.composerPermissionStatusNote = null;
         }
         this.scheduleRefresh(innerCx, true);
-        innerCx.timer.after(600, (tCx) => this.scheduleRefresh(tCx, true));
+        innerCx.timer.after(450, (tCx) => this.scheduleRefresh(tCx, true));
       } finally {
         this.composerInput?.focus?.();
         innerCx.notify();
@@ -1018,9 +1088,10 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerAttachPickKind(kind, cx) {
+  handleComposerAttachPickKind(kind, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
     this.composerAttachMenuOpen = false;
-    cx.notify();
+    if (!fromRender) cx.notify();
     const plan = buildFilteredFilePickerPlan(kind);
 
     cx.spawn(async (innerCx) => {
@@ -3316,6 +3387,45 @@ export default class ThiscloudGentlePanel extends View {
 
   render(cx) {
     const t = theme();
+    if (this.permissionsPopover) {
+      const pp = this.permissionsPopover;
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderPermissionsPopover(pp.permissionsModel, t, {
+            onPickMode: (modeId) => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                type: "pick-permission",
+                modeId,
+              });
+              closeOverlay(props().overlay);
+            },
+          }),
+        );
+    }
+
+    if (this.attachMenuPopover) {
+      const doneColor = t.done ?? "#4ade80";
+      const warnColor = t.inProgress ?? "#e5c07b";
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderAttachMenuPopup(t, doneColor, warnColor, {
+            onPickKind: (kind) => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                type: "pick-attach",
+                kind,
+              });
+              closeOverlay(props().overlay);
+            },
+          }),
+        );
+    }
+
     if (this.contextPopover) {
       const cp = this.contextPopover;
       const model = buildComposerModel(cp.snapshot, {
@@ -3341,6 +3451,15 @@ export default class ThiscloudGentlePanel extends View {
     }
 
     if (this.composerMode) {
+      const popupAction = shared(COMPOSER_POPUP_ACTION_KEY);
+      if (!checking() && popupAction?.t && popupAction.t !== this.lastComposerPopupActionToken) {
+        this.lastComposerPopupActionToken = popupAction.t;
+        if (popupAction.type === "pick-permission" && popupAction.modeId) {
+          this.handleComposerPickPermissionMode(popupAction.modeId, cx, { fromRender: true });
+        } else if (popupAction.type === "pick-attach" && popupAction.kind) {
+          this.handleComposerAttachPickKind(popupAction.kind, cx, { fromRender: true });
+        }
+      }
       const ctx = readFocusedContext();
       const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
       if (!checking() && termKey !== this.lastTerminalKey) {
@@ -3361,7 +3480,23 @@ export default class ThiscloudGentlePanel extends View {
       const transcriptionBanner = buildTranscriptionBannerModel(this.transcribeJobs, {
         dismissedIds: this.dismissedTranscribeIds,
       });
-      const permissionsModel = buildPermissionsPopoverModel(snapshot, {
+      const sid = snapshot?.identity?.sessionId ?? null;
+      const optimistic = sid ? SHARED_FEED_CACHE.optimisticPermission.get(sid) : null;
+      let effectiveSnapshot = snapshot;
+      if (optimistic && snapshot) {
+        const liveMode = normalizePermissionMode(
+          snapshot?.permission?.mode ?? (snapshot?.permission?.yolo ? "yolo" : "normal"),
+        );
+        if (liveMode === optimistic.mode || Date.now() - optimistic.at > 8000) {
+          SHARED_FEED_CACHE.optimisticPermission.delete(sid);
+        } else {
+          effectiveSnapshot = {
+            ...snapshot,
+            permission: { ...(snapshot.permission ?? {}), mode: optimistic.mode },
+          };
+        }
+      }
+      const permissionsModel = buildPermissionsPopoverModel(effectiveSnapshot, {
         pendingMode: this.composerPendingPermissionMode,
         statusNote: this.composerPermissionStatusNote,
       });
@@ -3407,10 +3542,10 @@ export default class ThiscloudGentlePanel extends View {
             cx.notify();
           }
         },
-        onAttachClick: (cx) => this.handleComposerAttachClick(cx),
+        onAttachClick: (e) => this.handleComposerAttachClick(e),
         onAttachPickKind: (kind, cx) => this.handleComposerAttachPickKind(kind, cx),
         onCloseAttachMenu: (cx) => this.handleComposerCloseAttachMenu(cx),
-        onPermissionsClick: (cx) => this.handleComposerPermissionsClick(cx),
+        onPermissionsClick: (e) => this.handleComposerPermissionsClick(snapshot, e),
         onPickPermissionMode: (modeId, cx) => this.handleComposerPickPermissionMode(modeId, cx),
         onClosePermissionsMenu: (cx) => this.handleComposerClosePermissionsMenu(cx),
         onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),

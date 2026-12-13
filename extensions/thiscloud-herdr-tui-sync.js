@@ -13,6 +13,9 @@ import {
 
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
+export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1";
+const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
+const ALLOWED_PERMISSION_MODES = new Set(["normal", "auto", "yolo", "super-yolo"]);
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
 const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
 const LAYOUT_NODE_SYM = Symbol.for("@earendil-works/pi-tui/layout-node");
@@ -229,6 +232,131 @@ export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId
     const receipt = { ok: false, id: actionId, error: String(err?.message ?? err ?? "send_failed") };
     writeReceipt(receipt);
     return receipt;
+  }
+}
+
+function writeThiscloudOutboxReceipt(outboxDir, actionId, payload) {
+  if (!outboxDir || !actionId) return;
+  try {
+    fs.mkdirSync(outboxDir, { recursive: true });
+    const target = path.join(outboxDir, `${actionId}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, "utf8");
+    fs.renameSync(tmp, target);
+  } catch {
+    // Best-effort receipt.
+  }
+}
+
+/**
+ * Discovers Gentle Shell's live `YoloUiAdapter` over `pi.events` (`gentle:yolo:host-ui`),
+ * the exact same owner interface used by `gentle-shell-gpui` and `gentle-desktop-feed.ts`.
+ */
+export function discoverGentleYoloAdapter(pi, context, timeoutMs = 150) {
+  if (!pi?.events?.emit || !context) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, timeoutMs);
+    timer.unref?.();
+    const respond = (adapter) => {
+      if (!adapter || typeof adapter !== "object" || typeof adapter.setMode !== "function") return;
+      if (settled) {
+        try { adapter.dispose?.(); } catch { /* ignore */ }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(adapter);
+    };
+    try {
+      pi.events.emit(GENTLE_YOLO_HOST_UI_CHANNEL, { context, respond });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+/**
+ * Consumes a `thiscloud.set-permission-mode/v1` inbox file, applies the requested mode
+ * to the live Gentle Shell session + persists the global default via `YoloUiAdapter`,
+ * and writes an atomic receipt to `outboxDir`.
+ */
+export async function processPermissionModeActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  applyPermissionMode,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    // Ignore unlink races.
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SET_PERMISSION_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && parsed.sessionId && parsed.sessionId !== expectedSessionId) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const mode = typeof parsed.mode === "string" ? parsed.mode.trim().toLowerCase().replace(/_/g, "-") : "";
+  if (!ALLOWED_PERMISSION_MODES.has(mode)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_mode", message: `Modo inválido: ${mode}` },
+    });
+    return { ok: false, error: "invalid_mode" };
+  }
+  const persist = parsed.persist !== false;
+  try {
+    const result = await applyPermissionMode(mode, persist);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "apply_failed", message: result?.error || "No se pudo cambiar el modo" },
+      });
+      return { ok: false, error: result?.code || "apply_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "apply_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "apply_exception" };
   }
 }
 
@@ -985,6 +1113,7 @@ export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
 export default function thiscloudHerdrTuiSync(pi) {
   const agentDir = resolveAgentDir();
   let activeSessionId = null;
+  let activeSessionCtx = null;
 
   // Register native non-blocking audio/video transcription tools unconditionally
   // so anyone installing Thiscloud Mod Herdr gets native local transcription out of the box.
@@ -1021,9 +1150,40 @@ export default function thiscloudHerdrTuiSync(pi) {
   let activeInboxDir = null;
   let activeOutboxDir = null;
   let lastMtimeMs = -1;
+  const inFlightInbox = new Set();
+
+  const applyLivePermissionMode = async (mode, persist = true) => {
+    const adapter = await discoverGentleYoloAdapter(pi, activeSessionCtx);
+    if (!adapter) {
+      return { ok: false, code: "adapter_unavailable", error: "Gentle Shell permission adapter no disponible" };
+    }
+    try {
+      const applied = await adapter.setMode(mode);
+      if (!applied) {
+        return { ok: false, code: "denied", error: "No se pudo aplicar el modo en esta sesión" };
+      }
+      let persisted = false;
+      if (persist && typeof adapter.saveDefault === "function") {
+        try {
+          persisted = Boolean(await adapter.saveDefault(mode));
+        } catch {
+          persisted = false;
+        }
+      }
+      const snap = typeof adapter.readSnapshot === "function" ? await adapter.readSnapshot().catch(() => null) : null;
+      return {
+        ok: true,
+        mode: snap?.mode ?? mode,
+        defaultMode: snap?.defaultMode ?? (persisted ? mode : undefined),
+        persisted,
+      };
+    } finally {
+      try { adapter.dispose?.(); } catch { /* ignore */ }
+    }
+  };
 
   const drainComposerInbox = () => {
-    if (!activeInboxDir || typeof pi?.sendUserMessage !== "function") return;
+    if (!activeInboxDir) return;
     let entries;
     try {
       entries = fs.readdirSync(activeInboxDir);
@@ -1032,8 +1192,30 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
     const jsonFiles = entries.filter((name) => name.endsWith(".json")).sort();
     for (const file of jsonFiles) {
+      const fullPath = path.join(activeInboxDir, file);
+      if (inFlightInbox.has(fullPath)) continue;
+      let schema = null;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+        schema = parsed?.schema ?? null;
+      } catch {
+        // Let processor clean up invalid JSON.
+      }
+      if (schema === THISCLOUD_SET_PERMISSION_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        void processPermissionModeActionFile(
+          fullPath,
+          activeOutboxDir,
+          activeSessionId,
+          applyLivePermissionMode,
+        ).finally(() => {
+          inFlightInbox.delete(fullPath);
+        });
+        continue;
+      }
+      if (typeof pi?.sendUserMessage !== "function") continue;
       processComposerSubmitFile(
-        path.join(activeInboxDir, file),
+        fullPath,
         activeOutboxDir,
         activeSessionId,
         (content, opts) => pi.sendUserMessage(content, opts),
@@ -1138,6 +1320,7 @@ export default function thiscloudHerdrTuiSync(pi) {
   };
 
   pi.on("session_start", (_event, ctx) => {
+    activeSessionCtx = ctx ?? null;
     const sid = (() => {
       try { return ctx?.sessionManager?.getSessionId?.() ?? null; } catch { return null; }
     })();
@@ -1167,6 +1350,7 @@ export default function thiscloudHerdrTuiSync(pi) {
   });
 
   pi.on("session_shutdown", () => {
+    activeSessionCtx = null;
     stopWatching();
     stopComposerInbox();
     controller.dispose();

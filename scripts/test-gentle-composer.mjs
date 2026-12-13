@@ -15,12 +15,15 @@ import {
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  THISCLOUD_SET_PERMISSION_SCHEMA,
   buildOutboxActionPath,
   buildSetPermissionModeAction,
   buildThiscloudOutboxPath,
+  buildThiscloudSetPermissionAction,
   dispatchMultimodalPrompt,
   dispatchSendPrompt,
   dispatchSetPermissionMode,
+  dispatchThiscloudSetPermissionMode,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
 import {
@@ -669,4 +672,17 @@ test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERM
   assert.equal(writes.length, 1);
   assert.equal(JSON.parse(writes[0].content).kind, "set_permission_mode");
   assert.deepEqual(JSON.parse(writes[0].content).args, { mode: "yolo" });
+
+  const tcAction = buildThiscloudSetPermissionAction("sess-perm", "super-yolo", true);
+  assert.equal(tcAction.schema, THISCLOUD_SET_PERMISSION_SCHEMA);
+  assert.equal(tcAction.mode, "super-yolo");
+  assert.equal(tcAction.persist, true);
+  const tcWrites = [];
+  const tcRes = await dispatchThiscloudSetPermissionMode(snap, "super-yolo", async (target, content) => {
+    tcWrites.push({ target, content });
+  });
+  assert.equal(tcRes.ok, true);
+  assert.match(tcRes.path, /thiscloud-inbox\/sess-perm\//);
+  assert.match(tcRes.outboxPath, /thiscloud-outbox\/sess-perm\//);
+  assert.equal(JSON.parse(tcWrites[0].content).mode, "super-yolo");
 });
