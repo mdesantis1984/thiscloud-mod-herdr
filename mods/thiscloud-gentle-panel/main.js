@@ -903,17 +903,19 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerAttachClick(event) {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const zoom = Number(settings()?.zoom) || 1;
     const width = 240;
     const height = 204;
+    const renderedH = height * zoom;
     const anchorX = Number.isFinite(event?.bounds?.x)
       ? event.bounds.x
       : Number.isFinite(event?.position?.x)
         ? event.position.x - 16
         : null;
     const anchorY = Number.isFinite(event?.bounds?.y)
-      ? event.bounds.y - height - 12
+      ? event.bounds.y - renderedH - 10
       : Number.isFinite(event?.position?.y)
-        ? event.position.y - height - 20
+        ? event.position.y - renderedH - 18
         : null;
     const at = anchorX !== null && anchorY !== null
       ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
@@ -948,17 +950,20 @@ export default class ThiscloudGentlePanel extends View {
       statusNote: this.composerPermissionStatusNote,
     });
 
+    const zoom = Number(settings()?.zoom) || 1;
     const width = 340;
     const height = 380;
+    const renderedW = width * zoom;
+    const renderedH = height * zoom;
     const anchorX = Number.isFinite(event?.bounds?.x) && Number.isFinite(event?.bounds?.width)
-      ? event.bounds.x + event.bounds.width - width
+      ? event.bounds.x + event.bounds.width - renderedW
       : Number.isFinite(event?.position?.x)
-        ? event.position.x - width + 18
+        ? event.position.x - renderedW + 14
         : null;
     const anchorY = Number.isFinite(event?.bounds?.y)
-      ? event.bounds.y - height - 12
+      ? event.bounds.y - renderedH - 10
       : Number.isFinite(event?.position?.y)
-        ? event.position.y - height - 20
+        ? event.position.y - renderedH - 18
         : null;
     const at = anchorX !== null && anchorY !== null
       ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
@@ -1690,17 +1695,20 @@ export default class ThiscloudGentlePanel extends View {
 
   openContextPopover(snapshot, ctx, event) {
     if (!snapshot) return;
+    const zoom = Number(settings()?.zoom) || 1;
     const width = 380;
     const height = 580;
+    const renderedW = width * zoom;
+    const renderedH = height * zoom;
     const anchorX = Number.isFinite(event?.bounds?.x) && Number.isFinite(event?.bounds?.width)
-      ? event.bounds.x + event.bounds.width / 2 - width / 2
+      ? event.bounds.x + event.bounds.width / 2 - renderedW / 2
       : Number.isFinite(event?.position?.x)
-        ? event.position.x - width / 2
+        ? event.position.x - renderedW / 2
         : null;
     const anchorY = Number.isFinite(event?.bounds?.y)
-      ? event.bounds.y - height - 12
+      ? event.bounds.y - renderedH - 10
       : Number.isFinite(event?.position?.y)
-        ? event.position.y - height - 20
+        ? event.position.y - renderedH - 18
         : null;
     const at = anchorX !== null && anchorY !== null
       ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
