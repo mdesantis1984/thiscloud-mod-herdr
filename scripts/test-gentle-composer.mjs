@@ -42,6 +42,13 @@ import {
   readHerdrZoom,
 } from "../mods/thiscloud-gentle-panel/overlay-geometry.js";
 import {
+  buildPlanLimitsPopoverModel,
+  formatPlanStatusText,
+  formatResetClockLabel,
+  formatWindowDisplayLabel,
+  planLimitTone,
+} from "../mods/thiscloud-gentle-panel/composer/plan-limits-model.js";
+import {
   ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
   buildFilteredFilePickerPlan,
@@ -798,4 +805,94 @@ test("buildComposerModel extracts planLimits max usedPercent and reviewMode stat
   const offModel = buildComposerModel({ usage: null, review: null });
   assert.equal(offModel.planLimits.hasWindows, false);
   assert.equal(offModel.reviewMode.enabled, false);
+});
+
+test("plan-limits-model sorts windows shortest-first, handles multi-group and multi-provider scopes, reset clocks, and 80/95 thresholds", () => {
+  const nowMs = 1_800_000_000_000;
+  assert.equal(formatWindowDisplayLabel("5h"), "5-hour limit");
+  assert.equal(formatWindowDisplayLabel("Weekly"), "Weekly · all models");
+  assert.equal(planLimitTone(79), "ok");
+  assert.equal(planLimitTone(80), "warning");
+  assert.equal(planLimitTone(95), "danger");
+  assert.equal(planLimitTone(10, true), "danger");
+  assert.equal(formatPlanStatusText("stale"), "desactualizado");
+  assert.equal(formatPlanStatusText("pending"), "actualizando…");
+  assert.equal(formatPlanStatusText("ok", nowMs - 180_000, nowMs), "actualizado hace 3 min");
+  assert.equal(formatResetClockLabel(nowMs + 7_500_000, nowMs), "reinicia en 2h 5m");
+
+  const single = buildPlanLimitsPopoverModel(
+    {
+      usage: {
+        provider: "agy-cli",
+        plan: "Antigravity CLI",
+        status: "stale",
+        fetchedAt: nowMs - 300_000,
+        limits: [
+          {
+            name: "Gemini Models",
+            limitReached: false,
+            windows: [
+              { label: "Weekly", usedPercent: 19, windowSeconds: 604800, resetAt: nowMs + 86_400_000 },
+              { label: "5h", usedPercent: 2, windowSeconds: 18000, resetAt: nowMs + 3_600_000 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            limitReached: false,
+            windows: [
+              { label: "Weekly", usedPercent: 0, windowSeconds: 604800, resetAt: null },
+              { label: "5h", usedPercent: 0, windowSeconds: 18000, resetAt: null },
+            ],
+          },
+        ],
+      },
+    },
+    { nowMs },
+  );
+  assert.equal(single.hasData, true);
+  assert.equal(single.title, "Límites de uso del plan · Antigravity CLI");
+  assert.equal(single.percent, 19);
+  assert.equal(single.triggerLabel, "19%");
+  assert.equal(single.isStale, true);
+  assert.equal(single.statusText, "desactualizado");
+  assert.equal(single.rows.length, 4);
+  // Shortest windows (5h) come before Weekly windows
+  assert.equal(single.rows[0].label, "5-hour limit");
+  assert.equal(single.rows[0].groupName, "Gemini Models");
+  assert.equal(single.rows[0].percent, 2);
+  assert.equal(single.rows[1].label, "5-hour limit");
+  assert.equal(single.rows[1].groupName, "Claude and GPT models");
+  assert.equal(single.rows[2].label, "Weekly · all models");
+  assert.equal(single.rows[2].percent, 19);
+  assert.equal(single.rows[3].label, "Weekly · all models");
+
+  // Multi-provider profile orders most pressing first and adds +N badge
+  const mixed = buildPlanLimitsPopoverModel(
+    {
+      usage: {
+        providers: [
+          {
+            provider: "claude",
+            plan: "max",
+            status: "ok",
+            fetchedAt: nowMs - 30_000,
+            limits: [{ name: "All", windows: [{ label: "5h", usedPercent: 42, windowSeconds: 18000 }] }],
+          },
+          {
+            provider: "agy-cli",
+            plan: "Antigravity CLI",
+            status: "ok",
+            fetchedAt: nowMs - 30_000,
+            limits: [{ name: "Gemini", windows: [{ label: "5h", usedPercent: 84, windowSeconds: 18000 }] }],
+          },
+        ],
+      },
+    },
+    { nowMs },
+  );
+  assert.equal(mixed.percent, 84);
+  assert.equal(mixed.tone, "warning");
+  assert.equal(mixed.triggerLabel, "84% +1");
+  assert.equal(mixed.providers.length, 2);
+  assert.equal(mixed.providers[0].row.percent, 84);
 });

@@ -705,6 +705,7 @@ export function renderComposerBar(
     onSubmit,
     onStop,
     onOpenContextPopover,
+    onOpenPlanLimits,
     onOpenChanges,
     onPlusClick,
     onAttachClick,
@@ -946,7 +947,7 @@ export function renderComposerBar(
             .child(svg("mods/thiscloud-gentle-panel/icons/bulb.svg").size(17))
             .child(div().text_size(12.5).text_color(t.muted).child(model.effortLabel)),
         )
-        // Plan usage limits gauge percentage (matching Gentle GPUI `plan_limits.rs`)
+        // Plan usage limits gauge percentage (clickable — opens "Límites de uso del plan" popover)
         .when(Boolean(model.planLimits?.hasWindows), (el) => {
           const planTone = model.planLimits.tone === "danger"
             ? dangerColor
@@ -956,15 +957,21 @@ export function renderComposerBar(
           return el.child(
             h_flex()
               .id("composer-plan-limits-pill")
-              .px(5)
-              .py(3)
-              .gap(5)
+              .px(8)
+              .py(3.5)
+              .gap(6)
               .items_center()
-              .rounded(7)
-              .tooltip(model.planLimits.tooltip)
+              .rounded(8)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.raised ?? t.hover))
+              .tooltip(`${model.planLimits.tooltip} · Clic para ver límites del plan`)
               .text_color(planTone)
+              .on_mouse_down("left", (e, cx) => {
+                cx.stop_propagation();
+                onOpenPlanLimits?.(e, cx);
+              })
               .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(17))
-              .child(div().text_size(12.5).text_color(planTone).child(model.planLimits.percentLabel)),
+              .child(div().text_size(12.5).font_medium().text_color(planTone).child(model.planLimits.triggerLabel || model.planLimits.percentLabel)),
           );
         })
         // Live Voice recording/transcribing status pill

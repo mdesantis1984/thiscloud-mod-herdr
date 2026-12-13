@@ -71,6 +71,8 @@ import {
 } from "./composer/composer-view.js";
 import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
+import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
+import { renderPlanLimitsPopover } from "./composer/plan-limits-view.js";
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
@@ -339,6 +341,20 @@ export default class ThiscloudGentlePanel extends View {
         open: true,
         originId: attachMenuPopover.originId ?? null,
       };
+      return;
+    }
+
+    const planLimitsPopover = props()?.planLimitsPopover ?? null;
+    if (planLimitsPopover) {
+      this.planLimitsPopover = {
+        planModel: planLimitsPopover.planModel ?? null,
+        snapshotPath: planLimitsPopover.snapshotPath ?? null,
+        originId: planLimitsPopover.originId ?? null,
+        refreshing: Boolean(planLimitsPopover.refreshing),
+      };
+      if (!checking() && this.planLimitsPopover.refreshing && this.planLimitsPopover.snapshotPath) {
+        this.schedulePlanLimitsPopoverReload(cx, 1200);
+      }
       return;
     }
 
@@ -969,6 +985,100 @@ export default class ThiscloudGentlePanel extends View {
       at,
       props: { permissionsPopover: { permissionsModel, originId: this.composerOriginId } },
     });
+  }
+
+  schedulePlanLimitsPopoverReload(cx, delayMs = 1000) {
+    const pp = this.planLimitsPopover;
+    if (!pp?.snapshotPath) return;
+    cx.timer.after(delayMs, (tCx) => {
+      const active = this.planLimitsPopover;
+      if (!active?.snapshotPath) return;
+      tCx.spawn(async (innerCx) => {
+        try {
+          const raw = await readTextFile(active.snapshotPath).catch(() => null);
+          const snap = raw ? parseDesktopSnapshot(raw) : null;
+          if (snap) {
+            active.planModel = buildPlanLimitsPopoverModel(snap);
+            active.refreshing = false;
+            innerCx.notify();
+            return;
+          }
+        } catch {
+          // Ignore transient read errors while snapshot rewrites.
+        }
+        active.refreshing = false;
+        innerCx.notify();
+      });
+    });
+  }
+
+  handleComposerPlanLimitsClick(snapshot, event, cx) {
+    if (!snapshot) return;
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const planModel = buildPlanLimitsPopoverModel(snapshot);
+    const itemCount = Math.max(1, planModel.rows.length || planModel.providers.length);
+    const width = 396;
+    const height = Math.min(480, Math.max(196, 124 + itemCount * 48));
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const snapshotPath = sid ? `${agentDir.replace(/\/+$/, "")}/desktop/sessions/${sid}.json` : null;
+
+    if (planModel.isStale) {
+      this.handleComposerRefreshPlanUsage(snapshot, planModel.providerId, cx);
+    }
+
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        planLimitsPopover: {
+          planModel,
+          snapshotPath,
+          originId: this.composerOriginId,
+          refreshing: planModel.isStale,
+        },
+      },
+    });
+  }
+
+  handleComposerRefreshPlanUsage(snapshot, providerId, cx) {
+    if (!snapshot || this.refreshingUsage) return;
+    this.refreshingUsage = true;
+    cx.spawn(async (innerCx) => {
+      try {
+        await dispatchRefreshUsage(snapshot, providerId ?? snapshot?.usage?.provider ?? null, writeTextFile);
+      } finally {
+        innerCx.timer.after(600, (tCx) => this.scheduleRefresh(tCx, true));
+        innerCx.timer.after(1800, (tCx) => {
+          this.refreshingUsage = false;
+          this.scheduleRefresh(tCx, true);
+          tCx.notify();
+        });
+      }
+    });
+  }
+
+  handleComposerOpenUsagePanel() {
+    const collapsed = loadCollapsedState();
+    if (collapsed.stats) {
+      collapsed.stats = false;
+      saveCollapsedState(collapsed);
+    }
+    run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+    run("layout.show", { id: "panel" });
   }
 
   handleComposerClosePermissionsMenu(cx) {
@@ -3464,6 +3574,37 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.planLimitsPopover) {
+      const pp = this.planLimitsPopover;
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderPlanLimitsPopover(pp.planModel, t, {
+            refreshing: Boolean(pp.refreshing),
+            onSeeAll: () => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: pp.originId ?? null,
+                type: "plan-see-all",
+              });
+              closeOverlay(props().overlay);
+            },
+            onRefresh: (innerCx) => {
+              pp.refreshing = true;
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: pp.originId ?? null,
+                type: "plan-refresh",
+                providerId: pp.planModel?.providerId ?? null,
+              });
+              this.schedulePlanLimitsPopoverReload(innerCx, 1200);
+              innerCx.notify();
+            },
+          }),
+        );
+    }
+
     if (this.contextPopover) {
       const cp = this.contextPopover;
       const model = buildComposerModel(cp.snapshot, {
@@ -3501,6 +3642,11 @@ export default class ThiscloudGentlePanel extends View {
           this.handleComposerPickPermissionMode(popupAction.modeId, cx, { fromRender: true });
         } else if (popupAction.type === "pick-attach" && popupAction.kind) {
           this.handleComposerAttachPickKind(popupAction.kind, cx, { fromRender: true });
+        } else if (popupAction.type === "plan-see-all") {
+          this.handleComposerOpenUsagePanel();
+        } else if (popupAction.type === "plan-refresh") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerRefreshPlanUsage(snapNow, popupAction.providerId ?? null, cx);
         }
       }
       const ctx = readFocusedContext();
@@ -3559,6 +3705,7 @@ export default class ThiscloudGentlePanel extends View {
         onSubmit: (cx) => this.handleComposerSubmit(cx),
         onStop: (cx) => this.handleComposerStop(cx),
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
+        onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
         onOpenChanges: () => {
           const firstFile = snapshot?.changes?.files?.[0] ?? null;
           if (snapshot && firstFile) {

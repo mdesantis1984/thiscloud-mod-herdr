@@ -3,6 +3,8 @@
  * and the `#1` Contexto & Sesión popover.
  */
 
+import { buildPlanLimitsPopoverModel } from "./plan-limits-model.js";
+
 const SYNTHETIC_PROMPT_PREFIX = /^<hc>\s*\/(?:reload|compact|new)\b/i;
 
 export function formatFriendlyModelName(rawId) {
@@ -169,7 +171,6 @@ export function buildComposerModel(snapshot, options = {}) {
   const project = snapshot?.project ?? {};
   const permission = snapshot?.permission ?? {};
   const changes = snapshot?.changes ?? {};
-  const usage = snapshot?.usage ?? null;
   const review = snapshot?.review ?? null;
   const breakdown = options.messageBreakdown ?? null;
 
@@ -208,37 +209,10 @@ export function buildComposerModel(snapshot, options = {}) {
 
   const changesCount = Array.isArray(changes.files) ? changes.files.length : 0;
   const isWorking = snapshot?.activity?.state === "working";
-  const planLimitWindows = [];
-  if (usage && Array.isArray(usage.limits)) {
-    for (const group of usage.limits) {
-      if (!group || !Array.isArray(group.windows)) continue;
-      for (const win of group.windows) {
-        if (win && typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
-          planLimitWindows.push({
-            group: typeof group.name === "string" ? group.name : "",
-            label: typeof win.label === "string" ? win.label : "",
-            usedPercent: Math.max(0, Math.min(100, Math.round(win.usedPercent))),
-          });
-        }
-      }
-    }
-  }
-  const maxPlanPercent = planLimitWindows.length > 0
-    ? Math.max(...planLimitWindows.map((w) => w.usedPercent))
-    : null;
-  const planLimitsTone = maxPlanPercent === null
-    ? "ok"
-    : maxPlanPercent >= 90
-      ? "danger"
-      : maxPlanPercent >= 75
-        ? "warning"
-        : "ok";
-  const planLimitsTooltip = planLimitWindows.length > 0
-    ? `Cuota del plan${usage?.plan ? ` · ${usage.plan}` : ""}: ${planLimitWindows
-        .slice(0, 4)
-        .map((w) => `${w.group ? `${w.group} ` : ""}${w.label}: ${w.usedPercent}%`.trim())
-        .join(" · ")}`
-    : "Cuota del plan sin datos aún";
+  const planLimits = buildPlanLimitsPopoverModel(snapshot, {
+    nowMs: options.nowMs ?? Date.now(),
+    refreshing: Boolean(options.refreshingUsage),
+  });
   const reviewEnabled = Boolean(
     review && (review.effective === "enabled" || review.enabled === true),
   );
@@ -288,11 +262,8 @@ export function buildComposerModel(snapshot, options = {}) {
     modelLabel,
     effortLabel,
     planLimits: {
-      hasWindows: planLimitWindows.length > 0,
-      percent: maxPlanPercent,
-      percentLabel: maxPlanPercent !== null ? `${maxPlanPercent}%` : `${percentRounded}%`,
-      tone: planLimitsTone,
-      tooltip: planLimitsTooltip,
+      ...planLimits,
+      hasWindows: planLimits.hasData,
     },
     reviewMode: {
       enabled: reviewEnabled,
