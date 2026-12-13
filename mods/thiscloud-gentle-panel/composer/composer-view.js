@@ -3,6 +3,7 @@ import { h_flex, v_flex, Popup, Textarea } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
 import { renderAutocompletePopup } from "./autocomplete-view.js";
 import { ATTACH_MENU_OPTIONS } from "./attachments-model.js";
+import { resolvePermissionModeVisual } from "./permissions-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -231,7 +232,7 @@ function renderAttachmentPreviewStrip(
               .items_center()
               .justify_center()
               .bg(t.background)
-              .child(svg(iconPath).size(22).flex_none().text_color(pillBg))
+              .child(svg(iconPath).size(23).flex_none().text_color(pillBg))
               .child(
                 div()
                   .w_full()
@@ -367,7 +368,7 @@ function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
               .rounded(7)
               .bg(t.raised ?? t.background)
               .text_color(iconColor)
-              .child(svg(opt.icon).size(15)),
+              .child(svg(opt.icon).size(16)),
           )
           .child(
             v_flex()
@@ -450,7 +451,7 @@ function renderTranscriptionProgressStrip(
               .rounded(7)
               .bg(t.raised ?? t.background)
               .text_color(accent)
-              .child(svg(iconPath).size(14)),
+              .child(svg(iconPath).size(15)),
           )
           .child(
             v_flex()
@@ -578,6 +579,110 @@ function renderTranscriptionProgressStrip(
 }
 
 /**
+ * Renders the pixel-faithful `PERMISOS` popover matching `gentle-shell-gpui`
+ * (`crates/app/src/features/session/view/permissions.rs`):
+ * width 340px, 6px padding, uppercase `PERMISOS` header, 4 mode rows with 28×28
+ * soft-tinted rounded icon tiles, active surface highlight + accent checkmark,
+ * and persistence footer.
+ */
+function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
+  const pm = permissionsModel ?? {};
+  const modes = Array.isArray(pm.modes) ? pm.modes : [];
+  const activeRowId = pm.activeRowId ?? pm.currentId ?? "normal";
+
+  return v_flex()
+    .id("thiscloud-composer-permissions-menu")
+    .w(340)
+    .p(6)
+    .gap(2)
+    .rounded(14)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_md()
+    .child(
+      div()
+        .px(10)
+        .pt(6)
+        .pb(4)
+        .text_size(11)
+        .font_semibold()
+        .text_color(t.dim)
+        .child("PERMISOS"),
+    )
+    .children(
+      modes.map((mode) => {
+        const vis = resolvePermissionModeVisual(mode.id, t);
+        const isCurrent = activeRowId === mode.id;
+        return h_flex()
+          .id(`composer-perm-opt-${mode.id}`)
+          .w_full()
+          .px(10)
+          .py(9)
+          .gap(12)
+          .items_center()
+          .rounded(10)
+          .cursor_pointer()
+          .when(isCurrent, (el) => el.bg(t.hover))
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onPickMode?.(mode.id, cx))
+          .child(
+            div()
+              .size(30)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(8)
+              .bg(vis.tileBg)
+              .text_color(vis.color)
+              .child(svg(vis.icon).size(17)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(2)
+              .child(
+                div()
+                  .text_size(13)
+                  .font_semibold()
+                  .text_color(t.foreground)
+                  .child(mode.label),
+              )
+              .child(
+                div()
+                  .text_size(12)
+                  .text_color(t.muted)
+                  .child(mode.description),
+              ),
+          )
+          .when(isCurrent, (el) =>
+            el.child(
+              div()
+                .flex_none()
+                .text_color(t.accent ?? t.foreground)
+                .child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(16)),
+            ),
+          );
+      }),
+    )
+    .child(
+      div()
+        .mt(4)
+        .px(10)
+        .pt(8)
+        .pb(4)
+        .border_t_1()
+        .border_color(t.border)
+        .text_size(11)
+        .text_color(t.dim)
+        .child(pm.footerText || "Se aplica ahora a esta conversación y a las nuevas."),
+    );
+}
+
+/**
  * Renders the centered, proportional Herdr Chat Composer bar with full-height 3D mascot avatar,
  * PI Voice To Text mic control (`F8`), `Ctrl+Enter`/`Enter` submission, and `/`, `@`, `!` indicators.
  */
@@ -590,6 +695,8 @@ export function renderComposerBar(
     autocomplete,
     attachments = [],
     attachMenuOpen = false,
+    permissionsModel = null,
+    permissionsMenuOpen = false,
     transcriptionBanner = null,
     textareaState,
     hasText,
@@ -603,6 +710,9 @@ export function renderComposerBar(
     onAttachClick,
     onAttachPickKind,
     onCloseAttachMenu,
+    onPermissionsClick,
+    onPickPermissionMode,
+    onClosePermissionsMenu,
     onRemoveAttachment,
     onTranscribeAttachment,
     onDismissTranscribe,
@@ -673,6 +783,10 @@ export function renderComposerBar(
           const mod = e?.modifiers ?? {};
           const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
 
+          if (key === "escape" && permissionsMenuOpen) {
+            onClosePermissionsMenu?.(cx);
+            return;
+          }
           if (key === "escape" && attachMenuOpen) {
             onCloseAttachMenu?.(cx);
             return;
@@ -747,7 +861,7 @@ export function renderComposerBar(
             .tooltip("Comandos y skills (/ comandos · @ archivos · ! consola)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onPlusClick?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(19)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(20)),
         )
         // Paperclip attachment button with dropdown menu anchored directly above it
         .child(
@@ -769,7 +883,7 @@ export function renderComposerBar(
               .tooltip("Adjuntar imagen, audio o video (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
               .on_mouse_down("left", stopMouseDown)
               .on_click((_e, cx) => onAttachClick?.(cx))
-              .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(18))
+              .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(19))
               .when(hasAttachments, (el) =>
                 el.child(
                   div()
@@ -812,7 +926,7 @@ export function renderComposerBar(
             .tooltip(voiceActive ? "Detener dictado (F8 / Enter · Esc cancelar)" : "Dictado por voz — PI Voice To Text (F8)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onVoiceToggle?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(18)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(19)),
         )
         // Live Voice recording/transcribing status pill
         .when(voiceActive, (el) =>
@@ -900,21 +1014,42 @@ export function renderComposerBar(
               .child(div().text_size(12).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
           ),
         )
-        .when(model.isYolo, (el) =>
-          el.child(
+        // Permission mode trigger + pixel-faithful Gentle GPUI `PERMISOS` popover
+        .child((() => {
+          const activePermId = permissionsModel?.currentId ?? model.permissionMode ?? "normal";
+          const permVis = resolvePermissionModeVisual(activePermId, t);
+          return Popup.new(
+            "composer-permissions-popup",
             div()
-              .id("composer-yolo-badge")
-              .size(28)
+              .id("composer-permissions-btn")
+              .size(30)
               .flex_none()
               .flex()
               .items_center()
               .justify_center()
-              .rounded(7)
-              .tooltip(model.isSuperYolo ? "SUPER-YOLO activo — sin prompts de permiso" : "YOLO activo")
-              .text_color(dangerColor)
-              .child(svg("mods/thiscloud-gentle-panel/icons/flame.svg").size(18)),
-          ),
-        )
+              .rounded(8)
+              .cursor_pointer()
+              .when(permissionsMenuOpen, (el) => el.bg(t.hover))
+              .hover((s) => s.bg(t.hover))
+              .tooltip(permissionsModel?.tooltip ?? `Permisos: ${permVis.label}`)
+              .text_color(permVis.triggerColor)
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onPermissionsClick?.(cx))
+              .child(svg(permVis.icon).size(19)),
+          )
+            .anchor("bottom_right")
+            .when(permissionsMenuOpen, (el) =>
+              el.content(
+                div()
+                  .pb(8)
+                  .child(
+                    renderPermissionsPopover(permissionsModel, t, {
+                      onPickMode: onPickPermissionMode,
+                    }),
+                  ),
+              ),
+            );
+        })())
         // #1 Context ring gauge + Cost trigger
         .child(
           h_flex()
@@ -956,7 +1091,7 @@ export function renderComposerBar(
             .rounded(7)
             .tooltip(`Esfuerzo de razonamiento: ${model.effortLabel}`)
             .text_color(t.muted)
-            .child(svg("mods/thiscloud-gentle-panel/icons/bulb.svg").size(17))
+            .child(svg("mods/thiscloud-gentle-panel/icons/bulb.svg").size(18))
             .child(div().text_size(12).text_color(t.muted).child(model.effortLabel)),
         )
         // #5 Send / Stop circular button
@@ -983,7 +1118,7 @@ export function renderComposerBar(
                 model.isWorking
                   ? "mods/thiscloud-gentle-panel/icons/stop.svg"
                   : "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
-              ).size(18),
+              ).size(19),
             ),
         ),
     );

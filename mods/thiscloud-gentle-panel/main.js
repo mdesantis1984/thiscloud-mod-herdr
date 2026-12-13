@@ -27,6 +27,7 @@ import {
   dispatchRefreshUsage,
   dispatchSendPrompt,
   dispatchMultimodalPrompt,
+  dispatchSetPermissionMode,
   dispatchAbortTurn,
   waitForActionResult,
 } from "./actions.js";
@@ -43,6 +44,12 @@ import {
   buildTranscriptionBannerModel,
   parseTranscribeJobState,
 } from "./composer/transcription-model.js";
+import {
+  buildPermissionsPopoverModel,
+  normalizePermissionMode,
+  resolvePermissionPolicyPath,
+  serializePermissionModePolicy,
+} from "./composer/permissions-model.js";
 import { buildIsolatedVoiceLaunch } from "./composer/voice-isolation.js";
 import {
   buildComposerModel,
@@ -488,6 +495,9 @@ export default class ThiscloudGentlePanel extends View {
       this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
       this.composerAttachments = [];
       this.composerAttachMenuOpen = false;
+      this.composerPermissionsMenuOpen = false;
+      this.composerPendingPermissionMode = null;
+      this.composerPermissionStatusNote = null;
       this.transcribeJobs = [];
       this.transcribeSessionKey = null;
       this.transcribePollTimer = null;
@@ -862,8 +872,9 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerAttachClick(cx) {
     this.composerAttachMenuOpen = !this.composerAttachMenuOpen;
-    if (this.composerAttachMenuOpen && this.composerAc?.open) {
-      this.closeComposerAutocomplete();
+    if (this.composerAttachMenuOpen) {
+      this.composerPermissionsMenuOpen = false;
+      if (this.composerAc?.open) this.closeComposerAutocomplete();
     }
     cx.notify();
   }
@@ -872,6 +883,99 @@ export default class ThiscloudGentlePanel extends View {
     if (!this.composerAttachMenuOpen) return;
     this.composerAttachMenuOpen = false;
     cx.notify();
+  }
+
+  handleComposerPermissionsClick(cx) {
+    this.composerPermissionsMenuOpen = !this.composerPermissionsMenuOpen;
+    if (this.composerPermissionsMenuOpen) {
+      this.composerAttachMenuOpen = false;
+      if (this.composerAc?.open) this.closeComposerAutocomplete();
+    }
+    cx.notify();
+  }
+
+  handleComposerClosePermissionsMenu(cx) {
+    if (!this.composerPermissionsMenuOpen) return;
+    this.composerPermissionsMenuOpen = false;
+    cx.notify();
+  }
+
+  handleComposerPickPermissionMode(modeId, cx) {
+    const mode = normalizePermissionMode(modeId);
+    this.composerPermissionsMenuOpen = false;
+    this.composerPendingPermissionMode = mode;
+    this.composerPermissionStatusNote = null;
+    cx.notify();
+
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const terminal = ctx.terminal;
+
+    cx.spawn(async (innerCx) => {
+      try {
+        // 1. Apply to the live Gentle Shell conversation via official desktop-action inbox.
+        let appliedLive = false;
+        let busyEscalation = false;
+        if (snapshot) {
+          const res = await dispatchSetPermissionMode(snapshot, mode, writeTextFile);
+          if (res.ok && res.outboxPath) {
+            const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+              timeoutMs: 2500,
+              intervalMs: 80,
+            });
+            if (receipt?.ok) {
+              appliedLive = true;
+            } else if (receipt?.error?.code === "escalation_while_busy") {
+              busyEscalation = true;
+              this.composerPermissionStatusNote = `Cambiará a ${mode} al terminar el turno.`;
+            }
+          }
+        }
+
+        // Fallback via Gentle Shell's own `/gentle:mode` command when escalation needs
+        // direct terminal authority (and session is not busy mid-turn).
+        if (!appliedLive && !busyEscalation && terminal) {
+          const cmd = `/gentle:mode ${mode}`;
+          const r = await hc(["send", terminal, cmd]).catch(() => null);
+          if (r && r.code === 0) {
+            appliedLive = true;
+          }
+        }
+
+        // 2. Persist default mode for new primary sessions (`<configHome>/permission-mode.json`, 0600),
+        // matching `gentle-pi/lib/permission-mode-policy.ts`.
+        const policyPath = resolvePermissionPolicyPath(agentDir);
+        if (policyPath) {
+          const existing = await readTextFile(policyPath).catch(() => null);
+          let canWrite = existing === null;
+          if (existing !== null) {
+            try {
+              const parsed = JSON.parse(existing);
+              if (parsed && parsed.schema === "gentle-pi.permission-mode/v1" && typeof parsed.mode === "string") {
+                canWrite = true;
+              }
+            } catch {
+              canWrite = false;
+            }
+          }
+          if (canWrite) {
+            const body = serializePermissionModePolicy(mode);
+            await writeTextFile(policyPath, body, existing).catch(() => {});
+            await exec("chmod", ["600", policyPath], { timeout_ms: 2000 }).catch(() => {});
+          }
+        }
+
+        if (!busyEscalation) {
+          this.composerPendingPermissionMode = null;
+          this.composerPermissionStatusNote = null;
+        }
+        this.scheduleRefresh(innerCx, true);
+      } finally {
+        this.composerInput?.focus?.();
+        innerCx.notify();
+      }
+    });
   }
 
   handleComposerAttachPickKind(kind, cx) {
@@ -1328,6 +1432,7 @@ export default class ThiscloudGentlePanel extends View {
     this.composerText = "";
     this.composerAttachments = [];
     this.composerAttachMenuOpen = false;
+    this.composerPermissionsMenuOpen = false;
     this.composerSending = true;
     cx.notify();
 
@@ -3216,12 +3321,18 @@ export default class ThiscloudGentlePanel extends View {
       const transcriptionBanner = buildTranscriptionBannerModel(this.transcribeJobs, {
         dismissedIds: this.dismissedTranscribeIds,
       });
+      const permissionsModel = buildPermissionsPopoverModel(snapshot, {
+        pendingMode: this.composerPendingPermissionMode,
+        statusNote: this.composerPermissionStatusNote,
+      });
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
         autocomplete: this.composerAc,
         attachments: this.composerAttachments,
         attachMenuOpen: this.composerAttachMenuOpen,
+        permissionsModel,
+        permissionsMenuOpen: this.composerPermissionsMenuOpen,
         transcriptionBanner,
         textareaState: this.composerInput,
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
@@ -3241,6 +3352,7 @@ export default class ThiscloudGentlePanel extends View {
         },
         onPlusClick: (cx) => {
           this.composerAttachMenuOpen = false;
+          this.composerPermissionsMenuOpen = false;
           if (this.composerInput) {
             if (this.composerAc?.open && this.composerText.trim() === "/") {
               this.closeComposerAutocomplete();
@@ -3258,6 +3370,9 @@ export default class ThiscloudGentlePanel extends View {
         onAttachClick: (cx) => this.handleComposerAttachClick(cx),
         onAttachPickKind: (kind, cx) => this.handleComposerAttachPickKind(kind, cx),
         onCloseAttachMenu: (cx) => this.handleComposerCloseAttachMenu(cx),
+        onPermissionsClick: (cx) => this.handleComposerPermissionsClick(cx),
+        onPickPermissionMode: (modeId, cx) => this.handleComposerPickPermissionMode(modeId, cx),
+        onClosePermissionsMenu: (cx) => this.handleComposerClosePermissionsMenu(cx),
         onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
         onTranscribeAttachment: (item, cx) => this.handleTranscribeAttachment(item, cx),
         onDismissTranscribe: (jobId, cx) => this.handleDismissTranscribeJob(jobId, cx),

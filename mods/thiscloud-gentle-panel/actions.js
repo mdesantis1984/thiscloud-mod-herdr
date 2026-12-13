@@ -300,6 +300,55 @@ export async function dispatchMultimodalPrompt(snapshot, { text, images = [] }, 
   }
 }
 
+export function buildSetPermissionModeAction(
+  sessionId,
+  mode,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const normalized = typeof mode === "string" ? mode.trim().toLowerCase().replace(/_/g, "-") : "";
+  if (normalized !== "normal" && normalized !== "auto" && normalized !== "yolo" && normalized !== "super-yolo") {
+    return null;
+  }
+  if (typeof actionId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(actionId)) return null;
+  return {
+    schema: DESKTOP_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: "set_permission_mode",
+    args: { mode: normalized },
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchSetPermissionMode(snapshot, mode, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildSetPermissionModeAction(sessionId, mode);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildInboxActionPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildOutboxActionPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
 export async function dispatchAbortTurn(snapshot, writeTextFile) {
   const sessionId = snapshot?.identity?.sessionId;
   const agentDir = snapshot?.identity?.agentDir;

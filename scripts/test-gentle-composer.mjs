@@ -16,11 +16,22 @@ import {
 import {
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   buildOutboxActionPath,
+  buildSetPermissionModeAction,
   buildThiscloudOutboxPath,
   dispatchMultimodalPrompt,
   dispatchSendPrompt,
+  dispatchSetPermissionMode,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
+import {
+  PERMISSION_MODES,
+  PERMISSION_MODE_SCHEMA,
+  buildPermissionsPopoverModel,
+  normalizePermissionMode,
+  resolvePermissionModeVisual,
+  resolvePermissionPolicyPath,
+  serializePermissionModePolicy,
+} from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
 import {
   ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
@@ -587,4 +598,60 @@ test("transcription-model parses live progress/ETA jobs and runner builds isolat
   assert.equal(launch.args.includes("av>=16,<17"), true);
   assert.equal(launch.args.includes("nvidia-cublas-cu12"), true);
   assert.equal(launch.args.includes("nvidia-cudnn-cu12>=9"), true);
+});
+
+test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERMISOS and Gentle Shell policy", async () => {
+  assert.deepEqual(
+    PERMISSION_MODES.map((m) => m.id),
+    ["normal", "auto", "yolo", "super-yolo"],
+  );
+  assert.equal(normalizePermissionMode("SUPER_YOLO"), "super-yolo");
+  assert.equal(normalizePermissionMode("unknown"), "normal");
+
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const mode of PERMISSION_MODES) {
+    assert.equal(fs.existsSync(path.join(repoRoot, mode.icon)), true, `missing icon ${mode.icon}`);
+    const vis = resolvePermissionModeVisual(mode.id, {
+      muted: "#a695a8",
+      accent: "#e884b0",
+      inProgress: "#e5c07b",
+      blocked: "#e06c75",
+    });
+    assert.match(vis.tileBg, /^#[0-9a-fA-F]{8}$/);
+  }
+
+  const snap = {
+    identity: { sessionId: "sess-perm", agentDir: "/mock/home/.gentle-shell/agent" },
+    permission: { mode: "super-yolo", defaultMode: "super-yolo" },
+  };
+  const pm = buildPermissionsPopoverModel(snap);
+  assert.equal(pm.currentId, "super-yolo");
+  assert.equal(pm.activeRowId, "super-yolo");
+  assert.equal(pm.footerText, "Se aplica ahora a esta conversación y a las nuevas.");
+
+  const pendingPm = buildPermissionsPopoverModel(snap, { pendingMode: "normal" });
+  assert.equal(pendingPm.pendingId, "normal");
+  assert.equal(pendingPm.activeRowId, "normal");
+  assert.match(pendingPm.footerText, /Cambiará a Normal al terminar el turno/);
+
+  assert.equal(
+    resolvePermissionPolicyPath("/mock/home/.gentle-shell/agent"),
+    "/mock/home/.gentle-shell/permission-mode.json",
+  );
+  const serialized = JSON.parse(serializePermissionModePolicy("super-yolo"));
+  assert.deepEqual(serialized, { schema: PERMISSION_MODE_SCHEMA, mode: "super-yolo" });
+
+  const action = buildSetPermissionModeAction("sess-perm", "super-yolo");
+  assert.equal(action.kind, "set_permission_mode");
+  assert.deepEqual(action.args, { mode: "super-yolo" });
+  assert.equal(buildSetPermissionModeAction("sess-perm", "invalid"), null);
+
+  const writes = [];
+  const res = await dispatchSetPermissionMode(snap, "yolo", async (target, content) => {
+    writes.push({ target, content });
+  });
+  assert.equal(res.ok, true);
+  assert.equal(writes.length, 1);
+  assert.equal(JSON.parse(writes[0].content).kind, "set_permission_mode");
+  assert.deepEqual(JSON.parse(writes[0].content).args, { mode: "yolo" });
 });
