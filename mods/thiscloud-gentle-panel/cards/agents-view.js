@@ -67,6 +67,20 @@ export function renderAgentsCard(snapshot, companion, t, { collapsed, cancelling
               .text_color(agent.isRunning || agent.isCompleted ? rowColor : agent.isFailed ? failColor : t.muted)
               .child(agent.name),
           )
+          .when(agent.source === "agy", (el) =>
+            el.child(
+              div()
+                .px(4)
+                .py(0.5)
+                .rounded(4)
+                .bg(t.selected)
+                .text_size(9.5)
+                .font_medium()
+                .text_color(t.accent)
+                .flex_none()
+                .child("agy"),
+            ),
+          )
           .when(Boolean(agent.spendText), (el) =>
             el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(agent.spendText)),
           )

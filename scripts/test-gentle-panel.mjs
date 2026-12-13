@@ -338,6 +338,33 @@ test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and
   assert.equal(model.bridgeActive[0].elapsedText, "5s");
   assert.equal(model.bridgeRecent.length, 1);
   assert.equal(model.bridgeRecent[0].durationText, "0.4s");
+
+  // Native agy subagents from companion.subagents[] surface directly in the Agents card
+  const agyOnly = buildAgentsCardModel(
+    { identity: { sessionId: "sess-agy" }, agents: { items: [], active: 0 } },
+    {
+      schema: "thiscloud.bridge-feed/v1",
+      sessionId: "sess-agy",
+      provider: "agy-cli",
+      state: "working",
+      subagents: [
+        { id: "sub-1", name: "Security Verifier", typeName: "research", state: "running", startedAtMs: 1_700_000_002_000, durationMs: null },
+        { id: "sub-2", name: "Codebase Explorer", typeName: "research", state: "completed", startedAtMs: 1_700_000_000_000, durationMs: 3200 },
+      ],
+      activity: { active: [], recent: [] },
+    },
+    { nowMs: 1_700_000_010_000 },
+  );
+  assert.equal(agyOnly.statusLabel, "1 running");
+  assert.equal(agyOnly.agents.length, 2);
+  assert.equal(agyOnly.agents[0].source, "agy");
+  assert.equal(agyOnly.agents[0].name, "Security Verifier");
+  assert.equal(agyOnly.agents[0].isRunning, true);
+  assert.equal(agyOnly.agents[0].metaText, "agy · research");
+  assert.equal(agyOnly.agents[0].spendText, "8s");
+  assert.equal(agyOnly.agents[1].isCompleted, true);
+  assert.equal(agyOnly.agents[1].glyph, "✓");
+  assert.equal(agyOnly.agents[1].spendText, "3.2s");
 });
 
 test("actions.js builds valid gentle-shell.desktop-action/v1 cancel_subagent payloads and safe inbox paths", () => {

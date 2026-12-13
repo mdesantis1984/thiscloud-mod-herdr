@@ -71,7 +71,7 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
   const rawAgents = snapshot?.agents ?? {};
   const rawItems = Array.isArray(rawAgents.items) ? rawAgents.items : [];
 
-  const agents = rawItems.map((item, idx) => {
+  const gentleAgents = rawItems.map((item, idx) => {
     const state = normalizeAgentState(item?.state);
     const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : `agent-${idx}`;
     const name = typeof item?.name === "string" && item.name.trim() ? item.name.trim() : id;
@@ -82,6 +82,7 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
 
     return {
       id,
+      source: "gentle",
       name,
       state,
       glyph: glyphForAgentState(state),
@@ -95,6 +96,38 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
       canCancel: state === "running" && Boolean(snapshot?.identity?.sessionId && snapshot?.identity?.agentDir),
     };
   });
+
+  const rawBridgeSubagents = Array.isArray(companion?.subagents) ? companion.subagents : [];
+  const agySubagents = rawBridgeSubagents.map((item, idx) => {
+    const state = normalizeAgentState(item?.state);
+    const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : `agy-sub-${idx}`;
+    const name = typeof item?.name === "string" && item.name.trim() ? item.name.trim() : "Subagent";
+    const typeName = typeof item?.typeName === "string" && item.typeName.trim() ? item.typeName.trim() : null;
+    const startedAtMs = typeof item?.startedAtMs === "number" ? item.startedAtMs : nowMs;
+    const spendText = state === "running"
+      ? formatElapsedCompact(Math.max(0, nowMs - startedAtMs))
+      : typeof item?.durationMs === "number"
+        ? formatDurationShort(item.durationMs)
+        : null;
+
+    return {
+      id,
+      source: "agy",
+      name,
+      state,
+      glyph: glyphForAgentState(state),
+      step: state === "running" ? "running in agy" : null,
+      metaText: typeName ? `agy · ${typeName}` : "agy",
+      spendText,
+      isRunning: state === "running",
+      isCompleted: state === "done",
+      isFailed: state === "failed",
+      isCancelled: state === "cancelled",
+      canCancel: false,
+    };
+  });
+
+  const agents = [...gentleAgents, ...agySubagents];
 
   const rawBridgeActive = Array.isArray(companion?.activity?.active) ? companion.activity.active : [];
   const rawBridgeRecent = Array.isArray(companion?.activity?.recent) ? companion.activity.recent : [];
@@ -119,9 +152,11 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
     durationText: formatDurationShort(item?.durationMs ?? 0),
   }));
 
-  const runningCount = typeof rawAgents.active === "number"
+  const gentleRunning = typeof rawAgents.active === "number"
     ? rawAgents.active
-    : agents.filter((a) => a.isRunning).length;
+    : gentleAgents.filter((a) => a.isRunning).length;
+  const agyRunning = agySubagents.filter((a) => a.isRunning).length;
+  const runningCount = gentleRunning + agyRunning;
 
   const statusParts = [];
   if (runningCount > 0) statusParts.push(`${runningCount} running`);

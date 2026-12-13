@@ -121,6 +121,7 @@ export function parseBridgeCompanion(rawJson) {
     provider: typeof data.provider === "string" ? data.provider : null,
     pid: typeof data.pid === "number" && Number.isInteger(data.pid) ? data.pid : null,
     state: typeof data.state === "string" ? data.state : null,
+    subagents: Array.isArray(data.subagents) ? data.subagents : [],
     activity: data.activity && typeof data.activity === "object" ? data.activity : null,
     integrations: Array.isArray(data.integrations) ? data.integrations : null,
     mcpServers: Array.isArray(data.mcpServers) ? data.mcpServers : null,
