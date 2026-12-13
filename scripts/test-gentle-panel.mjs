@@ -31,6 +31,8 @@ import {
 } from "../mods/thiscloud-gentle-panel/cards/agent-thread.js";
 import { desktopSessionSlug, buildCancelSubagentAction, buildRefreshUsageAction, buildInboxActionPath } from "../mods/thiscloud-gentle-panel/actions.js";
 import { buildStatsCardModel } from "../mods/thiscloud-gentle-panel/cards/stats-model.js";
+import { buildIntegrationsCardModel } from "../mods/thiscloud-gentle-panel/cards/integrations-model.js";
+import { buildMcpServersCardModel, parseMcpConfigFallback } from "../mods/thiscloud-gentle-panel/cards/mcp-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -850,4 +852,88 @@ test("buildStatsCardModel formats session metrics, context bar, model breakdown,
     args: { provider: "agy-cli" },
     createdAt: "2026-12-13T00:40:00.000Z",
   });
+});
+
+test("buildIntegrationsCardModel combines permissions, account/bridge, and Engram with strict zero-duplication of MCP", () => {
+  const empty = buildIntegrationsCardModel(null, null);
+  assert.equal(empty.title, "Integrations");
+  assert.equal(empty.countLabel, "0");
+  assert.equal(empty.items.length, 0);
+
+  const snapshot = {
+    permission: {
+      mode: "super-yolo",
+      defaultMode: "normal",
+      yolo: true,
+      detail: "no permission prompts; private paths stay blocked",
+    },
+    model: { provider: "agy-cli" },
+  };
+  const companion = {
+    integrations: [
+      { id: "agy-account", kind: "account", label: "Antigravity CLI", detail: "Google AI Ultra", state: "ready" },
+      { id: "engram", kind: "engram", label: "Engram", detail: "homelab · ready", state: "ready" },
+      // Defensive: any stray MCP namespace summary must be filtered out to avoid duplicating MCP Servers card
+      { id: "stray-mcp", kind: "other", label: "MCP", detail: "3 MCP namespaces", state: "ready" },
+    ],
+  };
+
+  const model = buildIntegrationsCardModel(snapshot, companion);
+  assert.equal(model.countLabel, "3");
+  assert.equal(model.items.length, 3);
+  assert.equal(model.items[0].kind, "permission");
+  assert.equal(model.items[0].badge, "SUPER-YOLO");
+  assert.match(model.items[0].detail, /private paths stay blocked/);
+  assert.equal(model.items[1].kind, "account");
+  assert.equal(model.items[1].detail, "Google AI Ultra");
+  assert.equal(model.items[2].kind, "engram");
+  assert.equal(model.items[2].detail, "homelab · ready");
+  assert.equal(model.items.some((i) => /mcp namespaces/i.test(`${i.label} ${i.detail}`)), false);
+});
+
+test("buildMcpServersCardModel renders live companion MCP servers, falls back to mcp.json, and separates disabled servers", () => {
+  const fallback = parseMcpConfigFallback(
+    JSON.stringify({
+      mcpServers: {
+        sourcerudder: { url: "https://example.com/mcp", exposure: "codemode" },
+        playwright: { command: "npx", enabled: false, exposure: "codemode" },
+      },
+    }),
+    JSON.stringify({
+      mcpServers: {
+        playwright: { enabled: true },
+      },
+    }),
+  );
+  assert.equal(fallback.length, 2);
+  assert.equal(fallback.every((s) => s.enabled), true);
+
+  const fromCompanion = buildMcpServersCardModel(
+    {
+      mcpServers: [
+        { name: "sourcerudder", enabled: true, state: "ready", transport: "http", tools: 30, exposure: "codemode", errorKind: null },
+        { name: "thiscloudCenter", enabled: true, state: "ready", transport: "http", tools: 199, exposure: "codemode", errorKind: null },
+        { name: "brokenSrv", enabled: true, state: "error", transport: "stdio", tools: null, exposure: "codemode", errorKind: "timeout" },
+        { name: "dbeaver", enabled: false, state: "disabled", transport: "stdio", tools: null, exposure: "codemode", errorKind: null },
+      ],
+    },
+    fallback,
+    { showDisabled: false },
+  );
+
+  assert.equal(fromCompanion.title, "MCP Servers");
+  assert.equal(fromCompanion.countLabel, "3 active");
+  assert.equal(fromCompanion.activeServers.length, 3);
+  assert.equal(fromCompanion.activeServers[0].name, "sourcerudder");
+  assert.equal(fromCompanion.activeServers[0].rightText, "30 tools");
+  assert.equal(fromCompanion.activeServers[1].name, "thiscloudCenter");
+  assert.equal(fromCompanion.activeServers[1].rightText, "199 tools");
+  assert.equal(fromCompanion.activeServers[2].state, "error");
+  assert.equal(fromCompanion.activeServers[2].rightText, "error · timeout");
+  assert.equal(fromCompanion.disabledCount, 1);
+  assert.equal(fromCompanion.visibleDisabled.length, 0);
+
+  const expanded = buildMcpServersCardModel(null, fallback, { showDisabled: true });
+  assert.equal(expanded.activeServers.length, 2);
+  assert.equal(expanded.activeServers[0].rightText, "stdio");
 });

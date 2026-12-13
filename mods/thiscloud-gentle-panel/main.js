@@ -28,6 +28,9 @@ import { renderTodosCard } from "./cards/todos-view.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
 import { renderChangesCard } from "./cards/changes-view.js";
 import { renderStatsCard } from "./cards/stats-view.js";
+import { renderIntegrationsCard } from "./cards/integrations-view.js";
+import { parseMcpConfigFallback } from "./cards/mcp-model.js";
+import { renderMcpServersCard } from "./cards/mcp-view.js";
 import {
   INSPECTOR_SIZE_LIMITS,
   clampInspectorSize,
@@ -227,6 +230,9 @@ export default class ThiscloudGentlePanel extends View {
     this.copiedChangePath = null;
     this.copiedChangeTimer = null;
     this.changesShowAll = false;
+    this.mcpShowDisabled = false;
+    this.mcpFallbackCache = new Map();
+    this.fallbackMcpServers = [];
     this.refreshingUsage = false;
     this.cancellingAgents = new Set();
 
@@ -838,6 +844,23 @@ export default class ThiscloudGentlePanel extends View {
     return matched;
   }
 
+  async loadFallbackMcpServers(snapshot, targetCwd) {
+    const agentDir = snapshot?.identity?.agentDir;
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? targetCwd ?? "";
+    if (!agentDir) return [];
+    const cacheKey = `${agentDir}|${cwd}`;
+    const cached = this.mcpFallbackCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 15_000) return cached.items;
+
+    const [globalRaw, projectRaw] = await Promise.all([
+      readTextFile(`${agentDir.replace(/\/+$/, "")}/mcp.json`).catch(() => null),
+      cwd ? readTextFile(`${cwd.replace(/\/+$/, "")}/.pi/mcp.json`).catch(() => null) : Promise.resolve(null),
+    ]);
+    const items = parseMcpConfigFallback(globalRaw, projectRaw);
+    this.mcpFallbackCache.set(cacheKey, { at: Date.now(), items });
+    return items;
+  }
+
   scheduleRefresh(cx, forceMeta) {
     if (this.loading) return;
     this.loading = true;
@@ -946,9 +969,11 @@ export default class ThiscloudGentlePanel extends View {
           }
           this.agentLiveSteps = liveSteps;
           this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap, ctx.cwd);
+          this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
         } else {
           this.agentLiveSteps = new Map();
           this.historicalTasks = [];
+          this.fallbackMcpServers = [];
         }
 
         this.snapshots = liveSnapshots;
@@ -1093,6 +1118,7 @@ export default class ThiscloudGentlePanel extends View {
     if (!checking() && termKey !== this.lastTerminalKey) {
       this.lastTerminalKey = termKey;
       this.changesShowAll = false;
+      this.mcpShowDisabled = false;
       cx.timer.after(1, (cx) => this.scheduleRefresh(cx, true));
     }
 
@@ -1216,6 +1242,23 @@ export default class ThiscloudGentlePanel extends View {
               refreshingUsage: Boolean(this.refreshingUsage),
               onToggle: (_e, cx) => this.toggleCard("stats", cx),
               onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
+            }),
+          )
+          .child(
+            renderIntegrationsCard(snapshot, companion, t, {
+              collapsed: Boolean(this.collapsed.integrations),
+              onToggle: (_e, cx) => this.toggleCard("integrations", cx),
+            }),
+          )
+          .child(
+            renderMcpServersCard(companion, this.fallbackMcpServers, t, {
+              collapsed: Boolean(this.collapsed.mcp),
+              showDisabled: Boolean(this.mcpShowDisabled),
+              onToggle: (_e, cx) => this.toggleCard("mcp", cx),
+              onToggleDisabled: (_e, cx) => {
+                this.mcpShowDisabled = !this.mcpShowDisabled;
+                cx.notify();
+              },
             }),
           ),
       );
