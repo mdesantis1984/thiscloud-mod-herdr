@@ -21,6 +21,13 @@ import {
   collectActiveMascots,
   resolveMascotState,
 } from "../mods/thiscloud-gentle-panel/composer/mascot-model.js";
+import {
+  applyAutocompleteSuggestion,
+  buildAutocompleteSuggestions,
+  detectAutocompleteTrigger,
+  extractSnapshotCommands,
+} from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
+import { resolveVoicePluginDir } from "../scripts/herdr-voice-bridge.mjs";
 
 test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
   const jsonl = [
@@ -202,9 +209,10 @@ test("mascot-model classifies subagents, rotates parallel mascots, stays idle wi
   const idle = resolveMascotState({ activity: { working: false, streaming: false, state: "idle" } }, null);
   assert.equal(idle.active, false);
   assert.equal(idle.kind, "orchestrator");
-  assert.match(idle.icon, /mascot-orchestrator-idle\.svg$/);
+  assert.equal(idle.isImage, true);
+  assert.match(idle.icon, /mascot-orchestrator-idle\.png$/);
 
-  // Main working (no subagents) -> orchestrator work frames a/b
+  // Main working (no subagents) -> orchestrator work/idle PNG alternation
   const workingA = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: 0 });
   const workingB = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: 1 });
   assert.equal(workingA.active, true);
@@ -229,10 +237,59 @@ test("mascot-model classifies subagents, rotates parallel mascots, stays idle wi
   assert.equal(second.kind, "verifier");
   assert.equal(second.count, 2);
 
-  // Verify every mascot SVG file referenced exists on disk
+  // Verify every mascot PNG & ring SVG referenced exists on disk
   const repoRoot = path.resolve(import.meta.dirname, "..");
   for (const state of [idle, workingA, workingB, first, second]) {
     assert.equal(fs.existsSync(path.join(repoRoot, state.icon)), true, `missing ${state.icon}`);
     assert.equal(fs.existsSync(path.join(repoRoot, state.ringIcon)), true, `missing ${state.ringIcon}`);
+  }
+});
+
+test("autocomplete-model detects /, @, ! triggers, ranks suggestions, and applies replacements cleanly", () => {
+  const cmdTrigger = detectAutocompleteTrigger("/comp");
+  assert.deepEqual(cmdTrigger, { mode: "command", query: "comp", replaceStart: 0, replaceEnd: 5 });
+
+  const commands = extractSnapshotCommands({
+    commands: {
+      items: [
+        { name: "compact", description: "Manually compact the session context", source: "builtin", terminal: true },
+        { name: "gentle:mode", description: "Switch permission mode", source: "extension", terminal: true },
+        { name: "reload", description: "Reload extensions", source: "builtin", terminal: true },
+      ],
+    },
+  });
+  const cmdItems = buildAutocompleteSuggestions(cmdTrigger, { commands });
+  assert.equal(cmdItems.length, 1);
+  assert.equal(cmdItems[0].label, "/compact");
+  assert.equal(applyAutocompleteSuggestion("/comp", cmdTrigger, cmdItems[0]), "/compact ");
+
+  const fileTrigger = detectAutocompleteTrigger("revisa @comp");
+  assert.deepEqual(fileTrigger, { mode: "file", query: "comp", replaceStart: 7, replaceEnd: 12 });
+  const fileItems = buildAutocompleteSuggestions(fileTrigger, {
+    files: ["README.md", "mods/thiscloud-gentle-panel/composer/composer-view.js", "package.json"],
+  });
+  assert.equal(fileItems.length, 1);
+  assert.equal(fileItems[0].insertText, "@mods/thiscloud-gentle-panel/composer/composer-view.js ");
+  assert.equal(
+    applyAutocompleteSuggestion("revisa @comp", fileTrigger, fileItems[0]),
+    "revisa @mods/thiscloud-gentle-panel/composer/composer-view.js ",
+  );
+
+  const shellTrigger = detectAutocompleteTrigger("!git");
+  assert.deepEqual(shellTrigger, { mode: "shell", query: "git", replaceStart: 0, replaceEnd: 4 });
+  const shellItems = buildAutocompleteSuggestions(shellTrigger, { shellHistory: ["git status -sb"] });
+  assert.equal(shellItems[0].label, "!git status -sb");
+  assert.equal(shellItems[0].badge, "hist");
+
+  assert.equal(detectAutocompleteTrigger("hola mundo normal"), null);
+});
+
+test("herdr-voice-bridge resolves local PI Voice To Text package from settings.json", () => {
+  const realAgentDir = path.join(process.env.HOME || "", ".gentle-shell", "agent");
+  if (fs.existsSync(path.join(realAgentDir, "settings.json"))) {
+    const resolved = resolveVoicePluginDir(realAgentDir);
+    if (resolved) {
+      assert.equal(fs.existsSync(path.join(resolved, "controller.mjs")), true);
+    }
   }
 });

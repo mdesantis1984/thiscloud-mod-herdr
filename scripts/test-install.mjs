@@ -31,6 +31,7 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
     assert.equal(fs.existsSync(path.join(tmp, "themes/rosefall-pink.json")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/main.js")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/cards/todos-view.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), true);
     assert.equal(fs.readFileSync(path.join(tmp, "layouts/main.json"), "utf8"), '{"shipped":true}\n');

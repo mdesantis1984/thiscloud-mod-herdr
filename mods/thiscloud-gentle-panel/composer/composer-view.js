@@ -1,4 +1,4 @@
-import { div, svg, PathBuilder } from "gpui-kit";
+import { div, image, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Textarea } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
 
@@ -63,71 +63,93 @@ function resolveMascotColor(accentRole, t, doneColor, warnColor) {
 }
 
 /**
- * Renders the compact AI Mascot avatar anchored to the left of the Herdr chat composer.
- * Idle uses zero animations; working uses a GPU-accelerated spin halo and lightweight 2-frame SVG swap.
+ * Renders the full-height 3D chibi AI Mascot avatar anchored cleanly beside the composer card.
+ * Matches the composer card height and corner radius (`18px`), with 0% CPU when idle and
+ * GPU-accelerated halo + role badge while working.
  */
 function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
   const active = Boolean(mascot?.active);
   const roleColor = resolveMascotColor(mascot?.accentRole, t, doneColor, warnColor);
-  const iconPath = mascot?.icon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-orchestrator-idle.svg";
+  const iconPath = mascot?.icon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-orchestrator-idle.png";
   const ringPath = mascot?.ringIcon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-ring.svg";
   const badgeCount = typeof mascot?.count === "number" && mascot.count > 1 ? mascot.count : 0;
 
   return div()
     .id("composer-mascot-avatar")
     .relative()
-    .size(48)
+    .w(104)
+    .h_full()
     .flex_none()
     .flex()
     .items_center()
     .justify_center()
-    .rounded(12)
-    .border(1)
+    .rounded(18)
+    .overflow_hidden()
+    .border(active ? 2 : 1)
     .border_color(active ? roleColor : t.border)
-    .bg(active ? (t.raised ?? t.chrome ?? t.background) : (t.chrome ?? t.background))
+    .bg("#201420")
     .cursor_pointer()
-    .hover((s) => s.bg(t.hover))
+    .hover((s) => s.opacity(0.95))
     .tooltip(mascot?.tooltip ?? "Agente en reposo")
     .on_mouse_down("left", stopMouseDown)
     .on_click((_e, cx) => onMascotClick?.(mascot, cx))
-    .when(active, (el) =>
-      el.child(
-        svg(ringPath)
-          .size(44)
-          .absolute()
-          .top(1)
-          .left(1)
-          .text_color(roleColor)
-          .spin(1400),
-      ),
+    .child(
+      mascot?.isImage !== false
+        ? image(iconPath).size_full().rounded(16)
+        : svg(iconPath).size(42).text_color(active ? roleColor : t.muted),
     )
-    .child(svg(iconPath).size(30).text_color(active ? roleColor : t.muted))
-    .when(badgeCount > 0, (el) =>
+    .when(active, (el) =>
       el.child(
         div()
           .absolute()
-          .right(-3)
-          .top(-3)
-          .px(4)
-          .py(0.5)
+          .top(5)
+          .right(5)
+          .size(18)
+          .rounded(9)
+          .bg("#1a101ad9")
+          .flex()
+          .items_center()
+          .justify_center()
+          .child(svg(ringPath).size(14).text_color(roleColor).spin(1100)),
+      ),
+    )
+    .when(active && Boolean(mascot?.roleTitle), (el) =>
+      el.child(
+        div()
+          .absolute()
+          .bottom(4)
+          .left(5)
+          .right(5)
+          .px(5)
+          .py(1)
           .rounded(7)
-          .bg(roleColor)
-          .text_size(9.5)
-          .font_semibold()
-          .text_color(t.background)
-          .child(String(badgeCount)),
+          .bg("#1a101ae0")
+          .flex()
+          .items_center()
+          .justify_center()
+          .child(
+            div()
+              .truncate()
+              .text_size(9.5)
+              .font_semibold()
+              .text_color(roleColor)
+              .child(badgeCount > 0 ? `${mascot.roleTitle} +${badgeCount - 1}` : mascot.roleTitle),
+          ),
       ),
     );
 }
 
 /**
- * Renders the native Herdr Chat Composer bar anchored below the terminal pane.
+ * Renders the centered, proportional Herdr Chat Composer bar with full-height 3D mascot avatar,
+ * PI Voice To Text mic control (`F8`), `Ctrl+Enter`/`Enter` submission, and `/`, `@`, `!` indicators.
  */
 export function renderComposerBar(
   model,
   t,
   {
     mascot,
+    voice,
+    autocomplete,
     textareaState,
     hasText,
     focused,
@@ -138,6 +160,9 @@ export function renderComposerBar(
     onOpenChanges,
     onPlusClick,
     onMascotClick,
+    onVoiceToggle,
+    onVoiceCancel,
+    onAutocompleteKey,
   },
 ) {
   const doneColor = resolveDoneColor(t);
@@ -150,45 +175,99 @@ export function renderComposerBar(
       : doneColor;
   const mascotColor = resolveMascotColor(mascot?.accentRole, t, doneColor, warnColor);
 
-  const liveHasText = hasText || Boolean((textareaState?.value?.() ?? "").trim().length > 0);
+  const liveText = textareaState?.value?.() ?? "";
+  const liveHasText = hasText || liveText.trim().length > 0;
   const canSend = liveHasText && !sending;
+  const isShellMode = liveText.startsWith("!");
+  const voiceActive = Boolean(voice && voice.state && voice.state !== "idle" && voice.state !== "error");
+  const acOpen = Boolean(autocomplete?.open && Array.isArray(autocomplete.items) && autocomplete.items.length > 0);
 
   const card = v_flex()
     .id("thiscloud-composer-card")
     .flex_1()
     .min_w(0)
-    .rounded(12)
+    .h_full()
+    .rounded(18)
     .border(1)
-    .border_color(focused ? (t.accent ?? t.border) : t.border)
+    .border_color(
+      voiceActive
+        ? dangerColor
+        : isShellMode
+          ? warnColor
+          : focused
+            ? (t.accent ?? t.border)
+            : t.border,
+    )
     .bg(t.chrome ?? t.background)
-    .px(12)
-    .pt(6)
-    .pb(5)
-    .gap(3)
+    .px(14)
+    .pt(9)
+    .pb(7)
+    .gap(5)
     .child(
       div()
+        .flex_1()
         .w_full()
         .min_w(0)
+        .min_h(0)
         .on_mouse_down("left", stopMouseDown)
         .on_key_down((e, cx) => {
-          if (e.key === "enter" && !e.shift && !e.ctrl && !e.alt && !e.meta) {
+          const mod = e?.modifiers ?? {};
+          const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+
+          if (key === "f8") {
             cx.stop_propagation();
-            onSubmit?.(cx);
+            onVoiceToggle?.(cx);
+            return;
+          }
+
+          if (voiceActive) {
+            if (key === "escape") {
+              cx.stop_propagation();
+              onVoiceCancel?.(cx);
+              return;
+            }
+            if (key === "enter" && !mod.shift) {
+              cx.stop_propagation();
+              onVoiceToggle?.(cx);
+              return;
+            }
+          }
+
+          if (acOpen) {
+            if (key === "down" || key === "up" || key === "tab" || key === "escape") {
+              cx.stop_propagation();
+              onAutocompleteKey?.(key, cx);
+              return;
+            }
+            if (key === "enter" && !mod.shift && !mod.control) {
+              cx.stop_propagation();
+              onAutocompleteKey?.("enter", cx);
+              return;
+            }
+          }
+
+          if (key === "enter") {
+            if (mod.shift) return;
+            if (mod.control || (!mod.alt && !mod.platform)) {
+              cx.stop_propagation();
+              onSubmit?.(cx);
+            }
           }
         })
         .child(
           Textarea.new(textareaState)
             .w_full()
             .min_w(0)
-            .text_size(13)
+            .text_size(13.2)
             .text_color(t.foreground),
         ),
     )
     .child(
       h_flex()
         .w_full()
+        .flex_none()
         .items_center()
-        .gap(8)
+        .gap(7)
         // #2 Plus action button
         .child(
           div()
@@ -198,17 +277,75 @@ export function renderComposerBar(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(7)
+            .rounded(8)
             .cursor_pointer()
             .text_color(t.muted)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip("Acciones rápidas")
+            .tooltip("Acciones rápidas (/ comandos · @ archivos · ! consola)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onPlusClick?.(cx))
             .child(svg("mods/thiscloud-gentle-panel/icons/plus.svg").size(19)),
         )
-        // Live working / subagent status pill (shown only while working)
-        .when(Boolean(mascot?.active), (el) =>
+        // PI Voice To Text microphone button (F8)
+        .child(
+          div()
+            .id("composer-voice-btn")
+            .size(32)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(8)
+            .cursor_pointer()
+            .when(voiceActive, (el) => el.bg(dangerColor))
+            .text_color(voiceActive ? t.background : t.muted)
+            .hover((s) => s.bg(voiceActive ? dangerColor : t.hover).text_color(voiceActive ? t.background : t.foreground))
+            .tooltip(voiceActive ? "Detener dictado (F8 / Enter · Esc cancelar)" : "Dictado por voz — PI Voice To Text (F8)")
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, cx) => onVoiceToggle?.(cx))
+            .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(18)),
+        )
+        // Live Voice recording/transcribing status pill
+        .when(voiceActive, (el) =>
+          el.child(
+            h_flex()
+              .id("composer-voice-pill")
+              .px(8)
+              .py(3)
+              .gap(6)
+              .min_w(0)
+              .max_w(240)
+              .items_center()
+              .rounded(8)
+              .bg(t.raised ?? t.hover)
+              .child(div().size(7).rounded(3.5).flex_none().bg(dangerColor))
+              .child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .text_size(11.5)
+                  .font_medium()
+                  .text_color(t.foreground)
+                  .child(voice.preview || (voice.state === "recording" ? "Escuchando…" : "Preparando voz…")),
+              ),
+          ),
+        )
+        // Shell `!` mode badge
+        .when(!voiceActive && isShellMode, (el) =>
+          el.child(
+            h_flex()
+              .id("composer-shell-badge")
+              .px(7)
+              .py(2.5)
+              .gap(4)
+              .items_center()
+              .rounded(7)
+              .bg(t.raised ?? t.hover)
+              .child(div().text_size(11).font_semibold().text_color(warnColor).child("! Consola")),
+          ),
+        )
+        // Live working / subagent status pill (shown only while working and not dictating)
+        .when(!voiceActive && !isShellMode && Boolean(mascot?.active), (el) =>
           el.child(
             h_flex()
               .id("composer-working-pill")
@@ -216,7 +353,7 @@ export function renderComposerBar(
               .py(2.5)
               .gap(5)
               .min_w(0)
-              .max_w(260)
+              .max_w(200)
               .items_center()
               .rounded(7)
               .bg(t.raised ?? t.hover)
@@ -237,7 +374,7 @@ export function renderComposerBar(
           ),
         )
         .child(div().flex_1())
-        // Dirty changes + YOLO badges integrated inline (zero extra top row)
+        // Dirty changes + YOLO badges
         .when(model.changesCount > 0, (el) =>
           el.child(
             h_flex()
@@ -326,7 +463,7 @@ export function renderComposerBar(
             .bg(model.isWorking ? dangerColor : canSend ? (t.accent ?? t.selected) : t.raised)
             .text_color(model.isWorking || canSend ? t.background : t.dim)
             .when(model.isWorking || canSend, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)))
-            .tooltip(model.isWorking ? "Detener turno actual" : "Enviar mensaje (Enter)")
+            .tooltip(model.isWorking ? "Detener turno actual" : "Enviar mensaje (Enter / Ctrl+Enter)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => {
               if (model.isWorking) onStop?.(cx);
@@ -345,11 +482,20 @@ export function renderComposerBar(
   return h_flex()
     .id("thiscloud-gentle-composer-root")
     .size_full()
-    .px(10)
-    .py(4)
-    .gap(8)
+    .px(16)
+    .py(6)
+    .justify_center()
     .items_center()
     .bg(t.background)
-    .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
-    .child(card);
+    .child(
+      h_flex()
+        .id("thiscloud-composer-shell")
+        .w_full()
+        .max_w(860)
+        .h_full()
+        .gap(10)
+        .items_stretch()
+        .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
+        .child(card),
+    );
 }

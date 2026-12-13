@@ -32,6 +32,13 @@ import {
 import { renderComposerBar } from "./composer/composer-view.js";
 import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
+import {
+  applyAutocompleteSuggestion,
+  buildAutocompleteSuggestions,
+  detectAutocompleteTrigger,
+  extractSnapshotCommands,
+} from "./composer/autocomplete-model.js";
+import { renderAutocompletePopup } from "./composer/autocomplete-view.js";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
@@ -239,6 +246,18 @@ function readFocusedContext() {
   };
 }
 
+const COMPOSER_AC_BRIDGE = {
+  state: null,
+  onPick: null,
+  overlayCx: null,
+};
+
+const SHARED_FEED_CACHE = {
+  snapshots: [],
+  companions: new Map(),
+  terminalMeta: new Map(),
+};
+
 function shortFolder(cwd) {
   if (typeof cwd !== "string" || !cwd) return null;
   const parts = cwd.replace(/\/+$/, "").split("/").filter(Boolean);
@@ -248,6 +267,12 @@ function shortFolder(cwd) {
 export default class ThiscloudGentlePanel extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
+    if (props()?.composerAutocomplete) {
+      this.composerAutocompletePopup = true;
+      COMPOSER_AC_BRIDGE.overlayCx = cx;
+      return;
+    }
+
     const contextPopover = props()?.contextPopover ?? null;
     if (contextPopover) {
       this.contextPopover = {
@@ -431,13 +456,31 @@ export default class ThiscloudGentlePanel extends View {
       this.mascotTick = 0;
       this.mascotRotation = 0;
       this.mascotTimer = null;
-      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 1 });
-      this.composerInput.set_auto_grow(1, 3);
+      this.lastSnapshotByTerminal = new Map();
+      this.composerAc = { open: false, overlayId: null, trigger: null, items: [], selectedIndex: 0 };
+      this.composerShellHistory = [];
+      this.composerFilesRoot = null;
+      this.composerFilesList = [];
+      this.composerFilesLoading = false;
+      this.voice = {
+        state: "idle",
+        level: 0,
+        preview: "",
+        error: null,
+        takeId: null,
+        stopFile: null,
+        cancelFile: null,
+        stateFile: null,
+        pollTimer: null,
+      };
+      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 2 });
+      this.composerInput.set_auto_grow(2, 5);
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
         const next = this.composerInput.value();
         if (next !== this.composerText) {
           this.composerText = next;
+          this.updateComposerAutocomplete(next, cx);
           cx.notify();
         }
       });
@@ -451,14 +494,22 @@ export default class ThiscloudGentlePanel extends View {
       });
       this.composerInput.on("submit", (e, cx) => {
         if (e?.shift) return;
+        if (this.voice && this.voice.state !== "idle" && this.voice.state !== "error") {
+          this.handleComposerVoiceToggle(cx);
+          return;
+        }
+        if (this.composerAc?.open && !e?.secondary) {
+          this.handleComposerAutocompleteKey("enter", cx);
+          return;
+        }
         this.handleComposerSubmit(cx);
       });
     }
 
     this.collapsed = loadCollapsedState();
-    this.snapshots = [];
-    this.companions = new Map();
-    this.terminalMeta = new Map();
+    this.snapshots = SHARED_FEED_CACHE.snapshots;
+    this.companions = SHARED_FEED_CACHE.companions;
+    this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
     this.oddFileCache = new Map();
     this.agentLiveSteps = new Map();
     this.historyCache = new Map();
@@ -634,13 +685,7 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
   }
 
-  handleComposerSubmit(cx) {
-    if (!this.composerMode || !this.composerInput || this.composerSending) return;
-    const rawText = this.composerInput.value() || this.composerText || "";
-    const prompt = normalizeComposerPrompt(rawText);
-    if (!prompt) return;
-
-    const ctx = readFocusedContext();
+  resolveComposerSnapshot(ctx, cx) {
     const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
     const { snapshot } = matchSessionSnapshot(
       {
@@ -653,6 +698,314 @@ export default class ThiscloudGentlePanel extends View {
       },
       this.snapshots,
     );
+    const now = Date.now();
+    if (snapshot && ctx.terminal) {
+      this.lastSnapshotByTerminal.set(ctx.terminal, { snapshot, at: now });
+      return snapshot;
+    }
+    if (ctx.terminal) {
+      const cached = this.lastSnapshotByTerminal.get(ctx.terminal);
+      if (cached && now - cached.at < 15_000) {
+        if (cx && !this.loading) this.scheduleRefresh(cx, true);
+        return cached.snapshot;
+      }
+    }
+    return snapshot;
+  }
+
+  ensureComposerFilesIndex(root, cx) {
+    if (!root || (this.composerFilesRoot === root && (this.composerFilesList.length > 0 || this.composerFilesLoading))) {
+      return;
+    }
+    this.composerFilesRoot = root;
+    this.composerFilesLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard"], {
+          timeout_ms: 4000,
+        }).catch(() => null);
+        if (res && res.code === 0 && typeof res.stdout === "string") {
+          this.composerFilesList = res.stdout
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(0, 4000);
+        } else {
+          const findRes = await exec("find", [root, "-maxdepth", "4", "-not", "-path", "*/.*", "-not", "-path", "*/node_modules/*", "-type", "f"], {
+            timeout_ms: 4000,
+          }).catch(() => null);
+          const prefix = `${root.replace(/\/+$/, "")}/`;
+          this.composerFilesList = findRes?.stdout
+            ? findRes.stdout
+                .split("\n")
+                .map((l) => (l.startsWith(prefix) ? l.slice(prefix.length) : l.trim()))
+                .filter(Boolean)
+                .slice(0, 2000)
+            : [];
+        }
+      } finally {
+        this.composerFilesLoading = false;
+        if (this.composerText && detectAutocompleteTrigger(this.composerText)?.mode === "file") {
+          this.updateComposerAutocomplete(this.composerText, cx);
+        }
+      }
+    });
+  }
+
+  closeComposerAutocomplete() {
+    if (this.composerAc?.overlayId) {
+      try {
+        closeOverlay(this.composerAc.overlayId);
+      } catch {
+        // Ignore already-closed overlay.
+      }
+    }
+    this.composerAc = { open: false, overlayId: null, trigger: null, items: [], selectedIndex: 0 };
+    COMPOSER_AC_BRIDGE.state = null;
+    COMPOSER_AC_BRIDGE.onPick = null;
+    COMPOSER_AC_BRIDGE.overlayCx = null;
+  }
+
+  updateComposerAutocomplete(text, cx) {
+    const trigger = detectAutocompleteTrigger(text);
+    if (!trigger) {
+      if (this.composerAc?.open) this.closeComposerAutocomplete();
+      return;
+    }
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const root = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd ?? null;
+    if (trigger.mode === "file" && root) {
+      this.ensureComposerFilesIndex(root, cx);
+    }
+    const items = buildAutocompleteSuggestions(trigger, {
+      commands: extractSnapshotCommands(snapshot),
+      files: this.composerFilesRoot === root ? this.composerFilesList : [],
+      shellHistory: this.composerShellHistory,
+      limit: 8,
+    });
+    if (!items.length) {
+      if (this.composerAc?.open) this.closeComposerAutocomplete();
+      return;
+    }
+
+    const prevSelected = this.composerAc?.selectedIndex ?? 0;
+    const selectedIndex = Math.max(0, Math.min(items.length - 1, prevSelected));
+    const popupHeight = Math.min(310, items.length * 33 + 42);
+    const winSize = window()?.bounds ?? window()?.size ?? null;
+    const winW = winSize?.width ?? 1440;
+    const winH = winSize?.height ?? 900;
+    const popupWidth = 540;
+    const at = {
+      x: Math.max(24, Math.round((winW - 384 - popupWidth) / 2)),
+      y: Math.max(24, Math.round(winH - 126 - popupHeight)),
+    };
+
+    COMPOSER_AC_BRIDGE.state = { mode: trigger.mode, items, selectedIndex };
+    COMPOSER_AC_BRIDGE.onPick = (picked, pickCx) => this.acceptComposerAutocomplete(picked, pickCx ?? cx);
+
+    let overlayId = this.composerAc?.overlayId ?? null;
+    if (!overlayId || !this.composerAc?.open) {
+      overlayId = openOverlay({
+        mod: "thiscloud-gentle-panel",
+        kind: "popup",
+        frame: "none",
+        width: popupWidth,
+        height: popupHeight,
+        at,
+        props: { composerAutocomplete: true },
+      });
+    } else {
+      COMPOSER_AC_BRIDGE.overlayCx?.notify?.();
+    }
+
+    this.composerAc = { open: true, overlayId, trigger, items, selectedIndex };
+  }
+
+  acceptComposerAutocomplete(item, cx) {
+    if (!item || !this.composerInput || !this.composerAc?.trigger) return;
+    const nextText = applyAutocompleteSuggestion(this.composerInput.value(), this.composerAc.trigger, item);
+    this.closeComposerAutocomplete();
+    this.composerInput.set_value(nextText);
+    this.composerText = nextText;
+    this.composerInput.focus?.();
+    cx?.notify?.();
+  }
+
+  handleComposerAutocompleteKey(key, cx) {
+    const ac = this.composerAc;
+    if (!ac?.open || !ac.items.length) return;
+    if (key === "escape") {
+      this.closeComposerAutocomplete();
+      cx.notify();
+      return;
+    }
+    if (key === "down" || key === "up") {
+      const len = ac.items.length;
+      ac.selectedIndex = (ac.selectedIndex + (key === "down" ? 1 : len - 1)) % len;
+      if (COMPOSER_AC_BRIDGE.state) {
+        COMPOSER_AC_BRIDGE.state = { ...COMPOSER_AC_BRIDGE.state, selectedIndex: ac.selectedIndex };
+        COMPOSER_AC_BRIDGE.overlayCx?.notify?.();
+      }
+      cx.notify();
+      return;
+    }
+    if (key === "tab" || key === "enter") {
+      const picked = ac.items[ac.selectedIndex] ?? ac.items[0];
+      if (picked) this.acceptComposerAutocomplete(picked, cx);
+    }
+  }
+
+  stopVoiceStatePolling() {
+    if (this.voice?.pollTimer) {
+      this.voice.pollTimer.cancel?.();
+      this.voice.pollTimer = null;
+    }
+  }
+
+  handleComposerVoiceCancel(cx) {
+    const v = this.voice;
+    if (!v || v.state === "idle") return;
+    const cancelFile = v.cancelFile;
+    this.stopVoiceStatePolling();
+    v.state = "idle";
+    v.preview = "";
+    v.level = 0;
+    cx.notify();
+    if (cancelFile) {
+      cx.spawn(async () => {
+        await writeTextFile(cancelFile, "cancel\n", null).catch(() => {});
+      });
+    }
+  }
+
+  handleComposerVoiceToggle(cx) {
+    const v = this.voice;
+    if (!v) return;
+    // Second press while active -> stop recording and transcribe.
+    if (v.state !== "idle" && v.state !== "error") {
+      v.preview = "Transcribiendo…";
+      cx.notify();
+      const stopFile = v.stopFile;
+      if (stopFile) {
+        cx.spawn(async () => {
+          await writeTextFile(stopFile, "stop\n", null).catch(() => {});
+        });
+      }
+      return;
+    }
+
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const desktopDir = `${agentDir.replace(/\/+$/, "")}/desktop`;
+    const takeId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const stateFile = `${desktopDir}/herdr-voice-state.json`;
+    const stopFile = `${desktopDir}/herdr-voice-stop-${takeId}`;
+    const cancelFile = `${desktopDir}/herdr-voice-cancel-${takeId}`;
+    const bridgeScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs`;
+
+    v.state = "starting";
+    v.level = 0;
+    v.preview = "Preparando micrófono…";
+    v.error = null;
+    v.takeId = takeId;
+    v.stateFile = stateFile;
+    v.stopFile = stopFile;
+    v.cancelFile = cancelFile;
+    cx.notify();
+
+    this.stopVoiceStatePolling();
+    v.pollTimer = cx.timer.every(180, (pollCx) => {
+      if (v.takeId !== takeId || v.state === "idle") {
+        this.stopVoiceStatePolling();
+        return;
+      }
+      pollCx.spawn(async (innerCx) => {
+        const raw = await readTextFile(stateFile).catch(() => null);
+        if (!raw || v.takeId !== takeId) return;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            if (typeof parsed.state === "string" && parsed.state !== "idle") v.state = parsed.state;
+            if (typeof parsed.level === "number") v.level = parsed.level;
+            if (typeof parsed.preview === "string" && parsed.preview) v.preview = parsed.preview;
+            innerCx.notify();
+          }
+        } catch {
+          // Ignore partial reads.
+        }
+      });
+    });
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec(
+          "node",
+          [
+            bridgeScript,
+            "--state",
+            stateFile,
+            "--stop",
+            stopFile,
+            "--cancel",
+            cancelFile,
+            "--agent-dir",
+            agentDir,
+          ],
+          { timeout_ms: 190_000 },
+        );
+        const rawOut = typeof res?.stdout === "string" ? res.stdout.trim() : "";
+        const lastLine = rawOut ? rawOut.split("\n").pop() : "";
+        let parsed = null;
+        try {
+          parsed = lastLine ? JSON.parse(lastLine) : null;
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.ok && typeof parsed.text === "string" && parsed.text.trim() && this.composerInput) {
+          const existing = this.composerInput.value();
+          const sep = existing && !/\s$/.test(existing) ? " " : "";
+          const nextValue = `${existing}${sep}${parsed.text.trim()}`;
+          this.composerInput.set_value(nextValue);
+          this.composerText = nextValue;
+          this.composerInput.focus?.();
+        } else if (parsed?.error) {
+          v.error = parsed.error;
+        }
+      } catch (err) {
+        v.error = String(err?.message ?? err ?? "Error de voz");
+      } finally {
+        if (v.takeId === takeId) {
+          this.stopVoiceStatePolling();
+          v.state = "idle";
+          v.level = 0;
+          v.preview = "";
+          v.takeId = null;
+          v.stopFile = null;
+          v.cancelFile = null;
+          innerCx.notify();
+        }
+      }
+    });
+  }
+
+  handleComposerSubmit(cx) {
+    if (!this.composerMode || !this.composerInput || this.composerSending) return;
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const rawText = this.composerInput.value() || this.composerText || "";
+    const prompt = normalizeComposerPrompt(rawText);
+    if (!prompt) return;
+
+    if (prompt.startsWith("!")) {
+      const cmd = prompt.slice(1).trim();
+      if (cmd) {
+        this.composerShellHistory = [cmd, ...this.composerShellHistory.filter((c) => c !== cmd)].slice(0, 20);
+      }
+    }
+
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
 
     const terminal = ctx.terminal;
     this.composerInput.set_value("");
@@ -2450,6 +2803,9 @@ export default class ThiscloudGentlePanel extends View {
 
         this.snapshots = liveSnapshots;
         this.companions = companions;
+        SHARED_FEED_CACHE.snapshots = liveSnapshots;
+        SHARED_FEED_CACHE.companions = companions;
+        SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
         cx.timer.after(1, (cx) => {
           this.ensureWatchers(roots, cx);
           cx.notify();
@@ -2480,6 +2836,13 @@ export default class ThiscloudGentlePanel extends View {
 
   render(cx) {
     const t = theme();
+    if (this.composerAutocompletePopup) {
+      COMPOSER_AC_BRIDGE.overlayCx = cx;
+      return renderAutocompletePopup(COMPOSER_AC_BRIDGE.state, t, {
+        onPick: (item, pickCx) => COMPOSER_AC_BRIDGE.onPick?.(item, pickCx),
+      });
+    }
+
     if (this.contextPopover) {
       const cp = this.contextPopover;
       const model = buildComposerModel(cp.snapshot, {
@@ -2511,18 +2874,7 @@ export default class ThiscloudGentlePanel extends View {
         this.lastTerminalKey = termKey;
         this.scheduleRefresh(cx, true);
       }
-      const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-      const { snapshot } = matchSessionSnapshot(
-        {
-          pane: ctx.pane,
-          terminal: ctx.terminal,
-          terminalPid: meta?.terminalPid ?? null,
-          foregroundPid: meta?.foregroundPid ?? null,
-          cwd: meta?.cwd ?? ctx.cwd,
-          realCwd: ctx.cwd,
-        },
-        this.snapshots,
-      );
+      const snapshot = this.resolveComposerSnapshot(ctx, cx);
       const companion = snapshot?.identity?.sessionId
         ? this.companions.get(snapshot.identity.sessionId) ?? null
         : null;
@@ -2534,6 +2886,8 @@ export default class ThiscloudGentlePanel extends View {
       this.syncMascotTimer(mascot.active, cx);
       return renderComposerBar(model, t, {
         mascot,
+        voice: this.voice,
+        autocomplete: this.composerAc,
         textareaState: this.composerInput,
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
         focused: this.composerFocused,
@@ -2550,10 +2904,19 @@ export default class ThiscloudGentlePanel extends View {
             run("layout.show", { id: "panel" });
           }
         },
-        onPlusClick: () => {
-          this.composerInput?.focus?.();
+        onPlusClick: (cx) => {
+          if (this.composerInput) {
+            this.composerInput.set_value("/");
+            this.composerText = "/";
+            this.updateComposerAutocomplete("/", cx);
+            this.composerInput.focus?.();
+            cx.notify();
+          }
         },
         onMascotClick: (m) => this.handleComposerMascotClick(m, snapshot),
+        onVoiceToggle: (cx) => this.handleComposerVoiceToggle(cx),
+        onVoiceCancel: (cx) => this.handleComposerVoiceCancel(cx),
+        onAutocompleteKey: (key, cx) => this.handleComposerAutocompleteKey(key, cx),
       });
     }
 
