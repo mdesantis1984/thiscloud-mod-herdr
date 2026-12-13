@@ -11,9 +11,9 @@ export function renderAgentsCard(
   snapshot,
   companion,
   t,
-  { collapsed, cancellingIds, liveStepsById, homeDir, onToggle, onCancelAgent, onInspectAgent },
+  { collapsed, cancellingIds, liveStepsById, historicalTasks, homeDir, onToggle, onCancelAgent, onInspectAgent },
 ) {
-  const model = buildAgentsCardModel(snapshot, companion, { liveStepsById, homeDir });
+  const model = buildAgentsCardModel(snapshot, companion, { liveStepsById, historicalTasks, homeDir });
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";

@@ -1,5 +1,8 @@
 import { resolveAgentThreadPath } from "./agent-thread.js";
 
+const NOISE_AGENT_PREFIX = /^(?:File|Read|Edit|Write|Delete|Search|Grep|Find|List|MCP\s+Tool)\s+/i;
+const MCP_ECHO_PREFIX = /^MCP\s+Tool\s+/i;
+
 function normalizeAgentState(raw) {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "idle";
   if (s === "running" || s === "working" || s === "active" || s === "pending" || s === "starting") return "running";
@@ -72,12 +75,16 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
   const nowMs = typeof options.nowMs === "number" ? options.nowMs : Date.now();
   const homeDir = typeof options.homeDir === "string" ? options.homeDir : "";
   const liveStepsById = options.liveStepsById instanceof Map ? options.liveStepsById : null;
+  const historicalTasks = Array.isArray(options.historicalTasks) ? options.historicalTasks : [];
   const rawAgents = snapshot?.agents ?? {};
   const rawItems = Array.isArray(rawAgents.items) ? rawAgents.items : [];
+
+  const seenIds = new Set();
 
   const gentleAgents = rawItems.map((item, idx) => {
     const state = normalizeAgentState(item?.state);
     const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : `agent-${idx}`;
+    seenIds.add(id);
     const name = typeof item?.name === "string" && item.name.trim() ? item.name.trim() : id;
     const live = liveStepsById?.get(id) ?? null;
     const rawStep = typeof item?.step === "string" && item.step.trim() ? item.step.trim() : null;
@@ -104,69 +111,115 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
     return { ...base, threadPath: resolveAgentThreadPath(base, snapshot, homeDir) };
   });
 
-  const rawBridgeSubagents = Array.isArray(companion?.subagents) ? companion.subagents : [];
-  const agySubagents = rawBridgeSubagents.map((item, idx) => {
-    const state = normalizeAgentState(item?.state);
-    const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : `agy-sub-${idx}`;
-    const name = typeof item?.name === "string" && item.name.trim() ? item.name.trim() : "Subagent";
-    const typeName = typeof item?.typeName === "string" && item.typeName.trim() ? item.typeName.trim() : null;
-    const prompt = typeof item?.prompt === "string" && item.prompt.trim() ? item.prompt.trim() : null;
-    const conversationId = typeof item?.conversationId === "string" && item.conversationId.trim() ? item.conversationId.trim() : null;
-    const transcriptPath = typeof item?.transcriptPath === "string" && item.transcriptPath.trim() ? item.transcriptPath.trim() : null;
-    const startedAtMs = typeof item?.startedAtMs === "number" ? item.startedAtMs : nowMs;
-    const live = liveStepsById?.get(id) ?? null;
-    const spendText = state === "running"
-      ? formatElapsedCompact(Math.max(0, nowMs - startedAtMs))
-      : typeof item?.durationMs === "number"
-        ? formatDurationShort(item.durationMs)
+  const historicGentleAgents = historicalTasks
+    .filter((entry) => entry && typeof entry.id === "string" && !seenIds.has(entry.id))
+    .map((entry) => {
+      seenIds.add(entry.id);
+      const state = normalizeAgentState(entry.status);
+      const displayName = (typeof entry.label === "string" && entry.label.trim())
+        || (typeof entry.agent === "string" && entry.agent.trim())
+        || entry.id;
+      const model = shortModelName(entry.model);
+      const metaParts = [
+        entry.label && entry.agent ? entry.agent : null,
+        model,
+        entry.thinking || null,
+      ].filter(Boolean);
+      const durationMs = typeof entry.startedAt === "number" && typeof entry.endedAt === "number" && entry.endedAt >= entry.startedAt
+        ? entry.endedAt - entry.startedAt
         : null;
+      const base = {
+        id: entry.id,
+        source: "gentle",
+        name: displayName,
+        state,
+        glyph: glyphForAgentState(state),
+        step: entry.currentStep || (typeof entry.agent === "string" ? entry.agent : null),
+        prompt: entry.prompt || null,
+        metaText: metaParts.length ? metaParts.join(" · ") : null,
+        spendText: durationMs !== null ? formatDurationShort(durationMs) : formatSpendText(entry.spend),
+        isRunning: state === "running",
+        isCompleted: state === "done",
+        isFailed: state === "failed",
+        isCancelled: state === "cancelled",
+        canCancel: false,
+        threadPath: entry.threadPath || resolveAgentThreadPath({ source: "gentle", id: entry.id }, snapshot, homeDir),
+      };
+      return base;
+    });
 
-    const base = {
-      id,
-      source: "agy",
-      name,
-      typeName,
-      prompt,
-      conversationId,
-      transcriptPath,
-      state,
-      glyph: glyphForAgentState(state),
-      step: live?.currentStep || prompt || (state === "running" ? "iniciando en agy…" : null),
-      metaText: typeName ? `agy · ${typeName}` : "agy",
-      spendText,
-      isRunning: state === "running",
-      isCompleted: state === "done",
-      isFailed: state === "failed",
-      isCancelled: state === "cancelled",
-      canCancel: false,
-    };
-    return { ...base, threadPath: resolveAgentThreadPath(base, snapshot, homeDir) };
-  });
+  const rawBridgeSubagents = Array.isArray(companion?.subagents) ? companion.subagents : [];
+  const agySubagents = rawBridgeSubagents
+    .filter((item) => {
+      const name = typeof item?.name === "string" ? item.name.trim() : "";
+      return Boolean(name) && !NOISE_AGENT_PREFIX.test(name);
+    })
+    .map((item, idx) => {
+      const state = normalizeAgentState(item?.state);
+      const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : `agy-sub-${idx}`;
+      const name = item.name.trim();
+      const typeName = typeof item?.typeName === "string" && item.typeName.trim() ? item.typeName.trim() : null;
+      const prompt = typeof item?.prompt === "string" && item.prompt.trim() ? item.prompt.trim() : null;
+      const conversationId = typeof item?.conversationId === "string" && item.conversationId.trim() ? item.conversationId.trim() : null;
+      const transcriptPath = typeof item?.transcriptPath === "string" && item.transcriptPath.trim() ? item.transcriptPath.trim() : null;
+      const startedAtMs = typeof item?.startedAtMs === "number" ? item.startedAtMs : nowMs;
+      const live = liveStepsById?.get(id) ?? null;
+      const spendText = state === "running"
+        ? formatElapsedCompact(Math.max(0, nowMs - startedAtMs))
+        : typeof item?.durationMs === "number"
+          ? formatDurationShort(item.durationMs)
+          : null;
 
-  const agents = [...gentleAgents, ...agySubagents];
+      const base = {
+        id,
+        source: "agy",
+        name,
+        typeName,
+        prompt,
+        conversationId,
+        transcriptPath,
+        state,
+        glyph: glyphForAgentState(state),
+        step: live?.currentStep || prompt || (state === "running" ? "iniciando en agy…" : null),
+        metaText: typeName ? `agy · ${typeName}` : "agy",
+        spendText,
+        isRunning: state === "running",
+        isCompleted: state === "done",
+        isFailed: state === "failed",
+        isCancelled: state === "cancelled",
+        canCancel: false,
+      };
+      return { ...base, threadPath: resolveAgentThreadPath(base, snapshot, homeDir) };
+    });
+
+  const agents = [...gentleAgents, ...agySubagents, ...historicGentleAgents];
 
   const rawBridgeActive = Array.isArray(companion?.activity?.active) ? companion.activity.active : [];
   const rawBridgeRecent = Array.isArray(companion?.activity?.recent) ? companion.activity.recent : [];
 
-  const bridgeActive = rawBridgeActive.map((item, idx) => {
-    const startedAtMs = typeof item?.startedAtMs === "number" ? item.startedAtMs : nowMs;
-    return {
-      id: typeof item?.id === "string" && item.id ? item.id : `agy-act-${idx}`,
-      kind: item?.kind === "subagent" ? "subagent" : "tool",
-      name: typeof item?.name === "string" && item.name.trim() ? item.name.trim() : "working",
-      toolKind: typeof item?.toolKind === "string" && item.toolKind.trim() ? item.toolKind.trim() : null,
-      elapsedText: formatElapsedCompact(Math.max(0, nowMs - startedAtMs)),
-    };
-  });
+  const bridgeActive = rawBridgeActive
+    .filter((item) => !MCP_ECHO_PREFIX.test(String(item?.name ?? "")))
+    .map((item, idx) => {
+      const startedAtMs = typeof item?.startedAtMs === "number" ? item.startedAtMs : nowMs;
+      return {
+        id: typeof item?.id === "string" && item.id ? item.id : `agy-act-${idx}`,
+        kind: item?.kind === "subagent" ? "subagent" : "tool",
+        name: typeof item?.name === "string" && item.name.trim() ? item.name.trim() : "working",
+        toolKind: typeof item?.toolKind === "string" && item.toolKind.trim() ? item.toolKind.trim() : null,
+        elapsedText: formatElapsedCompact(Math.max(0, nowMs - startedAtMs)),
+      };
+    });
 
-  const bridgeRecent = rawBridgeRecent.map((item, idx) => ({
-    id: typeof item?.id === "string" && item.id ? item.id : `agy-rec-${idx}`,
-    kind: item?.kind === "subagent" ? "subagent" : "tool",
-    name: typeof item?.name === "string" && item.name.trim() ? item.name.trim() : "tool",
-    isFailed: item?.status === "failed",
-    glyph: item?.status === "failed" ? "✗" : "✓",
-    durationText: formatDurationShort(item?.durationMs ?? 0),
-  }));
+  const bridgeRecent = rawBridgeRecent
+    .filter((item) => !MCP_ECHO_PREFIX.test(String(item?.name ?? "")))
+    .map((item, idx) => ({
+      id: typeof item?.id === "string" && item.id ? item.id : `agy-rec-${idx}`,
+      kind: item?.kind === "subagent" ? "subagent" : "tool",
+      name: typeof item?.name === "string" && item.name.trim() ? item.name.trim() : "tool",
+      isFailed: item?.status === "failed",
+      glyph: item?.status === "failed" ? "✗" : "✓",
+      durationText: formatDurationShort(item?.durationMs ?? 0),
+    }));
 
   const gentleRunning = typeof rawAgents.active === "number"
     ? rawAgents.active

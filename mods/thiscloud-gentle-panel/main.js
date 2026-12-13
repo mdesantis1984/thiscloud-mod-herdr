@@ -21,7 +21,7 @@ import {
 } from "herdr";
 import { dispatchCancelSubagent } from "./actions.js";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
-import { matchSessionSnapshot } from "./matcher.js";
+import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
@@ -102,6 +102,8 @@ export default class ThiscloudGentlePanel extends View {
     this.terminalMeta = new Map();
     this.oddFileCache = new Map();
     this.agentLiveSteps = new Map();
+    this.historyCache = new Map();
+    this.historicalTasks = [];
     this.pidAlive = new Map();
     this.pidCheckedAt = 0;
     this.watchers = new Map();
@@ -315,6 +317,61 @@ export default class ThiscloudGentlePanel extends View {
     return matched;
   }
 
+  async loadHistoricalGentleTasks(snapshot, targetCwd) {
+    const agentDir = snapshot?.identity?.agentDir;
+    const sessionId = snapshot?.identity?.sessionId ?? "";
+    const normCwd = normalizePath(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? targetCwd ?? "");
+    if (!agentDir || !normCwd) return [];
+
+    const cacheKey = `${agentDir}|${normCwd}|${sessionId}`;
+    const cached = this.historyCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 15_000) return cached.items;
+
+    const tasksDir = `${agentDir.replace(/\/+$/, "")}/gentle-agents/tasks`;
+    let names = [];
+    try {
+      names = (await readdir(tasksDir)).filter((n) => n.endsWith(".json")).sort().reverse().slice(0, 25);
+    } catch {
+      names = [];
+    }
+
+    const matched = [];
+    for (const name of names) {
+      const fullPath = `${tasksDir}/${name}`;
+      const raw = await readTextFile(fullPath).catch(() => null);
+      if (!raw) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const task = parsed?.task;
+      if (!task || typeof task.id !== "string") continue;
+      const sameSession = sessionId && task.parentSessionId === sessionId;
+      const sameCwd = normalizePath(task.cwd) === normCwd;
+      if (!sameSession && !sameCwd) continue;
+      const threadSummary = parseGentleAgentTask(raw);
+      matched.push({
+        id: task.id,
+        agent: task.agent,
+        label: task.label ?? task.explicitLabel ?? null,
+        status: task.status,
+        model: task.model ?? null,
+        thinking: task.thinking ?? null,
+        startedAt: task.startedAt ?? task.createdAt ?? null,
+        endedAt: task.endedAt ?? null,
+        prompt: threadSummary.prompt,
+        currentStep: threadSummary.currentStep,
+        threadPath: fullPath,
+      });
+      if (matched.length >= 6) break;
+    }
+
+    this.historyCache.set(cacheKey, { at: Date.now(), items: matched });
+    return matched;
+  }
+
   scheduleRefresh(cx, forceMeta) {
     if (this.loading) return;
     this.loading = true;
@@ -422,6 +479,10 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
           this.agentLiveSteps = liveSteps;
+          this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap, ctx.cwd);
+        } else {
+          this.agentLiveSteps = new Map();
+          this.historicalTasks = [];
         }
 
         this.snapshots = liveSnapshots;
@@ -581,6 +642,7 @@ export default class ThiscloudGentlePanel extends View {
               collapsed: Boolean(this.collapsed.agents),
               cancellingIds: this.cancellingAgents,
               liveStepsById: this.agentLiveSteps,
+              historicalTasks: this.historicalTasks,
               homeDir: home(),
               onToggle: (_e, cx) => this.toggleCard("agents", cx),
               onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),

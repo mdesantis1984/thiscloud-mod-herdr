@@ -349,15 +349,23 @@ test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and
       provider: "agy-cli",
       state: "working",
       subagents: [
+        { id: "bad-file", name: "File ../../../home/u/.gentle-shell/foo.md", typeName: null, state: "completed", startedAtMs: 1_700_000_000_000, durationMs: 10 },
         { id: "sub-1", name: "Security Verifier", typeName: "research", state: "running", startedAtMs: 1_700_000_002_000, durationMs: null },
         { id: "sub-2", name: "Codebase Explorer", typeName: "research", state: "completed", startedAtMs: 1_700_000_000_000, durationMs: 3200 },
       ],
-      activity: { active: [], recent: [] },
+      activity: { active: [], recent: [{ id: "e1", name: "MCP Tool ask_user_choice", status: "completed", durationMs: 10 }] },
     },
-    { nowMs: 1_700_000_010_000 },
+    {
+      nowMs: 1_700_000_010_000,
+      historicalTasks: [
+        { id: "mxko-1", agent: "gentle-ai-verify", label: "Verify mDNS", status: "completed", model: "agy-cli/gemini-4-neon", thinking: "low", startedAt: 1000, endedAt: 4500, threadPath: "/tmp/mxko-1.json" },
+      ],
+    },
   );
   assert.equal(agyOnly.statusLabel, "1 running");
-  assert.equal(agyOnly.agents.length, 2);
+  assert.equal(agyOnly.agents.length, 3);
+  assert.equal(agyOnly.agents.some((a) => a.name.startsWith("File ")), false);
+  assert.equal(agyOnly.bridgeRecent.length, 0);
   assert.equal(agyOnly.agents[0].source, "agy");
   assert.equal(agyOnly.agents[0].name, "Security Verifier");
   assert.equal(agyOnly.agents[0].isRunning, true);
@@ -366,6 +374,9 @@ test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and
   assert.equal(agyOnly.agents[1].isCompleted, true);
   assert.equal(agyOnly.agents[1].glyph, "✓");
   assert.equal(agyOnly.agents[1].spendText, "3.2s");
+  assert.equal(agyOnly.agents[2].source, "gentle");
+  assert.equal(agyOnly.agents[2].name, "Verify mDNS");
+  assert.equal(agyOnly.agents[2].threadPath, "/tmp/mxko-1.json");
 });
 
 test("actions.js builds valid gentle-shell.desktop-action/v1 cancel_subagent payloads and safe inbox paths", () => {
