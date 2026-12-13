@@ -74,6 +74,12 @@ import { renderContextPopover } from "./composer/context-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
 import { renderPlanLimitsPopover } from "./composer/plan-limits-view.js";
 import {
+  buildLocalStatsSummary,
+  buildUsageSubscriptionCards,
+  parseLocalSessionStats,
+} from "./composer/usage-modal-model.js";
+import { renderUsageModal } from "./composer/usage-modal-view.js";
+import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
   detectAutocompleteTrigger,
@@ -354,6 +360,25 @@ export default class ThiscloudGentlePanel extends View {
       };
       if (!checking() && this.planLimitsPopover.refreshing && this.planLimitsPopover.snapshotPath) {
         this.schedulePlanLimitsPopoverReload(cx, 1200);
+      }
+      return;
+    }
+
+    const usageModal = props()?.usageModal ?? null;
+    if (usageModal) {
+      this.usageModal = {
+        tab: usageModal.tab === "stats" ? "stats" : "subscription",
+        activeSnapshot: usageModal.activeSnapshot ?? null,
+        snapshots: Array.isArray(usageModal.snapshots) ? usageModal.snapshots : [],
+        agentDir: usageModal.agentDir ?? `${home()}/.gentle-shell/agent`,
+        statsRange: "all",
+        statsRecords: null,
+        statsLoading: false,
+        refreshing: false,
+        scroll: ScrollHandle.new(),
+      };
+      if (!checking()) {
+        this.reloadUsageModalSnapshots(cx);
       }
       return;
     }
@@ -1071,14 +1096,125 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerOpenUsagePanel() {
-    const collapsed = loadCollapsedState();
-    if (collapsed.stats) {
-      collapsed.stats = false;
-      saveCollapsedState(collapsed);
+  reloadUsageModalSnapshots(cx) {
+    const um = this.usageModal;
+    if (!um) return;
+    const sessionsDir = `${um.agentDir.replace(/\/+$/, "")}/desktop/sessions`;
+    cx.spawn(async (innerCx) => {
+      try {
+        const files = await readdir(sessionsDir).catch(() => []);
+        const jsonFiles = files.filter((f) => f.endsWith(".json")).slice(0, 64);
+        const parsed = [];
+        for (const name of jsonFiles) {
+          const raw = await readTextFile(`${sessionsDir}/${name}`).catch(() => null);
+          const snap = raw ? parseDesktopSnapshot(raw) : null;
+          if (snap) parsed.push(snap);
+        }
+        if (parsed.length > 0) {
+          um.snapshots = parsed;
+          const activeId = um.activeSnapshot?.identity?.sessionId;
+          if (activeId) {
+            const freshActive = parsed.find((s) => s.identity?.sessionId === activeId);
+            if (freshActive) um.activeSnapshot = freshActive;
+          }
+        }
+      } finally {
+        um.refreshing = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  loadUsageModalLocalStats(cx, force = false) {
+    const um = this.usageModal;
+    if (!um || um.statsLoading) return;
+    if (!force && Array.isArray(um.statsRecords)) return;
+    um.statsLoading = true;
+    cx.notify();
+    const sessionsRoot = `${um.agentDir.replace(/\/+$/, "")}/sessions`;
+    cx.spawn(async (innerCx) => {
+      try {
+        const subdirs = await readdir(sessionsRoot).catch(() => []);
+        const candidates = [];
+        for (const sub of subdirs.slice(0, 80)) {
+          if (!sub || sub.startsWith(".")) continue;
+          const fullSub = `${sessionsRoot}/${sub}`;
+          const files = await readdir(fullSub).catch(() => []);
+          for (const f of files) {
+            if (f.endsWith(".jsonl")) {
+              candidates.push({ file: `${fullSub}/${f}`, dirSlug: sub });
+            }
+          }
+        }
+        // Sort newest-named session files first and bound scan so the modal stays responsive.
+        candidates.sort((a, b) => b.file.localeCompare(a.file));
+        const limited = candidates.slice(0, 120);
+        const records = [];
+        for (const item of limited) {
+          const raw = await readTextFile(item.file).catch(() => null);
+          if (!raw) continue;
+          const rec = parseLocalSessionStats(raw, item.dirSlug);
+          if (rec.messages > 0 || rec.input > 0 || rec.output > 0 || rec.cost > 0) {
+            records.push(rec);
+          }
+        }
+        um.statsRecords = records;
+      } finally {
+        um.statsLoading = false;
+        um.refreshing = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleUsageModalRefresh(cx) {
+    const um = this.usageModal;
+    if (!um || um.refreshing) return;
+    um.refreshing = true;
+    cx.notify();
+    if (um.tab === "stats") {
+      this.loadUsageModalLocalStats(cx, true);
+      return;
     }
-    run("layout.select", { stack: "panel-body", child: "gentle-shell" });
-    run("layout.show", { id: "panel" });
+    cx.spawn(async (innerCx) => {
+      try {
+        const targets = [];
+        if (um.activeSnapshot) targets.push(um.activeSnapshot);
+        for (const s of um.snapshots) {
+          if (s && s !== um.activeSnapshot) targets.push(s);
+        }
+        const seenSessions = new Set();
+        for (const snap of targets) {
+          const sid = snap?.identity?.sessionId;
+          if (!sid || seenSessions.has(sid)) continue;
+          seenSessions.add(sid);
+          const provider = snap?.usage?.provider ?? snap?.model?.provider ?? null;
+          await dispatchRefreshUsage(snap, provider, writeTextFile).catch(() => {});
+        }
+      } finally {
+        innerCx.timer.after(1200, (tCx) => this.reloadUsageModalSnapshots(tCx));
+      }
+    });
+  }
+
+  handleComposerOpenUsageModal(snapshot) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      frame: "none",
+      width: 760,
+      height: 520,
+      props: {
+        usageModal: {
+          tab: "subscription",
+          activeSnapshot: activeSnap ?? null,
+          snapshots: this.snapshots,
+          agentDir,
+        },
+      },
+    });
   }
 
   handleComposerClosePermissionsMenu(cx) {
@@ -3574,6 +3710,39 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.usageModal) {
+      const um = this.usageModal;
+      const subscription = buildUsageSubscriptionCards(um.activeSnapshot, um.snapshots, {
+        refreshing: Boolean(um.refreshing && um.tab === "subscription"),
+      });
+      const localStats = buildLocalStatsSummary(um.statsRecords ?? [], um.statsRange);
+      return renderUsageModal({
+        tab: um.tab,
+        subscription,
+        localStats,
+        statsRange: um.statsRange,
+        statsLoading: Boolean(um.statsLoading),
+        refreshing: Boolean(um.refreshing),
+        scrollHandle: um.scroll,
+        t,
+        onSetTab: (nextTab, innerCx) => {
+          if (um.tab === nextTab) return;
+          um.tab = nextTab;
+          if (nextTab === "stats") {
+            this.loadUsageModalLocalStats(innerCx, false);
+          }
+          innerCx.notify();
+        },
+        onSetStatsRange: (nextRange, innerCx) => {
+          if (um.statsRange === nextRange) return;
+          um.statsRange = nextRange;
+          innerCx.notify();
+        },
+        onRefresh: (innerCx) => this.handleUsageModalRefresh(innerCx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
     if (this.planLimitsPopover) {
       const pp = this.planLimitsPopover;
       return v_flex()
@@ -3643,7 +3812,8 @@ export default class ThiscloudGentlePanel extends View {
         } else if (popupAction.type === "pick-attach" && popupAction.kind) {
           this.handleComposerAttachPickKind(popupAction.kind, cx, { fromRender: true });
         } else if (popupAction.type === "plan-see-all") {
-          this.handleComposerOpenUsagePanel();
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerOpenUsageModal(snapNow);
         } else if (popupAction.type === "plan-refresh") {
           const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
           this.handleComposerRefreshPlanUsage(snapNow, popupAction.providerId ?? null, cx);

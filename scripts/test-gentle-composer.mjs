@@ -49,6 +49,13 @@ import {
   planLimitTone,
 } from "../mods/thiscloud-gentle-panel/composer/plan-limits-model.js";
 import {
+  buildLocalStatsSummary,
+  buildUsageSubscriptionCards,
+  formatUsageProviderTitle,
+  parseLocalSessionStats,
+  subscriptionBarTone,
+} from "../mods/thiscloud-gentle-panel/composer/usage-modal-model.js";
+import {
   ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
   buildFilteredFilePickerPlan,
@@ -895,4 +902,81 @@ test("plan-limits-model sorts windows shortest-first, handles multi-group and mu
   assert.equal(mixed.triggerLabel, "84% +1");
   assert.equal(mixed.providers.length, 2);
   assert.equal(mixed.providers[0].row.percent, 84);
+});
+
+test("usage-modal-model aggregates subscription cards across sessions and computes local stats by range", () => {
+  const nowMs = 1_800_000_000_000;
+  assert.equal(formatUsageProviderTitle("agy-cli"), "Agy Cli");
+  assert.equal(formatUsageProviderTitle("claude-bridge"), "Claude Code · bridge");
+  assert.equal(subscriptionBarTone(19), "done");
+  assert.equal(subscriptionBarTone(55), "accent");
+  assert.equal(subscriptionBarTone(82), "warning");
+  assert.equal(subscriptionBarTone(96), "danger");
+
+  const agySnap = {
+    model: { provider: "agy-cli" },
+    usage: {
+      provider: "agy-cli",
+      plan: "Antigravity CLI",
+      status: "stale",
+      fetchedAt: nowMs - 60_000,
+      limits: [
+        {
+          name: "Gemini Models",
+          windows: [
+            { label: "Weekly", usedPercent: 19, resetAt: nowMs - 1000 },
+            { label: "5h", usedPercent: 2, resetAt: nowMs + 3_600_000 },
+          ],
+        },
+      ],
+    },
+  };
+  const claudeSnap = {
+    model: { provider: "claude-bridge" },
+    usage: { provider: "claude-bridge", status: "unavailable", limits: [] },
+  };
+  const sub = buildUsageSubscriptionCards(agySnap, [agySnap, claudeSnap], { nowMs });
+  assert.equal(sub.countLabel, "2 proveedores");
+  assert.equal(sub.cards.length, 2);
+  assert.equal(sub.cards[0].title, "Agy Cli");
+  assert.equal(sub.cards[0].inUse, true);
+  assert.equal(sub.cards[0].plan, "Antigravity CLI");
+  assert.equal(sub.cards[0].statusChip.label, "desactualizado");
+  assert.equal(sub.cards[0].limits[0].windows[0].percent, 19);
+  assert.equal(sub.cards[1].title, "Claude Code · bridge");
+  assert.equal(sub.cards[1].statusChip.label, "no disponible");
+  assert.match(sub.cards[1].emptyMessage, /No hay uso de suscripción disponible/);
+
+  const recentIso = new Date(nowMs - 2 * 86_400_000).toISOString();
+  const oldIso = new Date(nowMs - 45 * 86_400_000).toISOString();
+  const recRecent = parseLocalSessionStats(
+    [
+      JSON.stringify({ type: "session", cwd: "/mock/repo-a", timestamp: recentIso }),
+      JSON.stringify({
+        type: "message",
+        timestamp: recentIso,
+        message: { role: "assistant", model: "gemini-4-neon", usage: { input: 1000, output: 500, cacheRead: 200, cost: { total: 0.42 } } },
+      }),
+    ].join("\n"),
+  );
+  const recOld = parseLocalSessionStats(
+    [
+      JSON.stringify({ type: "session", cwd: "/mock/repo-b", timestamp: oldIso }),
+      JSON.stringify({
+        type: "message",
+        timestamp: oldIso,
+        message: { role: "assistant", model: "claude-sonnet-4", usage: { input: 5000, output: 1000, cost: { total: 1.5 } } },
+      }),
+    ].join("\n"),
+  );
+  const allStats = buildLocalStatsSummary([recRecent, recOld], "all", nowMs);
+  assert.equal(allStats.sessions, 2);
+  assert.equal(allStats.costLabel, "$ 1.92");
+  assert.equal(allStats.models.length, 2);
+  assert.equal(allStats.projects.length, 2);
+
+  const weekStats = buildLocalStatsSummary([recRecent, recOld], "7d", nowMs);
+  assert.equal(weekStats.sessions, 1);
+  assert.equal(weekStats.costLabel, "$ 0.42");
+  assert.equal(weekStats.projects[0].label, "repo-a");
 });

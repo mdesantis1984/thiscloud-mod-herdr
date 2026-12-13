@@ -1,0 +1,548 @@
+import { div, svg } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { resolveDoneColor } from "../cards/todos-model.js";
+
+function stopMouseDown(_e, cx) {
+  cx.stop_propagation();
+}
+
+function withAlphaHex(color, alphaHex) {
+  if (typeof color === "string" && /^#[0-9a-fA-F]{6}$/.test(color)) {
+    return `${color}${alphaHex}`;
+  }
+  return color;
+}
+
+function renderChip(label, color, t) {
+  return div()
+    .flex_none()
+    .px(7)
+    .py(2)
+    .rounded(6)
+    .border(1)
+    .border_color(withAlphaHex(color, "44"))
+    .bg(withAlphaHex(color, "1c"))
+    .text_size(11)
+    .font_medium()
+    .text_color(color ?? t.muted)
+    .child(label);
+}
+
+function resolveBarColor(tone, t, doneColor, warnColor, dangerColor) {
+  if (tone === "danger") return dangerColor;
+  if (tone === "warning") return warnColor;
+  if (tone === "accent") return t.accent ?? warnColor;
+  return doneColor;
+}
+
+function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
+  const statusColor =
+    card.statusChip?.tone === "danger"
+      ? dangerColor
+      : card.statusChip?.tone === "warning"
+        ? warnColor
+        : card.statusChip?.tone === "info"
+          ? (t.accent ?? t.foreground)
+          : t.muted;
+
+  return v_flex()
+    .w_full()
+    .p(16)
+    .gap(12)
+    .rounded(12)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.chrome ?? t.background)
+    .child(
+      h_flex()
+        .w_full()
+        .gap(8)
+        .items_center()
+        .child(
+          div()
+            .flex_none()
+            .text_size(14.5)
+            .font_semibold()
+            .text_color(warnColor)
+            .child(card.title),
+        )
+        .when(card.inUse, (el) => el.child(renderChip("in use", doneColor, t)))
+        .when(Boolean(card.plan), (el) => el.child(renderChip(card.plan, t.accent ?? t.foreground, t)))
+        .when(Boolean(card.statusChip), (el) => el.child(renderChip(card.statusChip.label, statusColor, t)))
+        .child(div().flex_1().min_w(0))
+        .when(Boolean(card.updatedText), (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .text_size(11)
+              .text_color(t.dim)
+              .child(card.updatedText),
+          ),
+        ),
+    )
+    .when(card.limits.length > 0, (el) =>
+      el.child(
+        v_flex()
+          .w_full()
+          .gap(12)
+          .children(
+            card.limits.map((limit) =>
+              v_flex()
+                .w_full()
+                .gap(7)
+                .child(
+                  h_flex()
+                    .gap(8)
+                    .items_center()
+                    .child(
+                      div()
+                        .text_size(12.5)
+                        .font_medium()
+                        .text_color(t.muted)
+                        .child(limit.name),
+                    )
+                    .when(limit.limitReached, (row) => row.child(renderChip("límite alcanzado", dangerColor, t))),
+                )
+                .children(
+                  limit.windows.map((win) => {
+                    const color = resolveBarColor(win.tone, t, doneColor, warnColor, dangerColor);
+                    const pct = Math.max(0, Math.min(100, Number(win.percent) || 0));
+                    const barTrackW = 430;
+                    const fillPx = pct > 0 ? Math.max(7, Math.round((pct / 100) * barTrackW)) : 0;
+
+                    return h_flex()
+                      .w_full()
+                      .gap(12)
+                      .items_center()
+                      .child(
+                        div()
+                          .w(58)
+                          .flex_none()
+                          .truncate()
+                          .text_size(12.5)
+                          .text_color(t.muted)
+                          .child(win.label),
+                      )
+                      .child(
+                        div()
+                          .flex_1()
+                          .min_w(120)
+                          .h(6)
+                          .rounded(3)
+                          .bg(t.raised ?? t.background)
+                          .border(1)
+                          .border_color(t.border)
+                          .overflow_hidden()
+                          .when(fillPx > 0, (track) =>
+                            track.child(div().h_full().w(fillPx).rounded(3).bg(color)),
+                          ),
+                      )
+                      .child(
+                        div()
+                          .w(40)
+                          .flex_none()
+                          .text_right()
+                          .text_size(12.5)
+                          .font_medium()
+                          .text_color(color)
+                          .child(win.percentLabel),
+                      )
+                      .child(
+                        div()
+                          .w(108)
+                          .flex_none()
+                          .truncate()
+                          .text_size(11.5)
+                          .text_color(t.dim)
+                          .child(win.resetText || ""),
+                      );
+                  }),
+                ),
+            ),
+          ),
+      ),
+    )
+    .when(Boolean(card.emptyMessage), (el) =>
+      el.child(
+        div()
+          .text_size(12.5)
+          .text_color(t.muted)
+          .child(card.emptyMessage),
+      ),
+    );
+}
+
+function renderMetricTile(label, value, valueColor, t) {
+  return v_flex()
+    .flex_1()
+    .min_w(120)
+    .px(12)
+    .py(10)
+    .gap(4)
+    .rounded(10)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.chrome ?? t.background)
+    .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(label))
+    .child(div().truncate().text_size(17).font_semibold().text_color(valueColor ?? t.foreground).child(String(value)));
+}
+
+function renderLocalStatsTab(statsModel, range, loading, t, warnColor, onSetRange) {
+  if (loading) {
+    return div()
+      .py(24)
+      .text_size(13)
+      .text_color(t.muted)
+      .child("Calculando estadísticas locales de tus sesiones…");
+  }
+  const s = statsModel ?? {
+    sessions: 0,
+    messages: 0,
+    totalTokensLabel: "0",
+    inputLabel: "0",
+    outputLabel: "0",
+    cacheReadLabel: "0",
+    cacheWriteLabel: "0",
+    costLabel: "$ 0.00",
+    models: [],
+    projects: [],
+  };
+
+  const rangeOptions = [
+    { id: "all", label: "Todo" },
+    { id: "30d", label: "30 días" },
+    { id: "7d", label: "7 días" },
+  ];
+
+  return v_flex()
+    .w_full()
+    .gap(14)
+    .child(
+      h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(div().text_size(11).font_semibold().text_color(t.dim).child("PERÍODO"))
+        .child(
+          h_flex()
+            .p(2)
+            .gap(2)
+            .rounded(8)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.chrome ?? t.background)
+            .children(
+              rangeOptions.map((opt) => {
+                const active = range === opt.id;
+                return div()
+                  .id(`usage-stats-range-${opt.id}`)
+                  .px(10)
+                  .py(3.5)
+                  .rounded(6)
+                  .cursor_pointer()
+                  .when(active, (el) => el.bg(t.raised ?? t.hover).border(1).border_color(t.accent ?? t.border))
+                  .text_size(11.5)
+                  .font_medium()
+                  .text_color(active ? t.foreground : t.muted)
+                  .on_mouse_down("left", stopMouseDown)
+                  .on_click((_e, cx) => onSetRange?.(opt.id, cx))
+                  .child(opt.label);
+              }),
+            ),
+        ),
+    )
+    .child(
+      h_flex()
+        .w_full()
+        .gap(10)
+        .child(renderMetricTile("TOKENS", s.totalTokensLabel, t.foreground, t))
+        .child(renderMetricTile("COSTO", s.costLabel, warnColor, t))
+        .child(renderMetricTile("SESIONES", String(s.sessions), t.foreground, t))
+        .child(renderMetricTile("MENSAJES", String(s.messages), t.foreground, t)),
+    )
+    .child(
+      h_flex()
+        .w_full()
+        .gap(16)
+        .px(2)
+        .child(div().text_size(11.5).text_color(t.dim).child(`Entrada: ${s.inputLabel}`))
+        .child(div().text_size(11.5).text_color(t.dim).child(`Salida: ${s.outputLabel}`))
+        .child(div().text_size(11.5).text_color(t.dim).child(`Caché lectura: ${s.cacheReadLabel}`))
+        .child(div().text_size(11.5).text_color(t.dim).child(`Caché escritura: ${s.cacheWriteLabel}`)),
+    )
+    .when(s.models.length > 0, (el) =>
+      el.child(
+        v_flex()
+          .w_full()
+          .p(14)
+          .gap(8)
+          .rounded(12)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.chrome ?? t.background)
+          .child(div().text_size(11).font_semibold().text_color(t.dim).child("MODELOS"))
+          .children(
+            s.models.map((m) =>
+              h_flex()
+                .w_full()
+                .gap(10)
+                .items_center()
+                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(m.label))
+                .child(div().w(72).text_right().text_size(12).text_color(t.muted).child(m.tokensLabel))
+                .child(div().w(68).text_right().text_size(12).text_color(warnColor).child(m.costLabel)),
+            ),
+          ),
+      ),
+    )
+    .when(s.projects.length > 0, (el) =>
+      el.child(
+        v_flex()
+          .w_full()
+          .p(14)
+          .gap(8)
+          .rounded(12)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.chrome ?? t.background)
+          .child(div().text_size(11).font_semibold().text_color(t.dim).child("PROYECTOS"))
+          .children(
+            s.projects.map((p) =>
+              h_flex()
+                .w_full()
+                .gap(10)
+                .items_center()
+                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(p.label))
+                .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child(`${p.sessions} ses.`))
+                .child(div().w(72).text_right().text_size(12).text_color(t.muted).child(p.tokensLabel))
+                .child(div().w(68).text_right().text_size(12).text_color(warnColor).child(p.costLabel)),
+            ),
+          ),
+      ),
+    );
+}
+
+/**
+ * Renders the centered "Uso" modal (`Ver todo →`) matching `gentle-shell-gpui`
+ * (`crates/app/src/features/usage/view.rs` + `subscription.rs` + `stats.rs`).
+ */
+export function renderUsageModal({
+  tab = "subscription",
+  subscription,
+  localStats,
+  statsRange = "all",
+  statsLoading = false,
+  refreshing = false,
+  scrollHandle,
+  t,
+  onSetTab,
+  onSetStatsRange,
+  onRefresh,
+  onClose,
+}) {
+  const doneColor = resolveDoneColor(t);
+  const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
+  const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
+
+  const isSub = tab !== "stats";
+  const subtitle = isSub
+    ? "Ventanas de suscripción de los proveedores conectados"
+    : "Consumo local acumulado en tus sesiones de Gentle Shell";
+  const footerLeft = isSub
+    ? (subscription?.countLabel ?? "0 proveedores")
+    : (localStats?.filesLabel ?? "");
+
+  return v_flex()
+    .id("thiscloud-usage-modal")
+    .size_full()
+    .rounded(14)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_md()
+    .overflow_hidden()
+    // Header
+    .child(
+      h_flex()
+        .w_full()
+        .flex_none()
+        .px(18)
+        .py(12)
+        .gap(10)
+        .items_center()
+        .border_b_1()
+        .border_color(t.border)
+        .child(
+          div()
+            .flex_none()
+            .text_color(t.muted)
+            .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(17)),
+        )
+        .child(
+          div()
+            .flex_none()
+            .text_size(15)
+            .font_semibold()
+            .text_color(t.foreground)
+            .child("Uso"),
+        )
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12.5)
+            .text_color(t.muted)
+            .child(subtitle),
+        )
+        // Segmented tab switch: Suscripción | Estadísticas locales
+        .child(
+          h_flex()
+            .flex_none()
+            .p(2.5)
+            .gap(2)
+            .rounded(10)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.chrome ?? t.background)
+            .child(
+              h_flex()
+                .id("usage-tab-subscription")
+                .px(11)
+                .py(5)
+                .gap(6)
+                .items_center()
+                .rounded(7)
+                .cursor_pointer()
+                .when(isSub, (el) =>
+                  el
+                    .bg(t.raised ?? t.hover)
+                    .border(1)
+                    .border_color(withAlphaHex(t.accent ?? t.border, "88")),
+                )
+                .text_color(isSub ? t.foreground : t.muted)
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onSetTab?.("subscription", cx))
+                .child(svg("mods/thiscloud-gentle-panel/icons/zap.svg").size(14))
+                .child(div().text_size(12.5).font_medium().child("Suscripción")),
+            )
+            .child(
+              h_flex()
+                .id("usage-tab-stats")
+                .px(11)
+                .py(5)
+                .gap(6)
+                .items_center()
+                .rounded(7)
+                .cursor_pointer()
+                .when(!isSub, (el) =>
+                  el
+                    .bg(t.raised ?? t.hover)
+                    .border(1)
+                    .border_color(withAlphaHex(t.accent ?? t.border, "88")),
+                )
+                .text_color(!isSub ? t.foreground : t.muted)
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onSetTab?.("stats", cx))
+                .child(svg("mods/thiscloud-gentle-panel/icons/chart-pie.svg").size(14))
+                .child(div().text_size(12.5).font_medium().child("Estadísticas locales")),
+            ),
+        )
+        .child(
+          div()
+            .id("usage-modal-close")
+            .size(28)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(7)
+            .text_size(16)
+            .text_color(t.muted)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, cx) => onClose?.(cx))
+            .child("×"),
+        ),
+    )
+    // Scrollable body
+    .child(
+      v_flex()
+        .id("usage-modal-body")
+        .flex_1()
+        .min_h(0)
+        .w_full()
+        .p(18)
+        .gap(12)
+        .overflow_y_scrollbar()
+        .mode("hover")
+        .track_scroll(scrollHandle)
+        .when(isSub, (el) =>
+          el
+            .child(div().text_size(11).font_semibold().text_color(t.dim).child("SUSCRIPCIONES"))
+            .when((subscription?.cards?.length ?? 0) === 0, (emptyEl) =>
+              emptyEl.child(
+                div()
+                  .p(16)
+                  .rounded(12)
+                  .border(1)
+                  .border_color(t.border)
+                  .bg(t.chrome ?? t.background)
+                  .text_size(12.5)
+                  .text_color(t.muted)
+                  .child("No se encontraron proveedores de suscripción activos en las sesiones actuales."),
+              ),
+            )
+            .children(
+              (subscription?.cards ?? []).map((card) =>
+                renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor),
+              ),
+            ),
+        )
+        .when(!isSub, (el) =>
+          el.child(renderLocalStatsTab(localStats, statsRange, statsLoading, t, warnColor, onSetStatsRange)),
+        ),
+    )
+    // Footer
+    .child(
+      h_flex()
+        .w_full()
+        .flex_none()
+        .px(18)
+        .py(12)
+        .gap(12)
+        .items_center()
+        .border_t_1()
+        .border_color(t.border)
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12)
+            .text_color(t.dim)
+            .child(footerLeft),
+        )
+        .child(
+          h_flex()
+            .id("usage-modal-refresh-btn")
+            .flex_none()
+            .px(14)
+            .py(7)
+            .gap(7)
+            .items_center()
+            .rounded(9)
+            .bg(t.accent ?? t.selected)
+            .text_color(t.background)
+            .when(!refreshing, (btn) =>
+              btn
+                .cursor_pointer()
+                .hover((s) => s.opacity(0.92))
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onRefresh?.(cx)),
+            )
+            .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14))
+            .child(div().text_size(12.5).font_semibold().child(refreshing ? "Actualizando…" : "Actualizar")),
+        ),
+    );
+}
