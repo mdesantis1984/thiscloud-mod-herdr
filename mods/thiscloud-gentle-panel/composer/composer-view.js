@@ -150,9 +150,10 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
 }
 
 /**
- * Renders the floating numbered attachment preview tray directly above the composer input.
- * Displays images side-by-side as thumbnails with `Imagen 1`, `Imagen 2`... tags, documents
- * as `Doc N` chips, and videos as `Video N` hyperlink/path chips.
+ * Renders the floating numbered attachment preview tray directly above the composer input
+ * using a compact macOS/Notion gallery-card style: clean preview on top (only a subtle `×`
+ * in the top-right corner) and an integrated 1-line ID footer (`#1` pill + `Imagen 1` /
+ * `Doc 1` / `Video 1`) below so nothing obscures the image and the tray hugs its content.
  */
 function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttachment }) {
   const items = Array.isArray(attachments) ? attachments : [];
@@ -161,7 +162,8 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
   return h_flex()
     .id("thiscloud-composer-attachments-strip")
     .flex_wrap()
-    .px(9)
+    .max_w(736)
+    .px(8)
     .py(8)
     .gap(8)
     .items_center()
@@ -172,6 +174,7 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
     .shadow_md()
     .children(
       items.map((item) => {
+        const idx = typeof item.index === "number" && item.index > 0 ? item.index : 1;
         const removeBtn = div()
           .id(`composer-att-remove-${item.uid}`)
           .size(18)
@@ -180,7 +183,7 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
           .items_center()
           .justify_center()
           .rounded(9)
-          .bg("#1a101ae6")
+          .bg("#1a101acc")
           .text_size(11.5)
           .font_semibold()
           .text_color(t.foreground)
@@ -191,78 +194,92 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
           .on_click((_e, cx) => onRemoveAttachment?.(item.uid, cx))
           .child("×");
 
-        if (item.kind === "image" && item.previewRelPath) {
-          return div()
-            .id(`composer-att-${item.uid}`)
-            .relative()
-            .w(92)
-            .h(76)
-            .flex_none()
-            .rounded(10)
-            .overflow_hidden()
-            .border(1)
-            .border_color(t.border)
-            .bg(t.background)
-            .tooltip(`${item.label} · ${item.name} (${item.fromClipboard ? "portapapeles" : item.sourcePath})`)
-            .child(image(item.previewRelPath).size_full().rounded(9))
-            .child(
-              div()
-                .absolute()
-                .top(4)
-                .left(4)
-                .px(5)
-                .py(1)
-                .rounded(5)
-                .bg("#1a101ae6")
-                .text_size(9.5)
-                .font_semibold()
-                .text_color(t.accent ?? t.foreground)
-                .child(item.label),
-            )
-            .child(div().absolute().top(4).right(4).child(removeBtn));
-        }
-
+        const isImage = item.kind === "image" && Boolean(item.previewRelPath);
         const isVideo = item.kind === "video";
+        const pillBg = isVideo ? warnColor : (t.accent ?? t.selected);
         const iconPath = isVideo
           ? "mods/thiscloud-gentle-panel/icons/video.svg"
           : "mods/thiscloud-gentle-panel/icons/file-doc.svg";
-        const badgeColor = isVideo ? warnColor : (t.accent ?? t.foreground);
 
-        return h_flex()
-          .id(`composer-att-${item.uid}`)
-          .h(46)
-          .max_w(220)
-          .px(9)
-          .gap(7)
-          .flex_none()
-          .items_center()
-          .rounded(10)
-          .border(1)
-          .border_color(t.border)
-          .bg(t.raised ?? t.chrome ?? t.background)
-          .tooltip(`${item.label} · ${item.sourcePath}`)
-          .child(svg(iconPath).size(16).flex_none().text_color(badgeColor))
-          .child(
-            v_flex()
-              .flex_1()
-              .min_w(0)
-              .gap(1)
+        const previewTop = isImage
+          ? div()
+              .relative()
+              .w_full()
+              .h(70)
+              .overflow_hidden()
+              .bg(t.background)
+              .child(image(item.previewRelPath).size_full())
+              .child(div().absolute().top(4).right(4).child(removeBtn))
+          : v_flex()
+              .relative()
+              .w_full()
+              .h(70)
+              .px(8)
+              .pt(10)
+              .pb(6)
+              .gap(4)
+              .items_center()
+              .justify_center()
+              .bg(t.background)
+              .child(svg(iconPath).size(22).flex_none().text_color(pillBg))
               .child(
                 div()
-                  .text_size(9.5)
-                  .font_semibold()
-                  .text_color(badgeColor)
-                  .child(isVideo ? `${item.label} · enlace` : item.label),
-              )
-              .child(
-                div()
+                  .w_full()
                   .truncate()
-                  .text_size(11)
+                  .text_size(10.5)
+                  .font_medium()
                   .text_color(t.foreground)
                   .child(item.name),
-              ),
+              )
+              .when(isVideo, (el) =>
+                el.child(div().text_size(9).text_color(t.dim).child("enlace / ruta")),
+              )
+              .child(div().absolute().top(4).right(4).child(removeBtn));
+
+        const footer = h_flex()
+          .w_full()
+          .h(24)
+          .px(6)
+          .gap(5)
+          .items_center()
+          .bg(t.raised ?? t.chrome ?? t.background)
+          .border_t_1()
+          .border_color(t.border)
+          .child(
+            div()
+              .flex_none()
+              .px(4.5)
+              .py(0.5)
+              .rounded(4)
+              .bg(pillBg)
+              .text_size(9.5)
+              .font_semibold()
+              .text_color(t.background)
+              .child(`#${idx}`),
           )
-          .child(removeBtn);
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(10)
+              .font_medium()
+              .text_color(t.foreground)
+              .child(item.label),
+          );
+
+        return v_flex()
+          .id(`composer-att-${item.uid}`)
+          .w(isImage ? 112 : 136)
+          .flex_none()
+          .rounded(11)
+          .overflow_hidden()
+          .border(1)
+          .border_color(t.border)
+          .bg(t.chrome ?? t.background)
+          .tooltip(`${item.label} · ${item.name} (${item.fromClipboard ? "portapapeles" : item.sourcePath})`)
+          .child(previewTop)
+          .child(footer);
       }),
     );
 }
@@ -666,7 +683,7 @@ export function renderComposerBar(
         .when(hasAboveContent, (el) =>
           el.content(
             v_flex()
-              .w(736)
+              .items_start()
               .pb(8)
               .gap(8)
               .when(acOpen, (col) =>
