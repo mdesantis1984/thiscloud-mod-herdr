@@ -14,12 +14,18 @@ const WRAPPED_COMPACT_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-compact");
 const WRAPPED_PARTS_SET_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-parts-set");
 const WRAPPED_BELOW_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-below");
 const WRAPPED_ABOVE_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-above");
+const WRAPPED_STATUS_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-status");
 const WRAPPED_EDITOR_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-editor");
 const WRAPPED_FOOTER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-footer");
 const WIDGET_KEY = "thiscloud-herdr-tui-sync";
 const SUPPRESSED_CARD_KEYS = new Set(["todo", "jobs", "agents", "footer", "changes", "header", "statusbar"]);
 const EMOTE_LINE_PATTERN = /\x1b_G|\u{10eeee}/u;
-const YOLO_BANNER_PATTERN = /(?:SUPER\s+YOLO|YOLO)\s+ON\s+[—-]/i;
+const ANSI_ESCAPE_PATTERN = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const YOLO_BANNER_PATTERN = /(?:SUPER\s+YOLO|YOLO)\s+ON\b/i;
+
+function stripAnsi(line) {
+  return typeof line === "string" ? line.replace(ANSI_ESCAPE_PATTERN, "") : "";
+}
 
 export function parseHerdrPanelState(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
@@ -136,6 +142,7 @@ export function createHerdrSidebarController() {
   let currentAnchor = null;
   let hookedBelow = null;
   let hookedAbove = null;
+  let hookedStatus = null;
   let hookedEditor = null;
   let hookedFooter = null;
   let hookedDockEntry = null;
@@ -181,15 +188,16 @@ export function createHerdrSidebarController() {
   const findRootContainers = (tui) => {
     const roots = tui?.children;
     if (!Array.isArray(roots) || !currentAnchor) {
-      return { below: null, editor: null, above: null, footer: null };
+      return { below: null, editor: null, above: null, status: null, footer: null };
     }
     const belowIdx = roots.findIndex((c) => isContainerLike(c) && c.children.includes(currentAnchor));
-    if (belowIdx < 0) return { below: null, editor: null, above: null, footer: null };
+    if (belowIdx < 0) return { below: null, editor: null, above: null, status: null, footer: null };
     const below = roots[belowIdx];
     const editor = belowIdx > 0 && isContainerLike(roots[belowIdx - 1]) ? roots[belowIdx - 1] : null;
     const above = belowIdx > 1 && isContainerLike(roots[belowIdx - 2]) ? roots[belowIdx - 2] : null;
+    const status = belowIdx > 2 && isContainerLike(roots[belowIdx - 3]) ? roots[belowIdx - 3] : null;
     const footer = belowIdx + 1 < roots.length && isContainerLike(roots[belowIdx + 1]) ? roots[belowIdx + 1] : null;
-    return { below, editor, above, footer };
+    return { below, editor, above, status, footer };
   };
 
   const findDockAndEditorEntries = (node, targetEditor, visited = new Set()) => {
@@ -292,7 +300,7 @@ export function createHerdrSidebarController() {
   };
 
   const ensureContainerHooks = (tui) => {
-    const { below, editor, above, footer } = findRootContainers(tui);
+    const { below, editor, above, status, footer } = findRootContainers(tui);
 
     if (below && !below[WRAPPED_BELOW_SYM]) {
       const ownRender = Object.prototype.hasOwnProperty.call(below, "render") ? below.render : undefined;
@@ -323,12 +331,31 @@ export function createHerdrSidebarController() {
         return lines.filter((line) => {
           if (typeof line !== "string") return false;
           if (EMOTE_LINE_PATTERN.test(line)) return false;
-          if (YOLO_BANNER_PATTERN.test(line)) return false;
-          if (editorSuppressed && line.trim().length === 0) return false;
+          const plain = stripAnsi(line);
+          if (YOLO_BANNER_PATTERN.test(plain)) return false;
+          if (editorSuppressed && plain.trim().length === 0) return false;
           return true;
         });
       };
       hookedAbove = above;
+    }
+
+    if (status && !status[WRAPPED_STATUS_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(status, "render") ? status.render : undefined;
+      const baseRender = status.render;
+      status[WRAPPED_STATUS_SYM] = { ownRender };
+      status.render = function wrappedStatusRender(width) {
+        const lines = baseRender.call(this, width);
+        if (!suppressed || !Array.isArray(lines)) return lines;
+        return lines.filter((line) => {
+          if (typeof line !== "string") return false;
+          const plain = stripAnsi(line);
+          if (YOLO_BANNER_PATTERN.test(plain)) return false;
+          if (editorSuppressed && plain.trim().length === 0) return false;
+          return true;
+        });
+      };
+      hookedStatus = status;
     }
 
     if (footer && !footer[WRAPPED_FOOTER_SYM]) {
@@ -420,6 +447,13 @@ export function createHerdrSidebarController() {
       else delete hookedAbove.render;
       delete hookedAbove[WRAPPED_ABOVE_SYM];
       hookedAbove = null;
+    }
+    if (hookedStatus && hookedStatus[WRAPPED_STATUS_SYM]) {
+      const { ownRender } = hookedStatus[WRAPPED_STATUS_SYM];
+      if (ownRender) hookedStatus.render = ownRender;
+      else delete hookedStatus.render;
+      delete hookedStatus[WRAPPED_STATUS_SYM];
+      hookedStatus = null;
     }
     if (hookedFooter && hookedFooter[WRAPPED_FOOTER_SYM]) {
       const { ownRender } = hookedFooter[WRAPPED_FOOTER_SYM];

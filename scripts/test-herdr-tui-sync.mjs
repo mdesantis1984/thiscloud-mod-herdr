@@ -244,8 +244,11 @@ test("createHerdrSidebarController hides plain TUI editor when Herdr composer is
     render: (w) => [`[ask_user_choice dialog ${w}]`],
   };
   const anchor = { render: () => [], invalidate() {} };
+  const statusContainer = new MockContainer([
+    { render: () => ["\x1b[33m💥 SUPER YOLO ON\x1b[0m — no permission prompts; private paths stay blocked", "\x1b[0m   "] },
+  ]);
   const widgetsAbove = new MockContainer([
-    { render: () => ["", "💥 SUPER YOLO ON — no permission prompts; private paths stay blocked"] },
+    { render: () => ["", "\x1b[1m💥 SUPER YOLO ON\x1b[0m — no permission prompts; private paths stay blocked"] },
   ]);
   const editorContainer = new MockContainer([plainEditor]);
   const widgetsBelow = new MockContainer([anchor]);
@@ -256,7 +259,7 @@ test("createHerdrSidebarController hides plain TUI editor when Herdr composer is
   const dockEntry = { component: dock, basis: "auto", grow: 0, shrink: 1, minSize: 1 };
 
   const tui = {
-    children: [widgetsAbove, editorContainer, widgetsBelow, footerContainer],
+    children: [statusContainer, widgetsAbove, editorContainer, widgetsBelow, footerContainer],
     layoutRoot: { entries: [{ component: {}, minSize: 1 }, dockEntry] },
     currentLayout: { cached: true },
     terminal: {
@@ -272,10 +275,11 @@ test("createHerdrSidebarController hides plain TUI editor when Herdr composer is
   controller.attach(tui, anchor);
   controller.setSuppressed(true, true);
 
-  // Plain TUI input box, footer, spacer, and fullscreen dock minSize are collapsed when Herdr composer is active
+  // Plain TUI input box, footer, spacer, ANSI YOLO banner, and fullscreen dock minSize are collapsed when Herdr composer is active
   assert.deepEqual(editorContainer.render(120), []);
   assert.deepEqual(footerContainer.render(120), []);
   assert.deepEqual(widgetsAbove.render(120), []);
+  assert.deepEqual(statusContainer.render(120), []);
   assert.equal(dockEditorEntry.minSize, 0);
   assert.equal(dockEntry.minSize, 0);
 
