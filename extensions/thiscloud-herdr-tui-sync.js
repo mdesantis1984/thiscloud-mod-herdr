@@ -168,17 +168,9 @@ export function createHerdrSidebarController() {
     }
   };
 
-  const renderBottomBar = (width) => {
+  const renderBottomBar = () => {
     ensureHooks(currentTui);
-    if (!suppressed) return [];
-    const state = getState(currentTui);
-    const statusBar = state?.parts.get("statusbar");
-    if (!statusBar || typeof statusBar.render !== "function") return [];
-    try {
-      return statusBar.render(width) ?? [];
-    } catch {
-      return [];
-    }
+    return [];
   };
 
   const dispose = () => {

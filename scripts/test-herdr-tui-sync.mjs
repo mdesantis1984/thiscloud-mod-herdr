@@ -127,7 +127,7 @@ test("createHerdrSidebarController suppresses all TUI cards when Gentle Shell pa
   assert.deepEqual(parts.get("agents").render(40), []);
   assert.deepEqual(parts.get("footer").render(40), []);
   assert.equal(state.compactWork(), true);
-  assert.deepEqual(controller.renderBottomBar(120), ["bottom status bar"]);
+  assert.deepEqual(controller.renderBottomBar(120), []);
 
   // Late-registered changes widget is suppressed immediately too
   const changesPart = { render: () => ["CHANGES CARD"], invalidate() {} };
