@@ -1,0 +1,401 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+import {
+  buildComposerModel,
+  formatFriendlyModelName,
+  normalizeComposerPrompt,
+  parseSessionMessageBreakdown,
+  readAutoCompactEnabled,
+  toggleAutoCompactInSettings,
+} from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
+import {
+  THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  buildOutboxActionPath,
+  buildThiscloudOutboxPath,
+  dispatchMultimodalPrompt,
+  dispatchSendPrompt,
+  waitForActionResult,
+} from "../mods/thiscloud-gentle-panel/actions.js";
+import {
+  appendComposerAttachments,
+  buildPromptWithAttachments,
+  classifyAttachmentPath,
+  removeComposerAttachment,
+} from "../mods/thiscloud-gentle-panel/composer/attachments-model.js";
+import {
+  classifyMascotRole,
+  collectActiveMascots,
+  getOrchestratorWorkFrameCount,
+  resolveMascotState,
+} from "../mods/thiscloud-gentle-panel/composer/mascot-model.js";
+import {
+  applyAutocompleteSuggestion,
+  buildAutocompleteSuggestions,
+  detectAutocompleteTrigger,
+  extractSnapshotCommands,
+} from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
+import { resolveVoicePluginDir } from "../scripts/herdr-voice-bridge.mjs";
+import {
+  DEFAULT_VOICE_SLICE,
+  buildIsolatedVoiceLaunch,
+  sanitizeVoiceUnitId,
+} from "../mods/thiscloud-gentle-panel/composer/voice-isolation.js";
+
+test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
+  const jsonl = [
+    JSON.stringify({ type: "session", id: "s1" }),
+    JSON.stringify({ type: "message", message: { role: "system", content: "sys" } }),
+    JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "<hc>/reload" }] } }),
+    JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "Verificá la limpieza de herdr" }] } }),
+    JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", toolName: "bash", content: [] } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", toolName: "read", content: [] } }),
+    JSON.stringify({ type: "session_info", name: "Verificación de limpieza de herdr" }),
+    "{malformed-line",
+  ].join("\n");
+
+  const b = parseSessionMessageBreakdown(jsonl);
+  assert.equal(b.totalMessages, 6);
+  assert.equal(b.userMessages, 2);
+  assert.equal(b.assistantMessages, 1);
+  assert.equal(b.toolResults, 2);
+  assert.equal(b.sessionTitle, "Verificación de limpieza de herdr");
+});
+
+test("buildComposerModel builds faithful #1 Contexto, Totales, Desglose, and Información de la sesión view model", () => {
+  assert.equal(formatFriendlyModelName("gemini-4-neon"), "Gemini 4 Neon");
+  assert.equal(formatFriendlyModelName("claude-opus-5-5"), "Claude Opus 5.5");
+
+  const snap = {
+    identity: {
+      sessionId: "01a25b0b-bb2e-75b0-82d3-1c58d8c1d7e8",
+      sessionFile: "/home/u/.gentle-shell/agent/sessions/homelab/s.jsonl",
+      sessionName: null,
+      cwd: "/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab",
+      agentDir: "/home/u/.gentle-shell/agent",
+    },
+    project: {
+      name: "HomeLab",
+      cwd: "/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab",
+    },
+    context: { percent: 12.6559, tokens: 126559, window: 1000000 },
+    cost: { total: 1.0929602, subscription: false },
+    stats: {
+      turns: 43,
+      toolCalls: 44,
+      toolErrors: 2,
+      cost: 1.0929602,
+      input: 428982,
+      output: 28258,
+      cacheRead: 1801108,
+      cacheWrite: 108810,
+    },
+    model: { id: "gemini-4-neon", provider: "agy-cli", effort: "medium" },
+    permission: { mode: "super-yolo", yolo: true, detail: "no permission prompts" },
+    changes: { files: Array.from({ length: 31 }, (_, i) => ({ path: `f${i}.ts` })) },
+    activity: { state: "idle" },
+  };
+
+  const model = buildComposerModel(snap, {
+    messageBreakdown: {
+      totalMessages: 92,
+      userMessages: 4,
+      assistantMessages: 43,
+      toolResults: 44,
+      sessionTitle: "Verificación de limpieza de herdr",
+    },
+    machine: null,
+    autoCompactEnabled: true,
+  });
+
+  assert.equal(model.context.percentRounded, 13);
+  assert.equal(model.context.percentLabel, "13%");
+  assert.equal(model.context.usedLabel, "126.6k");
+  assert.equal(model.context.windowLabel, "1M");
+  assert.equal(model.context.tone, "ok");
+  assert.equal(model.costShort, "$ 1.09");
+  assert.equal(model.totals.totalTokens, 2367158);
+  assert.equal(model.totals.costUsd, "$1.0930");
+  assert.equal(model.totals.totalMessages, 92);
+  assert.equal(model.totals.toolCalls, 44);
+  assert.deepEqual(model.tokenBreakdown, {
+    input: 428982,
+    output: 28258,
+    cacheRead: 1801108,
+    cacheWrite: 108810,
+  });
+  assert.deepEqual(model.messageBreakdown, {
+    user: 4,
+    assistant: 43,
+    toolResults: 44,
+  });
+  assert.equal(model.modelLabel, "Gemini 4 Neon");
+  assert.equal(model.effortLabel, "medium");
+  assert.equal(model.changesCount, 31);
+  assert.equal(model.isSuperYolo, true);
+  assert.equal(model.sessionInfo.conversation, "Verificación de limpieza de herdr");
+  assert.equal(model.sessionInfo.backend, "Esta computadora");
+  assert.equal(model.sessionInfo.model, "agy-cli / Gemini 4 Neon");
+  assert.equal(model.sessionInfo.effort, "medium");
+  assert.equal(model.sessionInfo.sessionId, "01a25b0b-bb2e-75b0-82d3-1c58d8c1d7e8");
+  assert.equal(model.sessionInfo.sessionFile, "/home/u/.gentle-shell/agent/sessions/homelab/s.jsonl");
+  assert.equal(model.autoCompactEnabled, true);
+});
+
+test("settings.json compaction.enabled reader and toggle preserve unrelated settings", () => {
+  const original = JSON.stringify(
+    {
+      defaultModel: "gemini-4-neon",
+      compaction: {
+        modelOverrides: { "claude-bridge/claude-opus-5-5": { reserveTokens: 700000 } },
+      },
+    },
+    null,
+    2,
+  );
+  assert.equal(readAutoCompactEnabled(original), true);
+
+  const disabledRaw = toggleAutoCompactInSettings(original, false);
+  assert.equal(readAutoCompactEnabled(disabledRaw), false);
+  const parsedDisabled = JSON.parse(disabledRaw);
+  assert.equal(parsedDisabled.defaultModel, "gemini-4-neon");
+  assert.equal(parsedDisabled.compaction.enabled, false);
+  assert.deepEqual(parsedDisabled.compaction.modelOverrides, {
+    "claude-bridge/claude-opus-5-5": { reserveTokens: 700000 },
+  });
+
+  const reEnabledRaw = toggleAutoCompactInSettings(disabledRaw, true);
+  assert.equal(readAutoCompactEnabled(reEnabledRaw), true);
+  assert.equal(normalizeComposerPrompt("  \n  hola mundo \n  "), "hola mundo");
+  assert.equal(normalizeComposerPrompt("   \n  "), null);
+});
+
+test("dispatchSendPrompt returns outboxPath and waitForActionResult detects rejected actions for hc send fallback", async () => {
+  const writes = [];
+  const snapshot = {
+    identity: { sessionId: "01a2700c-d79f-7062-8247-e74cd67fd593", agentDir: "/tmp/agent" },
+  };
+  const res = await dispatchSendPrompt(snapshot, "hola chat", async (target, content) => {
+    writes.push({ target, content });
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.outboxPath, buildOutboxActionPath("/tmp/agent", snapshot.identity.sessionId, res.id));
+  assert.equal(writes.length, 1);
+
+  const rejected = await waitForActionResult(
+    res.outboxPath,
+    async () => JSON.stringify({ ok: false, error: { code: "question_open", message: "Answer first" } }),
+    { timeoutMs: 100, intervalMs: 10 },
+  );
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.timedOut, false);
+  assert.equal(rejected.error.code, "question_open");
+
+  const accepted = await waitForActionResult(
+    res.outboxPath,
+    async () => JSON.stringify({ ok: true, result: { queued: false } }),
+    { timeoutMs: 100, intervalMs: 10 },
+  );
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.timedOut, false);
+});
+
+test("rosefall-pink theme matches official Gentle-Shell / Gentle-gpui palette tokens", () => {
+  const themePath = path.resolve(import.meta.dirname, "../themes/rosefall-pink.json");
+  const parsed = JSON.parse(fs.readFileSync(themePath, "utf8"));
+  assert.equal(parsed.background, "#1a101a");
+  assert.equal(parsed.foreground, "#f7eaf0");
+  assert.equal(parsed.colors.accent, "#f4a1b5");
+  assert.equal(Array.isArray(parsed.ansi), true);
+  assert.equal(parsed.ansi.length, 16);
+});
+
+test("mascot-model classifies subagents, rotates parallel mascots, stays idle with zero animation, and references existing SVGs", () => {
+  assert.equal(classifyMascotRole({ role: "Codebase Researcher", typeName: "research" }), "explorer");
+  assert.equal(classifyMascotRole({ name: "gentle-ai-worker" }), "worker");
+  assert.equal(classifyMascotRole({ name: "jd-judge-a", role: "Adversarial Reviewer" }), "verifier");
+  assert.equal(classifyMascotRole({ name: "codemode" }), "tools");
+  assert.equal(classifyMascotRole({ name: "main" }), "orchestrator");
+
+  // Idle -> active: false
+  const idle = resolveMascotState({ activity: { working: false, streaming: false, state: "idle" } }, null);
+  assert.equal(idle.active, false);
+  assert.equal(idle.kind, "orchestrator");
+  assert.equal(idle.isImage, true);
+  assert.match(idle.icon, /mascot-orchestrator-idle\.png$/);
+
+  // Main working (no subagents) -> at least 5 distinct working poses cycling smoothly
+  assert.ok(getOrchestratorWorkFrameCount() >= 5, "orchestrator must have >= 5 working movements");
+  const workFrames = Array.from({ length: getOrchestratorWorkFrameCount() }, (_, i) =>
+    resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: i }),
+  );
+  assert.equal(workFrames[0].active, true);
+  assert.equal(workFrames[0].kind, "orchestrator");
+  assert.equal(new Set(workFrames.map((f) => f.icon)).size, workFrames.length);
+
+  // Parallel subagents -> rotates cleanly between explorer and verifier with distinct border beam colors
+  const snap = {
+    activity: { working: true },
+    agents: [{ id: "a1", name: "gentle-ai-explore", status: "running", task: "Map files" }],
+  };
+  const companion = {
+    subagents: [{ id: "b1", role: "Security Verifier", status: "running", currentStep: "Check diff" }],
+  };
+  assert.equal(collectActiveMascots(snap, companion).length, 2);
+
+  const first = resolveMascotState(snap, companion, { frameIndex: 0, rotationTick: 0 });
+  const second = resolveMascotState(snap, companion, { frameIndex: 1, rotationTick: 1 });
+  const toolsState = resolveMascotState(
+    { activity: { working: true } },
+    { active: [{ name: "mcp_search", label: "Search" }] },
+    { frameIndex: 0 },
+  );
+  assert.equal(first.kind, "explorer");
+  assert.equal(first.count, 2);
+  assert.match(first.label, /\(\+1\)$/);
+  assert.equal(second.kind, "verifier");
+  assert.equal(second.count, 2);
+  assert.equal(toolsState.kind, "tools");
+  // Every role has a distinct accentRole so switching subagents changes the border beam color
+  assert.equal(new Set([workFrames[0].accentRole, first.accentRole, second.accentRole, toolsState.accentRole]).size, 4);
+
+  // Verify every mascot PNG & border beam SVG referenced exists on disk
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const state of [idle, ...workFrames, first, second, toolsState]) {
+    assert.equal(fs.existsSync(path.join(repoRoot, state.icon)), true, `missing ${state.icon}`);
+    assert.equal(fs.existsSync(path.join(repoRoot, state.beamIcon)), true, `missing ${state.beamIcon}`);
+  }
+});
+
+test("attachments-model classifies images/documents/videos, numbers sequentially, renumbers on delete, and builds unambiguous ID prompt", async () => {
+  assert.equal(classifyAttachmentPath("/tmp/shot.PNG"), "image");
+  assert.equal(classifyAttachmentPath("/tmp/demo.mp4"), "video");
+  assert.equal(classifyAttachmentPath("/tmp/spec.pdf"), "document");
+
+  let list = appendComposerAttachments([], [
+    { uid: "u1", sourcePath: "/tmp/a.png", stagedAbsPath: "/staged/u1.png", previewRelPath: "data/thiscloud-composer-attachments/u1.png" },
+    { uid: "u2", sourcePath: "/tmp/b.jpg", stagedAbsPath: "/staged/u2.jpg", previewRelPath: "data/thiscloud-composer-attachments/u2.jpg" },
+    { uid: "u3", sourcePath: "/staged/clip1.png", stagedAbsPath: "/staged/clip1.png", previewRelPath: "data/thiscloud-composer-attachments/clip1.png", fromClipboard: true, name: "portapapeles.png" },
+    { uid: "u4", sourcePath: "/tmp/report.pdf" },
+    { uid: "u5", sourcePath: "/tmp/walkthrough.mp4" },
+  ]);
+  assert.deepEqual(
+    list.map((i) => i.label),
+    ["Imagen 1", "Imagen 2", "Imagen 3", "Doc 1", "Video 1"],
+  );
+
+  // Removing Imagen 2 renumbers cleanly with no gaps
+  list = removeComposerAttachment(list, "u2");
+  assert.deepEqual(
+    list.map((i) => i.label),
+    ["Imagen 1", "Imagen 2", "Doc 1", "Video 1"],
+  );
+
+  const built = buildPromptWithAttachments("Compará Imagen 1 con Imagen 2 y revisá el video", list);
+  assert.equal(built.hasAttachments, true);
+  assert.equal(built.hasImages, true);
+  assert.equal(built.images.length, 2);
+  assert.equal(built.images[0].id, "Imagen 1");
+  assert.equal(built.images[1].id, "Imagen 2");
+  assert.match(built.text, /\[Imagen 1\] \/tmp\/a\.png/);
+  assert.match(built.text, /\[Imagen 2\] portapapeles\.png \(portapapeles\)/);
+  assert.match(built.text, /\[Doc 1\] \/tmp\/report\.pdf/);
+  assert.match(built.text, /\[Video 1\] walkthrough\.mp4 — enlace\/ruta: file:\/\/\/tmp\/walkthrough\.mp4/);
+  assert.match(built.text, /Compará Imagen 1 con Imagen 2/);
+
+  // Multimodal dispatch writes thiscloud.composer-submit/v1 into desktop/thiscloud-inbox
+  const writes = [];
+  const snapshot = { identity: { sessionId: "sess-multi", agentDir: "/tmp/agent" } };
+  const res = await dispatchMultimodalPrompt(snapshot, { text: built.text, images: built.images }, async (target, content) => {
+    writes.push({ target, content });
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.outboxPath, buildThiscloudOutboxPath("/tmp/agent", "sess-multi", res.id));
+  assert.equal(writes.length, 1);
+  const parsed = JSON.parse(writes[0].content);
+  assert.equal(parsed.schema, THISCLOUD_COMPOSER_SUBMIT_SCHEMA);
+  assert.equal(parsed.images.length, 2);
+
+  // Verify new composer icons exist on disk
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const icon of ["commands.svg", "paperclip.svg", "file-doc.svg", "video.svg", "mascots/avatar-border-beam.svg"]) {
+    assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons", icon)), true, `missing ${icon}`);
+  }
+});
+
+test("autocomplete-model detects /, @, ! triggers, ranks suggestions, and applies replacements cleanly", () => {
+  const cmdTrigger = detectAutocompleteTrigger("/comp");
+  assert.deepEqual(cmdTrigger, { mode: "command", query: "comp", replaceStart: 0, replaceEnd: 5 });
+
+  const commands = extractSnapshotCommands({
+    commands: {
+      items: [
+        { name: "compact", description: "Manually compact the session context", source: "builtin", terminal: true },
+        { name: "gentle:mode", description: "Switch permission mode", source: "extension", terminal: true },
+        { name: "reload", description: "Reload extensions", source: "builtin", terminal: true },
+      ],
+    },
+  });
+  const cmdItems = buildAutocompleteSuggestions(cmdTrigger, { commands });
+  assert.equal(cmdItems.length, 1);
+  assert.equal(cmdItems[0].label, "/compact");
+  assert.equal(applyAutocompleteSuggestion("/comp", cmdTrigger, cmdItems[0]), "/compact ");
+
+  const fileTrigger = detectAutocompleteTrigger("revisa @comp");
+  assert.deepEqual(fileTrigger, { mode: "file", query: "comp", replaceStart: 7, replaceEnd: 12 });
+  const fileItems = buildAutocompleteSuggestions(fileTrigger, {
+    files: ["README.md", "mods/thiscloud-gentle-panel/composer/composer-view.js", "package.json"],
+  });
+  assert.equal(fileItems.length, 1);
+  assert.equal(fileItems[0].insertText, "@mods/thiscloud-gentle-panel/composer/composer-view.js ");
+  assert.equal(
+    applyAutocompleteSuggestion("revisa @comp", fileTrigger, fileItems[0]),
+    "revisa @mods/thiscloud-gentle-panel/composer/composer-view.js ",
+  );
+
+  const shellTrigger = detectAutocompleteTrigger("!git");
+  assert.deepEqual(shellTrigger, { mode: "shell", query: "git", replaceStart: 0, replaceEnd: 4 });
+  const shellItems = buildAutocompleteSuggestions(shellTrigger, { shellHistory: ["git status -sb"] });
+  assert.equal(shellItems[0].label, "!git status -sb");
+  assert.equal(shellItems[0].badge, "hist");
+
+  assert.equal(detectAutocompleteTrigger("hola mundo normal"), null);
+});
+
+test("herdr-voice-bridge resolves local PI Voice To Text package from settings.json", () => {
+  const realAgentDir = path.join(process.env.HOME || "", ".gentle-shell", "agent");
+  if (fs.existsSync(path.join(realAgentDir, "settings.json"))) {
+    const resolved = resolveVoicePluginDir(realAgentDir);
+    if (resolved) {
+      assert.equal(fs.existsSync(path.join(resolved, "controller.mjs")), true);
+    }
+  }
+});
+
+test("voice-isolation launches voice bridge inside dedicated pi-voice.slice outside Herdr cgroup", () => {
+  assert.equal(sanitizeVoiceUnitId("Take_123!@#"), "thiscloud-voice-take_123");
+  const launch = buildIsolatedVoiceLaunch("/tmp/bridge.mjs", ["--state", "/tmp/s.json"], { takeId: "abc_99" });
+  assert.equal(launch.command, "sh");
+  assert.equal(launch.unitName, "thiscloud-voice-abc_99");
+  assert.equal(launch.slice, DEFAULT_VOICE_SLICE);
+  assert.equal(launch.args[0], "-c");
+  assert.equal(launch.args[3], "thiscloud-voice-abc_99");
+  assert.equal(launch.args[4], "pi-voice.slice");
+  assert.equal(launch.args[5], "/tmp/bridge.mjs");
+  assert.deepEqual(launch.args.slice(6), ["--state", "/tmp/s.json"]);
+
+  // Live systemd cgroup check when running under Linux user systemd
+  const runtimeDir = process.env.XDG_RUNTIME_DIR || "";
+  if (runtimeDir && fs.existsSync(path.join(runtimeDir, "systemd", "private"))) {
+    const probeLaunch = buildIsolatedVoiceLaunch("-e", ['console.log(require("fs").readFileSync("/proc/self/cgroup","utf8").trim())'], {
+      takeId: `test_${process.pid}`,
+    });
+    const out = execFileSync(probeLaunch.command, probeLaunch.args, { encoding: "utf8" }).trim();
+    assert.match(out, /pi-voice\.slice/);
+    assert.doesNotMatch(out, /herdr/i);
+  }
+});

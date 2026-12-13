@@ -1,0 +1,3635 @@
+import { readdir } from "fs/promises";
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex, ScrollHandle, InputState, EditorState, TextareaState } from "gpui-base";
+import {
+  appHome,
+  checking,
+  closeOverlay,
+  exec,
+  focused,
+  hc,
+  home,
+  openOverlay,
+  panes,
+  pickFiles,
+  props,
+  readTextFile,
+  run,
+  settings,
+  spaces,
+  theme,
+  watchFolder,
+  window,
+  writeTextFile,
+} from "herdr";
+import {
+  dispatchCancelSubagent,
+  dispatchRefreshUsage,
+  dispatchSendPrompt,
+  dispatchMultimodalPrompt,
+  dispatchAbortTurn,
+  waitForActionResult,
+} from "./actions.js";
+import {
+  appendComposerAttachments,
+  basenameOfPath,
+  buildPromptWithAttachments,
+  classifyAttachmentPath,
+  removeComposerAttachment,
+} from "./composer/attachments-model.js";
+import { buildIsolatedVoiceLaunch } from "./composer/voice-isolation.js";
+import {
+  buildComposerModel,
+  normalizeComposerPrompt,
+  parseSessionMessageBreakdown,
+  readAutoCompactEnabled,
+  toggleAutoCompactInSettings,
+} from "./composer/composer-model.js";
+import { renderComposerBar } from "./composer/composer-view.js";
+import { resolveMascotState } from "./composer/mascot-model.js";
+import { renderContextPopover } from "./composer/context-popover-view.js";
+import {
+  applyAutocompleteSuggestion,
+  buildAutocompleteSuggestions,
+  detectAutocompleteTrigger,
+  extractSnapshotCommands,
+} from "./composer/autocomplete-model.js";
+import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
+import { matchSessionSnapshot, normalizePath } from "./matcher.js";
+import { matchOddTaskFile } from "./cards/todos-model.js";
+import { renderTodosCard } from "./cards/todos-view.js";
+import { matchesSessionHistoricalTask } from "./cards/agents-model.js";
+import { renderAgentsCard } from "./cards/agents-view.js";
+import { renderChangesCard } from "./cards/changes-view.js";
+import { renderStatsCard } from "./cards/stats-view.js";
+import { renderIntegrationsCard } from "./cards/integrations-view.js";
+import { parseMcpConfigFallback } from "./cards/mcp-model.js";
+import { renderMcpServersCard } from "./cards/mcp-view.js";
+import { resolveEditorLanguage } from "./cards/file-icons.js";
+import {
+  FILE_VIEWER_SIZE_LIMITS,
+  clampFileViewerSize,
+  computeDuplicateName,
+  computeResizedFileViewerSize,
+  validateEntryName,
+} from "./cards/files-model.js";
+import { renderFilesCard, renderFilesPopupMenu } from "./cards/files-view.js";
+import { renderFileViewer } from "./cards/file-viewer-view.js";
+import {
+  SESSIONS_MODAL_SIZE_LIMITS,
+  buildNewSessionArgv,
+  buildResumeSessionArgv,
+  buildSessionRenameRecord,
+  canTrashSession,
+  clampSessionsModalSize,
+  computeResizedSessionsModalSize,
+  encodeSessionDirSlug,
+  filterAndSortSessions,
+  parseSessionSummary,
+} from "./cards/sessions-model.js";
+import { renderSessionsCard, renderSessionsModal } from "./cards/sessions-view.js";
+import {
+  copyEntry,
+  createFileOrFolder,
+  detectInstalledEditors,
+  findIgnoredPaths,
+  indexWorkspaceFiles,
+  joinRootPath,
+  listDirectory,
+  moveEntryToTrash,
+  renameEntry,
+} from "./cards/files-ops.js";
+import {
+  INSPECTOR_SIZE_LIMITS,
+  clampInspectorSize,
+  computeResizedInspectorSize,
+  formatAgentThreadMarkdown,
+  parseAgyTranscript,
+  parseGentleAgentTask,
+  resolveAgentThreadPath,
+} from "./cards/agent-thread.js";
+import { renderAgentInspector } from "./cards/agent-inspector-view.js";
+import {
+  DIFF_INSPECTOR_SIZE_LIMITS,
+  buildUntrackedDiffModel,
+  clampDiffInspectorSize,
+  computeResizedDiffSize,
+  parseAheadBehind,
+  parseGitHubRemote,
+  parsePorcelainStageState,
+  parseUnifiedDiff,
+} from "./cards/diff-parser.js";
+import { renderDiffInspector } from "./cards/diff-inspector-view.js";
+
+const PID_CACHE_TTL_MS = 5000;
+const FALLBACK_POLL_MS = 2500;
+const COPY_FEEDBACK_MS = 1500;
+const MAX_UNTRACKED_DIFF_BYTES = 512 * 1024;
+const GIT_READ_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
+const INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.agentInspector.size.v1";
+const DIFF_INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.diffInspector.size.v1";
+const FILE_VIEWER_SIZE_STORAGE_KEY = "thiscloud.fileViewer.size.v1";
+const SESSIONS_MODAL_SIZE_STORAGE_KEY = "thiscloud.sessionsModal.size.v1";
+const SHOW_IGNORED_STORAGE_KEY = "thiscloud.files.showIgnored.v1";
+const SESSIONS_PAGE_SIZE = 50;
+const MAX_VIEWER_FILE_BYTES = 512 * 1024;
+const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
+
+function loadSessionsModalSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSIONS_MODAL_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") return clampSessionsModalSize(raw.width, raw.height);
+  } catch {}
+  return { width: SESSIONS_MODAL_SIZE_LIMITS.defaultWidth, height: SESSIONS_MODAL_SIZE_LIMITS.defaultHeight };
+}
+
+function saveSessionsModalSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(SESSIONS_MODAL_SIZE_STORAGE_KEY, JSON.stringify(clampSessionsModalSize(width, height)));
+  } catch {}
+}
+
+function loadFileViewerSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FILE_VIEWER_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") return clampFileViewerSize(raw.width, raw.height);
+  } catch {}
+  return { width: FILE_VIEWER_SIZE_LIMITS.defaultWidth, height: FILE_VIEWER_SIZE_LIMITS.defaultHeight };
+}
+
+function saveFileViewerSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(FILE_VIEWER_SIZE_STORAGE_KEY, JSON.stringify(clampFileViewerSize(width, height)));
+  } catch {}
+}
+
+function loadShowIgnoredState() {
+  try {
+    return localStorage.getItem(SHOW_IGNORED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveShowIgnoredState(val) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(SHOW_IGNORED_STORAGE_KEY, val ? "true" : "false");
+  } catch {}
+}
+
+function loadDiffInspectorSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DIFF_INSPECTOR_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") {
+      return clampDiffInspectorSize(raw.width, raw.height);
+    }
+  } catch {}
+  return {
+    width: DIFF_INSPECTOR_SIZE_LIMITS.defaultWidth,
+    height: DIFF_INSPECTOR_SIZE_LIMITS.defaultHeight,
+  };
+}
+
+function saveDiffInspectorSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(DIFF_INSPECTOR_SIZE_STORAGE_KEY, JSON.stringify(clampDiffInspectorSize(width, height)));
+  } catch {}
+}
+
+function formatByteSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function loadInspectorSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(INSPECTOR_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") {
+      return clampInspectorSize(raw.width, raw.height);
+    }
+  } catch {}
+  return {
+    width: INSPECTOR_SIZE_LIMITS.defaultWidth,
+    height: INSPECTOR_SIZE_LIMITS.defaultHeight,
+  };
+}
+
+function saveInspectorSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(INSPECTOR_SIZE_STORAGE_KEY, JSON.stringify(clampInspectorSize(width, height)));
+  } catch {}
+}
+
+function loadCollapsedState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY) ?? "{}");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function saveCollapsedState(state) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(state));
+  } catch {}
+}
+
+function readFocusedContext() {
+  const f = focused();
+  const activeSpace = spaces().find((s) => s.active) ?? null;
+  const activePane = f?.pane ? panes().find((p) => p.pane === f.pane) ?? null : null;
+  const terminal = f?.shown ?? f?.terminal ?? activePane?.terminal ?? null;
+  const cwd = activePane?.cwd ?? f?.cwd ?? activeSpace?.folder ?? null;
+  const machine = f?.pane === null
+    ? (terminal?.includes("/") ? terminal.split("/")[0] : null)
+    : activeSpace?.machine ?? null;
+  return {
+    pane: f?.pane ?? null,
+    terminal,
+    cwd,
+    machine,
+    spaceName: activeSpace?.name ?? null,
+  };
+}
+
+const SHARED_FEED_CACHE = {
+  snapshots: [],
+  companions: new Map(),
+  terminalMeta: new Map(),
+};
+
+// Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
+// a pasted/picked thumbnail NEVER triggers Herdr's mod directory hot-reload!
+const COMPOSER_ATTACHMENTS_REL_DIR = "data/thiscloud-composer-attachments";
+
+function makeAttachmentUid() {
+  return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function safeExtForImage(filePath) {
+  const clean = typeof filePath === "string" ? filePath.split("?")[0].split("#")[0] : "";
+  const dot = clean.lastIndexOf(".");
+  if (dot < 0) return ".png";
+  const ext = clean.slice(dot).toLowerCase();
+  if (/^\.(png|jpe?g|webp|gif|bmp|svg)$/.test(ext)) return ext === ".jpeg" ? ".jpg" : ext;
+  return ".png";
+}
+
+function shortFolder(cwd) {
+  if (typeof cwd !== "string" || !cwd) return null;
+  const parts = cwd.replace(/\/+$/, "").split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : cwd;
+}
+
+export default class ThiscloudGentlePanel extends View {
+  init(_props, cx) {
+    this.scroll = ScrollHandle.new();
+
+    const contextPopover = props()?.contextPopover ?? null;
+    if (contextPopover) {
+      this.contextPopover = {
+        snapshot: contextPopover.snapshot ?? null,
+        terminal: contextPopover.terminal ?? null,
+        machine: contextPopover.machine ?? null,
+        messageBreakdown: null,
+        autoCompactEnabled: true,
+        savingAutoCompact: false,
+        sessionInfoOpen: false,
+        compactSent: false,
+        compactTimer: null,
+        copiedField: null,
+        copiedTimer: null,
+        scroll: ScrollHandle.new(),
+      };
+      if (!checking()) {
+        this.loadContextPopoverDetails(cx);
+      }
+      return;
+    }
+
+    const inspectAgent = props()?.inspectAgent ?? null;
+    if (inspectAgent) {
+      const initialSize = loadInspectorSize();
+      this.inspector = {
+        agent: inspectAgent,
+        rawText: null,
+        thread: null,
+        loading: true,
+        copiedKind: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+      };
+      this.inspector.focus.focus();
+      if (!checking()) {
+        this.loadInspectorThread(cx);
+        cx.timer.every(1200, (cx) => {
+          if (window()?.active === false) return;
+          this.loadInspectorThread(cx);
+        });
+      }
+      return;
+    }
+
+    const inspectChange = props()?.inspectChange ?? null;
+    if (inspectChange) {
+      const initialSize = loadDiffInspectorSize();
+      this.diffInspector = {
+        cwd: inspectChange.cwd ?? null,
+        branch: inspectChange.branch ?? null,
+        files: Array.isArray(inspectChange.files) ? inspectChange.files : [],
+        selectedPath: inspectChange.selectedPath ?? inspectChange.files?.[0]?.path ?? null,
+        treeFilter: "all",
+        collapsedDirs: new Set(),
+        viewMode: "split",
+        repoContext: { github: null, syncLabel: null, pr: null },
+        diffCache: new Map(),
+        copiedKind: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+        treeScroll: ScrollHandle.new(),
+        diffScroll: ScrollHandle.new(),
+      };
+      this.diffInspector.focus.focus();
+      if (!checking()) {
+        this.loadDiffRepoContext(cx);
+        if (this.diffInspector.selectedPath) {
+          this.loadDiffForPath(this.diffInspector.selectedPath, cx);
+        }
+      }
+      return;
+    }
+
+    const inspectFile = props()?.inspectFile ?? null;
+    if (inspectFile) {
+      const initialSize = loadFileViewerSize();
+      this.fileViewer = {
+        cwd: inspectFile.cwd ?? null,
+        relPath: inspectFile.relPath ?? "",
+        absPath: inspectFile.absPath ?? joinRootPath(inspectFile.cwd, inspectFile.relPath),
+        branch: inspectFile.branch ?? null,
+        changeFiles: Array.isArray(inspectFile.changeFiles) ? inspectFile.changeFiles : [],
+        hasGitChange: Boolean(inspectFile.hasGitChange),
+        language: resolveEditorLanguage(inspectFile.relPath ?? ""),
+        editorState: null,
+        originalText: "",
+        dirty: false,
+        saving: false,
+        savedNotice: false,
+        savedTimer: null,
+        loading: true,
+        error: null,
+        copiedKind: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+      };
+      this.fileViewer.focus.focus();
+      if (!checking()) {
+        this.loadFileViewerContent(cx);
+      }
+      return;
+    }
+
+    const filesMenu = props()?.filesMenu ?? null;
+    if (filesMenu) {
+      this.filesMenu = {
+        menuId: filesMenu.menuId,
+        items: Array.isArray(filesMenu.items) ? filesMenu.items : [],
+        focus: cx.focus_handle(),
+      };
+      this.filesMenu.focus.focus();
+      return;
+    }
+
+    const inspectSessions = props()?.inspectSessions ?? null;
+    if (inspectSessions) {
+      const initialSize = loadSessionsModalSize();
+      const searchInput = InputState.new({ placeholder: "Busca por nombre, primer mensaje o ruta" });
+      const renameInput = InputState.new({ placeholder: "Nuevo nombre de sesión" });
+      this.sessionsModal = {
+        agentDir: inspectSessions.agentDir ?? null,
+        cwd: inspectSessions.cwd ?? null,
+        activeSessionId: inspectSessions.activeSessionId ?? null,
+        liveSessionIds: new Set(Array.isArray(inspectSessions.liveSessionIds) ? inspectSessions.liveSessionIds : []),
+        scope: inspectSessions.scope === "all" ? "all" : "project",
+        limit: SESSIONS_PAGE_SIZE,
+        hasMore: false,
+        sessions: [],
+        loading: true,
+        error: null,
+        searchQuery: "",
+        searchInput,
+        renamingSession: null,
+        renameError: null,
+        renameInput,
+        confirmingTrash: null,
+        copiedId: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+        listScroll: ScrollHandle.new(),
+      };
+      searchInput.on("change", (_e, cx) => {
+        const next = searchInput.value();
+        if (next !== this.sessionsModal.searchQuery) {
+          this.sessionsModal.searchQuery = next;
+          cx.notify();
+        }
+      });
+      searchInput.on("submit", (_e, cx) => this.openFirstSessionMatch(this.sessionsModal, cx));
+      renameInput.on("submit", (_e, cx) => this.confirmModalRenameSession(cx));
+      searchInput.focus();
+      if (!checking()) {
+        this.loadModalSessions(cx);
+      }
+      return;
+    }
+
+    this.composerMode = props()?.view === "composer";
+    if (this.composerMode) {
+      this.composerText = "";
+      this.composerFocused = false;
+      this.composerSending = false;
+      this.mascotFrame = 0;
+      this.mascotTick = 0;
+      this.mascotRotation = 0;
+      this.mascotTimer = null;
+      this.lastSnapshotByTerminal = new Map();
+      this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
+      this.composerAttachments = [];
+      this.composerShellHistory = [];
+      this.composerFilesRoot = null;
+      this.composerFilesList = [];
+      this.composerFilesLoading = false;
+      this.voice = {
+        state: "idle",
+        level: 0,
+        preview: "",
+        error: null,
+        takeId: null,
+        stopFile: null,
+        cancelFile: null,
+        stateFile: null,
+        pollTimer: null,
+      };
+      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 2 });
+      this.composerInput.set_auto_grow(2, 5);
+      this.composerInput.set_soft_wrap(true);
+      this.composerInput.on("change", (_e, cx) => {
+        const next = this.composerInput.value();
+        if (next !== this.composerText) {
+          this.composerText = next;
+          this.updateComposerAutocomplete(next, cx);
+          cx.notify();
+        }
+      });
+      this.composerInput.on("paste_other", (_e, cx) => {
+        this.handleComposerPasteImage(cx);
+      });
+      this.composerInput.on("focus", (_e, cx) => {
+        this.composerFocused = true;
+        cx.notify();
+      });
+      this.composerInput.on("blur", (_e, cx) => {
+        this.composerFocused = false;
+        cx.notify();
+      });
+      this.composerInput.on("submit", (e, cx) => {
+        if (e?.shift) return;
+        if (this.voice && this.voice.state !== "idle" && this.voice.state !== "error") {
+          this.handleComposerVoiceToggle(cx);
+          return;
+        }
+        if (this.composerAc?.open && !e?.secondary) {
+          this.handleComposerAutocompleteKey("enter", cx);
+          return;
+        }
+        this.handleComposerSubmit(cx);
+      });
+      if (!checking()) {
+        this.cleanupOldStagedAttachments(cx);
+      }
+    }
+
+    this.collapsed = loadCollapsedState();
+    this.snapshots = SHARED_FEED_CACHE.snapshots;
+    this.companions = SHARED_FEED_CACHE.companions;
+    this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
+    this.oddFileCache = new Map();
+    this.agentLiveSteps = new Map();
+    this.historyCache = new Map();
+    this.historicalTasks = [];
+    this.pidAlive = new Map();
+    this.pidCheckedAt = 0;
+    this.watchers = new Map();
+    this.roots = resolveRoots(home());
+    this.loading = false;
+    this.lastTerminalKey = null;
+    this.copiedKind = null;
+    this.copiedTimer = null;
+    this.copiedChangePath = null;
+    this.copiedChangeTimer = null;
+    this.changesShowAll = false;
+    this.mcpShowDisabled = false;
+    this.mcpFallbackCache = new Map();
+    this.fallbackMcpServers = [];
+    this.refreshingUsage = false;
+    this.cancellingAgents = new Set();
+
+    // Card 7 (`Files`) state
+    this.filesRoot = null;
+    this.filesEntries = new Map();
+    this.filesExpanded = new Set();
+    this.filesIgnored = new Set();
+    this.filesShowIgnored = loadShowIgnoredState();
+    this.filesLoading = false;
+    this.filesError = null;
+    this.filesIndex = [];
+    this.filesSearchQuery = "";
+    this.filesSearchInput = InputState.new({ placeholder: "Buscar archivos" });
+    this.filesSearchInput.on("change", (_e, cx) => {
+      const next = this.filesSearchInput.value();
+      if (next !== this.filesSearchQuery) {
+        this.filesSearchQuery = next;
+        if (next.trim() && this.filesIndex.length === 0 && this.filesRoot) {
+          this.loadFilesIndex(this.filesRoot, cx);
+        }
+        cx.notify();
+      }
+    });
+    this.filesInlineOp = null;
+    this.filesInlineError = null;
+    this.filesInlineInput = InputState.new({ placeholder: "nombre-archivo.ts" });
+    this.filesInlineInput.on("submit", (_e, cx) => this.confirmFilesInlineOp(cx));
+    this.filesClipboard = null;
+    this.filesCopiedPath = null;
+    this.filesCopiedTimer = null;
+    this.filesTreeScroll = ScrollHandle.new();
+    this.installedEditors = [];
+
+    // Card 8 (`Sessions`) state
+    this.sessionsKey = null;
+    this.sessionsList = [];
+    this.sessionsHasMore = false;
+    this.sessionsScope = "project";
+    this.sessionsLoading = false;
+    this.sessionsError = null;
+    this.sessionsSearchQuery = "";
+    this.sessionsSearchInput = InputState.new({ placeholder: "Buscar sesiones" });
+    this.sessionsSearchInput.on("change", (_e, cx) => {
+      const next = this.sessionsSearchInput.value();
+      if (next !== this.sessionsSearchQuery) {
+        this.sessionsSearchQuery = next;
+        cx.notify();
+      }
+    });
+    this.sessionsSearchInput.on("submit", (_e, cx) => {
+      const matched = filterAndSortSessions(this.sessionsList, { query: this.sessionsSearchQuery });
+      const first = matched.find((s) => !s.isActive) ?? matched[0];
+      if (first) this.handleResumeSession(first, "resume");
+      cx.notify();
+    });
+    this.renamingSession = null;
+    this.renameSessionError = null;
+    this.renameSessionInput = InputState.new({ placeholder: "Nuevo nombre de sesión" });
+    this.renameSessionInput.on("submit", (_e, cx) => this.confirmRenameSession(cx));
+    this.confirmingTrashSession = null;
+    this.sessionsCopiedId = null;
+    this.sessionsCopiedTimer = null;
+    this.sessionsListScroll = ScrollHandle.new();
+
+    if (checking()) return;
+
+    this.scheduleRefresh(cx, true);
+    if (!this.composerMode) {
+      this.detectEditorsOnce(cx);
+    }
+    cx.timer.every(FALLBACK_POLL_MS, (cx) => {
+      if (window()?.active === false) return;
+      this.scheduleRefresh(cx, false);
+    });
+  }
+
+  loadContextPopoverDetails(cx) {
+    const cp = this.contextPopover;
+    if (!cp) return;
+    const snap = cp.snapshot;
+    const sessionFile = snap?.identity?.sessionFile ?? null;
+    const agentDir = snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    cx.spawn(async (cx) => {
+      const [jsonlRaw, settingsRaw] = await Promise.all([
+        sessionFile ? readTextFile(sessionFile).catch(() => null) : Promise.resolve(null),
+        readTextFile(settingsPath).catch(() => null),
+      ]);
+      if (jsonlRaw) {
+        cp.messageBreakdown = parseSessionMessageBreakdown(jsonlRaw);
+      }
+      cp.autoCompactEnabled = readAutoCompactEnabled(settingsRaw);
+      cx.notify();
+    });
+  }
+
+  handleContextCompactNow(cx) {
+    const cp = this.contextPopover;
+    if (!cp || !cp.terminal) return;
+    cp.compactSent = true;
+    cp.compactTimer?.cancel?.();
+    cp.compactTimer = cx.timer.after(2200, (cx) => {
+      if (!this.contextPopover) return;
+      this.contextPopover.compactSent = false;
+      this.contextPopover.compactTimer = null;
+      cx.notify();
+    });
+    cx.notify();
+    const targetTerminal = cp.terminal;
+    cx.spawn(async () => {
+      const r = await hc(["keys", targetTerminal, "/", "c", "o", "m", "p", "a", "c", "t", "enter"]).catch(() => null);
+      if (!r || r.code !== 0) {
+        await hc(["send", targetTerminal, "/compact"]).catch(() => {});
+      }
+    });
+  }
+
+  handleContextToggleAutoCompact(nextEnabled, cx) {
+    const cp = this.contextPopover;
+    if (!cp || cp.savingAutoCompact) return;
+    const agentDir = cp.snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    cp.savingAutoCompact = true;
+    cp.autoCompactEnabled = Boolean(nextEnabled);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(settingsPath).catch(() => null);
+        const updated = toggleAutoCompactInSettings(raw, nextEnabled);
+        await writeTextFile(settingsPath, updated, raw);
+      } catch {
+        // Re-read real value if write failed.
+        const raw = await readTextFile(settingsPath).catch(() => null);
+        cp.autoCompactEnabled = readAutoCompactEnabled(raw);
+      } finally {
+        cp.savingAutoCompact = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleContextCopyField(fieldId, value, cx) {
+    const cp = this.contextPopover;
+    if (!cp || !value) return;
+    cx.write_to_clipboard(String(value));
+    cp.copiedField = fieldId;
+    cp.copiedTimer?.cancel?.();
+    cp.copiedTimer = cx.timer.after(1500, (cx) => {
+      if (!this.contextPopover) return;
+      this.contextPopover.copiedField = null;
+      this.contextPopover.copiedTimer = null;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  resolveComposerSnapshot(ctx, cx) {
+    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+    const { snapshot } = matchSessionSnapshot(
+      {
+        pane: ctx.pane,
+        terminal: ctx.terminal,
+        terminalPid: meta?.terminalPid ?? null,
+        foregroundPid: meta?.foregroundPid ?? null,
+        cwd: meta?.cwd ?? ctx.cwd,
+        realCwd: ctx.cwd,
+      },
+      this.snapshots,
+    );
+    const now = Date.now();
+    if (snapshot && ctx.terminal) {
+      this.lastSnapshotByTerminal.set(ctx.terminal, { snapshot, at: now });
+      return snapshot;
+    }
+    if (ctx.terminal) {
+      const cached = this.lastSnapshotByTerminal.get(ctx.terminal);
+      if (cached && now - cached.at < 15_000) {
+        if (cx && !this.loading) this.scheduleRefresh(cx, true);
+        return cached.snapshot;
+      }
+    }
+    return snapshot;
+  }
+
+  ensureComposerFilesIndex(root, cx) {
+    if (!root || (this.composerFilesRoot === root && (this.composerFilesList.length > 0 || this.composerFilesLoading))) {
+      return;
+    }
+    this.composerFilesRoot = root;
+    this.composerFilesLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard"], {
+          timeout_ms: 4000,
+        }).catch(() => null);
+        if (res && res.code === 0 && typeof res.stdout === "string") {
+          this.composerFilesList = res.stdout
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(0, 4000);
+        } else {
+          const findRes = await exec("find", [root, "-maxdepth", "4", "-not", "-path", "*/.*", "-not", "-path", "*/node_modules/*", "-type", "f"], {
+            timeout_ms: 4000,
+          }).catch(() => null);
+          const prefix = `${root.replace(/\/+$/, "")}/`;
+          this.composerFilesList = findRes?.stdout
+            ? findRes.stdout
+                .split("\n")
+                .map((l) => (l.startsWith(prefix) ? l.slice(prefix.length) : l.trim()))
+                .filter(Boolean)
+                .slice(0, 2000)
+            : [];
+        }
+      } finally {
+        this.composerFilesLoading = false;
+        if (this.composerText && detectAutocompleteTrigger(this.composerText)?.mode === "file") {
+          this.updateComposerAutocomplete(this.composerText, cx);
+        }
+      }
+    });
+  }
+
+  cleanupOldStagedAttachments(cx) {
+    const dir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+    cx.spawn(async () => {
+      await exec("sh", ["-c", 'if [ -d "$1" ]; then find "$1" -type f -mmin +1440 -delete 2>/dev/null || true; fi', "_", dir], {
+        timeout_ms: 3000,
+      }).catch(() => {});
+    });
+  }
+
+  stageComposerAttachmentPaths(paths, cx) {
+    const list = Array.isArray(paths)
+      ? paths.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim())
+      : [];
+    if (!list.length) return;
+    const destDir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+
+    cx.spawn(async (innerCx) => {
+      const ready = [];
+      for (const srcPath of list) {
+        const kind = classifyAttachmentPath(srcPath);
+        const uid = makeAttachmentUid();
+        if (kind === "image") {
+          const ext = safeExtForImage(srcPath);
+          const stagedFile = `${uid}${ext}`;
+          const stagedAbsPath = `${destDir}/${stagedFile}`;
+          const previewRelPath = `${COMPOSER_ATTACHMENTS_REL_DIR}/${stagedFile}`;
+          const res = await exec(
+            "sh",
+            ["-c", 'mkdir -p "$1" && cp -- "$2" "$3"', "_", destDir, srcPath, stagedAbsPath],
+            { timeout_ms: 4000 },
+          ).catch(() => null);
+          if (res && res.code === 0) {
+            ready.push({
+              uid,
+              kind: "image",
+              name: basenameOfPath(srcPath),
+              sourcePath: srcPath,
+              stagedAbsPath,
+              previewRelPath,
+              fromClipboard: false,
+            });
+          } else {
+            ready.push({
+              uid,
+              kind: "image",
+              name: basenameOfPath(srcPath),
+              sourcePath: srcPath,
+              fromClipboard: false,
+            });
+          }
+        } else {
+          ready.push({
+            uid,
+            kind,
+            name: basenameOfPath(srcPath),
+            sourcePath: srcPath,
+            fromClipboard: false,
+          });
+        }
+      }
+      if (ready.length > 0) {
+        this.composerAttachments = appendComposerAttachments(this.composerAttachments, ready);
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerAttachClick(cx) {
+    cx.spawn(async (innerCx) => {
+      try {
+        const picked = await pickFiles({
+          prompt: "Adjuntar imágenes, documentos o videos",
+          multiple: true,
+        });
+        if (Array.isArray(picked) && picked.length > 0) {
+          this.stageComposerAttachmentPaths(picked, innerCx);
+        }
+      } catch {
+        // Ignore picker cancellation / errors.
+      } finally {
+        this.composerInput?.focus?.();
+      }
+    });
+  }
+
+  handleComposerPasteImage(cx) {
+    const destDir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+    const uid = makeAttachmentUid();
+    const script = [
+      'dest_dir="$1"',
+      'base="$2"',
+      'mkdir -p "$dest_dir"',
+      'if command -v wl-paste >/dev/null 2>&1; then',
+      '  types="$(wl-paste --list-types 2>/dev/null || true)"',
+      '  for mime in image/png image/jpeg image/webp image/gif; do',
+      '    if printf "%s\\n" "$types" | grep -qx "$mime"; then',
+      '      ext="${mime#image/}"',
+      '      [ "$ext" = "jpeg" ] && ext="jpg"',
+      '      out="$dest_dir/$base.$ext"',
+      '      if wl-paste --no-newline --type "$mime" > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
+      '        exit 0',
+      '      fi',
+      '      rm -f "$out"',
+      '    fi',
+      '  done',
+      'fi',
+      'if command -v xclip >/dev/null 2>&1; then',
+      '  types="$(xclip -selection clipboard -t TARGETS -o 2>/dev/null || true)"',
+      '  for mime in image/png image/jpeg image/webp image/gif; do',
+      '    if printf "%s\\n" "$types" | grep -qx "$mime"; then',
+      '      ext="${mime#image/}"',
+      '      [ "$ext" = "jpeg" ] && ext="jpg"',
+      '      out="$dest_dir/$base.$ext"',
+      '      if xclip -selection clipboard -t "$mime" -o > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
+      '        exit 0',
+      '      fi',
+      '      rm -f "$out"',
+      '    fi',
+      '  done',
+      'fi',
+      'exit 1',
+    ].join("\n");
+
+    cx.spawn(async (innerCx) => {
+      const res = await exec("sh", ["-c", script, "_", destDir, uid], { timeout_ms: 4000 }).catch(() => null);
+      const line = typeof res?.stdout === "string" ? res.stdout.trim().split("\n")[0] : "";
+      if (!res || res.code !== 0 || !line) return;
+      const [mimeType, stagedAbsPath, stagedFile] = line.split("|");
+      if (!stagedAbsPath || !stagedFile) return;
+      const ext = stagedFile.includes(".") ? stagedFile.slice(stagedFile.lastIndexOf(".")) : ".png";
+      this.composerAttachments = appendComposerAttachments(this.composerAttachments, [
+        {
+          uid,
+          kind: "image",
+          name: `portapapeles${ext}`,
+          sourcePath: stagedAbsPath,
+          stagedAbsPath,
+          previewRelPath: `${COMPOSER_ATTACHMENTS_REL_DIR}/${stagedFile}`,
+          mimeType,
+          fromClipboard: true,
+        },
+      ]);
+      innerCx.notify();
+    });
+  }
+
+  handleComposerRemoveAttachment(uid, cx) {
+    this.composerAttachments = removeComposerAttachment(this.composerAttachments, uid);
+    cx.notify();
+  }
+
+  closeComposerAutocomplete() {
+    this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
+  }
+
+  updateComposerAutocomplete(text, cx) {
+    const trigger = detectAutocompleteTrigger(text);
+    if (!trigger) {
+      if (this.composerAc?.open) {
+        this.closeComposerAutocomplete();
+        cx?.notify?.();
+      }
+      return;
+    }
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const root = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd ?? null;
+    if (trigger.mode === "file" && root) {
+      this.ensureComposerFilesIndex(root, cx);
+    }
+    const items = buildAutocompleteSuggestions(trigger, {
+      commands: extractSnapshotCommands(snapshot),
+      files: this.composerFilesRoot === root ? this.composerFilesList : [],
+      shellHistory: this.composerShellHistory,
+      limit: 8,
+    });
+    if (!items.length) {
+      if (this.composerAc?.open) {
+        this.closeComposerAutocomplete();
+        cx?.notify?.();
+      }
+      return;
+    }
+
+    const prevSelected = this.composerAc?.selectedIndex ?? 0;
+    const selectedIndex = Math.max(0, Math.min(items.length - 1, prevSelected));
+    this.composerAc = { open: true, trigger, items, selectedIndex };
+    cx?.notify?.();
+  }
+
+  acceptComposerAutocomplete(item, cx) {
+    if (!item || !this.composerInput || !this.composerAc?.trigger) return;
+    const nextText = applyAutocompleteSuggestion(this.composerInput.value(), this.composerAc.trigger, item);
+    this.closeComposerAutocomplete();
+    this.composerInput.set_value(nextText);
+    this.composerText = nextText;
+    this.composerInput.focus?.();
+    cx?.notify?.();
+  }
+
+  handleComposerAutocompleteKey(key, cx) {
+    const ac = this.composerAc;
+    if (!ac?.open || !ac.items.length) return;
+    if (key === "escape") {
+      this.closeComposerAutocomplete();
+      cx.notify();
+      return;
+    }
+    if (key === "down" || key === "up") {
+      const len = ac.items.length;
+      ac.selectedIndex = (ac.selectedIndex + (key === "down" ? 1 : len - 1)) % len;
+      cx.notify();
+      return;
+    }
+    if (key === "tab" || key === "enter") {
+      const picked = ac.items[ac.selectedIndex] ?? ac.items[0];
+      if (picked) this.acceptComposerAutocomplete(picked, cx);
+    }
+  }
+
+  stopVoiceStatePolling() {
+    if (this.voice?.pollTimer) {
+      this.voice.pollTimer.cancel?.();
+      this.voice.pollTimer = null;
+    }
+  }
+
+  handleComposerVoiceCancel(cx) {
+    const v = this.voice;
+    if (!v || v.state === "idle") return;
+    const cancelFile = v.cancelFile;
+    this.stopVoiceStatePolling();
+    v.state = "idle";
+    v.preview = "";
+    v.level = 0;
+    cx.notify();
+    if (cancelFile) {
+      cx.spawn(async () => {
+        await writeTextFile(cancelFile, "cancel\n", null).catch(() => {});
+      });
+    }
+  }
+
+  handleComposerVoiceToggle(cx) {
+    const v = this.voice;
+    if (!v) return;
+    // Second press while active -> stop recording and transcribe.
+    if (v.state !== "idle" && v.state !== "error") {
+      v.preview = "Transcribiendo…";
+      cx.notify();
+      const stopFile = v.stopFile;
+      if (stopFile) {
+        cx.spawn(async () => {
+          await writeTextFile(stopFile, "stop\n", null).catch(() => {});
+        });
+      }
+      return;
+    }
+
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const desktopDir = `${agentDir.replace(/\/+$/, "")}/desktop`;
+    const takeId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const stateFile = `${desktopDir}/herdr-voice-state.json`;
+    const stopFile = `${desktopDir}/herdr-voice-stop-${takeId}`;
+    const cancelFile = `${desktopDir}/herdr-voice-cancel-${takeId}`;
+    const bridgeScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs`;
+
+    v.state = "starting";
+    v.level = 0;
+    v.preview = "Preparando micrófono…";
+    v.error = null;
+    v.takeId = takeId;
+    v.stateFile = stateFile;
+    v.stopFile = stopFile;
+    v.cancelFile = cancelFile;
+    cx.notify();
+
+    this.stopVoiceStatePolling();
+    v.pollTimer = cx.timer.every(180, (pollCx) => {
+      if (v.takeId !== takeId || v.state === "idle") {
+        this.stopVoiceStatePolling();
+        return;
+      }
+      pollCx.spawn(async (innerCx) => {
+        const raw = await readTextFile(stateFile).catch(() => null);
+        if (!raw || v.takeId !== takeId) return;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            if (typeof parsed.state === "string" && parsed.state !== "idle") v.state = parsed.state;
+            if (typeof parsed.level === "number") v.level = parsed.level;
+            if (typeof parsed.preview === "string" && parsed.preview) v.preview = parsed.preview;
+            innerCx.notify();
+          }
+        } catch {
+          // Ignore partial reads.
+        }
+      });
+    });
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const launch = buildIsolatedVoiceLaunch(
+          bridgeScript,
+          [
+            "--state",
+            stateFile,
+            "--stop",
+            stopFile,
+            "--cancel",
+            cancelFile,
+            "--agent-dir",
+            agentDir,
+          ],
+          { takeId },
+        );
+        const res = await exec(launch.command, launch.args, { timeout_ms: 190_000 });
+        const rawOut = typeof res?.stdout === "string" ? res.stdout.trim() : "";
+        const lastLine = rawOut ? rawOut.split("\n").pop() : "";
+        let parsed = null;
+        try {
+          parsed = lastLine ? JSON.parse(lastLine) : null;
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.ok && typeof parsed.text === "string" && parsed.text.trim() && this.composerInput) {
+          const existing = this.composerInput.value();
+          const sep = existing && !/\s$/.test(existing) ? " " : "";
+          const nextValue = `${existing}${sep}${parsed.text.trim()}`;
+          this.composerInput.set_value(nextValue);
+          this.composerText = nextValue;
+          this.composerInput.focus?.();
+        } else if (parsed?.error) {
+          v.error = parsed.error;
+        }
+      } catch (err) {
+        v.error = String(err?.message ?? err ?? "Error de voz");
+      } finally {
+        if (v.takeId === takeId) {
+          this.stopVoiceStatePolling();
+          v.state = "idle";
+          v.level = 0;
+          v.preview = "";
+          v.takeId = null;
+          v.stopFile = null;
+          v.cancelFile = null;
+          innerCx.notify();
+        }
+      }
+    });
+  }
+
+  handleComposerSubmit(cx) {
+    if (!this.composerMode || !this.composerInput || this.composerSending) return;
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const rawText = this.composerInput.value() || this.composerText || "";
+    const prompt = normalizeComposerPrompt(rawText);
+    const pendingAttachments = Array.isArray(this.composerAttachments) ? this.composerAttachments.slice() : [];
+    if (!prompt && pendingAttachments.length === 0) return;
+
+    if (prompt.startsWith("!")) {
+      const cmd = prompt.slice(1).trim();
+      if (cmd) {
+        this.composerShellHistory = [cmd, ...this.composerShellHistory.filter((c) => c !== cmd)].slice(0, 20);
+      }
+    }
+
+    const payload = buildPromptWithAttachments(prompt, pendingAttachments);
+    const finalPrompt = payload.text || prompt;
+    if (!finalPrompt && payload.images.length === 0) return;
+
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+
+    const terminal = ctx.terminal;
+    this.composerInput.set_value("");
+    this.composerText = "";
+    this.composerAttachments = [];
+    this.composerSending = true;
+    cx.notify();
+
+    const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
+    const hasPendingQuestion = Boolean(snapshot?.pendingQuestion);
+    cx.spawn(async (cx) => {
+      let delivered = false;
+      try {
+        if (payload.hasAttachments && !hasPendingQuestion && snapshot) {
+          const multiRes = await dispatchMultimodalPrompt(
+            snapshot,
+            { text: finalPrompt, images: payload.images },
+            writeTextFile,
+          );
+          if (multiRes.ok && multiRes.outboxPath) {
+            const receipt = await waitForActionResult(multiRes.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 60,
+            });
+            if (receipt.ok) {
+              delivered = true;
+            }
+          }
+        }
+        if (!delivered && !isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+          const res = await dispatchSendPrompt(snapshot, finalPrompt, writeTextFile);
+          if (res.ok && res.outboxPath) {
+            const receipt = await waitForActionResult(res.outboxPath, readTextFile);
+            if (receipt.ok) {
+              delivered = true;
+            }
+          }
+        }
+        if (!delivered && terminal && finalPrompt) {
+          let r = await hc(["send", terminal, finalPrompt]).catch(() => null);
+          if (!r || r.code !== 0) {
+            r = await hc(["send", "--force", terminal, finalPrompt]).catch(() => null);
+          }
+          if (r && r.code === 0) {
+            delivered = true;
+          }
+        }
+        if (!delivered && this.composerInput) {
+          this.composerInput.set_value(prompt);
+          this.composerText = prompt;
+          this.composerAttachments = pendingAttachments;
+        }
+      } finally {
+        this.composerSending = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleComposerStop(cx) {
+    const ctx = readFocusedContext();
+    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+    const { snapshot } = matchSessionSnapshot(
+      {
+        pane: ctx.pane,
+        terminal: ctx.terminal,
+        terminalPid: meta?.terminalPid ?? null,
+        foregroundPid: meta?.foregroundPid ?? null,
+        cwd: meta?.cwd ?? ctx.cwd,
+        realCwd: ctx.cwd,
+      },
+      this.snapshots,
+    );
+    const terminal = ctx.terminal;
+    cx.spawn(async () => {
+      if (snapshot) {
+        const res = await dispatchAbortTurn(snapshot, writeTextFile);
+        if (res.ok) return;
+      }
+      if (terminal) {
+        await hc(["interrupt", terminal]).catch(() => {});
+      }
+    });
+  }
+
+  syncMascotTimer(isActive, cx) {
+    if (checking()) return;
+    const windowVisible = window()?.active !== false;
+    if (!isActive || !windowVisible) {
+      if (this.mascotTimer) {
+        this.mascotTimer.cancel?.();
+        this.mascotTimer = null;
+      }
+      this.mascotFrame = 0;
+      return;
+    }
+    if (!this.mascotTimer) {
+      this.mascotTimer = cx.timer.every(850, (cx) => {
+        if (window()?.active === false) {
+          this.mascotTimer?.cancel?.();
+          this.mascotTimer = null;
+          this.mascotFrame = 0;
+          return;
+        }
+        this.mascotFrame = (this.mascotFrame + 1) % 60;
+        this.mascotTick += 1;
+        if (this.mascotTick % 4 === 0) {
+          this.mascotRotation += 1;
+        }
+        cx.notify();
+      });
+    }
+  }
+
+  handleComposerMascotClick(mascot, snapshot) {
+    if (mascot?.agentRef) {
+      this.handleInspectAgent(mascot.agentRef);
+      return;
+    }
+    run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+    run("layout.show", { id: "panel" });
+    if (snapshot && this.collapsed?.agents) {
+      this.collapsed.agents = false;
+    }
+  }
+
+  openContextPopover(snapshot, ctx, event) {
+    if (!snapshot) return;
+    const width = 380;
+    const height = 580;
+    const at = event?.position
+      ? {
+          x: Math.max(12, Math.round(event.position.x - width / 2)),
+          y: Math.max(12, Math.round(event.position.y - height - 12)),
+        }
+      : "pointer";
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        contextPopover: {
+          snapshot,
+          terminal: ctx?.terminal ?? null,
+          machine: ctx?.machine ?? null,
+        },
+      },
+    });
+  }
+
+  loadInspectorThread(cx) {
+    const ins = this.inspector;
+    if (!ins || ins.fetching) return;
+    const threadPath = ins.agent?.threadPath;
+    if (!threadPath) {
+      ins.loading = false;
+      cx.notify();
+      return;
+    }
+    ins.fetching = true;
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(threadPath).catch(() => null);
+        ins.rawText = typeof raw === "string" ? raw : null;
+        ins.thread = raw
+          ? (ins.agent.source === "agy" ? parseAgyTranscript(raw) : parseGentleAgentTask(raw))
+          : null;
+      } finally {
+        ins.loading = false;
+        ins.fetching = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleInspectAgent(agent) {
+    if (!agent) return;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-agent-inspector",
+      props: {
+        inspectAgent: {
+          id: agent.id,
+          source: agent.source,
+          name: agent.name,
+          typeName: agent.typeName ?? null,
+          state: agent.state,
+          step: agent.step ?? null,
+          prompt: agent.prompt ?? null,
+          metaText: agent.metaText ?? null,
+          spendText: agent.spendText ?? null,
+          threadPath: agent.threadPath ?? null,
+        },
+      },
+    });
+  }
+
+  setInspectorCopied(kind, text, cx) {
+    const ins = this.inspector;
+    if (!ins || typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    ins.copiedKind = kind;
+    ins.copiedTimer?.cancel?.();
+    ins.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (ins.copiedKind === kind) {
+        ins.copiedKind = null;
+        ins.copiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleInspectorCopyMarkdown(cx) {
+    const ins = this.inspector;
+    if (!ins) return;
+    const fullThread = ins.rawText
+      ? (ins.agent.source === "agy"
+          ? parseAgyTranscript(ins.rawText, { full: true })
+          : parseGentleAgentTask(ins.rawText, { full: true }))
+      : ins.thread;
+    const markdown = formatAgentThreadMarkdown(ins.agent, fullThread);
+    this.setInspectorCopied("markdown", markdown, cx);
+  }
+
+  handleInspectorToggleExpand(cx) {
+    const ins = this.inspector;
+    if (!ins) return;
+    const isExpanded = Boolean(ins.restoreSize)
+      || (ins.width >= INSPECTOR_SIZE_LIMITS.expandedWidth && ins.height >= INSPECTOR_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = ins.restoreSize ?? {
+        width: INSPECTOR_SIZE_LIMITS.defaultWidth,
+        height: INSPECTOR_SIZE_LIMITS.defaultHeight,
+      };
+      ins.width = target.width;
+      ins.height = target.height;
+      ins.restoreSize = null;
+    } else {
+      ins.restoreSize = { width: ins.width, height: ins.height };
+      ins.width = INSPECTOR_SIZE_LIMITS.expandedWidth;
+      ins.height = INSPECTOR_SIZE_LIMITS.expandedHeight;
+    }
+    saveInspectorSize(ins.width, ins.height);
+    cx.notify();
+  }
+
+  handleInspectorResizeStart(axis, event, cx) {
+    const ins = this.inspector;
+    if (!ins || !event?.position) return;
+    ins.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: ins.width,
+      startHeight: ins.height,
+    };
+    ins.restoreSize = null;
+    cx.notify();
+  }
+
+  handleInspectorResizeMove(event, cx) {
+    const ins = this.inspector;
+    if (!ins?.resize || !event?.position) return;
+    const dx = event.position.x - ins.resize.startX;
+    const dy = event.position.y - ins.resize.startY;
+    const next = computeResizedInspectorSize(
+      { width: ins.resize.startWidth, height: ins.resize.startHeight },
+      dx,
+      dy,
+      ins.resize.axis,
+    );
+    if (next.width !== ins.width || next.height !== ins.height) {
+      ins.width = next.width;
+      ins.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleInspectorResizeEnd(cx) {
+    const ins = this.inspector;
+    if (!ins?.resize) return;
+    ins.resize = null;
+    saveInspectorSize(ins.width, ins.height);
+    cx.notify();
+  }
+
+  toggleCard(cardId, cx) {
+    this.collapsed = { ...this.collapsed, [cardId]: !this.collapsed[cardId] };
+    saveCollapsedState(this.collapsed);
+    cx.notify();
+  }
+
+  handleCopy(kind, text, cx) {
+    if (typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    this.copiedKind = kind;
+    this.copiedTimer?.cancel?.();
+    this.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.copiedKind === kind) {
+        this.copiedKind = null;
+        this.copiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleCopyChangePath(relPath, cx) {
+    if (typeof relPath !== "string" || !relPath) return;
+    cx.write_to_clipboard(relPath);
+    this.copiedChangePath = relPath;
+    this.copiedChangeTimer?.cancel?.();
+    this.copiedChangeTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.copiedChangePath === relPath) {
+        this.copiedChangePath = null;
+        this.copiedChangeTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleOpenChangesTab() {
+    run("layout.select", { stack: "panel-body", child: "changes" });
+    run("layout.show", { id: "panel" });
+  }
+
+  handleInspectChange(snapshot, file) {
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? null;
+    const files = Array.isArray(snapshot?.changes?.files)
+      ? snapshot.changes.files.map((f) => ({
+          path: f.path,
+          status: f.status,
+          added: f.added ?? null,
+          deleted: f.deleted ?? null,
+        }))
+      : [];
+    if (!cwd || !files.length) return;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-diff-inspector",
+      props: {
+        inspectChange: {
+          cwd,
+          branch: snapshot?.project?.branch ?? null,
+          files,
+          selectedPath: file?.path ?? files[0].path,
+        },
+      },
+    });
+  }
+
+  loadDiffRepoContext(cx) {
+    const di = this.diffInspector;
+    if (!di || !di.cwd) return;
+    const cwd = di.cwd;
+
+    cx.spawn(async (cx) => {
+      try {
+        const [remoteRes, syncRes] = await Promise.all([
+          exec("git", [...GIT_READ_FLAGS, "remote", "get-url", "origin"], { cwd, timeout: 3000 }).catch(() => null),
+          exec("git", [...GIT_READ_FLAGS, "rev-list", "--left-right", "--count", "@{u}...HEAD"], { cwd, timeout: 3000 }).catch(() => null),
+        ]);
+        const github = remoteRes?.code === 0 ? parseGitHubRemote(remoteRes.stdout ?? "") : null;
+        const aheadBehind = syncRes?.code === 0 ? parseAheadBehind(syncRes.stdout ?? "") : null;
+        di.repoContext = {
+          ...di.repoContext,
+          github,
+          syncLabel: aheadBehind ? aheadBehind.label : "solo local",
+        };
+        cx.notify();
+
+        if (github) {
+          const prRes = await exec("gh", ["pr", "view", "--json", "number,state,url,title"], { cwd, timeout: 4500 }).catch(() => null);
+          if (prRes?.code === 0 && (prRes.stdout ?? "").trim()) {
+            try {
+              const prData = JSON.parse(prRes.stdout);
+              if (prData && typeof prData.number === "number" && typeof prData.url === "string" && prData.url.startsWith("https://")) {
+                di.repoContext = {
+                  ...di.repoContext,
+                  pr: {
+                    number: prData.number,
+                    state: typeof prData.state === "string" ? prData.state : "OPEN",
+                    url: prData.url,
+                    title: typeof prData.title === "string" ? prData.title : "",
+                  },
+                };
+                cx.notify();
+              }
+            } catch {}
+          }
+        }
+      } catch {
+        // Fail-silent: banner context is optional enrichment.
+      }
+    });
+  }
+
+  loadDiffForPath(relPath, cx) {
+    const di = this.diffInspector;
+    if (!di || !relPath || !di.cwd) return;
+    const existing = di.diffCache.get(relPath);
+    if (existing && (existing.loading || existing.loaded)) return;
+
+    const entry = { loading: true, loaded: false, error: null, notice: null, stageState: null, lastCommit: null, parsed: null };
+    di.diffCache.set(relPath, entry);
+    cx.notify();
+
+    const cwd = di.cwd;
+    const fileMeta = di.files.find((f) => f.path === relPath) ?? null;
+
+    cx.spawn(async (cx) => {
+      try {
+        const statusRes = await exec("git", [...GIT_READ_FLAGS, "status", "--porcelain=v1", "--", relPath], { cwd, timeout: 4000 }).catch(() => null);
+        const statusLine = statusRes?.code === 0 ? (statusRes.stdout ?? "").split("\n").find((l) => l.length >= 2) ?? "" : "";
+        const stageState = parsePorcelainStageState(statusLine) ?? fileMeta?.status ?? null;
+        entry.stageState = stageState;
+
+        const isUntracked = stageState === "untracked" || fileMeta?.status === "untracked";
+        if (isUntracked) {
+          const absPath = `${cwd.replace(/\/+$/, "")}/${relPath.replace(/^\/+/, "")}`;
+          const sizeRes = await exec("stat", ["-c", "%s", absPath], { timeout: 2000 }).catch(() => null);
+          const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
+          const hasSize = Number.isFinite(byteSize) && byteSize >= 0;
+          if (hasSize && byteSize > MAX_UNTRACKED_DIFF_BYTES) {
+            entry.parsed = { isBinary: true, added: 0, deleted: 0, truncated: false, sideBySide: [], unified: [], rawDiff: "" };
+            entry.notice = `Archivo nuevo de ${formatByteSize(byteSize)} (supera el límite de vista previa de 512 KiB).`;
+          } else {
+            const raw = await readTextFile(absPath).catch(() => null);
+            if (raw === null) {
+              entry.parsed = { isBinary: true, added: 0, deleted: 0, truncated: false, sideBySide: [], unified: [], rawDiff: "" };
+              entry.notice = hasSize
+                ? `No se pudo leer como texto UTF-8 (${formatByteSize(byteSize)}).`
+                : "No se pudo leer el archivo nuevo desde disco.";
+            } else {
+              entry.parsed = buildUntrackedDiffModel(raw, relPath);
+              if (entry.parsed.isBinary) {
+                entry.notice = hasSize ? `Archivo binario (${formatByteSize(byteSize)}).` : "Archivo binario detectado.";
+              }
+            }
+          }
+        } else {
+          let diffRes = await exec("git", [...GIT_READ_FLAGS, "diff", "--no-color", "HEAD", "--", relPath], { cwd, timeout: 6000 }).catch(() => null);
+          if (!diffRes || diffRes.code !== 0) {
+            diffRes = await exec("git", [...GIT_READ_FLAGS, "diff", "--no-color", "--", relPath], { cwd, timeout: 6000 }).catch(() => null);
+          }
+          if (!diffRes || diffRes.code !== 0) {
+            entry.error = "No se pudo ejecutar git diff para este archivo.";
+          } else {
+            entry.parsed = parseUnifiedDiff(diffRes.stdout ?? "");
+            if (!entry.parsed.isBinary && entry.parsed.sideBySide.length === 0) {
+              entry.notice = "Sin cambios textuales respecto a HEAD (puede ser solo cambio de permisos o renombrado sin ediciones).";
+            }
+          }
+
+          const logRes = await exec("git", [...GIT_READ_FLAGS, "log", "-1", "--format=%h · %cr · %s", "--", relPath], { cwd, timeout: 4000 }).catch(() => null);
+          if (logRes?.code === 0 && (logRes.stdout ?? "").trim()) {
+            entry.lastCommit = logRes.stdout.trim();
+          }
+        }
+      } catch {
+        entry.error = "Error inesperado leyendo el diff de este archivo.";
+      } finally {
+        entry.loading = false;
+        entry.loaded = true;
+        cx.notify();
+      }
+    });
+  }
+
+  setDiffCopied(kind, text, cx) {
+    const di = this.diffInspector;
+    if (!di || typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    di.copiedKind = kind;
+    di.copiedTimer?.cancel?.();
+    di.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (di.copiedKind === kind) {
+        di.copiedKind = null;
+        di.copiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleDiffToggleExpand(cx) {
+    const di = this.diffInspector;
+    if (!di) return;
+    const isExpanded = Boolean(di.restoreSize)
+      || (di.width >= DIFF_INSPECTOR_SIZE_LIMITS.expandedWidth && di.height >= DIFF_INSPECTOR_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = di.restoreSize ?? {
+        width: DIFF_INSPECTOR_SIZE_LIMITS.defaultWidth,
+        height: DIFF_INSPECTOR_SIZE_LIMITS.defaultHeight,
+      };
+      di.width = target.width;
+      di.height = target.height;
+      di.restoreSize = null;
+    } else {
+      di.restoreSize = { width: di.width, height: di.height };
+      di.width = DIFF_INSPECTOR_SIZE_LIMITS.expandedWidth;
+      di.height = DIFF_INSPECTOR_SIZE_LIMITS.expandedHeight;
+    }
+    saveDiffInspectorSize(di.width, di.height);
+    cx.notify();
+  }
+
+  handleDiffResizeStart(axis, event, cx) {
+    const di = this.diffInspector;
+    if (!di || !event?.position) return;
+    di.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: di.width,
+      startHeight: di.height,
+    };
+    di.restoreSize = null;
+    cx.notify();
+  }
+
+  handleDiffResizeMove(event, cx) {
+    const di = this.diffInspector;
+    if (!di?.resize || !event?.position) return;
+    const dx = event.position.x - di.resize.startX;
+    const dy = event.position.y - di.resize.startY;
+    const next = computeResizedDiffSize(
+      { width: di.resize.startWidth, height: di.resize.startHeight },
+      dx,
+      dy,
+      di.resize.axis,
+    );
+    if (next.width !== di.width || next.height !== di.height) {
+      di.width = next.width;
+      di.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleDiffResizeEnd(cx) {
+    const di = this.diffInspector;
+    if (!di?.resize) return;
+    di.resize = null;
+    saveDiffInspectorSize(di.width, di.height);
+    cx.notify();
+  }
+
+  // ---- Floating File Viewer & Editor methods ----
+
+  loadFileViewerContent(cx) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.absPath) return;
+    cx.spawn(async (cx) => {
+      try {
+        const sizeRes = await exec("stat", ["-c", "%s", fv.absPath], { timeout: 2000 }).catch(() => null);
+        const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
+        if (Number.isFinite(byteSize) && byteSize > MAX_VIEWER_FILE_BYTES) {
+          fv.error = `Archivo de ${formatByteSize(byteSize)} (supera el límite de 512 KiB). Usá «Externo ↗» para abrirlo.`;
+          return;
+        }
+        const text = await readTextFile(fv.absPath).catch(() => null);
+        if (text === null) {
+          fv.error = "No se pudo leer este archivo como texto UTF-8 (puede ser binario o no existir).";
+          return;
+        }
+        if (text.includes("\0")) {
+          fv.error = "Archivo binario detectado. Usá «Externo ↗» para abrirlo con la app del sistema.";
+          return;
+        }
+        const t = theme();
+        fv.originalText = text;
+        fv.editorState?.release?.();
+        fv.editorState = EditorState.new({
+          language: fv.language,
+          readonly: false,
+          value: text,
+          syntax: {
+            keyword: t.ansi5,
+            string: t.ansi2,
+            comment: t.dim,
+            function: t.ansi4,
+            type: t.ansi3,
+            number: t.ansi1,
+            constant: t.ansi6,
+          },
+        });
+        fv.editorState.on("change", (_e, cx) => {
+          const nextDirty = fv.editorState.value() !== fv.originalText;
+          if (nextDirty !== fv.dirty) {
+            fv.dirty = nextDirty;
+            cx.notify();
+          }
+        });
+      } catch {
+        fv.error = "Error al abrir este archivo.";
+      } finally {
+        fv.loading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleFileViewerSave(cx) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.editorState || fv.saving || !fv.dirty) return;
+    const nextValue = fv.editorState.value();
+    fv.saving = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await writeTextFile(fv.absPath, nextValue, null);
+        fv.originalText = nextValue;
+        fv.dirty = false;
+        fv.savedNotice = true;
+        fv.savedTimer?.cancel?.();
+        fv.savedTimer = cx.timer.after(1800, (cx) => {
+          fv.savedNotice = false;
+          fv.savedTimer = null;
+          cx.notify();
+        });
+      } catch {
+        fv.error = "No se pudo guardar el archivo en disco.";
+      } finally {
+        fv.saving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  setFileViewerCopied(kind, text, cx) {
+    const fv = this.fileViewer;
+    if (!fv || typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    fv.copiedKind = kind;
+    fv.copiedTimer?.cancel?.();
+    fv.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (fv.copiedKind === kind) {
+        fv.copiedKind = null;
+        fv.copiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleFileViewerToggleExpand(cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    const isExpanded = Boolean(fv.restoreSize)
+      || (fv.width >= FILE_VIEWER_SIZE_LIMITS.expandedWidth && fv.height >= FILE_VIEWER_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = fv.restoreSize ?? {
+        width: FILE_VIEWER_SIZE_LIMITS.defaultWidth,
+        height: FILE_VIEWER_SIZE_LIMITS.defaultHeight,
+      };
+      fv.width = target.width;
+      fv.height = target.height;
+      fv.restoreSize = null;
+    } else {
+      fv.restoreSize = { width: fv.width, height: fv.height };
+      fv.width = FILE_VIEWER_SIZE_LIMITS.expandedWidth;
+      fv.height = FILE_VIEWER_SIZE_LIMITS.expandedHeight;
+    }
+    saveFileViewerSize(fv.width, fv.height);
+    cx.notify();
+  }
+
+  handleFileViewerResizeStart(axis, event, cx) {
+    const fv = this.fileViewer;
+    if (!fv || !event?.position) return;
+    fv.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: fv.width,
+      startHeight: fv.height,
+    };
+    fv.restoreSize = null;
+    cx.notify();
+  }
+
+  handleFileViewerResizeMove(event, cx) {
+    const fv = this.fileViewer;
+    if (!fv?.resize || !event?.position) return;
+    const dx = event.position.x - fv.resize.startX;
+    const dy = event.position.y - fv.resize.startY;
+    const next = computeResizedFileViewerSize(
+      { width: fv.resize.startWidth, height: fv.resize.startHeight },
+      dx,
+      dy,
+      fv.resize.axis,
+    );
+    if (next.width !== fv.width || next.height !== fv.height) {
+      fv.width = next.width;
+      fv.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleFileViewerResizeEnd(cx) {
+    const fv = this.fileViewer;
+    if (!fv?.resize) return;
+    fv.resize = null;
+    saveFileViewerSize(fv.width, fv.height);
+    cx.notify();
+  }
+
+  // ---- Card 7 (`Files`) methods ----
+
+  detectEditorsOnce(cx) {
+    cx.spawn(async (cx) => {
+      const found = await detectInstalledEditors(exec);
+      this.installedEditors = found;
+      cx.notify();
+    });
+  }
+
+  loadFilesRoot(root, cx) {
+    if (!root) return;
+    this.filesRoot = root;
+    this.filesEntries = new Map();
+    this.filesExpanded = new Set();
+    this.filesIgnored = new Set();
+    this.filesIndex = [];
+    this.filesError = null;
+    this.filesInlineOp = null;
+    this.filesInlineError = null;
+    this.refreshFilesTree(cx);
+  }
+
+  refreshFilesTree(cx) {
+    const root = this.filesRoot;
+    if (!root) return;
+    this.filesLoading = true;
+    const dirsToLoad = ["", ...this.filesExpanded];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const nextEntries = new Map();
+        const allPaths = [];
+        for (const relDir of dirsToLoad) {
+          if (this.filesRoot !== root) return;
+          const absDir = joinRootPath(root, relDir);
+          const list = await listDirectory(exec, absDir).catch(() => null);
+          if (!list) continue;
+          nextEntries.set(relDir, list);
+          for (const item of list) {
+            allPaths.push(relDir ? `${relDir}/${item.name}` : item.name);
+          }
+        }
+        const ignored = await findIgnoredPaths(exec, root, allPaths);
+        if (this.filesRoot !== root) return;
+        this.filesEntries = nextEntries;
+        this.filesIgnored = ignored;
+        this.filesError = null;
+        if (this.filesSearchQuery.trim()) {
+          this.filesIndex = await indexWorkspaceFiles(exec, root, this.filesShowIgnored);
+        }
+      } catch (err) {
+        if (this.filesRoot === root) this.filesError = String(err?.message ?? err ?? "Error leyendo carpeta");
+      } finally {
+        if (this.filesRoot === root) this.filesLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  loadFilesIndex(root, cx) {
+    if (!root) return;
+    cx.spawn(async (cx) => {
+      const list = await indexWorkspaceFiles(exec, root, this.filesShowIgnored);
+      if (this.filesRoot === root) {
+        this.filesIndex = list;
+        cx.notify();
+      }
+    });
+  }
+
+  toggleFilesDir(relDir, cx) {
+    const root = this.filesRoot;
+    if (!root || !relDir) return;
+    if (this.filesExpanded.has(relDir)) {
+      const next = new Set();
+      for (const d of this.filesExpanded) {
+        if (d !== relDir && !d.startsWith(`${relDir}/`)) next.add(d);
+      }
+      this.filesExpanded = next;
+      cx.notify();
+      return;
+    }
+    this.filesExpanded = new Set([...this.filesExpanded, relDir]);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const list = await listDirectory(exec, joinRootPath(root, relDir));
+        if (this.filesRoot !== root) return;
+        const nextEntries = new Map(this.filesEntries);
+        nextEntries.set(relDir, list);
+        this.filesEntries = nextEntries;
+        const relPaths = list.map((item) => `${relDir}/${item.name}`);
+        const ignored = await findIgnoredPaths(exec, root, relPaths);
+        if (this.filesRoot !== root) return;
+        if (ignored.size > 0) {
+          this.filesIgnored = new Set([...this.filesIgnored, ...ignored]);
+        }
+      } catch (err) {
+        if (this.filesRoot === root) this.filesError = String(err?.message ?? err);
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  openFileInViewer(snapshot, relPath) {
+    const root = this.filesRoot;
+    if (!root || !relPath) return;
+    const changeFiles = Array.isArray(snapshot?.changes?.files)
+      ? snapshot.changes.files.map((f) => ({ path: f.path, status: f.status, added: f.added ?? null, deleted: f.deleted ?? null }))
+      : [];
+    const hasGitChange = changeFiles.some((f) => f.path === relPath);
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-file-viewer",
+      props: {
+        inspectFile: {
+          cwd: root,
+          relPath,
+          absPath: joinRootPath(root, relPath),
+          branch: snapshot?.project?.branch ?? null,
+          changeFiles,
+          hasGitChange,
+        },
+      },
+    });
+  }
+
+  startFilesInlineOp(kind, dirOrFrom, cx) {
+    this.filesInlineError = null;
+    if (kind === "rename") {
+      const base = dirOrFrom.split("/").pop() || dirOrFrom;
+      this.filesInlineOp = { kind: "rename", from: dirOrFrom };
+      this.filesInlineInput.set_value(base);
+    } else {
+      this.filesInlineOp = { kind, dir: dirOrFrom || "" };
+      this.filesInlineInput.set_value("");
+    }
+    this.filesInlineInput.focus();
+    cx.notify();
+  }
+
+  confirmFilesInlineOp(cx) {
+    const op = this.filesInlineOp;
+    const root = this.filesRoot;
+    if (!op || !root) return;
+    const raw = this.filesInlineInput.value();
+    const check = validateEntryName(raw);
+    if (!check.ok) {
+      this.filesInlineError = check.error;
+      cx.notify();
+      return;
+    }
+
+    this.filesInlineOp = null;
+    this.filesInlineError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        if (op.kind === "rename") {
+          const parent = op.from.includes("/") ? op.from.slice(0, op.from.lastIndexOf("/")) : "";
+          const toRel = check.value.includes("/") ? check.value : (parent ? `${parent}/${check.value}` : check.value);
+          await renameEntry(exec, root, op.from, toRel);
+        } else {
+          const targetRel = op.dir ? `${op.dir}/${check.value}` : check.value;
+          await createFileOrFolder(exec, writeTextFile, root, targetRel, op.kind === "new-folder");
+          if (op.dir) this.filesExpanded = new Set([...this.filesExpanded, op.dir]);
+        }
+        this.refreshFilesTree(cx);
+      } catch (err) {
+        this.filesError = String(err?.message ?? err ?? "Error en operación de archivo");
+        cx.notify();
+      }
+    });
+  }
+
+  setFilesCopiedPath(relPath, textToCopy, cx) {
+    if (!textToCopy) return;
+    cx.write_to_clipboard(textToCopy);
+    this.filesCopiedPath = relPath;
+    this.filesCopiedTimer?.cancel?.();
+    this.filesCopiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.filesCopiedPath === relPath) {
+        this.filesCopiedPath = null;
+        this.filesCopiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  openFilesMenuPopup(items, onPick, atPosition) {
+    const menuId = `fm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    FILES_MENU_HANDLERS.set(menuId, onPick);
+    const height = Math.min(420, items.reduce((h, i) => h + (i.separator ? 7 : 29), 14));
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width: 235,
+      height,
+      ...(atPosition ? { at: atPosition } : {}),
+      props: {
+        filesMenu: { menuId, items },
+      },
+    });
+  }
+
+  openFilesDotsMenu(event, cx) {
+    const root = this.filesRoot;
+    if (!root) return;
+    const items = [
+      { id: "toggle-ignored", label: "Mostrar archivos ignorados", checked: this.filesShowIgnored },
+      { id: "collapse-all", label: "Colapsar todo", disabled: this.filesExpanded.size === 0 },
+      { id: "refresh", label: "Actualizar árbol" },
+      { separator: true },
+      { id: "open-folder", label: "Abrir carpeta en explorador" },
+    ];
+    for (const ed of this.installedEditors) {
+      items.push({ id: `editor:${ed.bin}`, label: `Abrir en ${ed.label}` });
+    }
+    this.openFilesMenuPopup(items, (item, menuCx) => {
+      if (item.id === "toggle-ignored") {
+        this.filesShowIgnored = !this.filesShowIgnored;
+        saveShowIgnoredState(this.filesShowIgnored);
+        this.refreshFilesTree(cx);
+      } else if (item.id === "collapse-all") {
+        this.filesExpanded = new Set();
+        cx.notify();
+      } else if (item.id === "refresh") {
+        this.refreshFilesTree(cx);
+      } else if (item.id === "open-folder") {
+        exec("xdg-open", [root]).catch(() => {});
+      } else if (item.id.startsWith("editor:")) {
+        const bin = item.id.slice("editor:".length);
+        exec(bin, [root]).catch(() => {});
+      }
+      menuCx.notify?.();
+    }, event?.position ? { x: Math.max(8, event.position.x - 210), y: event.position.y + 8 } : null);
+  }
+
+  openFilesRowContextMenu(snapshot, row, event, cx) {
+    const root = this.filesRoot;
+    if (!root || !row) return;
+    const absPath = joinRootPath(root, row.path);
+    const targetDir = row.dir ? row.path : (row.dirLabel || "");
+    const hasPaste = Boolean(this.filesClipboard?.path);
+    const items = [
+      ...(row.dir
+        ? [
+            { id: "new-file", label: "Archivo nuevo aquí" },
+            { id: "new-folder", label: "Carpeta nueva aquí" },
+          ]
+        : [
+            { id: "open", label: "Abrir en editor flotante" },
+            { id: "open-external", label: "Abrir con app del sistema" },
+            ...(row.dirty ? [{ id: "open-diff", label: "Ver diff" }] : []),
+          ]),
+      { separator: true },
+      { id: "copy-rel", label: "Copiar ruta relativa" },
+      { id: "copy-abs", label: "Copiar ruta absoluta" },
+      { id: "reveal", label: "Mostrar en explorador" },
+      { separator: true },
+      { id: "rename", label: "Renombrar" },
+      { id: "duplicate", label: "Duplicar" },
+      { id: "cut", label: "Cortar" },
+      { id: "copy", label: "Copiar" },
+      { id: "paste", label: hasPaste ? `Pegar (${this.filesClipboard.path.split("/").pop()})` : "Pegar", disabled: !hasPaste },
+      { separator: true },
+      { id: "trash", label: "Mover a la papelera", danger: true },
+    ];
+
+    this.openFilesMenuPopup(items, (item, menuCx) => {
+      if (item.id === "open") {
+        this.openFileInViewer(snapshot, row.path);
+      } else if (item.id === "open-external") {
+        exec("xdg-open", [absPath]).catch(() => {});
+      } else if (item.id === "open-diff") {
+        this.handleInspectChange(snapshot, { path: row.path });
+      } else if (item.id === "copy-rel") {
+        this.setFilesCopiedPath(row.path, row.path, cx);
+      } else if (item.id === "copy-abs") {
+        this.setFilesCopiedPath(row.path, absPath, cx);
+      } else if (item.id === "reveal") {
+        const dirToOpen = row.dir ? absPath : joinRootPath(root, row.dirLabel || "");
+        exec("xdg-open", [dirToOpen]).catch(() => {});
+      } else if (item.id === "new-file") {
+        this.startFilesInlineOp("new-file", targetDir, cx);
+      } else if (item.id === "new-folder") {
+        this.startFilesInlineOp("new-folder", targetDir, cx);
+      } else if (item.id === "rename") {
+        this.startFilesInlineOp("rename", row.path, cx);
+      } else if (item.id === "duplicate") {
+        const siblings = new Set((this.filesEntries.get(row.dirLabel || "") ?? []).map((e) => (row.dirLabel ? `${row.dirLabel}/${e.name}` : e.name)));
+        const destRel = computeDuplicateName(row.path, siblings);
+        cx.spawn(async (cx) => {
+          try {
+            await copyEntry(exec, root, row.path, destRel);
+            this.refreshFilesTree(cx);
+          } catch (err) {
+            this.filesError = String(err?.message ?? err);
+            cx.notify();
+          }
+        });
+      } else if (item.id === "cut") {
+        this.filesClipboard = { mode: "cut", path: row.path };
+        cx.notify();
+      } else if (item.id === "copy") {
+        this.filesClipboard = { mode: "copy", path: row.path };
+        cx.notify();
+      } else if (item.id === "paste" && this.filesClipboard?.path) {
+        const clip = this.filesClipboard;
+        const baseName = clip.path.split("/").pop();
+        const destBase = targetDir ? `${targetDir}/${baseName}` : baseName;
+        const siblings = new Set((this.filesEntries.get(targetDir) ?? []).map((e) => (targetDir ? `${targetDir}/${e.name}` : e.name)));
+        const destRel = siblings.has(destBase) ? computeDuplicateName(destBase, siblings) : destBase;
+        cx.spawn(async (cx) => {
+          try {
+            if (clip.mode === "cut") {
+              await renameEntry(exec, root, clip.path, destRel);
+              this.filesClipboard = null;
+            } else {
+              await copyEntry(exec, root, clip.path, destRel);
+            }
+            this.refreshFilesTree(cx);
+          } catch (err) {
+            this.filesError = String(err?.message ?? err);
+            cx.notify();
+          }
+        });
+      } else if (item.id === "trash") {
+        cx.spawn(async (cx) => {
+          try {
+            await moveEntryToTrash(exec, root, row.path);
+            this.refreshFilesTree(cx);
+          } catch (err) {
+            this.filesError = String(err?.message ?? err);
+            cx.notify();
+          }
+        });
+      }
+      menuCx.notify?.();
+    }, event?.position ? { x: Math.max(8, event.position.x - 190), y: event.position.y + 4 } : null);
+  }
+
+  // ---- Card 8 (`Sessions`) & Floating `Sesiones` Modal methods ----
+
+  async fetchSessionFiles(agentDir, cwd, scope, limit) {
+    const baseRoot = agentDir || this.roots?.[0] || `${home()}/.gentle-shell/agent`;
+    if (!baseRoot) return { items: [], hasMore: false };
+    const sessionsBase = `${baseRoot.replace(/\/+$/, "")}/sessions`;
+    const candidateFiles = [];
+    let hasMore = false;
+
+    if (scope === "project" && cwd) {
+      const slug = encodeSessionDirSlug(cwd);
+      if (slug) {
+        const dir = `${sessionsBase}/${slug}`;
+        const names = (await readdir(dir).catch(() => [])).filter((x) => x.endsWith(".jsonl")).sort().reverse();
+        hasMore = names.length > limit;
+        for (const n of names.slice(0, limit)) {
+          candidateFiles.push(`${dir}/${n}`);
+        }
+      }
+    } else {
+      const res = await exec(
+        "sh",
+        [
+          "-c",
+          'find "$1" -maxdepth 2 -type f -name "*.jsonl" -printf "%T@ %p\\n" 2>/dev/null | sort -rn | head -n "$2" | cut -d" " -f2-',
+          "sess",
+          sessionsBase,
+          String(limit + 1),
+        ],
+        { timeout: 5000 },
+      ).catch(() => null);
+      if (res?.code === 0 && res.stdout) {
+        const all = res.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+        hasMore = all.length > limit;
+        for (const line of all.slice(0, limit)) {
+          candidateFiles.push(line);
+        }
+      }
+    }
+
+    const parsed = [];
+    const nowMs = Date.now();
+    for (const filePath of candidateFiles) {
+      const raw = await readTextFile(filePath).catch(() => null);
+      if (!raw) continue;
+      const summary = parseSessionSummary(raw, filePath, { nowMs });
+      if (summary) parsed.push(summary);
+    }
+    return { items: parsed, hasMore };
+  }
+
+  loadSessionsList(agentDir, cwd, scope, cx) {
+    const baseRoot = agentDir || this.roots?.[0] || `${home()}/.gentle-shell/agent`;
+    if (!baseRoot) return;
+    const reqKey = `${baseRoot.replace(/\/+$/, "")}/sessions|${cwd || ""}|${scope}`;
+    this.sessionsKey = reqKey;
+    this.sessionsLoading = true;
+    this.sessionsError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const { items, hasMore } = await this.fetchSessionFiles(baseRoot, cwd, scope, SESSIONS_PAGE_SIZE);
+        if (this.sessionsKey === reqKey) {
+          this.sessionsList = items;
+          this.sessionsHasMore = hasMore;
+          this.sessionsError = null;
+        }
+      } catch (err) {
+        if (this.sessionsKey === reqKey) {
+          this.sessionsError = String(err?.message ?? err ?? "Error leyendo sesiones");
+        }
+      } finally {
+        if (this.sessionsKey === reqKey) {
+          this.sessionsLoading = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  loadModalSessions(cx) {
+    const sm = this.sessionsModal;
+    if (!sm) return;
+    const reqToken = `${sm.scope}|${sm.limit}|${Date.now()}`;
+    sm.reqToken = reqToken;
+    sm.loading = true;
+    sm.error = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const { items, hasMore } = await this.fetchSessionFiles(sm.agentDir, sm.cwd, sm.scope, sm.limit);
+        if (sm.reqToken === reqToken) {
+          sm.sessions = items;
+          sm.hasMore = hasMore;
+          sm.error = null;
+        }
+      } catch (err) {
+        if (sm.reqToken === reqToken) {
+          sm.error = String(err?.message ?? err ?? "Error leyendo sesiones");
+        }
+      } finally {
+        if (sm.reqToken === reqToken) {
+          sm.loading = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  openSessionsModal(agentDir, cwd, activeSessionId) {
+    const liveIds = this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean);
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-sessions-modal",
+      props: {
+        inspectSessions: {
+          agentDir,
+          cwd,
+          activeSessionId,
+          liveSessionIds: liveIds,
+          scope: this.sessionsScope,
+        },
+      },
+    });
+  }
+
+  handleNewSession(folder) {
+    const argv = buildNewSessionArgv();
+    run("tab.new", {
+      ...(folder ? { folder } : {}),
+      argv,
+      focus: true,
+    });
+  }
+
+  openFirstSessionMatch(sm, cx) {
+    if (!sm) return;
+    const matched = filterAndSortSessions(sm.sessions, {
+      query: sm.searchQuery,
+      activeSessionId: sm.activeSessionId,
+    });
+    const first = matched.find((s) => !s.isActive) ?? matched[0];
+    if (first && !first.isActive) {
+      this.handleResumeSession(first, "resume");
+      closeOverlay(props().overlay);
+    }
+    cx.notify();
+  }
+
+  handleResumeSession(session, mode) {
+    if (!session?.filePath) return;
+    const argv = buildResumeSessionArgv(session.filePath, mode);
+    if (!argv) return;
+    const tabTitle = (session.displayTitle || session.shortId || "Gentle Shell").slice(0, 48);
+    run("tab.new", {
+      name: mode === "fork" ? `Fork · ${tabTitle}` : tabTitle,
+      ...(session.cwd ? { folder: session.cwd } : {}),
+      argv,
+      focus: true,
+    });
+  }
+
+  async trashSessionFile(session, liveSessionIds) {
+    const guard = canTrashSession(session, liveSessionIds);
+    if (!guard.allowed) {
+      throw new Error(guard.reason || "Sesión protegida");
+    }
+    const res = await exec("gio", ["trash", "--", session.filePath], { timeout: 5000 });
+    if (res.code !== 0) {
+      throw new Error((res.stderr || "").trim() || "No se pudo mover la sesión a la papelera (requiere gio trash)");
+    }
+  }
+
+  confirmTrashSession(session, liveSessionIds, cx) {
+    this.confirmingTrashSession = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.trashSessionFile(session, liveSessionIds);
+        this.sessionsList = this.sessionsList.filter((s) => s.id !== session.id);
+        this.sessionsError = null;
+      } catch (err) {
+        this.sessionsError = String(err?.message ?? err ?? "Error moviendo sesión a la papelera");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  confirmModalTrashSession(session, cx) {
+    const sm = this.sessionsModal;
+    if (!sm || !session) return;
+    sm.confirmingTrash = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.trashSessionFile(session, sm.liveSessionIds);
+        sm.sessions = sm.sessions.filter((s) => s.id !== session.id);
+        sm.error = null;
+      } catch (err) {
+        sm.error = String(err?.message ?? err ?? "Error moviendo sesión a la papelera");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  confirmModalRenameSession(cx) {
+    const sm = this.sessionsModal;
+    const sess = sm?.renamingSession;
+    if (!sm || !sess || !sess.filePath) return;
+    const record = buildSessionRenameRecord(sm.renameInput.value(), sess.lastEntryId);
+    if (!record) {
+      sm.renameError = "Ingresá un nombre válido";
+      cx.notify();
+      return;
+    }
+    sm.renamingSession = null;
+    sm.renameError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec(
+          "sh",
+          ["-c", 'printf "%s\\n" "$1" >> "$2"', "sess-ren", JSON.stringify(record), sess.filePath],
+          { timeout: 4000 },
+        );
+        if (res.code !== 0) throw new Error((res.stderr || "").trim() || "No se pudo guardar el nombre");
+        sm.sessions = sm.sessions.map((s) =>
+          s.id === sess.id
+            ? { ...s, name: record.name, isNamed: true, displayTitle: record.name, lastEntryId: record.id }
+            : s,
+        );
+        sm.error = null;
+      } catch (err) {
+        sm.error = String(err?.message ?? err ?? "Error renombrando sesión");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  handleSessionsModalToggleExpand(cx) {
+    const sm = this.sessionsModal;
+    if (!sm) return;
+    const isExpanded = Boolean(sm.restoreSize)
+      || (sm.width >= SESSIONS_MODAL_SIZE_LIMITS.expandedWidth && sm.height >= SESSIONS_MODAL_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = sm.restoreSize ?? {
+        width: SESSIONS_MODAL_SIZE_LIMITS.defaultWidth,
+        height: SESSIONS_MODAL_SIZE_LIMITS.defaultHeight,
+      };
+      sm.width = target.width;
+      sm.height = target.height;
+      sm.restoreSize = null;
+    } else {
+      sm.restoreSize = { width: sm.width, height: sm.height };
+      sm.width = SESSIONS_MODAL_SIZE_LIMITS.expandedWidth;
+      sm.height = SESSIONS_MODAL_SIZE_LIMITS.expandedHeight;
+    }
+    saveSessionsModalSize(sm.width, sm.height);
+    cx.notify();
+  }
+
+  handleSessionsModalResizeStart(axis, event, cx) {
+    const sm = this.sessionsModal;
+    if (!sm || !event?.position) return;
+    sm.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: sm.width,
+      startHeight: sm.height,
+    };
+    sm.restoreSize = null;
+    cx.notify();
+  }
+
+  handleSessionsModalResizeMove(event, cx) {
+    const sm = this.sessionsModal;
+    if (!sm?.resize || !event?.position) return;
+    const dx = event.position.x - sm.resize.startX;
+    const dy = event.position.y - sm.resize.startY;
+    const next = computeResizedSessionsModalSize(
+      { width: sm.resize.startWidth, height: sm.resize.startHeight },
+      dx,
+      dy,
+      sm.resize.axis,
+    );
+    if (next.width !== sm.width || next.height !== sm.height) {
+      sm.width = next.width;
+      sm.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleSessionsModalResizeEnd(cx) {
+    const sm = this.sessionsModal;
+    if (!sm?.resize) return;
+    sm.resize = null;
+    saveSessionsModalSize(sm.width, sm.height);
+    cx.notify();
+  }
+
+  startRenameSession(session, cx) {
+    if (!session) return;
+    this.confirmingTrashSession = null;
+    this.renamingSession = session;
+    this.renameSessionError = null;
+    this.renameSessionInput.set_value(session.name || session.displayTitle || "");
+    this.renameSessionInput.focus();
+    cx.notify();
+  }
+
+  confirmRenameSession(cx) {
+    const sess = this.renamingSession;
+    if (!sess || !sess.filePath) return;
+    const newName = this.renameSessionInput.value();
+    const record = buildSessionRenameRecord(newName, sess.lastEntryId);
+    if (!record) {
+      this.renameSessionError = "Ingresá un nombre válido";
+      cx.notify();
+      return;
+    }
+
+    this.renamingSession = null;
+    this.renameSessionError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec(
+          "sh",
+          ["-c", 'printf "%s\\n" "$1" >> "$2"', "sess-ren", JSON.stringify(record), sess.filePath],
+          { timeout: 4000 },
+        );
+        if (res.code !== 0) {
+          throw new Error((res.stderr || "").trim() || "No se pudo guardar el nombre");
+        }
+        // Update in-memory list immediately for snappy feedback
+        this.sessionsList = this.sessionsList.map((s) =>
+          s.id === sess.id
+            ? { ...s, name: record.name, isNamed: true, displayTitle: record.name, lastEntryId: record.id }
+            : s,
+        );
+        this.sessionsError = null;
+      } catch (err) {
+        this.sessionsError = String(err?.message ?? err ?? "Error renombrando sesión");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  setSessionCopied(sessionId, text, cx) {
+    if (!text) return;
+    cx.write_to_clipboard(text);
+    this.sessionsCopiedId = sessionId;
+    this.sessionsCopiedTimer?.cancel?.();
+    this.sessionsCopiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.sessionsCopiedId === sessionId) {
+        this.sessionsCopiedId = null;
+        this.sessionsCopiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  openSessionContextMenu(session, event, cx, modalRef = null) {
+    if (!session) return;
+    const liveIds = modalRef
+      ? modalRef.liveSessionIds
+      : new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean));
+    const trashCheck = canTrashSession(session, liveIds);
+    const items = [
+      { id: "resume", label: "Reanudar en nueva pestaña", disabled: session.isActive },
+      { id: "fork", label: "Forkear en nueva pestaña" },
+      { separator: true },
+      { id: "rename", label: "Renombrar sesión" },
+      { separator: true },
+      { id: "copy-id", label: "Copiar ID de sesión" },
+      { id: "copy-path", label: "Copiar ruta del archivo .jsonl" },
+      { separator: true },
+      { id: "trash", label: "Mover a la papelera", danger: true, disabled: !trashCheck.allowed },
+    ];
+    this.openFilesMenuPopup(items, (item, menuCx) => {
+      if (item.id === "resume") this.handleResumeSession(session, "resume");
+      else if (item.id === "fork") this.handleResumeSession(session, "fork");
+      else if (item.id === "rename") {
+        if (modalRef) {
+          modalRef.confirmingTrash = null;
+          modalRef.renamingSession = session;
+          modalRef.renameError = null;
+          modalRef.renameInput.set_value(session.name || session.displayTitle || "");
+          modalRef.renameInput.focus();
+          cx.notify();
+        } else {
+          this.startRenameSession(session, cx);
+        }
+      } else if (item.id === "trash" && trashCheck.allowed) {
+        if (modalRef) {
+          modalRef.renamingSession = null;
+          modalRef.confirmingTrash = session;
+          cx.notify();
+        } else {
+          this.renamingSession = null;
+          this.confirmingTrashSession = session;
+          cx.notify();
+        }
+      } else if (item.id === "copy-id") this.setSessionCopied(session.id, session.id, cx);
+      else if (item.id === "copy-path") this.setSessionCopied(session.id, session.filePath, cx);
+      menuCx.notify?.();
+    }, event?.position ? { x: Math.max(8, event.position.x - 200), y: event.position.y + 4 } : null);
+  }
+
+  handleCancelAgent(snapshot, agentId, cx) {
+    if (!snapshot || !agentId || this.cancellingAgents.has(agentId)) return;
+    this.cancellingAgents.add(agentId);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await dispatchCancelSubagent(snapshot, agentId, writeTextFile);
+      } finally {
+        cx.timer.after(1500, (cx) => {
+          this.cancellingAgents.delete(agentId);
+          this.scheduleRefresh(cx, false);
+          cx.notify();
+        });
+      }
+    });
+  }
+
+  handleRefreshUsage(snapshot, provider, cx) {
+    if (!snapshot || this.refreshingUsage) return;
+    this.refreshingUsage = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await dispatchRefreshUsage(snapshot, provider, writeTextFile);
+      } finally {
+        cx.timer.after(2200, (cx) => {
+          this.refreshingUsage = false;
+          this.scheduleRefresh(cx, false);
+          cx.notify();
+        });
+      }
+    });
+  }
+
+  ensureWatchers(roots, cx) {
+    const wanted = new Set();
+    for (const root of roots) {
+      wanted.add(`${root}/desktop/sessions`);
+      wanted.add(`${root}/desktop/bridge`);
+    }
+    for (const [dir, handle] of this.watchers) {
+      if (!wanted.has(dir)) {
+        handle.cancel?.();
+        this.watchers.delete(dir);
+      }
+    }
+    for (const dir of wanted) {
+      if (this.watchers.has(dir)) continue;
+      const entry = { active: true, pending: null, cancel: () => { entry.active = false; entry.pending?.cancel?.(); } };
+      this.watchers.set(dir, entry);
+      cx.spawn(async (cx) => {
+        try {
+          while (entry.active && this.watchers.get(dir) === entry) {
+            entry.pending = watchFolder(dir);
+            const changed = await entry.pending;
+            if (!entry.active || this.watchers.get(dir) !== entry) break;
+            if (Array.isArray(changed) && changed.length > 0) {
+              this.scheduleRefresh(cx, false);
+            }
+          }
+        } catch {
+          if (this.watchers.get(dir) === entry) this.watchers.delete(dir);
+        }
+      });
+    }
+  }
+
+  async resolveAlivePids(pids) {
+    const unique = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
+    if (!unique.length) return null;
+    const now = Date.now();
+    const needsCheck = now - this.pidCheckedAt >= PID_CACHE_TTL_MS || unique.some((p) => !this.pidAlive.has(p));
+    if (!needsCheck) return this.pidAlive;
+
+    try {
+      const res = await exec("ps", ["-p", unique.join(","), "-o", "pid="], { timeout: 3000 });
+      if (res.code === 0 || (res.code === 1 && !(res.stderr ?? "").trim())) {
+        const alive = new Set(
+          (res.stdout ?? "")
+            .split(/\s+/)
+            .map((tok) => Number.parseInt(tok, 10))
+            .filter((n) => Number.isInteger(n) && n > 0),
+        );
+        this.pidAlive = new Map(unique.map((p) => [p, alive.has(p)]));
+        this.pidCheckedAt = now;
+        return this.pidAlive;
+      }
+    } catch {
+      // Fail open if `ps` is unavailable: treat snapshots as live.
+    }
+    return null;
+  }
+
+  async fetchTerminalMeta(terminal) {
+    if (!terminal || terminal.includes("/")) return null;
+    try {
+      const res = await hc(["get", terminal, "--json"]);
+      if (res.code !== 0 || !res.stdout) return null;
+      const info = JSON.parse(res.stdout);
+      const meta = {
+        terminalPid: typeof info?.pid === "number" ? info.pid : null,
+        foregroundPid: typeof info?.foreground?.pid === "number" ? info.foreground.pid : null,
+        cwd: typeof info?.foreground?.cwd === "string" ? info.foreground.cwd : (typeof info?.cwd === "string" ? info.cwd : null),
+        fetchedAt: Date.now(),
+      };
+      this.terminalMeta.set(terminal, meta);
+      return meta;
+    } catch {
+      return null;
+    }
+  }
+
+  async resolveOddTaskFileForSnapshot(snapshot) {
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd;
+    const items = snapshot?.todo?.items;
+    if (!cwd || !Array.isArray(items) || !items.length) return null;
+
+    const signature = `${cwd}|${items.map((i) => i?.title ?? "").join("|")}`;
+    const cached = this.oddFileCache.get(snapshot.identity.sessionId);
+    if (cached && cached.signature === signature) return cached.path;
+
+    const oddDir = `${cwd.replace(/\/+$/, "")}/odd/tasks`;
+    let names = [];
+    try {
+      names = (await readdir(oddDir)).filter((n) => n.endsWith(".md")).slice(0, 20);
+    } catch {
+      names = [];
+    }
+
+    const candidates = [];
+    for (const name of names) {
+      const fullPath = `${oddDir}/${name}`;
+      const content = await readTextFile(fullPath).catch(() => null);
+      if (typeof content === "string") candidates.push({ path: fullPath, content });
+    }
+
+    const matched = matchOddTaskFile(items, candidates);
+    this.oddFileCache.set(snapshot.identity.sessionId, { signature, path: matched });
+    return matched;
+  }
+
+  async loadHistoricalGentleTasks(snapshot) {
+    const agentDir = snapshot?.identity?.agentDir;
+    const sessionId = typeof snapshot?.identity?.sessionId === "string"
+      ? snapshot.identity.sessionId.trim()
+      : "";
+    if (!agentDir || !sessionId) return [];
+
+    const cacheKey = `${agentDir}|${sessionId}`;
+    const cached = this.historyCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 15_000) return cached.items;
+
+    const tasksDir = `${agentDir.replace(/\/+$/, "")}/gentle-agents/tasks`;
+    let names = [];
+    try {
+      names = (await readdir(tasksDir)).filter((n) => n.endsWith(".json")).sort().reverse().slice(0, 60);
+    } catch {
+      names = [];
+    }
+
+    const matched = [];
+    for (const name of names) {
+      const fullPath = `${tasksDir}/${name}`;
+      const raw = await readTextFile(fullPath).catch(() => null);
+      if (!raw) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const task = parsed?.task;
+      if (!task || typeof task.id !== "string") continue;
+      if (!matchesSessionHistoricalTask(task, sessionId)) continue;
+      const threadSummary = parseGentleAgentTask(raw);
+      matched.push({
+        id: task.id,
+        parentSessionId: task.parentSessionId,
+        agent: task.agent,
+        label: task.label ?? task.explicitLabel ?? null,
+        status: task.status,
+        model: task.model ?? null,
+        thinking: task.thinking ?? null,
+        startedAt: task.startedAt ?? task.createdAt ?? null,
+        endedAt: task.endedAt ?? null,
+        prompt: threadSummary.prompt,
+        currentStep: threadSummary.currentStep,
+        threadPath: fullPath,
+      });
+      if (matched.length >= 6) break;
+    }
+
+    this.historyCache.set(cacheKey, { at: Date.now(), items: matched });
+    return matched;
+  }
+
+  async loadFallbackMcpServers(snapshot, targetCwd) {
+    const agentDir = snapshot?.identity?.agentDir;
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? targetCwd ?? "";
+    if (!agentDir) return [];
+    const cacheKey = `${agentDir}|${cwd}`;
+    const cached = this.mcpFallbackCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 15_000) return cached.items;
+
+    const [globalRaw, projectRaw] = await Promise.all([
+      readTextFile(`${agentDir.replace(/\/+$/, "")}/mcp.json`).catch(() => null),
+      cwd ? readTextFile(`${cwd.replace(/\/+$/, "")}/.pi/mcp.json`).catch(() => null) : Promise.resolve(null),
+    ]);
+    const items = parseMcpConfigFallback(globalRaw, projectRaw);
+    this.mcpFallbackCache.set(cacheKey, { at: Date.now(), items });
+    return items;
+  }
+
+  scheduleRefresh(cx, forceMeta) {
+    if (this.loading) return;
+    this.loading = true;
+    const ctx = readFocusedContext();
+    const homeDir = home();
+    const appHomeDir = appHome();
+
+    cx.spawn(async (cx) => {
+      try {
+        const rootsOverride = await readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null);
+        const roots = resolveRoots(homeDir, rootsOverride);
+        this.roots = roots;
+
+        const loaded = [];
+        const companions = new Map();
+
+        for (const root of roots) {
+          const sessionsDir = `${root}/desktop/sessions`;
+          let files = [];
+          try {
+            files = (await readdir(sessionsDir)).filter((name) => name.endsWith(".json"));
+          } catch {
+            files = [];
+          }
+          for (const name of files) {
+            const fullPath = `${sessionsDir}/${name}`;
+            const raw = await readTextFile(fullPath).catch(() => null);
+            const snap = parseDesktopSnapshot(raw);
+            if (snap) {
+              snap.sourcePath = fullPath;
+              loaded.push(snap);
+            }
+          }
+
+          const bridgeDir = `${root}/desktop/bridge`;
+          let bridgeFiles = [];
+          try {
+            bridgeFiles = (await readdir(bridgeDir)).filter((name) => name.endsWith(".json"));
+          } catch {
+            bridgeFiles = [];
+          }
+          for (const name of bridgeFiles) {
+            const raw = await readTextFile(`${bridgeDir}/${name}`).catch(() => null);
+            const companion = parseBridgeCompanion(raw);
+            if (companion) companions.set(companion.sessionId, companion);
+          }
+        }
+
+        const pidMap = await this.resolveAlivePids([
+          ...loaded.map((s) => s.identity?.pid),
+          ...[...companions.values()].map((c) => c.pid),
+        ]);
+        const liveSnapshots = pidMap
+          ? loaded.filter((s) => !Number.isInteger(s.identity?.pid) || pidMap.get(s.identity.pid) !== false)
+          : loaded;
+        if (pidMap) {
+          for (const [sid, comp] of companions) {
+            if (Number.isInteger(comp.pid) && pidMap.get(comp.pid) === false) {
+              companions.delete(sid);
+            }
+          }
+        }
+
+        const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+        if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > 5000)) {
+          await this.fetchTerminalMeta(ctx.terminal);
+        }
+
+        const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+        const { snapshot: activeSnap } = matchSessionSnapshot(
+          {
+            pane: ctx.pane,
+            terminal: ctx.terminal,
+            terminalPid: meta?.terminalPid ?? null,
+            foregroundPid: meta?.foregroundPid ?? null,
+            cwd: meta?.cwd ?? ctx.cwd,
+            realCwd: ctx.cwd,
+          },
+          liveSnapshots,
+        );
+        if (activeSnap && !this.composerMode) {
+          await this.resolveOddTaskFileForSnapshot(activeSnap);
+          const comp = companions.get(activeSnap.identity.sessionId) ?? null;
+          const liveSteps = new Map();
+          const agySubs = Array.isArray(comp?.subagents) ? comp.subagents : [];
+          for (const sub of agySubs) {
+            const tp = resolveAgentThreadPath({ source: "agy", ...sub }, activeSnap, homeDir);
+            if (!tp) continue;
+            const raw = await readTextFile(tp).catch(() => null);
+            if (!raw) continue;
+            const parsed = parseAgyTranscript(raw);
+            if (parsed.currentStep || parsed.prompt) {
+              liveSteps.set(sub.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+            }
+          }
+          const gentleItems = Array.isArray(activeSnap.agents?.items) ? activeSnap.agents.items : [];
+          for (const ga of gentleItems) {
+            const tp = resolveAgentThreadPath({ source: "gentle", id: ga.id }, activeSnap, homeDir);
+            if (!tp) continue;
+            const raw = await readTextFile(tp).catch(() => null);
+            if (!raw) continue;
+            const parsed = parseGentleAgentTask(raw);
+            if (parsed.currentStep || parsed.prompt) {
+              liveSteps.set(ga.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+            }
+          }
+          this.agentLiveSteps = liveSteps;
+          this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap);
+          this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
+        } else {
+          this.agentLiveSteps = new Map();
+          this.historicalTasks = [];
+          this.fallbackMcpServers = [];
+        }
+
+        this.snapshots = liveSnapshots;
+        this.companions = companions;
+        SHARED_FEED_CACHE.snapshots = liveSnapshots;
+        SHARED_FEED_CACHE.companions = companions;
+        SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
+        cx.timer.after(1, (cx) => {
+          this.ensureWatchers(roots, cx);
+          cx.notify();
+        });
+      } finally {
+        this.loading = false;
+      }
+    });
+  }
+
+  renderStatusBadge(snapshot, t) {
+    if (!snapshot) return null;
+    const state = snapshot.activity?.state ?? "idle";
+    const label = snapshot.activity?.label ?? (state === "working" ? "Working" : state === "blocked" ? "Blocked" : "Idle");
+    const color = state === "working"
+      ? (t.working ?? t.accent)
+      : state === "blocked"
+        ? (t.blocked ?? t.accent)
+        : (t.done ?? t.muted);
+
+    return h_flex()
+      .gap(5)
+      .items_center()
+      .flex_none()
+      .child(div().size(6).rounded_full().bg(color))
+      .child(div().text_size(11).text_color(t.muted).child(label));
+  }
+
+  render(cx) {
+    const t = theme();
+    if (this.contextPopover) {
+      const cp = this.contextPopover;
+      const model = buildComposerModel(cp.snapshot, {
+        messageBreakdown: cp.messageBreakdown,
+        machine: cp.machine,
+        autoCompactEnabled: cp.autoCompactEnabled,
+      });
+      return renderContextPopover(model, t, {
+        scrollHandle: cp.scroll,
+        sessionInfoOpen: cp.sessionInfoOpen,
+        compactSent: cp.compactSent,
+        copiedField: cp.copiedField,
+        savingAutoCompact: cp.savingAutoCompact,
+        onToggleSessionInfo: (cx) => {
+          cp.sessionInfoOpen = !cp.sessionInfoOpen;
+          cx.notify();
+        },
+        onCompactNow: (cx) => this.handleContextCompactNow(cx),
+        onToggleAutoCompact: (next, cx) => this.handleContextToggleAutoCompact(next, cx),
+        onCopyField: (id, value, cx) => this.handleContextCopyField(id, value, cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
+    if (this.composerMode) {
+      const ctx = readFocusedContext();
+      const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
+      if (!checking() && termKey !== this.lastTerminalKey) {
+        this.lastTerminalKey = termKey;
+        this.scheduleRefresh(cx, true);
+      }
+      const snapshot = this.resolveComposerSnapshot(ctx, cx);
+      const companion = snapshot?.identity?.sessionId
+        ? this.companions.get(snapshot.identity.sessionId) ?? null
+        : null;
+      const model = buildComposerModel(snapshot, { machine: ctx.machine });
+      const mascot = resolveMascotState(snapshot, companion, {
+        frameIndex: this.mascotFrame,
+        rotationTick: this.mascotRotation,
+      });
+      this.syncMascotTimer(mascot.active, cx);
+      return renderComposerBar(model, t, {
+        mascot,
+        voice: this.voice,
+        autocomplete: this.composerAc,
+        attachments: this.composerAttachments,
+        textareaState: this.composerInput,
+        hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
+        focused: this.composerFocused,
+        sending: this.composerSending,
+        onSubmit: (cx) => this.handleComposerSubmit(cx),
+        onStop: (cx) => this.handleComposerStop(cx),
+        onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
+        onOpenChanges: () => {
+          const firstFile = snapshot?.changes?.files?.[0] ?? null;
+          if (snapshot && firstFile) {
+            this.handleInspectChange(snapshot, firstFile);
+          } else {
+            run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+            run("layout.show", { id: "panel" });
+          }
+        },
+        onPlusClick: (cx) => {
+          if (this.composerInput) {
+            if (this.composerAc?.open && this.composerText.trim() === "/") {
+              this.closeComposerAutocomplete();
+              this.composerInput.set_value("");
+              this.composerText = "";
+            } else {
+              this.composerInput.set_value("/");
+              this.composerText = "/";
+              this.updateComposerAutocomplete("/", cx);
+            }
+            this.composerInput.focus?.();
+            cx.notify();
+          }
+        },
+        onAttachClick: (cx) => this.handleComposerAttachClick(cx),
+        onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
+        onDropPaths: (paths, cx) => this.stageComposerAttachmentPaths(paths, cx),
+        onAutocompletePick: (item, cx) => this.acceptComposerAutocomplete(item, cx),
+        onMascotClick: (m) => this.handleComposerMascotClick(m, snapshot),
+        onVoiceToggle: (cx) => this.handleComposerVoiceToggle(cx),
+        onVoiceCancel: (cx) => this.handleComposerVoiceCancel(cx),
+        onAutocompleteKey: (key, cx) => this.handleComposerAutocompleteKey(key, cx),
+      });
+    }
+
+    if (this.inspector) {
+      const ins = this.inspector;
+      const isExpanded = Boolean(ins.restoreSize)
+        || (ins.width >= INSPECTOR_SIZE_LIMITS.expandedWidth && ins.height >= INSPECTOR_SIZE_LIMITS.expandedHeight);
+      return renderAgentInspector({
+        agent: ins.agent,
+        thread: ins.thread,
+        loading: ins.loading,
+        copiedPath: ins.copiedKind === "path",
+        copiedMarkdown: ins.copiedKind === "markdown",
+        width: ins.width,
+        height: ins.height,
+        isExpanded,
+        isResizing: Boolean(ins.resize),
+        focusHandle: ins.focus,
+        scroll: this.scroll,
+        t,
+        onCopyPath: (_e, cx) => {
+          if (!ins.agent?.threadPath) return;
+          this.setInspectorCopied("path", ins.agent.threadPath, cx);
+        },
+        onCopyMarkdown: (_e, cx) => this.handleInspectorCopyMarkdown(cx),
+        onToggleExpand: (_e, cx) => this.handleInspectorToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleInspectorResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleInspectorResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleInspectorResizeEnd(cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
+    if (this.diffInspector) {
+      const di = this.diffInspector;
+      const diffState = di.selectedPath ? (di.diffCache.get(di.selectedPath) ?? null) : null;
+      const isExpanded = Boolean(di.restoreSize)
+        || (di.width >= DIFF_INSPECTOR_SIZE_LIMITS.expandedWidth && di.height >= DIFF_INSPECTOR_SIZE_LIMITS.expandedHeight);
+      return renderDiffInspector({
+        cwd: di.cwd,
+        files: di.files,
+        selectedPath: di.selectedPath,
+        branch: di.branch,
+        repoContext: di.repoContext,
+        treeFilter: di.treeFilter,
+        collapsedDirs: di.collapsedDirs,
+        viewMode: di.viewMode,
+        diffState,
+        copiedKind: di.copiedKind,
+        width: di.width,
+        height: di.height,
+        isExpanded,
+        isResizing: Boolean(di.resize),
+        focusHandle: di.focus,
+        treeScroll: di.treeScroll,
+        diffScroll: di.diffScroll,
+        t,
+        onSelectFile: (relPath, cx) => {
+          di.selectedPath = relPath;
+          this.loadDiffForPath(relPath, cx);
+          cx.notify();
+        },
+        onToggleDir: (dirKey, cx) => {
+          const next = new Set(di.collapsedDirs);
+          if (next.has(dirKey)) next.delete(dirKey);
+          else next.add(dirKey);
+          di.collapsedDirs = next;
+          cx.notify();
+        },
+        onSetFilter: (filter, cx) => {
+          di.treeFilter = filter;
+          cx.notify();
+        },
+        onSetViewMode: (mode, cx) => {
+          di.viewMode = mode;
+          cx.notify();
+        },
+        onCopyPath: (_e, cx) => {
+          if (!di.selectedPath) return;
+          this.setDiffCopied("path", di.selectedPath, cx);
+        },
+        onCopyAbsPath: (absPath, cx) => {
+          if (!absPath) return;
+          this.setDiffCopied("absPath", absPath, cx);
+        },
+        onCopyDiff: (_e, cx) => {
+          const rawDiff = diffState?.parsed?.rawDiff;
+          if (!rawDiff) return;
+          this.setDiffCopied("diff", rawDiff, cx);
+        },
+        onOpenUrl: (url, cx) => {
+          if (typeof url === "string" && url.startsWith("https://")) {
+            cx.open_url(url);
+          }
+        },
+        onOpenFolder: (dir) => {
+          if (typeof dir === "string" && dir.startsWith("/")) {
+            exec("xdg-open", [dir]).catch(() => {});
+          }
+        },
+        onToggleExpand: (_e, cx) => this.handleDiffToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleDiffResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleDiffResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleDiffResizeEnd(cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
+    if (this.fileViewer) {
+      const fv = this.fileViewer;
+      const isExpanded = Boolean(fv.restoreSize)
+        || (fv.width >= FILE_VIEWER_SIZE_LIMITS.expandedWidth && fv.height >= FILE_VIEWER_SIZE_LIMITS.expandedHeight);
+      const font = fv.editorState ? settings() : null;
+      return renderFileViewer({
+        relPath: fv.relPath,
+        absPath: fv.absPath,
+        language: fv.language,
+        editorState: fv.editorState,
+        font,
+        loading: fv.loading,
+        error: fv.error,
+        dirty: fv.dirty,
+        saving: fv.saving,
+        savedNotice: fv.savedNotice,
+        hasGitChange: fv.hasGitChange,
+        copiedKind: fv.copiedKind,
+        width: fv.width,
+        height: fv.height,
+        isExpanded,
+        isResizing: Boolean(fv.resize),
+        focusHandle: fv.focus,
+        t,
+        onSave: (_e, cx) => this.handleFileViewerSave(cx),
+        onOpenDiff: () => {
+          openOverlay({
+            mod: "thiscloud-gentle-panel",
+            kind: "window",
+            frame: "none",
+            key: "thiscloud-diff-inspector",
+            props: {
+              inspectChange: {
+                cwd: fv.cwd,
+                branch: fv.branch,
+                files: fv.changeFiles,
+                selectedPath: fv.relPath,
+              },
+            },
+          });
+        },
+        onCopyPath: (_e, cx) => this.setFileViewerCopied("path", fv.absPath, cx),
+        onCopyContent: (_e, cx) => {
+          const val = fv.editorState?.value?.();
+          if (typeof val === "string") this.setFileViewerCopied("content", val, cx);
+        },
+        onOpenExternal: () => {
+          if (fv.absPath) exec("xdg-open", [fv.absPath]).catch(() => {});
+        },
+        onToggleExpand: (_e, cx) => this.handleFileViewerToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleFileViewerResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleFileViewerResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleFileViewerResizeEnd(cx),
+        onClose: () => {
+          fv.editorState?.release?.();
+          closeOverlay(props().overlay);
+        },
+      });
+    }
+
+    if (this.filesMenu) {
+      const fm = this.filesMenu;
+      const overlayId = props().overlay;
+      return renderFilesPopupMenu({
+        items: fm.items,
+        focusHandle: fm.focus,
+        t,
+        onPick: (item, cx) => {
+          const handler = FILES_MENU_HANDLERS.get(fm.menuId);
+          FILES_MENU_HANDLERS.delete(fm.menuId);
+          closeOverlay(overlayId);
+          handler?.(item, cx);
+        },
+        onClose: () => {
+          FILES_MENU_HANDLERS.delete(fm.menuId);
+          closeOverlay(overlayId);
+        },
+      });
+    }
+
+    if (this.sessionsModal) {
+      const sm = this.sessionsModal;
+      const isExpanded = Boolean(sm.restoreSize)
+        || (sm.width >= SESSIONS_MODAL_SIZE_LIMITS.expandedWidth && sm.height >= SESSIONS_MODAL_SIZE_LIMITS.expandedHeight);
+      return renderSessionsModal({
+        cwd: sm.cwd,
+        sessions: sm.sessions,
+        hasMore: sm.hasMore,
+        activeSessionId: sm.activeSessionId,
+        liveSessionIds: sm.liveSessionIds,
+        scope: sm.scope,
+        loading: sm.loading,
+        error: sm.error,
+        searchInput: sm.searchInput,
+        searchQuery: sm.searchQuery,
+        renamingSession: sm.renamingSession,
+        renameInput: sm.renameInput,
+        renameError: sm.renameError,
+        confirmingTrash: sm.confirmingTrash,
+        copiedId: sm.copiedId,
+        width: sm.width,
+        height: sm.height,
+        isExpanded,
+        isResizing: Boolean(sm.resize),
+        focusHandle: sm.focus,
+        listScroll: sm.listScroll,
+        t,
+        onSetScope: (nextScope, cx) => {
+          if (sm.scope === nextScope) return;
+          sm.scope = nextScope;
+          sm.limit = SESSIONS_PAGE_SIZE;
+          this.loadModalSessions(cx);
+        },
+        onRefresh: (cx) => this.loadModalSessions(cx),
+        onClearSearch: (_e, cx) => {
+          sm.searchInput.set_value("");
+          sm.searchQuery = "";
+          cx.notify();
+        },
+        onLoadOlder: (cx) => {
+          sm.limit += SESSIONS_PAGE_SIZE;
+          this.loadModalSessions(cx);
+        },
+        onNewSession: () => {
+          this.handleNewSession(sm.cwd);
+          closeOverlay(props().overlay);
+        },
+        onResumeSession: (sess, mode) => {
+          this.handleResumeSession(sess, mode);
+          closeOverlay(props().overlay);
+        },
+        onStartRename: (sess, cx) => {
+          sm.confirmingTrash = null;
+          sm.renamingSession = sess;
+          sm.renameError = null;
+          sm.renameInput.set_value(sess.name || sess.displayTitle || "");
+          sm.renameInput.focus();
+          cx.notify();
+        },
+        onConfirmRename: (cx) => this.confirmModalRenameSession(cx),
+        onCancelRename: (cx) => {
+          sm.renamingSession = null;
+          sm.renameError = null;
+          cx.notify();
+        },
+        onRequestTrash: (sess, cx) => {
+          sm.renamingSession = null;
+          sm.confirmingTrash = sess;
+          cx.notify();
+        },
+        onConfirmTrash: (sess, cx) => this.confirmModalTrashSession(sess, cx),
+        onCancelTrash: (cx) => {
+          sm.confirmingTrash = null;
+          cx.notify();
+        },
+        onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx, sm),
+        onToggleExpand: (_e, cx) => this.handleSessionsModalToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleSessionsModalResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleSessionsModalResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleSessionsModalResizeEnd(cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
+    const ctx = readFocusedContext();
+    const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
+    if (!checking() && termKey !== this.lastTerminalKey) {
+      this.lastTerminalKey = termKey;
+      this.changesShowAll = false;
+      this.mcpShowDisabled = false;
+      cx.timer.after(1, (cx) => this.scheduleRefresh(cx, true));
+    }
+
+    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+    const target = {
+      pane: ctx.pane,
+      terminal: ctx.terminal,
+      terminalPid: meta?.terminalPid ?? null,
+      foregroundPid: meta?.foregroundPid ?? null,
+      cwd: meta?.cwd ?? ctx.cwd,
+      realCwd: ctx.cwd,
+    };
+
+    const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+    const companion = snapshot ? this.companions.get(snapshot.identity.sessionId) ?? null : null;
+    const oddTaskFile = snapshot ? (this.oddFileCache.get(snapshot.identity.sessionId)?.path ?? null) : null;
+    const activeFilesRoot = !ctx.machine
+      ? (snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? meta?.cwd ?? ctx.cwd ?? null)
+      : null;
+    if (!checking() && activeFilesRoot && activeFilesRoot !== this.filesRoot) {
+      const nextRoot = activeFilesRoot;
+      cx.timer.after(1, (cx) => {
+        if (this.filesRoot !== nextRoot) this.loadFilesRoot(nextRoot, cx);
+      });
+    }
+    const activeAgentDir = snapshot?.identity?.agentDir ?? this.roots?.[0] ?? null;
+    const expectedSessionsKey = activeAgentDir
+      ? `${activeAgentDir.replace(/\/+$/, "")}/sessions|${activeFilesRoot || ""}|${this.sessionsScope}`
+      : null;
+    if (!checking() && expectedSessionsKey && expectedSessionsKey !== this.sessionsKey) {
+      const nextDir = activeAgentDir;
+      const nextCwd = activeFilesRoot;
+      const nextScope = this.sessionsScope;
+      cx.timer.after(1, (cx) => {
+        if (this.sessionsKey !== expectedSessionsKey) {
+          this.loadSessionsList(nextDir, nextCwd, nextScope, cx);
+        }
+      });
+    }
+
+    const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
+    const modelId = snapshot?.model?.id ?? null;
+    const isAgyBridge = Boolean(snapshot?.isAgyBridge || companion?.provider === "agy-cli");
+
+    const topHeader = h_flex()
+      .id("gentle-panel-header")
+      .w_full()
+      .px(12)
+      .py(9)
+      .gap(8)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).flex_none().child("Gentle Shell"))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(projectLabel))
+      .when(isAgyBridge, (el) =>
+        el.child(
+          div()
+            .px(6)
+            .py(1.5)
+            .rounded(5)
+            .bg(t.selected)
+            .text_size(10.5)
+            .font_medium()
+            .text_color(t.accent)
+            .flex_none()
+            .child(modelId ? `agy-cli · ${modelId}` : "agy-cli"),
+        ),
+      )
+      .when(Boolean(snapshot), (el) => el.child(this.renderStatusBadge(snapshot, t)));
+
+    return v_flex()
+      .id("thiscloud-gentle-panel")
+      .size_full()
+      .min_h(0)
+      .bg(t.background)
+      .child(topHeader)
+      .child(
+        v_flex()
+          .id("gentle-panel-cards")
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .p(10)
+          .gap(10)
+          .overflow_y_scrollbar()
+          .mode("hover")
+          .track_scroll(this.scroll)
+          .when(Boolean(ctx.machine), (el) =>
+            el.child(
+              div()
+                .w_full()
+                .px(10)
+                .py(8)
+                .rounded(8)
+                .border(1)
+                .border_color(t.border)
+                .bg(t.chrome)
+                .text_size(11.5)
+                .text_color(t.muted)
+                .child(`Remote space (${ctx.machine}): local desktop feeds apply to local sessions.`),
+            ),
+          )
+          .child(
+            renderTodosCard(snapshot, t, {
+              collapsed: Boolean(this.collapsed.todos),
+              copiedKind: this.copiedKind,
+              oddTaskFile,
+              projectLabel,
+              onToggle: (_e, cx) => this.toggleCard("todos", cx),
+              onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
+            }),
+          )
+          .child(
+            renderAgentsCard(snapshot, companion, t, {
+              collapsed: Boolean(this.collapsed.agents),
+              cancellingIds: this.cancellingAgents,
+              liveStepsById: this.agentLiveSteps,
+              historicalTasks: this.historicalTasks,
+              homeDir: home(),
+              onToggle: (_e, cx) => this.toggleCard("agents", cx),
+              onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
+              onInspectAgent: (agent) => this.handleInspectAgent(agent),
+            }),
+          )
+          .child(
+            renderChangesCard(snapshot, t, {
+              collapsed: Boolean(this.collapsed.changes),
+              showAll: Boolean(this.changesShowAll),
+              copiedPath: this.copiedChangePath,
+              onToggle: (_e, cx) => this.toggleCard("changes", cx),
+              onToggleShowAll: (_e, cx) => {
+                this.changesShowAll = !this.changesShowAll;
+                cx.notify();
+              },
+              onOpenChangesTab: () => this.handleOpenChangesTab(),
+              onInspectFile: (file) => this.handleInspectChange(snapshot, file),
+              onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
+            }),
+          )
+          .child(
+            renderStatsCard(snapshot, t, {
+              collapsed: Boolean(this.collapsed.stats),
+              refreshingUsage: Boolean(this.refreshingUsage),
+              onToggle: (_e, cx) => this.toggleCard("stats", cx),
+              onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
+            }),
+          )
+          .child(
+            renderIntegrationsCard(snapshot, companion, t, {
+              collapsed: Boolean(this.collapsed.integrations),
+              onToggle: (_e, cx) => this.toggleCard("integrations", cx),
+            }),
+          )
+          .child(
+            renderMcpServersCard(companion, this.fallbackMcpServers, t, {
+              collapsed: Boolean(this.collapsed.mcp),
+              showDisabled: Boolean(this.mcpShowDisabled),
+              onToggle: (_e, cx) => this.toggleCard("mcp", cx),
+              onToggleDisabled: (_e, cx) => {
+                this.mcpShowDisabled = !this.mcpShowDisabled;
+                cx.notify();
+              },
+            }),
+          )
+          .child(
+            renderFilesCard({
+              rootLabel: shortFolder(activeFilesRoot),
+              hasRoot: Boolean(activeFilesRoot),
+              loading: this.filesLoading,
+              error: this.filesError,
+              entriesByDir: this.filesEntries,
+              expandedDirs: this.filesExpanded,
+              ignoredPaths: this.filesIgnored,
+              showIgnored: this.filesShowIgnored,
+              changeFiles: snapshot?.changes?.files ?? [],
+              searchInput: this.filesSearchInput,
+              searchQuery: this.filesSearchQuery,
+              allIndexedFiles: this.filesIndex,
+              inlineOp: this.filesInlineOp,
+              inlineInput: this.filesInlineInput,
+              inlineError: this.filesInlineError,
+              clipboard: this.filesClipboard,
+              copiedPath: this.filesCopiedPath,
+              collapsed: Boolean(this.collapsed.files),
+              treeScroll: this.filesTreeScroll,
+              t,
+              onToggle: (_e, cx) => this.toggleCard("files", cx),
+              onStartNewFile: (_e, cx) => this.startFilesInlineOp("new-file", "", cx),
+              onStartNewFolder: (_e, cx) => this.startFilesInlineOp("new-folder", "", cx),
+              onOpenDotsMenu: (e, cx) => this.openFilesDotsMenu(e, cx),
+              onClearSearch: (_e, cx) => {
+                this.filesSearchInput.set_value("");
+                this.filesSearchQuery = "";
+                cx.notify();
+              },
+              onConfirmInline: (cx) => this.confirmFilesInlineOp(cx),
+              onCancelInline: (cx) => {
+                this.filesInlineOp = null;
+                this.filesInlineError = null;
+                cx.notify();
+              },
+              onToggleDir: (relDir, cx) => this.toggleFilesDir(relDir, cx),
+              onOpenFile: (relPath) => this.openFileInViewer(snapshot, relPath),
+              onOpenRowMenu: (row, e, cx) => this.openFilesRowContextMenu(snapshot, row, e, cx),
+            }),
+          )
+          .child(
+            renderSessionsCard({
+              sessions: this.sessionsList,
+              hasMore: this.sessionsHasMore,
+              activeSessionId: snapshot?.identity?.sessionId ?? null,
+              liveSessionIds: new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)),
+              scope: this.sessionsScope,
+              loading: this.sessionsLoading,
+              error: this.sessionsError,
+              searchInput: this.sessionsSearchInput,
+              searchQuery: this.sessionsSearchQuery,
+              renamingSession: this.renamingSession,
+              renameInput: this.renameSessionInput,
+              renameError: this.renameSessionError,
+              confirmingTrash: this.confirmingTrashSession,
+              copiedId: this.sessionsCopiedId,
+              collapsed: Boolean(this.collapsed.sessions),
+              listScroll: this.sessionsListScroll,
+              t,
+              onToggle: (_e, cx) => this.toggleCard("sessions", cx),
+              onNewSession: () => this.handleNewSession(activeFilesRoot),
+              onOpenModal: () => this.openSessionsModal(activeAgentDir, activeFilesRoot, snapshot?.identity?.sessionId ?? null),
+              onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx),
+              onSetScope: (nextScope, cx) => {
+                if (this.sessionsScope === nextScope) return;
+                this.sessionsScope = nextScope;
+                this.loadSessionsList(activeAgentDir, activeFilesRoot, nextScope, cx);
+              },
+              onClearSearch: (_e, cx) => {
+                this.sessionsSearchInput.set_value("");
+                this.sessionsSearchQuery = "";
+                cx.notify();
+              },
+              onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode),
+              onStartRename: (sess, cx) => this.startRenameSession(sess, cx),
+              onConfirmRename: (cx) => this.confirmRenameSession(cx),
+              onCancelRename: (cx) => {
+                this.renamingSession = null;
+                this.renameSessionError = null;
+                cx.notify();
+              },
+              onRequestTrash: (sess, cx) => {
+                this.renamingSession = null;
+                this.confirmingTrashSession = sess;
+                cx.notify();
+              },
+              onConfirmTrash: (sess, cx) =>
+                this.confirmTrashSession(sess, new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx),
+              onCancelTrash: (cx) => {
+                this.confirmingTrashSession = null;
+                cx.notify();
+              },
+              onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),
+            }),
+          ),
+      );
+  }
+}

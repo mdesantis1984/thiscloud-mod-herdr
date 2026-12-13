@@ -1,0 +1,918 @@
+// Dynamically suppresses Gentle Shell's duplicate TUI sidebar cards while the
+// Herdr UI "Gentle Shell" side panel is active for this pane, and restores them
+// immediately when the Herdr panel is closed or switched to another tab.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
+export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
+const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
+const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
+const LAYOUT_NODE_SYM = Symbol.for("@earendil-works/pi-tui/layout-node");
+const WRAPPED_PART_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-part");
+const WRAPPED_COMPACT_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-compact");
+const WRAPPED_STATUS_MODE_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-status-mode");
+const WRAPPED_PARTS_SET_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-parts-set");
+const WRAPPED_BELOW_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-below");
+const WRAPPED_ABOVE_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-above");
+const WRAPPED_STATUS_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-status");
+const WRAPPED_CHAT_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-chat");
+const WRAPPED_EDITOR_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-editor");
+const WRAPPED_FOOTER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-footer");
+const WIDGET_KEY = "thiscloud-herdr-tui-sync";
+const SUPPRESSED_CARD_KEYS = new Set(["todo", "jobs", "agents", "footer", "changes", "header", "statusbar"]);
+const EMOTE_LINE_PATTERN = /\x1b_G|\u{10eeee}/u;
+// Strip CSI (\x1b[...), OSC (\x1b]...\x07 or \x1b\\), APC/DCS/PM/SOS, and 2-byte ESC sequences.
+const ANSI_ESCAPE_PATTERN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[_P^X][^\x1b]*\x1b\\|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
+const YOLO_BANNER_PATTERN = /(?:SUPER\s+YOLO|YOLO)\s+ON\b/i;
+const YOLO_BANNER_CONT_PATTERN = /\bno\s+permission\s+prompts\b|private\s+paths\s+stay\s+blocked/i;
+const DEV_BINARY_BOX_START_PATTERN = /╭[^\n]*gentle-ai\s*·\s*dev\s+binary\s+override/i;
+const DEV_BINARY_BOX_END_PATTERN = /^\s*╰[─━═]+╯\s*$/;
+const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+export function stripAnsi(line) {
+  return typeof line === "string" ? line.replace(ANSI_ESCAPE_PATTERN, "") : "";
+}
+
+export function isYoloBannerLine(line) {
+  const plain = stripAnsi(line).trim();
+  if (!plain) return false;
+  return YOLO_BANNER_PATTERN.test(plain) || YOLO_BANNER_CONT_PATTERN.test(plain);
+}
+
+export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = false } = {}) {
+  if (!Array.isArray(lines)) return lines;
+  const out = [];
+  let skipNextContinuation = false;
+  let skippingDevBinaryBox = false;
+  for (const line of lines) {
+    if (typeof line !== "string") continue;
+    if (dropEmotes && EMOTE_LINE_PATTERN.test(line)) continue;
+    const plain = stripAnsi(line);
+    const trimmed = plain.trim();
+    if (DEV_BINARY_BOX_START_PATTERN.test(plain)) {
+      skippingDevBinaryBox = true;
+      continue;
+    }
+    if (skippingDevBinaryBox) {
+      if (DEV_BINARY_BOX_END_PATTERN.test(plain)) {
+        skippingDevBinaryBox = false;
+        skipNextContinuation = true;
+        continue;
+      }
+      if (!trimmed) {
+        skippingDevBinaryBox = false;
+        continue;
+      }
+      continue;
+    }
+    if (YOLO_BANNER_PATTERN.test(plain)) {
+      skipNextContinuation = true;
+      continue;
+    }
+    if (YOLO_BANNER_CONT_PATTERN.test(plain)) {
+      skipNextContinuation = false;
+      continue;
+    }
+    if (skipNextContinuation) {
+      skipNextContinuation = false;
+      if (!trimmed) continue;
+    }
+    if (dropBlank && !trimmed) continue;
+    out.push(line);
+  }
+  return out;
+}
+
+export function sessionSlugForInbox(sessionId) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return "";
+  const trimmed = sessionId.trim();
+  if (SAFE_SLUG_PATTERN.test(trimmed)) return trimmed;
+  return crypto.createHash("sha256").update(trimmed).digest("hex");
+}
+
+function detectImageMime(buffer, fallbackPath = "", explicitMime = "") {
+  if (Buffer.isBuffer(buffer) && buffer.length >= 12) {
+    if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return "image/png";
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return "image/jpeg";
+    if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38) return "image/gif";
+    if (
+      buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46
+      && buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50
+    ) {
+      return "image/webp";
+    }
+  }
+  const cleanExplicit = typeof explicitMime === "string" ? explicitMime.trim().toLowerCase() : "";
+  if (ALLOWED_IMAGE_MIMES.has(cleanExplicit)) return cleanExplicit;
+  const ext = path.extname(String(fallbackPath || "")).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".gif") return "image/gif";
+  return null;
+}
+
+/**
+ * Validates and loads a `thiscloud.composer-submit/v1` payload into Pi `sendUserMessage` content.
+ */
+export function buildMultimodalUserContent(payload) {
+  if (!payload || typeof payload !== "object" || payload.schema !== THISCLOUD_COMPOSER_SUBMIT_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const text = typeof payload.text === "string" ? payload.text.trim() : "";
+  const rawImages = Array.isArray(payload.images) ? payload.images : [];
+  const imageBlocks = [];
+
+  for (const item of rawImages.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    let buf = null;
+    if (typeof item.path === "string" && item.path.trim()) {
+      const targetPath = path.resolve(item.path.trim());
+      try {
+        const stat = fs.statSync(targetPath);
+        if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_IMAGE_BYTES) continue;
+        buf = fs.readFileSync(targetPath);
+      } catch {
+        continue;
+      }
+    } else if (typeof item.data === "string" && item.data.trim()) {
+      try {
+        buf = Buffer.from(item.data.trim(), "base64");
+        if (buf.length <= 0 || buf.length > MAX_IMAGE_BYTES) continue;
+      } catch {
+        continue;
+      }
+    }
+    if (!buf) continue;
+    const mimeType = detectImageMime(buf, item.path ?? "", item.mimeType ?? "");
+    if (!mimeType) continue;
+    imageBlocks.push({
+      type: "image",
+      data: buf.toString("base64"),
+      mimeType,
+    });
+  }
+
+  if (!text && imageBlocks.length === 0) {
+    return { ok: false, error: "empty_payload" };
+  }
+  if (imageBlocks.length === 0) {
+    return { ok: true, content: text, imageCount: 0 };
+  }
+  const content = [];
+  if (text) {
+    content.push({ type: "text", text });
+  }
+  content.push(...imageBlocks);
+  return { ok: true, content, imageCount: imageBlocks.length };
+}
+
+export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId, sendUserMessage) {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch (err) {
+    try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+    return { ok: false, error: `parse_failed:${String(err?.message ?? err)}` };
+  }
+
+  const actionId = typeof parsed?.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(parsed.id)
+    ? parsed.id
+    : path.basename(filePath, ".json");
+
+  const writeReceipt = (receipt) => {
+    if (!outboxDir || !actionId) return;
+    try {
+      fs.mkdirSync(outboxDir, { recursive: true });
+      fs.writeFileSync(path.join(outboxDir, `${actionId}.json`), `${JSON.stringify(receipt)}\n`, "utf8");
+    } catch {
+      // Best-effort receipt write.
+    }
+  };
+
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    // Already consumed by another tick.
+    return { ok: false, error: "already_consumed" };
+  }
+
+  if (expectedSessionId && parsed?.sessionId && parsed.sessionId !== expectedSessionId) {
+    const receipt = { ok: false, id: actionId, error: "session_mismatch" };
+    writeReceipt(receipt);
+    return receipt;
+  }
+
+  const built = buildMultimodalUserContent(parsed);
+  if (!built.ok) {
+    const receipt = { ok: false, id: actionId, error: built.error };
+    writeReceipt(receipt);
+    return receipt;
+  }
+
+  try {
+    sendUserMessage(built.content, { deliverAs: "steer", expandPromptTemplates: true });
+    const receipt = { ok: true, id: actionId, result: { imageCount: built.imageCount } };
+    writeReceipt(receipt);
+    return receipt;
+  } catch (err) {
+    const receipt = { ok: false, id: actionId, error: String(err?.message ?? err ?? "send_failed") };
+    writeReceipt(receipt);
+    return receipt;
+  }
+}
+
+export function parseHerdrPanelState(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || parsed.schema !== HERDR_PANEL_STATE_SCHEMA) {
+      return null;
+    }
+    const panelByPane = {};
+    if (parsed.panelByPane && typeof parsed.panelByPane === "object" && !Array.isArray(parsed.panelByPane)) {
+      for (const [k, v] of Object.entries(parsed.panelByPane)) {
+        if (typeof k === "string" && k) {
+          panelByPane[k] = typeof v === "string" ? v : null;
+        }
+      }
+    }
+    const panelByTerminal = {};
+    if (parsed.panelByTerminal && typeof parsed.panelByTerminal === "object" && !Array.isArray(parsed.panelByTerminal)) {
+      for (const [k, v] of Object.entries(parsed.panelByTerminal)) {
+        if (typeof k === "string" && k) {
+          panelByTerminal[k] = typeof v === "string" ? v : null;
+        }
+      }
+    }
+    const composerByTerminal = {};
+    if (parsed.composerByTerminal && typeof parsed.composerByTerminal === "object" && !Array.isArray(parsed.composerByTerminal)) {
+      for (const [k, v] of Object.entries(parsed.composerByTerminal)) {
+        if (typeof k === "string" && k) {
+          composerByTerminal[k] = Boolean(v);
+        }
+      }
+    }
+    return {
+      schema: HERDR_PANEL_STATE_SCHEMA,
+      activePanel: typeof parsed.activePanel === "string" ? parsed.activePanel : null,
+      gentleShellActive: Boolean(parsed.gentleShellActive),
+      composerActive: Boolean(parsed.composerActive),
+      activeSpaceId: typeof parsed.activeSpaceId === "string" ? parsed.activeSpaceId : null,
+      panelByPane,
+      panelByTerminal,
+      composerByTerminal,
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isRunningInsideHerdr(env = process.env) {
+  if (env.GENTLE_PI_AGENTS_CHILD === "1") return false;
+  return Boolean(
+    (typeof env.HC_TERMINAL_ID === "string" && env.HC_TERMINAL_ID.trim())
+    || (typeof env.HC_TERMINAL_SOCKET === "string" && env.HC_TERMINAL_SOCKET.trim())
+    || env.HERDR_ENV === "1",
+  );
+}
+
+export function isHerdrGentleShellPanelActive(state, env = process.env) {
+  if (!state) return false;
+  if (!isRunningInsideHerdr(env)) return false;
+  const terminalId = typeof env.HC_TERMINAL_ID === "string" ? env.HC_TERMINAL_ID.trim() : "";
+  if (terminalId && state.panelByTerminal && Object.prototype.hasOwnProperty.call(state.panelByTerminal, terminalId)) {
+    return state.panelByTerminal[terminalId] === "gentle-shell";
+  }
+  const paneId = typeof env.HERDR_PANE_ID === "string" ? env.HERDR_PANE_ID.trim() : "";
+  if (paneId && state.panelByPane && Object.prototype.hasOwnProperty.call(state.panelByPane, paneId)) {
+    return state.panelByPane[paneId] === "gentle-shell";
+  }
+  return Boolean(state.gentleShellActive);
+}
+
+function resolveAgentDir(env = process.env) {
+  const explicit = env.PI_CODING_AGENT_DIR?.trim();
+  if (explicit) return explicit;
+  return path.join(os.homedir(), ".gentle-shell", "agent");
+}
+
+export function isHerdrComposerActive(state, env = process.env) {
+  if (!isHerdrGentleShellPanelActive(state, env)) return false;
+  const terminalId = typeof env.HC_TERMINAL_ID === "string" ? env.HC_TERMINAL_ID.trim() : "";
+  if (terminalId && state.composerByTerminal && Object.prototype.hasOwnProperty.call(state.composerByTerminal, terminalId)) {
+    return Boolean(state.composerByTerminal[terminalId]);
+  }
+  return Boolean(state.composerActive);
+}
+
+/**
+ * True only when Pi's editorContainer holds the normal prompt editor rather than
+ * an interactive selector, ask_user_choice dialog, or confirmation prompt.
+ */
+export function isPlainEditorContainer(editor) {
+  if (!isContainerLike(editor) || editor.children.length !== 1) return false;
+  const child = editor.children[0];
+  return Boolean(
+    child
+    && typeof child === "object"
+    && typeof child.getText === "function"
+    && typeof child.setText === "function",
+  );
+}
+function isContainerLike(value) {
+  return Boolean(
+    value
+    && typeof value === "object"
+    && Array.isArray(value.children)
+    && typeof value.render === "function",
+  );
+}
+
+export function createHerdrSidebarController() {
+  let suppressed = false;
+  let editorSuppressed = false;
+  let currentTui = null;
+  let currentAnchor = null;
+  let hookedBelow = null;
+  let hookedAbove = null;
+  let hookedStatus = null;
+  let hookedChats = [];
+  let hookedEditor = null;
+  let hookedFooter = null;
+  let hookedDockEntry = null;
+  let hookedEditorEntry = null;
+  let origDockMinSize = null;
+  let origEditorMinSize = null;
+  const wrappedParts = new Set();
+
+  const wrapPart = (part) => {
+    if (!part || typeof part.render !== "function" || part[WRAPPED_PART_SYM]) return;
+    const origRender = part.render;
+    const origDigest = typeof part.digest === "function" ? part.digest : undefined;
+    part[WRAPPED_PART_SYM] = { origRender, origDigest };
+    part.render = function wrappedRender(width) {
+      return suppressed ? [] : origRender.call(this, width);
+    };
+    if (origDigest) {
+      part.digest = function wrappedDigest() {
+        return suppressed ? "__herdr_panel_suppressed__" : origDigest.call(this);
+      };
+    }
+    wrappedParts.add(part);
+  };
+
+  const getState = (tui) => {
+    const term = tui?.terminal;
+    if (!term) return null;
+    const st = term[SIDEBAR_STATE_SYM];
+    return st && st.parts instanceof Map ? st : null;
+  };
+
+  const bumpCacheAndRender = (tui) => {
+    const term = tui?.terminal;
+    if (term) {
+      const cache = term[SIDEBAR_CACHE_SYM];
+      if (cache && typeof cache.revision === "number") {
+        cache.revision += 1;
+      }
+    }
+    tui?.requestRender?.();
+  };
+
+  const findRootContainers = (tui) => {
+    const roots = tui?.children;
+    if (!Array.isArray(roots) || !currentAnchor) {
+      return { below: null, editor: null, above: null, status: null, footer: null, chats: [] };
+    }
+    const belowIdx = roots.findIndex((c) => isContainerLike(c) && c.children.includes(currentAnchor));
+    if (belowIdx < 0) return { below: null, editor: null, above: null, status: null, footer: null, chats: [] };
+    const below = roots[belowIdx];
+    const editor = belowIdx > 0 && isContainerLike(roots[belowIdx - 1]) ? roots[belowIdx - 1] : null;
+    const above = belowIdx > 1 && isContainerLike(roots[belowIdx - 2]) ? roots[belowIdx - 2] : null;
+    const status = belowIdx > 2 && isContainerLike(roots[belowIdx - 3]) ? roots[belowIdx - 3] : null;
+    const footer = belowIdx + 1 < roots.length && isContainerLike(roots[belowIdx + 1]) ? roots[belowIdx + 1] : null;
+    const chats = [];
+    for (let i = 0; i < Math.max(0, belowIdx - 3); i += 1) {
+      if (isContainerLike(roots[i])) chats.push(roots[i]);
+    }
+    return { below, editor, above, status, footer, chats };
+  };
+
+  const findDockAndEditorEntries = (node, targetEditor, visited = new Set()) => {
+    if (!node || typeof node !== "object" || visited.has(node)) return null;
+    visited.add(node);
+    const layoutInfo = typeof node[LAYOUT_NODE_SYM] === "function" ? node[LAYOUT_NODE_SYM]() : null;
+    const entries = Array.isArray(layoutInfo?.entries)
+      ? layoutInfo.entries
+      : Array.isArray(node.entries)
+        ? node.entries
+        : null;
+    if (!entries) return null;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue;
+      const child = entry.component;
+      if (!child || typeof child !== "object") continue;
+      const childLayout = typeof child[LAYOUT_NODE_SYM] === "function" ? child[LAYOUT_NODE_SYM]() : null;
+      const subEntries = Array.isArray(childLayout?.entries)
+        ? childLayout.entries
+        : Array.isArray(child.entries)
+          ? child.entries
+          : null;
+      if (subEntries) {
+        const editorEntry = subEntries.find((sub) => sub?.component === targetEditor);
+        if (editorEntry) {
+          return { dockEntry: entry, editorEntry };
+        }
+      }
+      const deeper = findDockAndEditorEntries(child, targetEditor, visited);
+      if (deeper) return deeper;
+    }
+    return null;
+  };
+
+  const syncFullscreenDockMinSize = (tui, editor) => {
+    if (!tui?.layoutRoot || !editor) return;
+    if (!hookedEditorEntry || hookedEditorEntry.component !== editor) {
+      const found = findDockAndEditorEntries(tui.layoutRoot, editor);
+      if (found) {
+        hookedDockEntry = found.dockEntry;
+        hookedEditorEntry = found.editorEntry;
+        origDockMinSize = typeof found.dockEntry.minSize === "number" ? found.dockEntry.minSize : 1;
+        origEditorMinSize = typeof found.editorEntry.minSize === "number" ? found.editorEntry.minSize : 3;
+      }
+    }
+    if (!hookedDockEntry || !hookedEditorEntry) return;
+    const collapseDock = editorSuppressed && isPlainEditorContainer(editor);
+    const nextDockMin = collapseDock ? 0 : origDockMinSize;
+    const nextEditorMin = collapseDock ? 0 : origEditorMinSize;
+    if (hookedDockEntry.minSize !== nextDockMin || hookedEditorEntry.minSize !== nextEditorMin) {
+      hookedDockEntry.minSize = nextDockMin;
+      hookedEditorEntry.minSize = nextEditorMin;
+      if (tui && "currentLayout" in tui) {
+        tui.currentLayout = undefined;
+      }
+    }
+  };
+
+  const ensureEditorHook = (editor) => {
+    if (!editor) return;
+    hookedEditor = editor;
+    syncFullscreenDockMinSize(currentTui, editor);
+    const proto = Object.getPrototypeOf(editor);
+    const protoRender = typeof proto?.render === "function" ? proto.render : null;
+    const protoMouse = typeof proto?.handleMouse === "function" ? proto.handleMouse : null;
+
+    if (!editor.render?.[WRAPPED_EDITOR_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(editor, "render") ? editor.render : null;
+      const wrappedRender = function wrappedEditorRender(width) {
+        syncFullscreenDockMinSize(currentTui, this);
+        if (editorSuppressed && isPlainEditorContainer(this)) {
+          return [];
+        }
+        if (suppressed && protoRender) {
+          return protoRender.call(this, width);
+        }
+        return ownRender ? ownRender.call(this, width) : (protoRender ? protoRender.call(this, width) : []);
+      };
+      wrappedRender[WRAPPED_EDITOR_SYM] = { ownRender };
+      editor.render = wrappedRender;
+    }
+
+    if (
+      typeof editor.handleMouse === "function"
+      && !editor.handleMouse?.[WRAPPED_EDITOR_SYM]
+    ) {
+      const ownMouse = Object.prototype.hasOwnProperty.call(editor, "handleMouse") ? editor.handleMouse : null;
+      const wrappedMouse = function wrappedEditorMouse(event) {
+        if (editorSuppressed && isPlainEditorContainer(this)) {
+          return undefined;
+        }
+        if (suppressed && protoMouse) {
+          return protoMouse.call(this, event);
+        }
+        return ownMouse ? ownMouse.call(this, event) : protoMouse?.call(this, event);
+      };
+      wrappedMouse[WRAPPED_EDITOR_SYM] = { ownMouse };
+      editor.handleMouse = wrappedMouse;
+    }
+  };
+
+  const ensureContainerHooks = (tui) => {
+    const { below, editor, above, status, footer, chats } = findRootContainers(tui);
+
+    if (below && !below[WRAPPED_BELOW_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(below, "render") ? below.render : undefined;
+      const ownMouse = Object.prototype.hasOwnProperty.call(below, "handleMouse") ? below.handleMouse : undefined;
+      const baseRender = below.render;
+      const baseMouse = typeof below.handleMouse === "function" ? below.handleMouse : null;
+      below[WRAPPED_BELOW_SYM] = { ownRender, ownMouse };
+      below.render = function wrappedBelowRender(width) {
+        ensureHooks(currentTui);
+        return suppressed ? [] : baseRender.call(this, width);
+      };
+      if (baseMouse) {
+        below.handleMouse = function wrappedBelowMouse(event) {
+          return suppressed ? undefined : baseMouse.call(this, event);
+        };
+      }
+      hookedBelow = below;
+    }
+
+    if (above && !above[WRAPPED_ABOVE_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(above, "render") ? above.render : undefined;
+      const baseRender = above.render;
+      above[WRAPPED_ABOVE_SYM] = { ownRender };
+      above.render = function wrappedAboveRender(width) {
+        const lines = baseRender.call(this, width);
+        ensureEditorHook(editor ?? hookedEditor);
+        if (!suppressed || !Array.isArray(lines)) return lines;
+        return filterYoloBannerLines(lines, { dropEmotes: true, dropBlank: editorSuppressed });
+      };
+      hookedAbove = above;
+    }
+
+    if (status && !status[WRAPPED_STATUS_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(status, "render") ? status.render : undefined;
+      const baseRender = status.render;
+      status[WRAPPED_STATUS_SYM] = { ownRender };
+      status.render = function wrappedStatusRender(width) {
+        const lines = baseRender.call(this, width);
+        if (!suppressed || !Array.isArray(lines)) return lines;
+        return filterYoloBannerLines(lines, { dropBlank: editorSuppressed });
+      };
+      hookedStatus = status;
+    }
+
+    for (const chat of chats) {
+      if (!chat || chat[WRAPPED_CHAT_SYM]) continue;
+      const ownRender = Object.prototype.hasOwnProperty.call(chat, "render") ? chat.render : undefined;
+      const baseRender = chat.render;
+      chat[WRAPPED_CHAT_SYM] = { ownRender };
+      chat.render = function wrappedChatRender(width) {
+        const lines = baseRender.call(this, width);
+        if (!suppressed || !Array.isArray(lines)) return lines;
+        return filterYoloBannerLines(lines, { dropBlank: false });
+      };
+      hookedChats.push(chat);
+    }
+
+    if (footer && !footer[WRAPPED_FOOTER_SYM]) {
+      const ownRender = Object.prototype.hasOwnProperty.call(footer, "render") ? footer.render : undefined;
+      const baseRender = footer.render;
+      footer[WRAPPED_FOOTER_SYM] = { ownRender };
+      footer.render = function wrappedFooterRender(width) {
+        return suppressed ? [] : baseRender.call(this, width);
+      };
+      hookedFooter = footer;
+    }
+
+    ensureEditorHook(editor);
+  };
+
+  const ensureHooks = (tui) => {
+    if (!tui) return;
+    currentTui = tui;
+    ensureContainerHooks(tui);
+    const state = getState(tui);
+    if (!state) return;
+
+    if (!state.parts[WRAPPED_PARTS_SET_SYM]) {
+      const origSet = state.parts.set.bind(state.parts);
+      state.parts[WRAPPED_PARTS_SET_SYM] = origSet;
+      state.parts.set = function wrappedSet(key, value) {
+        if (SUPPRESSED_CARD_KEYS.has(key)) {
+          wrapPart(value);
+        }
+        return origSet(key, value);
+      };
+    }
+
+    for (const [key, part] of state.parts.entries()) {
+      if (SUPPRESSED_CARD_KEYS.has(key)) {
+        wrapPart(part);
+      }
+    }
+
+    const currentCompact = state.compactWork;
+    if (!currentCompact || !Object.prototype.hasOwnProperty.call(currentCompact, WRAPPED_COMPACT_SYM)) {
+      const origCompact = typeof currentCompact === "function" ? currentCompact : undefined;
+      const wrappedCompact = () => suppressed || Boolean(origCompact?.());
+      wrappedCompact[WRAPPED_COMPACT_SYM] = origCompact;
+      state.compactWork = wrappedCompact;
+    }
+
+    // Silences Gentle Shell's `yoloBanner` widget at the source while Herdr displays the YOLO flame badge.
+    const currentStatusMode = state.statusBarShowsMode;
+    if (!currentStatusMode || !Object.prototype.hasOwnProperty.call(currentStatusMode, WRAPPED_STATUS_MODE_SYM)) {
+      const origStatusMode = typeof currentStatusMode === "function" ? currentStatusMode : undefined;
+      const wrappedStatusMode = () => suppressed || Boolean(origStatusMode?.());
+      wrappedStatusMode[WRAPPED_STATUS_MODE_SYM] = origStatusMode;
+      state.statusBarShowsMode = wrappedStatusMode;
+    }
+  };
+
+  const setSuppressed = (next, nextEditorSuppressed = false) => {
+    const normalized = Boolean(next);
+    const normalizedEditor = normalized && Boolean(nextEditorSuppressed);
+    const changed = normalized !== suppressed || normalizedEditor !== editorSuppressed;
+    suppressed = normalized;
+    editorSuppressed = normalizedEditor;
+    ensureHooks(currentTui);
+    if (changed) {
+      bumpCacheAndRender(currentTui);
+    }
+  };
+
+  const attach = (tui, anchor = null) => {
+    if (anchor) currentAnchor = anchor;
+    ensureHooks(tui);
+    queueMicrotask(() => {
+      if (currentTui) {
+        ensureHooks(currentTui);
+        if (suppressed) bumpCacheAndRender(currentTui);
+      }
+    });
+    if (suppressed) {
+      bumpCacheAndRender(tui);
+    }
+  };
+
+  const renderBottomBar = () => {
+    ensureHooks(currentTui);
+    return [];
+  };
+
+  const dispose = () => {
+    suppressed = false;
+    editorSuppressed = false;
+    if (hookedBelow && hookedBelow[WRAPPED_BELOW_SYM]) {
+      const { ownRender, ownMouse } = hookedBelow[WRAPPED_BELOW_SYM];
+      if (ownRender) hookedBelow.render = ownRender;
+      else delete hookedBelow.render;
+      if (ownMouse) hookedBelow.handleMouse = ownMouse;
+      else delete hookedBelow.handleMouse;
+      delete hookedBelow[WRAPPED_BELOW_SYM];
+      hookedBelow = null;
+    }
+    if (hookedAbove && hookedAbove[WRAPPED_ABOVE_SYM]) {
+      const { ownRender } = hookedAbove[WRAPPED_ABOVE_SYM];
+      if (ownRender) hookedAbove.render = ownRender;
+      else delete hookedAbove.render;
+      delete hookedAbove[WRAPPED_ABOVE_SYM];
+      hookedAbove = null;
+    }
+    if (hookedStatus && hookedStatus[WRAPPED_STATUS_SYM]) {
+      const { ownRender } = hookedStatus[WRAPPED_STATUS_SYM];
+      if (ownRender) hookedStatus.render = ownRender;
+      else delete hookedStatus.render;
+      delete hookedStatus[WRAPPED_STATUS_SYM];
+      hookedStatus = null;
+    }
+    for (const chat of hookedChats) {
+      if (!chat || !chat[WRAPPED_CHAT_SYM]) continue;
+      const { ownRender } = chat[WRAPPED_CHAT_SYM];
+      if (ownRender) chat.render = ownRender;
+      else delete chat.render;
+      delete chat[WRAPPED_CHAT_SYM];
+    }
+    hookedChats = [];
+    if (hookedFooter && hookedFooter[WRAPPED_FOOTER_SYM]) {
+      const { ownRender } = hookedFooter[WRAPPED_FOOTER_SYM];
+      if (ownRender) hookedFooter.render = ownRender;
+      else delete hookedFooter.render;
+      delete hookedFooter[WRAPPED_FOOTER_SYM];
+      hookedFooter = null;
+    }
+    if (hookedEditor) {
+      if (hookedEditor.render?.[WRAPPED_EDITOR_SYM]) {
+        const saved = hookedEditor.render[WRAPPED_EDITOR_SYM];
+        if (saved.ownRender) hookedEditor.render = saved.ownRender;
+        else delete hookedEditor.render;
+      }
+      if (hookedEditor.handleMouse?.[WRAPPED_EDITOR_SYM]) {
+        const saved = hookedEditor.handleMouse[WRAPPED_EDITOR_SYM];
+        if (saved.ownMouse) hookedEditor.handleMouse = saved.ownMouse;
+        else delete hookedEditor.handleMouse;
+      }
+      hookedEditor = null;
+    }
+    if (hookedDockEntry && origDockMinSize !== null) {
+      hookedDockEntry.minSize = origDockMinSize;
+      hookedDockEntry = null;
+      origDockMinSize = null;
+    }
+    if (hookedEditorEntry && origEditorMinSize !== null) {
+      hookedEditorEntry.minSize = origEditorMinSize;
+      hookedEditorEntry = null;
+      origEditorMinSize = null;
+    }
+    if (currentTui && "currentLayout" in currentTui) {
+      currentTui.currentLayout = undefined;
+    }
+    const state = getState(currentTui);
+    if (state) {
+      if (state.parts[WRAPPED_PARTS_SET_SYM]) {
+        state.parts.set = state.parts[WRAPPED_PARTS_SET_SYM];
+        delete state.parts[WRAPPED_PARTS_SET_SYM];
+      }
+      if (state.compactWork && Object.prototype.hasOwnProperty.call(state.compactWork, WRAPPED_COMPACT_SYM)) {
+        state.compactWork = state.compactWork[WRAPPED_COMPACT_SYM];
+      }
+      if (state.statusBarShowsMode && Object.prototype.hasOwnProperty.call(state.statusBarShowsMode, WRAPPED_STATUS_MODE_SYM)) {
+        state.statusBarShowsMode = state.statusBarShowsMode[WRAPPED_STATUS_MODE_SYM];
+      }
+    }
+    for (const part of wrappedParts) {
+      const saved = part[WRAPPED_PART_SYM];
+      if (!saved) continue;
+      part.render = saved.origRender;
+      if (saved.origDigest) part.digest = saved.origDigest;
+      delete part[WRAPPED_PART_SYM];
+    }
+    wrappedParts.clear();
+    bumpCacheAndRender(currentTui);
+    currentTui = null;
+  };
+
+  return {
+    attach,
+    setSuppressed,
+    isSuppressed: () => suppressed,
+    renderBottomBar,
+    dispose,
+  };
+}
+
+export default function thiscloudHerdrTuiSync(pi) {
+  if (!isRunningInsideHerdr(process.env)) {
+    return;
+  }
+
+  const agentDir = resolveAgentDir();
+  const desktopDir = path.join(agentDir, "desktop");
+  const statePath = path.join(desktopDir, "herdr-panel-state.json");
+  const controller = createHerdrSidebarController();
+
+  let watcher = null;
+  let pollTimer = null;
+  let inboxWatcher = null;
+  let inboxPollTimer = null;
+  let activeSessionId = null;
+  let activeInboxDir = null;
+  let activeOutboxDir = null;
+  let lastMtimeMs = -1;
+
+  const drainComposerInbox = () => {
+    if (!activeInboxDir || typeof pi?.sendUserMessage !== "function") return;
+    let entries;
+    try {
+      entries = fs.readdirSync(activeInboxDir);
+    } catch {
+      return;
+    }
+    const jsonFiles = entries.filter((name) => name.endsWith(".json")).sort();
+    for (const file of jsonFiles) {
+      processComposerSubmitFile(
+        path.join(activeInboxDir, file),
+        activeOutboxDir,
+        activeSessionId,
+        (content, opts) => pi.sendUserMessage(content, opts),
+      );
+    }
+  };
+
+  const stopComposerInbox = () => {
+    if (inboxWatcher) {
+      try { inboxWatcher.close(); } catch { /* ignore */ }
+      inboxWatcher = null;
+    }
+    if (inboxPollTimer) {
+      clearInterval(inboxPollTimer);
+      inboxPollTimer = null;
+    }
+    activeSessionId = null;
+    activeInboxDir = null;
+    activeOutboxDir = null;
+  };
+
+  const startComposerInbox = (sessionId) => {
+    stopComposerInbox();
+    const slug = sessionSlugForInbox(sessionId);
+    if (!slug) return;
+    activeSessionId = sessionId;
+    activeInboxDir = path.join(desktopDir, "thiscloud-inbox", slug);
+    activeOutboxDir = path.join(desktopDir, "thiscloud-outbox", slug);
+    try {
+      fs.mkdirSync(activeInboxDir, { recursive: true });
+      fs.mkdirSync(activeOutboxDir, { recursive: true });
+    } catch {
+      return;
+    }
+    drainComposerInbox();
+    try {
+      inboxWatcher = fs.watch(activeInboxDir, () => drainComposerInbox());
+      inboxWatcher.unref?.();
+    } catch {
+      inboxWatcher = null;
+    }
+    inboxPollTimer = setInterval(() => drainComposerInbox(), 250);
+    inboxPollTimer.unref?.();
+  };
+
+  const refreshFromDisk = (force = false) => {
+    try {
+      const stat = fs.statSync(statePath);
+      if (!force && stat.mtimeMs === lastMtimeMs) return;
+      lastMtimeMs = stat.mtimeMs;
+      const parsed = parseHerdrPanelState(fs.readFileSync(statePath, "utf8"));
+      controller.setSuppressed(
+        isHerdrGentleShellPanelActive(parsed),
+        isHerdrComposerActive(parsed),
+      );
+    } catch {
+      if (lastMtimeMs !== 0 || force) {
+        lastMtimeMs = 0;
+        controller.setSuppressed(false, false);
+      }
+    }
+  };
+
+  const startWatching = () => {
+    refreshFromDisk(true);
+    if (!watcher) {
+      try {
+        if (fs.existsSync(desktopDir)) {
+          watcher = fs.watch(desktopDir, (_ev, filename) => {
+            if (!filename || String(filename) === "herdr-panel-state.json") {
+              refreshFromDisk(true);
+            }
+          });
+          watcher.unref?.();
+        }
+      } catch {
+        watcher = null;
+      }
+    }
+    if (!pollTimer) {
+      pollTimer = setInterval(() => refreshFromDisk(false), 500);
+      pollTimer.unref?.();
+    }
+  };
+
+  const stopWatching = () => {
+    if (watcher) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore close errors.
+      }
+      watcher = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    const sid = (() => {
+      try { return ctx?.sessionManager?.getSessionId?.() ?? null; } catch { return null; }
+    })();
+    if (sid) startComposerInbox(sid);
+    if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
+    startWatching();
+    ctx.ui.setWidget(
+      WIDGET_KEY,
+      (tui) => {
+        const widget = {
+          render() {
+            return controller.renderBottomBar();
+          },
+          invalidate() {},
+          dispose() {
+            stopWatching();
+            stopComposerInbox();
+            controller.dispose();
+          },
+        };
+        controller.attach(tui, widget);
+        refreshFromDisk(true);
+        return widget;
+      },
+      { placement: "belowEditor" },
+    );
+  });
+
+  pi.on("session_shutdown", () => {
+    stopWatching();
+    stopComposerInbox();
+    controller.dispose();
+  });
+}
