@@ -29,7 +29,8 @@ import {
   clampInspectorSize,
   computeResizedInspectorSize,
 } from "../mods/thiscloud-gentle-panel/cards/agent-thread.js";
-import { desktopSessionSlug, buildCancelSubagentAction, buildInboxActionPath } from "../mods/thiscloud-gentle-panel/actions.js";
+import { desktopSessionSlug, buildCancelSubagentAction, buildRefreshUsageAction, buildInboxActionPath } from "../mods/thiscloud-gentle-panel/actions.js";
+import { buildStatsCardModel } from "../mods/thiscloud-gentle-panel/cards/stats-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -761,4 +762,92 @@ test("diff-parser.js parses GitHub remotes, blob URLs, ahead/behind sync, parent
     ]),
     { fileCount: 3, added: 15, deleted: 2 },
   );
+});
+
+test("buildStatsCardModel formats session metrics, context bar, model breakdown, agy-cli usage windows, and refresh_usage action", () => {
+  const empty = buildStatsCardModel(null);
+  assert.equal(empty.title, "Stats");
+  assert.equal(empty.costHeader, "$0.000");
+  assert.equal(empty.hasStats, false);
+
+  const nowMs = 1_797_130_900_000;
+  const snapshot = {
+    model: { id: "gemini-4-neon", provider: "agy-cli", effort: "high", profile: { name: "Gemini-Plata", tier: null } },
+    context: { percent: 36.4, tokens: 364_000, window: 1_000_000 },
+    cost: { total: 0.0, subscription: true },
+    stats: {
+      turns: 19,
+      toolCalls: 93,
+      toolErrors: 1,
+      cost: 0,
+      input: 1_400_000,
+      output: 547_000,
+      cacheRead: 7_700_000,
+      cacheWrite: 120_000,
+      cacheHitRate: 0.85,
+      durationMs: 36_840_000, // 10h14m
+      models: [
+        { model: "gemini-4-neon", turns: 19, tokens: 9_600_000, cost: 0 },
+      ],
+    },
+    usage: {
+      provider: "agy-cli",
+      status: "ok",
+      plan: "Antigravity CLI",
+      fetchedAt: nowMs - 30_000,
+      note: null,
+      limits: [
+        {
+          name: "Gemini Models",
+          limitReached: false,
+          windows: [
+            { label: "Weekly", usedPercent: 17, windowSeconds: 604800, resetAt: nowMs + 52_800_000 },
+            { label: "5h", usedPercent: 9, windowSeconds: 18000, resetAt: nowMs + 6_500_000 },
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          limitReached: false,
+          windows: [
+            { label: "Weekly", usedPercent: 0, windowSeconds: 604800, resetAt: null },
+          ],
+        },
+      ],
+    },
+  };
+
+  const model = buildStatsCardModel(snapshot, { nowMs });
+  assert.equal(model.hasStats, true);
+  assert.equal(model.costHeader, "$0.000");
+  assert.equal(model.profileName, "Gemini-Plata");
+  assert.equal(model.effort, "high");
+  assert.equal(model.turnsDurationText, "19 turns · 10h14m");
+  assert.equal(model.tokensText, "in 1.4M · out 547k");
+  assert.equal(model.cacheText, "85% hit · 7.7M read");
+  assert.equal(model.cacheTone, "done");
+  assert.equal(model.toolsText, "93 calls");
+  assert.equal(model.toolErrorsText, "1 failed");
+  assert.equal(model.context.percent, 36);
+  assert.equal(model.context.label, "36% · 364k / 1.0M");
+  assert.equal(model.models.length, 1);
+  assert.equal(model.models[0].name, "gemini-4-neon");
+  assert.equal(model.models[0].metaText, "19 turns · 9.6M · $0.000");
+  assert.equal(model.usage.provider, "agy-cli");
+  assert.equal(model.usage.plan, "Antigravity CLI");
+  assert.equal(model.usage.limits.length, 2);
+  assert.equal(model.usage.limits[0].windows[0].label, "Weekly");
+  assert.equal(model.usage.limits[0].windows[0].usedPercent, 17);
+  assert.match(model.usage.limits[0].windows[0].resetText, /14h/);
+  assert.equal(model.usage.limits[0].windows[1].label, "5h");
+  assert.match(model.usage.limits[0].windows[1].resetText, /1h/);
+
+  const refreshAct = buildRefreshUsageAction("sess-1", "agy-cli", "2026-12-13T00:40:00.000Z", "act_u1");
+  assert.deepEqual(refreshAct, {
+    schema: "gentle-shell.desktop-action/v1",
+    id: "act_u1",
+    sessionId: "sess-1",
+    kind: "refresh_usage",
+    args: { provider: "agy-cli" },
+    createdAt: "2026-12-13T00:40:00.000Z",
+  });
 });

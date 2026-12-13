@@ -61,3 +61,49 @@ export async function dispatchCancelSubagent(snapshot, agentId, writeTextFile) {
     return { ok: false, reason: String(err ?? "write_failed") };
   }
 }
+
+export function buildRefreshUsageAction(
+  sessionId,
+  provider = null,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof actionId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(actionId)) return null;
+  const cleanProvider = typeof provider === "string" && provider.trim()
+    ? provider.trim().slice(0, 128)
+    : null;
+  return {
+    schema: DESKTOP_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: "refresh_usage",
+    args: cleanProvider ? { provider: cleanProvider } : {},
+    createdAt: createdAtIso,
+  };
+}
+
+/**
+ * Dispatches `refresh_usage` to the Gentle Shell session's existing private inbox.
+ */
+export async function dispatchRefreshUsage(snapshot, provider, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildRefreshUsageAction(sessionId, provider);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildInboxActionPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return { ok: true, id: action.id, path: targetPath };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}

@@ -20,13 +20,14 @@ import {
   window,
   writeTextFile,
 } from "herdr";
-import { dispatchCancelSubagent } from "./actions.js";
+import { dispatchCancelSubagent, dispatchRefreshUsage } from "./actions.js";
 import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
 import { renderChangesCard } from "./cards/changes-view.js";
+import { renderStatsCard } from "./cards/stats-view.js";
 import {
   INSPECTOR_SIZE_LIMITS,
   clampInspectorSize,
@@ -226,6 +227,7 @@ export default class ThiscloudGentlePanel extends View {
     this.copiedChangePath = null;
     this.copiedChangeTimer = null;
     this.changesShowAll = false;
+    this.refreshingUsage = false;
     this.cancellingAgents = new Set();
 
     if (checking()) return;
@@ -650,6 +652,23 @@ export default class ThiscloudGentlePanel extends View {
       } finally {
         cx.timer.after(1500, (cx) => {
           this.cancellingAgents.delete(agentId);
+          this.scheduleRefresh(cx, false);
+          cx.notify();
+        });
+      }
+    });
+  }
+
+  handleRefreshUsage(snapshot, provider, cx) {
+    if (!snapshot || this.refreshingUsage) return;
+    this.refreshingUsage = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await dispatchRefreshUsage(snapshot, provider, writeTextFile);
+      } finally {
+        cx.timer.after(2200, (cx) => {
+          this.refreshingUsage = false;
           this.scheduleRefresh(cx, false);
           cx.notify();
         });
@@ -1189,6 +1208,14 @@ export default class ThiscloudGentlePanel extends View {
               onOpenChangesTab: () => this.handleOpenChangesTab(),
               onInspectFile: (file) => this.handleInspectChange(snapshot, file),
               onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
+            }),
+          )
+          .child(
+            renderStatsCard(snapshot, t, {
+              collapsed: Boolean(this.collapsed.stats),
+              refreshingUsage: Boolean(this.refreshingUsage),
+              onToggle: (_e, cx) => this.toggleCard("stats", cx),
+              onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
             }),
           ),
       );
