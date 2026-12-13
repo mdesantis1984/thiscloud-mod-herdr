@@ -271,9 +271,9 @@ test("attachments-model classifies images/documents/videos, numbers sequentially
   assert.equal(classifyAttachmentPath("/tmp/spec.pdf"), "document");
 
   let list = appendComposerAttachments([], [
-    { uid: "u1", sourcePath: "/tmp/a.png", stagedAbsPath: "/staged/u1.png", previewRelPath: "mods/thiscloud-gentle-panel/attachments/u1.png" },
-    { uid: "u2", sourcePath: "/tmp/b.jpg", stagedAbsPath: "/staged/u2.jpg", previewRelPath: "mods/thiscloud-gentle-panel/attachments/u2.jpg" },
-    { uid: "u3", sourcePath: "/staged/clip1.png", stagedAbsPath: "/staged/clip1.png", previewRelPath: "mods/thiscloud-gentle-panel/attachments/clip1.png", fromClipboard: true, name: "portapapeles.png" },
+    { uid: "u1", sourcePath: "/tmp/a.png", stagedAbsPath: "/staged/u1.png", previewRelPath: "data/thiscloud-composer-attachments/u1.png" },
+    { uid: "u2", sourcePath: "/tmp/b.jpg", stagedAbsPath: "/staged/u2.jpg", previewRelPath: "data/thiscloud-composer-attachments/u2.jpg" },
+    { uid: "u3", sourcePath: "/staged/clip1.png", stagedAbsPath: "/staged/clip1.png", previewRelPath: "data/thiscloud-composer-attachments/clip1.png", fromClipboard: true, name: "portapapeles.png" },
     { uid: "u4", sourcePath: "/tmp/report.pdf" },
     { uid: "u5", sourcePath: "/tmp/walkthrough.mp4" },
   ]);

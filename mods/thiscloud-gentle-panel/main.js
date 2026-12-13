@@ -266,7 +266,9 @@ const SHARED_FEED_CACHE = {
   terminalMeta: new Map(),
 };
 
-const COMPOSER_ATTACHMENTS_REL_DIR = "mods/thiscloud-gentle-panel/attachments";
+// Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
+// a pasted/picked thumbnail NEVER triggers Herdr's mod directory hot-reload!
+const COMPOSER_ATTACHMENTS_REL_DIR = "data/thiscloud-composer-attachments";
 
 function makeAttachmentUid() {
   return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
