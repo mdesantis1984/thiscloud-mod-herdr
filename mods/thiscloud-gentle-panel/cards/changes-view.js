@@ -1,17 +1,18 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildChangesCardModel } from "./changes-model.js";
 
 /**
  * Renders Card 3 (`Changes`) natively in GPUI, fed by Gentle Shell `desktop-feed/v1`:
- * clean/dirty summary (`+added -deleted`), tracked-first file list with expand/collapse,
- * active worktrees, click-to-copy relative path, and quick jump to Herdr's native Changes diff tab.
+ * clean/dirty summary (`+added -deleted` + branch pill), tracked-first file list where clicking
+ * a row opens the floating Diff Inspector (with inline copy-path icon), active worktrees,
+ * and quick jump to Herdr's native Changes diff tab.
  */
 export function renderChangesCard(
   snapshot,
   t,
-  { collapsed, showAll, copiedPath, onToggle, onToggleShowAll, onOpenChangesTab, onCopyFilePath },
+  { collapsed, showAll, copiedPath, onToggle, onToggleShowAll, onOpenChangesTab, onInspectFile, onCopyFilePath },
 ) {
   const model = buildChangesCardModel(snapshot, { showAll });
   const doneColor = resolveDoneColor(t);
@@ -61,34 +62,27 @@ export function renderChangesCard(
       .rounded(6)
       .items_center()
       .cursor_pointer()
-      .tooltip(isCopied ? "Ruta copiada" : `${file.path} (clic para copiar ruta)`)
+      .tooltip(`${file.path} (clic para ver diff)`)
       .hover((s) => s.bg(t.hover))
       .on_mouse_down("left", stop)
-      .on_click((_e, cx) => onCopyFilePath?.(file.path, cx))
+      .on_click((_e, cx) => onInspectFile?.(file, cx))
       .child(
         div()
           .w(14)
           .flex_none()
           .text_size(11)
           .font_semibold()
-          .text_color(isCopied ? doneColor : badgeColor)
-          .child(isCopied ? "✓" : file.badge),
+          .text_color(badgeColor)
+          .child(file.badge),
       )
       .child(
-        h_flex()
+        div()
           .flex_1()
           .min_w(0)
-          .gap(2)
-          .items_center()
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .truncate()
-              .text_size(11.5)
-              .text_color(isCopied ? doneColor : t.foreground)
-              .child(file.path),
-          ),
+          .truncate()
+          .text_size(11.5)
+          .text_color(t.foreground)
+          .child(file.path),
       )
       .when(Boolean(file.addedText), (el) =>
         el.child(div().text_size(10.5).font_medium().text_color(doneColor).flex_none().child(file.addedText)),
@@ -98,6 +92,26 @@ export function renderChangesCard(
       )
       .when(file.isBinaryOrUncounted, (el) =>
         el.child(div().text_size(10.5).text_color(t.dim).flex_none().child("bin")),
+      )
+      .child(
+        div()
+          .id(`change-copy-${idx}`)
+          .size(18)
+          .flex_none()
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded(4)
+          .cursor_pointer()
+          .tooltip(isCopied ? "Ruta copiada" : "Copiar ruta")
+          .text_color(isCopied ? doneColor : t.dim)
+          .hover((s) => s.bg(t.selected).text_color(isCopied ? doneColor : t.foreground))
+          .on_mouse_down("left", stop)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            onCopyFilePath?.(file.path, cx);
+          })
+          .child(svg(isCopied ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(10.5)),
       );
   };
 
@@ -155,11 +169,11 @@ export function renderChangesCard(
             .w_full()
             .px(4)
             .py(2)
-            .gap(8)
+            .gap(6)
             .items_center()
             .child(
               h_flex()
-                .gap(6)
+                .gap(5)
                 .items_center()
                 .flex_none()
                 .child(
@@ -177,7 +191,23 @@ export function renderChangesCard(
                     .child(model.deletedText),
                 ),
             )
-            .child(div().flex_1())
+            .when(Boolean(model.branch), (row) =>
+              row.child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .truncate()
+                  .px(5)
+                  .py(1)
+                  .rounded(4)
+                  .bg(t.chrome)
+                  .text_size(10)
+                  .text_color(t.muted)
+                  .tooltip(model.branch)
+                  .child(`⎇ ${model.branch}`),
+              ),
+            )
+            .when(!model.branch, (row) => row.child(div().flex_1()))
             .when(Boolean(onOpenChangesTab), (row) =>
               row.child(
                 div()
@@ -189,6 +219,7 @@ export function renderChangesCard(
                   .text_size(10.8)
                   .font_medium()
                   .text_color(t.muted)
+                  .flex_none()
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
                   .tooltip("Abrir panel de diffs de Herdr")
                   .on_mouse_down("left", stop)

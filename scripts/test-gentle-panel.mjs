@@ -8,6 +8,14 @@ import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js"
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
 import { buildAgentsCardModel } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
 import { buildChangesCardModel } from "../mods/thiscloud-gentle-panel/cards/changes-model.js";
+import { buildChangesTree, flattenChangesTree } from "../mods/thiscloud-gentle-panel/cards/changes-tree.js";
+import {
+  parseUnifiedDiff,
+  buildUntrackedDiffModel,
+  parsePorcelainStageState,
+  clampDiffInspectorSize,
+  computeResizedDiffSize,
+} from "../mods/thiscloud-gentle-panel/cards/diff-parser.js";
 import {
   parseAgyTranscript,
   parseGentleAgentTask,
@@ -611,4 +619,95 @@ test("buildChangesCardModel formats clean, pre-scan, dirty files, tracked-first 
   );
   assert.equal(expanded.visibleFiles.length, 8);
   assert.equal(expanded.hiddenCount, 0);
+});
+
+test("changes-tree.js compresses single-child folders, filters tracked/untracked, and flattens with collapse support", () => {
+  const files = [
+    { path: "Proxmox-Homelab/runbooks/proxmenux-gemini-header-auth.md", status: "modified", added: 6, deleted: 0 },
+    { path: "docs/img/a.png", status: "untracked", added: null, deleted: null },
+    { path: "docs/img/b.png", status: "untracked", added: null, deleted: null },
+    { path: "README.md", status: "modified", added: 2, deleted: 1 },
+  ];
+
+  const allTree = buildChangesTree(files, { filter: "all" });
+  // Folders first, compressed single-child path "Proxmox-Homelab/runbooks" and "docs/img", then root files
+  assert.equal(allTree.counts.all, 4);
+  assert.equal(allTree.counts.tracked, 2);
+  assert.equal(allTree.counts.untracked, 2);
+  assert.equal(allTree.nodes.length, 3);
+  assert.equal(allTree.nodes[0].kind, "dir");
+  assert.equal(allTree.nodes[0].label, "Proxmox-Homelab/runbooks");
+  assert.equal(allTree.nodes[0].fileCount, 1);
+  assert.equal(allTree.nodes[1].kind, "dir");
+  assert.equal(allTree.nodes[1].label, "docs/img");
+  assert.equal(allTree.nodes[1].fileCount, 2);
+  assert.equal(allTree.nodes[2].kind, "file");
+  assert.equal(allTree.nodes[2].name, "README.md");
+
+  const flatOpen = flattenChangesTree(allTree.nodes, new Set());
+  assert.equal(flatOpen.length, 6);
+  const flatCollapsed = flattenChangesTree(allTree.nodes, new Set([allTree.nodes[1].key]));
+  assert.equal(flatCollapsed.length, 4);
+
+  const trackedOnly = buildChangesTree(files, { filter: "tracked" });
+  assert.equal(trackedOnly.nodes.length, 2);
+  assert.equal(trackedOnly.nodes.some((n) => n.label === "docs/img"), false);
+});
+
+test("diff-parser.js aligns side-by-side pairs, handles unified rows, untracked files, binaries, and porcelain stage state", () => {
+  const sampleDiff = [
+    "diff --git a/src/app.js b/src/app.js",
+    "index 1111111..2222222 100644",
+    "--- a/src/app.js",
+    "+++ b/src/app.js",
+    "@@ -10,4 +10,5 @@ function greet() {",
+    " const a = 1;",
+    "-const b = 2;",
+    "-const c = 3;",
+    "+const b = 20;",
+    "+const c = 30;",
+    "+const d = 40;",
+    " return a + b;",
+  ].join("\n");
+
+  const parsed = parseUnifiedDiff(sampleDiff);
+  assert.equal(parsed.isBinary, false);
+  assert.equal(parsed.added, 3);
+  assert.equal(parsed.deleted, 2);
+  // Side-by-side: hunk + context + 2 paired changes + 1 pure add + context = 6 rows
+  assert.equal(parsed.sideBySide.length, 6);
+  assert.equal(parsed.sideBySide[0].kind, "hunk");
+  assert.equal(parsed.sideBySide[1].kind, "context");
+  assert.equal(parsed.sideBySide[1].left.lineNo, 10);
+  assert.equal(parsed.sideBySide[1].right.lineNo, 10);
+  assert.equal(parsed.sideBySide[2].kind, "change");
+  assert.equal(parsed.sideBySide[2].left.text, "const b = 2;");
+  assert.equal(parsed.sideBySide[2].right.text, "const b = 20;");
+  assert.equal(parsed.sideBySide[4].kind, "add");
+  assert.equal(parsed.sideBySide[4].left, null);
+  assert.equal(parsed.sideBySide[4].right.lineNo, 13);
+  assert.equal(parsed.sideBySide[4].right.text, "const d = 40;");
+  assert.equal(parsed.unified.length, 8);
+
+  const binParsed = parseUnifiedDiff("Binary files a/img.png and b/img.png differ\n");
+  assert.equal(binParsed.isBinary, true);
+
+  const untracked = buildUntrackedDiffModel("hello\nworld\n", "docs/new.txt");
+  assert.equal(untracked.added, 2);
+  assert.equal(untracked.deleted, 0);
+  assert.equal(untracked.sideBySide.length, 3); // hunk + 2 lines
+  assert.equal(untracked.sideBySide[1].left, null);
+  assert.equal(untracked.sideBySide[1].right.lineNo, 1);
+  assert.equal(untracked.sideBySide[1].right.text, "hello");
+  assert.match(untracked.rawDiff, /^\-\-\- \/dev\/null\n\+\+\+ b\/docs\/new\.txt\n@@ -0,0 \+1,2 @@\n\+hello\n\+world\n$/);
+
+  assert.equal(parsePorcelainStageState("?? foo.md"), "untracked");
+  assert.equal(parsePorcelainStageState("M  foo.md"), "staged");
+  assert.equal(parsePorcelainStageState(" M foo.md"), "unstaged");
+  assert.equal(parsePorcelainStageState("MM foo.md"), "staged + unstaged");
+  assert.equal(parsePorcelainStageState("A  foo.md"), "staged");
+  assert.equal(parsePorcelainStageState(" D foo.md"), "deleted");
+
+  assert.deepEqual(clampDiffInspectorSize(200, 200), { width: 700, height: 420 });
+  assert.deepEqual(computeResizedDiffSize({ width: 1060, height: 680 }, 100, -50, "se"), { width: 1160, height: 630 });
 });

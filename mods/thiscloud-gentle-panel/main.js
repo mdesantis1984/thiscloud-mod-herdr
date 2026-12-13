@@ -37,12 +37,51 @@ import {
   resolveAgentThreadPath,
 } from "./cards/agent-thread.js";
 import { renderAgentInspector } from "./cards/agent-inspector-view.js";
+import {
+  DIFF_INSPECTOR_SIZE_LIMITS,
+  buildUntrackedDiffModel,
+  clampDiffInspectorSize,
+  computeResizedDiffSize,
+  parsePorcelainStageState,
+  parseUnifiedDiff,
+} from "./cards/diff-parser.js";
+import { renderDiffInspector } from "./cards/diff-inspector-view.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
 const COPY_FEEDBACK_MS = 1500;
+const MAX_UNTRACKED_DIFF_BYTES = 512 * 1024;
+const GIT_READ_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
 const INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.agentInspector.size.v1";
+const DIFF_INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.diffInspector.size.v1";
+
+function loadDiffInspectorSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DIFF_INSPECTOR_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") {
+      return clampDiffInspectorSize(raw.width, raw.height);
+    }
+  } catch {}
+  return {
+    width: DIFF_INSPECTOR_SIZE_LIMITS.defaultWidth,
+    height: DIFF_INSPECTOR_SIZE_LIMITS.defaultHeight,
+  };
+}
+
+function saveDiffInspectorSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(DIFF_INSPECTOR_SIZE_STORAGE_KEY, JSON.stringify(clampDiffInspectorSize(width, height)));
+  } catch {}
+}
+
+function formatByteSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
 
 function loadInspectorSize() {
   try {
@@ -129,6 +168,35 @@ export default class ThiscloudGentlePanel extends View {
           if (window()?.active === false) return;
           this.loadInspectorThread(cx);
         });
+      }
+      return;
+    }
+
+    const inspectChange = props()?.inspectChange ?? null;
+    if (inspectChange) {
+      const initialSize = loadDiffInspectorSize();
+      this.diffInspector = {
+        cwd: inspectChange.cwd ?? null,
+        branch: inspectChange.branch ?? null,
+        files: Array.isArray(inspectChange.files) ? inspectChange.files : [],
+        selectedPath: inspectChange.selectedPath ?? inspectChange.files?.[0]?.path ?? null,
+        treeFilter: "all",
+        collapsedDirs: new Set(),
+        viewMode: "split",
+        diffCache: new Map(),
+        copiedKind: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+        treeScroll: ScrollHandle.new(),
+        diffScroll: ScrollHandle.new(),
+      };
+      this.diffInspector.focus.focus();
+      if (!checking() && this.diffInspector.selectedPath) {
+        this.loadDiffForPath(this.diffInspector.selectedPath, cx);
       }
       return;
     }
@@ -341,6 +409,183 @@ export default class ThiscloudGentlePanel extends View {
   handleOpenChangesTab() {
     run("layout.select", { stack: "panel-body", child: "changes" });
     run("layout.show", { id: "panel" });
+  }
+
+  handleInspectChange(snapshot, file) {
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? null;
+    const files = Array.isArray(snapshot?.changes?.files)
+      ? snapshot.changes.files.map((f) => ({
+          path: f.path,
+          status: f.status,
+          added: f.added ?? null,
+          deleted: f.deleted ?? null,
+        }))
+      : [];
+    if (!cwd || !files.length) return;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-diff-inspector",
+      props: {
+        inspectChange: {
+          cwd,
+          branch: snapshot?.project?.branch ?? null,
+          files,
+          selectedPath: file?.path ?? files[0].path,
+        },
+      },
+    });
+  }
+
+  loadDiffForPath(relPath, cx) {
+    const di = this.diffInspector;
+    if (!di || !relPath || !di.cwd) return;
+    const existing = di.diffCache.get(relPath);
+    if (existing && (existing.loading || existing.loaded)) return;
+
+    const entry = { loading: true, loaded: false, error: null, notice: null, stageState: null, lastCommit: null, parsed: null };
+    di.diffCache.set(relPath, entry);
+    cx.notify();
+
+    const cwd = di.cwd;
+    const fileMeta = di.files.find((f) => f.path === relPath) ?? null;
+
+    cx.spawn(async (cx) => {
+      try {
+        const statusRes = await exec("git", [...GIT_READ_FLAGS, "status", "--porcelain=v1", "--", relPath], { cwd, timeout: 4000 }).catch(() => null);
+        const statusLine = statusRes?.code === 0 ? (statusRes.stdout ?? "").split("\n").find((l) => l.length >= 2) ?? "" : "";
+        const stageState = parsePorcelainStageState(statusLine) ?? fileMeta?.status ?? null;
+        entry.stageState = stageState;
+
+        const isUntracked = stageState === "untracked" || fileMeta?.status === "untracked";
+        if (isUntracked) {
+          const absPath = `${cwd.replace(/\/+$/, "")}/${relPath.replace(/^\/+/, "")}`;
+          const sizeRes = await exec("stat", ["-c", "%s", absPath], { timeout: 2000 }).catch(() => null);
+          const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
+          const hasSize = Number.isFinite(byteSize) && byteSize >= 0;
+          if (hasSize && byteSize > MAX_UNTRACKED_DIFF_BYTES) {
+            entry.parsed = { isBinary: true, added: 0, deleted: 0, truncated: false, sideBySide: [], unified: [], rawDiff: "" };
+            entry.notice = `Archivo nuevo de ${formatByteSize(byteSize)} (supera el límite de vista previa de 512 KiB).`;
+          } else {
+            const raw = await readTextFile(absPath).catch(() => null);
+            if (raw === null) {
+              entry.parsed = { isBinary: true, added: 0, deleted: 0, truncated: false, sideBySide: [], unified: [], rawDiff: "" };
+              entry.notice = hasSize
+                ? `No se pudo leer como texto UTF-8 (${formatByteSize(byteSize)}).`
+                : "No se pudo leer el archivo nuevo desde disco.";
+            } else {
+              entry.parsed = buildUntrackedDiffModel(raw, relPath);
+              if (entry.parsed.isBinary) {
+                entry.notice = hasSize ? `Archivo binario (${formatByteSize(byteSize)}).` : "Archivo binario detectado.";
+              }
+            }
+          }
+        } else {
+          let diffRes = await exec("git", [...GIT_READ_FLAGS, "diff", "--no-color", "HEAD", "--", relPath], { cwd, timeout: 6000 }).catch(() => null);
+          if (!diffRes || diffRes.code !== 0) {
+            diffRes = await exec("git", [...GIT_READ_FLAGS, "diff", "--no-color", "--", relPath], { cwd, timeout: 6000 }).catch(() => null);
+          }
+          if (!diffRes || diffRes.code !== 0) {
+            entry.error = "No se pudo ejecutar git diff para este archivo.";
+          } else {
+            entry.parsed = parseUnifiedDiff(diffRes.stdout ?? "");
+            if (!entry.parsed.isBinary && entry.parsed.sideBySide.length === 0) {
+              entry.notice = "Sin cambios textuales respecto a HEAD (puede ser solo cambio de permisos o renombrado sin ediciones).";
+            }
+          }
+
+          const logRes = await exec("git", [...GIT_READ_FLAGS, "log", "-1", "--format=%h · %cr · %s", "--", relPath], { cwd, timeout: 4000 }).catch(() => null);
+          if (logRes?.code === 0 && (logRes.stdout ?? "").trim()) {
+            entry.lastCommit = logRes.stdout.trim();
+          }
+        }
+      } catch {
+        entry.error = "Error inesperado leyendo el diff de este archivo.";
+      } finally {
+        entry.loading = false;
+        entry.loaded = true;
+        cx.notify();
+      }
+    });
+  }
+
+  setDiffCopied(kind, text, cx) {
+    const di = this.diffInspector;
+    if (!di || typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    di.copiedKind = kind;
+    di.copiedTimer?.cancel?.();
+    di.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (di.copiedKind === kind) {
+        di.copiedKind = null;
+        di.copiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleDiffToggleExpand(cx) {
+    const di = this.diffInspector;
+    if (!di) return;
+    const isExpanded = Boolean(di.restoreSize)
+      || (di.width >= DIFF_INSPECTOR_SIZE_LIMITS.expandedWidth && di.height >= DIFF_INSPECTOR_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = di.restoreSize ?? {
+        width: DIFF_INSPECTOR_SIZE_LIMITS.defaultWidth,
+        height: DIFF_INSPECTOR_SIZE_LIMITS.defaultHeight,
+      };
+      di.width = target.width;
+      di.height = target.height;
+      di.restoreSize = null;
+    } else {
+      di.restoreSize = { width: di.width, height: di.height };
+      di.width = DIFF_INSPECTOR_SIZE_LIMITS.expandedWidth;
+      di.height = DIFF_INSPECTOR_SIZE_LIMITS.expandedHeight;
+    }
+    saveDiffInspectorSize(di.width, di.height);
+    cx.notify();
+  }
+
+  handleDiffResizeStart(axis, event, cx) {
+    const di = this.diffInspector;
+    if (!di || !event?.position) return;
+    di.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: di.width,
+      startHeight: di.height,
+    };
+    di.restoreSize = null;
+    cx.notify();
+  }
+
+  handleDiffResizeMove(event, cx) {
+    const di = this.diffInspector;
+    if (!di?.resize || !event?.position) return;
+    const dx = event.position.x - di.resize.startX;
+    const dy = event.position.y - di.resize.startY;
+    const next = computeResizedDiffSize(
+      { width: di.resize.startWidth, height: di.resize.startHeight },
+      dx,
+      dy,
+      di.resize.axis,
+    );
+    if (next.width !== di.width || next.height !== di.height) {
+      di.width = next.width;
+      di.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleDiffResizeEnd(cx) {
+    const di = this.diffInspector;
+    if (!di?.resize) return;
+    di.resize = null;
+    saveDiffInspectorSize(di.width, di.height);
+    cx.notify();
   }
 
   handleCancelAgent(snapshot, agentId, cx) {
@@ -697,6 +942,65 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.diffInspector) {
+      const di = this.diffInspector;
+      const diffState = di.selectedPath ? (di.diffCache.get(di.selectedPath) ?? null) : null;
+      const isExpanded = Boolean(di.restoreSize)
+        || (di.width >= DIFF_INSPECTOR_SIZE_LIMITS.expandedWidth && di.height >= DIFF_INSPECTOR_SIZE_LIMITS.expandedHeight);
+      return renderDiffInspector({
+        files: di.files,
+        selectedPath: di.selectedPath,
+        branch: di.branch,
+        treeFilter: di.treeFilter,
+        collapsedDirs: di.collapsedDirs,
+        viewMode: di.viewMode,
+        diffState,
+        copiedKind: di.copiedKind,
+        width: di.width,
+        height: di.height,
+        isExpanded,
+        isResizing: Boolean(di.resize),
+        focusHandle: di.focus,
+        treeScroll: di.treeScroll,
+        diffScroll: di.diffScroll,
+        t,
+        onSelectFile: (relPath, cx) => {
+          di.selectedPath = relPath;
+          this.loadDiffForPath(relPath, cx);
+          cx.notify();
+        },
+        onToggleDir: (dirKey, cx) => {
+          const next = new Set(di.collapsedDirs);
+          if (next.has(dirKey)) next.delete(dirKey);
+          else next.add(dirKey);
+          di.collapsedDirs = next;
+          cx.notify();
+        },
+        onSetFilter: (filter, cx) => {
+          di.treeFilter = filter;
+          cx.notify();
+        },
+        onSetViewMode: (mode, cx) => {
+          di.viewMode = mode;
+          cx.notify();
+        },
+        onCopyPath: (_e, cx) => {
+          if (!di.selectedPath) return;
+          this.setDiffCopied("path", di.selectedPath, cx);
+        },
+        onCopyDiff: (_e, cx) => {
+          const rawDiff = diffState?.parsed?.rawDiff;
+          if (!rawDiff) return;
+          this.setDiffCopied("diff", rawDiff, cx);
+        },
+        onToggleExpand: (_e, cx) => this.handleDiffToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleDiffResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleDiffResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleDiffResizeEnd(cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
     const ctx = readFocusedContext();
     const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
     if (!checking() && termKey !== this.lastTerminalKey) {
@@ -815,6 +1119,7 @@ export default class ThiscloudGentlePanel extends View {
                 cx.notify();
               },
               onOpenChangesTab: () => this.handleOpenChangesTab(),
+              onInspectFile: (file) => this.handleInspectChange(snapshot, file),
               onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
             }),
           ),
