@@ -33,6 +33,13 @@ import { desktopSessionSlug, buildCancelSubagentAction, buildRefreshUsageAction,
 import { buildStatsCardModel } from "../mods/thiscloud-gentle-panel/cards/stats-model.js";
 import { buildIntegrationsCardModel } from "../mods/thiscloud-gentle-panel/cards/integrations-model.js";
 import { buildMcpServersCardModel, parseMcpConfigFallback } from "../mods/thiscloud-gentle-panel/cards/mcp-model.js";
+import { resolveFileIcon, resolveEditorLanguage } from "../mods/thiscloud-gentle-panel/cards/file-icons.js";
+import {
+  propagateGitMarks,
+  validateEntryName,
+  computeDuplicateName,
+  buildFilesTreeRows,
+} from "../mods/thiscloud-gentle-panel/cards/files-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -936,4 +943,114 @@ test("buildMcpServersCardModel renders live companion MCP servers, falls back to
   const expanded = buildMcpServersCardModel(null, fallback, { showDisabled: true });
   assert.equal(expanded.activeServers.length, 2);
   assert.equal(expanded.activeServers[0].rightText, "stdio");
+});
+
+test("file-icons.js maps extensions, tool filenames, and semantic folders to distinct icons and brand colors", () => {
+  const ts = resolveFileIcon("index.ts", false);
+  assert.equal(ts.color, "#3178c6");
+  assert.equal(ts.badge, "TS");
+
+  const docker = resolveFileIcon("docker-compose.yml", false);
+  assert.equal(docker.icon, "mods/thiscloud-gentle-panel/icons/files/docker.svg");
+  assert.equal(docker.color, "#2496ed");
+
+  const git = resolveFileIcon(".gitignore", false);
+  assert.equal(git.icon, "mods/thiscloud-gentle-panel/icons/files/git.svg");
+  assert.equal(git.color, "#f05032");
+
+  const pkg = resolveFileIcon("package.json", false);
+  assert.equal(pkg.icon, "mods/thiscloud-gentle-panel/icons/files/package.svg");
+  assert.equal(pkg.color, "#4ade80");
+
+  const md = resolveFileIcon("README.md", false);
+  assert.equal(md.icon, "mods/thiscloud-gentle-panel/icons/files/markdown.svg");
+  assert.equal(md.color, "#38bdf8");
+
+  const ghDir = resolveFileIcon(".github", true, false);
+  assert.equal(ghDir.color, "#a78bfa");
+  const openDocsDir = resolveFileIcon("docs", true, true);
+  assert.equal(openDocsDir.icon, "mods/thiscloud-gentle-panel/icons/files/folder-open.svg");
+  assert.equal(openDocsDir.color, "#38bdf8");
+
+  assert.equal(resolveEditorLanguage("src/app.tsx"), "js");
+  assert.equal(resolveEditorLanguage("Dockerfile"), "bash");
+  assert.equal(resolveEditorLanguage("config.toml"), "yaml");
+});
+
+test("files-model.js propagates git marks to ancestor folders, respects gitignore toggle, searches, and validates file ops", () => {
+  const { fileMarks, dirMarks } = propagateGitMarks([
+    { path: "src/cards/files.js", status: "modified" },
+    { path: "docs/new.md", status: "untracked" },
+  ]);
+  assert.equal(fileMarks.get("src/cards/files.js"), "modified");
+  assert.equal(dirMarks.has("src"), true);
+  assert.equal(dirMarks.has("src/cards"), true);
+  assert.equal(dirMarks.has("docs"), true);
+  assert.equal(dirMarks.has("other"), false);
+
+  const entriesByDir = new Map([
+    ["", [
+      { name: "src", dir: true },
+      { name: "node_modules", dir: true },
+      { name: ".gitignore", dir: false },
+      { name: "README.md", dir: false },
+    ]],
+    ["src", [
+      { name: "app.ts", dir: false },
+    ]],
+  ]);
+  const ignoredPaths = new Set(["node_modules"]);
+
+  const hiddenIgnored = buildFilesTreeRows({
+    entriesByDir,
+    expandedDirs: new Set(["src"]),
+    ignoredPaths,
+    showIgnored: false,
+    fileMarks,
+    dirMarks,
+    searchQuery: "",
+    allIndexedFiles: [],
+  });
+  assert.equal(hiddenIgnored.some((r) => r.path === "node_modules"), false);
+  assert.equal(hiddenIgnored[0].path, "src");
+  assert.equal(hiddenIgnored[0].dirty, true);
+  assert.equal(hiddenIgnored[1].path, "src/app.ts");
+  assert.equal(hiddenIgnored[1].depth, 1);
+
+  const withIgnored = buildFilesTreeRows({
+    entriesByDir,
+    expandedDirs: new Set(),
+    ignoredPaths,
+    showIgnored: true,
+    fileMarks,
+    dirMarks,
+    searchQuery: "",
+    allIndexedFiles: [],
+  });
+  const nm = withIgnored.find((r) => r.path === "node_modules");
+  assert.ok(nm);
+  assert.equal(nm.ignored, true);
+
+  const searchRows = buildFilesTreeRows({
+    entriesByDir,
+    expandedDirs: new Set(),
+    ignoredPaths,
+    showIgnored: false,
+    fileMarks,
+    dirMarks,
+    searchQuery: "files.js",
+    allIndexedFiles: ["README.md", "src/cards/files.js", "src/app.ts"],
+  });
+  assert.equal(searchRows.length, 1);
+  assert.equal(searchRows[0].path, "src/cards/files.js");
+  assert.equal(searchRows[0].isSearchResult, true);
+
+  assert.equal(validateEntryName("src/utils/new.ts").ok, true);
+  assert.equal(validateEntryName("../escape.txt").ok, false);
+  assert.equal(validateEntryName("/abs.txt").ok, false);
+  assert.equal(validateEntryName("   ").ok, false);
+
+  const existing = new Set(["src/app.ts", "src/app copy.ts"]);
+  assert.equal(computeDuplicateName("src/app.ts", existing), "src/app copy 2.ts");
+  assert.equal(computeDuplicateName("docs", new Set(["docs"])), "docs copy");
 });

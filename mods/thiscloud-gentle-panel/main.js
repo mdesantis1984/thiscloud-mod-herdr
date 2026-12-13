@@ -1,6 +1,6 @@
 import { readdir } from "fs/promises";
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, ScrollHandle, InputState, EditorState } from "gpui-base";
 import {
   appHome,
   checking,
@@ -14,6 +14,7 @@ import {
   props,
   readTextFile,
   run,
+  settings,
   spaces,
   theme,
   watchFolder,
@@ -31,6 +32,27 @@ import { renderStatsCard } from "./cards/stats-view.js";
 import { renderIntegrationsCard } from "./cards/integrations-view.js";
 import { parseMcpConfigFallback } from "./cards/mcp-model.js";
 import { renderMcpServersCard } from "./cards/mcp-view.js";
+import { resolveEditorLanguage } from "./cards/file-icons.js";
+import {
+  FILE_VIEWER_SIZE_LIMITS,
+  clampFileViewerSize,
+  computeDuplicateName,
+  computeResizedFileViewerSize,
+  validateEntryName,
+} from "./cards/files-model.js";
+import { renderFilesCard, renderFilesPopupMenu } from "./cards/files-view.js";
+import { renderFileViewer } from "./cards/file-viewer-view.js";
+import {
+  copyEntry,
+  createFileOrFolder,
+  detectInstalledEditors,
+  findIgnoredPaths,
+  indexWorkspaceFiles,
+  joinRootPath,
+  listDirectory,
+  moveEntryToTrash,
+  renameEntry,
+} from "./cards/files-ops.js";
 import {
   INSPECTOR_SIZE_LIMITS,
   clampInspectorSize,
@@ -61,6 +83,40 @@ const GIT_READ_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c
 const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
 const INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.agentInspector.size.v1";
 const DIFF_INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.diffInspector.size.v1";
+const FILE_VIEWER_SIZE_STORAGE_KEY = "thiscloud.fileViewer.size.v1";
+const SHOW_IGNORED_STORAGE_KEY = "thiscloud.files.showIgnored.v1";
+const MAX_VIEWER_FILE_BYTES = 512 * 1024;
+const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
+
+function loadFileViewerSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FILE_VIEWER_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") return clampFileViewerSize(raw.width, raw.height);
+  } catch {}
+  return { width: FILE_VIEWER_SIZE_LIMITS.defaultWidth, height: FILE_VIEWER_SIZE_LIMITS.defaultHeight };
+}
+
+function saveFileViewerSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(FILE_VIEWER_SIZE_STORAGE_KEY, JSON.stringify(clampFileViewerSize(width, height)));
+  } catch {}
+}
+
+function loadShowIgnoredState() {
+  try {
+    return localStorage.getItem(SHOW_IGNORED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveShowIgnoredState(val) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(SHOW_IGNORED_STORAGE_KEY, val ? "true" : "false");
+  } catch {}
+}
 
 function loadDiffInspectorSize() {
   try {
@@ -211,6 +267,51 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    const inspectFile = props()?.inspectFile ?? null;
+    if (inspectFile) {
+      const initialSize = loadFileViewerSize();
+      this.fileViewer = {
+        cwd: inspectFile.cwd ?? null,
+        relPath: inspectFile.relPath ?? "",
+        absPath: inspectFile.absPath ?? joinRootPath(inspectFile.cwd, inspectFile.relPath),
+        branch: inspectFile.branch ?? null,
+        changeFiles: Array.isArray(inspectFile.changeFiles) ? inspectFile.changeFiles : [],
+        hasGitChange: Boolean(inspectFile.hasGitChange),
+        language: resolveEditorLanguage(inspectFile.relPath ?? ""),
+        editorState: null,
+        originalText: "",
+        dirty: false,
+        saving: false,
+        savedNotice: false,
+        savedTimer: null,
+        loading: true,
+        error: null,
+        copiedKind: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+      };
+      this.fileViewer.focus.focus();
+      if (!checking()) {
+        this.loadFileViewerContent(cx);
+      }
+      return;
+    }
+
+    const filesMenu = props()?.filesMenu ?? null;
+    if (filesMenu) {
+      this.filesMenu = {
+        menuId: filesMenu.menuId,
+        items: Array.isArray(filesMenu.items) ? filesMenu.items : [],
+        focus: cx.focus_handle(),
+      };
+      this.filesMenu.focus.focus();
+      return;
+    }
+
     this.collapsed = loadCollapsedState();
     this.snapshots = [];
     this.companions = new Map();
@@ -236,9 +337,41 @@ export default class ThiscloudGentlePanel extends View {
     this.refreshingUsage = false;
     this.cancellingAgents = new Set();
 
+    // Card 7 (`Files`) state
+    this.filesRoot = null;
+    this.filesEntries = new Map();
+    this.filesExpanded = new Set();
+    this.filesIgnored = new Set();
+    this.filesShowIgnored = loadShowIgnoredState();
+    this.filesLoading = false;
+    this.filesError = null;
+    this.filesIndex = [];
+    this.filesSearchQuery = "";
+    this.filesSearchInput = InputState.new({ placeholder: "Buscar archivos" });
+    this.filesSearchInput.on("change", (_e, cx) => {
+      const next = this.filesSearchInput.value();
+      if (next !== this.filesSearchQuery) {
+        this.filesSearchQuery = next;
+        if (next.trim() && this.filesIndex.length === 0 && this.filesRoot) {
+          this.loadFilesIndex(this.filesRoot, cx);
+        }
+        cx.notify();
+      }
+    });
+    this.filesInlineOp = null;
+    this.filesInlineError = null;
+    this.filesInlineInput = InputState.new({ placeholder: "nombre-archivo.ts" });
+    this.filesInlineInput.on("submit", (_e, cx) => this.confirmFilesInlineOp(cx));
+    this.filesClipboard = null;
+    this.filesCopiedPath = null;
+    this.filesCopiedTimer = null;
+    this.filesTreeScroll = ScrollHandle.new();
+    this.installedEditors = [];
+
     if (checking()) return;
 
     this.scheduleRefresh(cx, true);
+    this.detectEditorsOnce(cx);
     cx.timer.every(FALLBACK_POLL_MS, (cx) => {
       if (window()?.active === false) return;
       this.scheduleRefresh(cx, false);
@@ -646,6 +779,515 @@ export default class ThiscloudGentlePanel extends View {
     di.resize = null;
     saveDiffInspectorSize(di.width, di.height);
     cx.notify();
+  }
+
+  // ---- Floating File Viewer & Editor methods ----
+
+  loadFileViewerContent(cx) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.absPath) return;
+    cx.spawn(async (cx) => {
+      try {
+        const sizeRes = await exec("stat", ["-c", "%s", fv.absPath], { timeout: 2000 }).catch(() => null);
+        const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
+        if (Number.isFinite(byteSize) && byteSize > MAX_VIEWER_FILE_BYTES) {
+          fv.error = `Archivo de ${formatByteSize(byteSize)} (supera el límite de 512 KiB). Usá «Externo ↗» para abrirlo.`;
+          return;
+        }
+        const text = await readTextFile(fv.absPath).catch(() => null);
+        if (text === null) {
+          fv.error = "No se pudo leer este archivo como texto UTF-8 (puede ser binario o no existir).";
+          return;
+        }
+        if (text.includes("\0")) {
+          fv.error = "Archivo binario detectado. Usá «Externo ↗» para abrirlo con la app del sistema.";
+          return;
+        }
+        const t = theme();
+        fv.originalText = text;
+        fv.editorState?.release?.();
+        fv.editorState = EditorState.new({
+          language: fv.language,
+          readonly: false,
+          value: text,
+          syntax: {
+            keyword: t.ansi5,
+            string: t.ansi2,
+            comment: t.dim,
+            function: t.ansi4,
+            type: t.ansi3,
+            number: t.ansi1,
+            constant: t.ansi6,
+          },
+        });
+        fv.editorState.on("change", (_e, cx) => {
+          const nextDirty = fv.editorState.value() !== fv.originalText;
+          if (nextDirty !== fv.dirty) {
+            fv.dirty = nextDirty;
+            cx.notify();
+          }
+        });
+      } catch {
+        fv.error = "Error al abrir este archivo.";
+      } finally {
+        fv.loading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleFileViewerSave(cx) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.editorState || fv.saving || !fv.dirty) return;
+    const nextValue = fv.editorState.value();
+    fv.saving = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await writeTextFile(fv.absPath, nextValue, null);
+        fv.originalText = nextValue;
+        fv.dirty = false;
+        fv.savedNotice = true;
+        fv.savedTimer?.cancel?.();
+        fv.savedTimer = cx.timer.after(1800, (cx) => {
+          fv.savedNotice = false;
+          fv.savedTimer = null;
+          cx.notify();
+        });
+      } catch {
+        fv.error = "No se pudo guardar el archivo en disco.";
+      } finally {
+        fv.saving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  setFileViewerCopied(kind, text, cx) {
+    const fv = this.fileViewer;
+    if (!fv || typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    fv.copiedKind = kind;
+    fv.copiedTimer?.cancel?.();
+    fv.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (fv.copiedKind === kind) {
+        fv.copiedKind = null;
+        fv.copiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleFileViewerToggleExpand(cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    const isExpanded = Boolean(fv.restoreSize)
+      || (fv.width >= FILE_VIEWER_SIZE_LIMITS.expandedWidth && fv.height >= FILE_VIEWER_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = fv.restoreSize ?? {
+        width: FILE_VIEWER_SIZE_LIMITS.defaultWidth,
+        height: FILE_VIEWER_SIZE_LIMITS.defaultHeight,
+      };
+      fv.width = target.width;
+      fv.height = target.height;
+      fv.restoreSize = null;
+    } else {
+      fv.restoreSize = { width: fv.width, height: fv.height };
+      fv.width = FILE_VIEWER_SIZE_LIMITS.expandedWidth;
+      fv.height = FILE_VIEWER_SIZE_LIMITS.expandedHeight;
+    }
+    saveFileViewerSize(fv.width, fv.height);
+    cx.notify();
+  }
+
+  handleFileViewerResizeStart(axis, event, cx) {
+    const fv = this.fileViewer;
+    if (!fv || !event?.position) return;
+    fv.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: fv.width,
+      startHeight: fv.height,
+    };
+    fv.restoreSize = null;
+    cx.notify();
+  }
+
+  handleFileViewerResizeMove(event, cx) {
+    const fv = this.fileViewer;
+    if (!fv?.resize || !event?.position) return;
+    const dx = event.position.x - fv.resize.startX;
+    const dy = event.position.y - fv.resize.startY;
+    const next = computeResizedFileViewerSize(
+      { width: fv.resize.startWidth, height: fv.resize.startHeight },
+      dx,
+      dy,
+      fv.resize.axis,
+    );
+    if (next.width !== fv.width || next.height !== fv.height) {
+      fv.width = next.width;
+      fv.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleFileViewerResizeEnd(cx) {
+    const fv = this.fileViewer;
+    if (!fv?.resize) return;
+    fv.resize = null;
+    saveFileViewerSize(fv.width, fv.height);
+    cx.notify();
+  }
+
+  // ---- Card 7 (`Files`) methods ----
+
+  detectEditorsOnce(cx) {
+    cx.spawn(async (cx) => {
+      const found = await detectInstalledEditors(exec);
+      this.installedEditors = found;
+      cx.notify();
+    });
+  }
+
+  loadFilesRoot(root, cx) {
+    if (!root) return;
+    this.filesRoot = root;
+    this.filesEntries = new Map();
+    this.filesExpanded = new Set();
+    this.filesIgnored = new Set();
+    this.filesIndex = [];
+    this.filesError = null;
+    this.filesInlineOp = null;
+    this.filesInlineError = null;
+    this.refreshFilesTree(cx);
+  }
+
+  refreshFilesTree(cx) {
+    const root = this.filesRoot;
+    if (!root) return;
+    this.filesLoading = true;
+    const dirsToLoad = ["", ...this.filesExpanded];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const nextEntries = new Map();
+        const allPaths = [];
+        for (const relDir of dirsToLoad) {
+          if (this.filesRoot !== root) return;
+          const absDir = joinRootPath(root, relDir);
+          const list = await listDirectory(exec, absDir).catch(() => null);
+          if (!list) continue;
+          nextEntries.set(relDir, list);
+          for (const item of list) {
+            allPaths.push(relDir ? `${relDir}/${item.name}` : item.name);
+          }
+        }
+        const ignored = await findIgnoredPaths(exec, root, allPaths);
+        if (this.filesRoot !== root) return;
+        this.filesEntries = nextEntries;
+        this.filesIgnored = ignored;
+        this.filesError = null;
+        if (this.filesSearchQuery.trim()) {
+          this.filesIndex = await indexWorkspaceFiles(exec, root, this.filesShowIgnored);
+        }
+      } catch (err) {
+        if (this.filesRoot === root) this.filesError = String(err?.message ?? err ?? "Error leyendo carpeta");
+      } finally {
+        if (this.filesRoot === root) this.filesLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  loadFilesIndex(root, cx) {
+    if (!root) return;
+    cx.spawn(async (cx) => {
+      const list = await indexWorkspaceFiles(exec, root, this.filesShowIgnored);
+      if (this.filesRoot === root) {
+        this.filesIndex = list;
+        cx.notify();
+      }
+    });
+  }
+
+  toggleFilesDir(relDir, cx) {
+    const root = this.filesRoot;
+    if (!root || !relDir) return;
+    if (this.filesExpanded.has(relDir)) {
+      const next = new Set();
+      for (const d of this.filesExpanded) {
+        if (d !== relDir && !d.startsWith(`${relDir}/`)) next.add(d);
+      }
+      this.filesExpanded = next;
+      cx.notify();
+      return;
+    }
+    this.filesExpanded = new Set([...this.filesExpanded, relDir]);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const list = await listDirectory(exec, joinRootPath(root, relDir));
+        if (this.filesRoot !== root) return;
+        const nextEntries = new Map(this.filesEntries);
+        nextEntries.set(relDir, list);
+        this.filesEntries = nextEntries;
+        const relPaths = list.map((item) => `${relDir}/${item.name}`);
+        const ignored = await findIgnoredPaths(exec, root, relPaths);
+        if (this.filesRoot !== root) return;
+        if (ignored.size > 0) {
+          this.filesIgnored = new Set([...this.filesIgnored, ...ignored]);
+        }
+      } catch (err) {
+        if (this.filesRoot === root) this.filesError = String(err?.message ?? err);
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  openFileInViewer(snapshot, relPath) {
+    const root = this.filesRoot;
+    if (!root || !relPath) return;
+    const changeFiles = Array.isArray(snapshot?.changes?.files)
+      ? snapshot.changes.files.map((f) => ({ path: f.path, status: f.status, added: f.added ?? null, deleted: f.deleted ?? null }))
+      : [];
+    const hasGitChange = changeFiles.some((f) => f.path === relPath);
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-file-viewer",
+      props: {
+        inspectFile: {
+          cwd: root,
+          relPath,
+          absPath: joinRootPath(root, relPath),
+          branch: snapshot?.project?.branch ?? null,
+          changeFiles,
+          hasGitChange,
+        },
+      },
+    });
+  }
+
+  startFilesInlineOp(kind, dirOrFrom, cx) {
+    this.filesInlineError = null;
+    if (kind === "rename") {
+      const base = dirOrFrom.split("/").pop() || dirOrFrom;
+      this.filesInlineOp = { kind: "rename", from: dirOrFrom };
+      this.filesInlineInput.set_value(base);
+    } else {
+      this.filesInlineOp = { kind, dir: dirOrFrom || "" };
+      this.filesInlineInput.set_value("");
+    }
+    this.filesInlineInput.focus();
+    cx.notify();
+  }
+
+  confirmFilesInlineOp(cx) {
+    const op = this.filesInlineOp;
+    const root = this.filesRoot;
+    if (!op || !root) return;
+    const raw = this.filesInlineInput.value();
+    const check = validateEntryName(raw);
+    if (!check.ok) {
+      this.filesInlineError = check.error;
+      cx.notify();
+      return;
+    }
+
+    this.filesInlineOp = null;
+    this.filesInlineError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        if (op.kind === "rename") {
+          const parent = op.from.includes("/") ? op.from.slice(0, op.from.lastIndexOf("/")) : "";
+          const toRel = check.value.includes("/") ? check.value : (parent ? `${parent}/${check.value}` : check.value);
+          await renameEntry(exec, root, op.from, toRel);
+        } else {
+          const targetRel = op.dir ? `${op.dir}/${check.value}` : check.value;
+          await createFileOrFolder(exec, writeTextFile, root, targetRel, op.kind === "new-folder");
+          if (op.dir) this.filesExpanded = new Set([...this.filesExpanded, op.dir]);
+        }
+        this.refreshFilesTree(cx);
+      } catch (err) {
+        this.filesError = String(err?.message ?? err ?? "Error en operación de archivo");
+        cx.notify();
+      }
+    });
+  }
+
+  setFilesCopiedPath(relPath, textToCopy, cx) {
+    if (!textToCopy) return;
+    cx.write_to_clipboard(textToCopy);
+    this.filesCopiedPath = relPath;
+    this.filesCopiedTimer?.cancel?.();
+    this.filesCopiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.filesCopiedPath === relPath) {
+        this.filesCopiedPath = null;
+        this.filesCopiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  openFilesMenuPopup(items, onPick, atPosition) {
+    const menuId = `fm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    FILES_MENU_HANDLERS.set(menuId, onPick);
+    const height = Math.min(420, items.reduce((h, i) => h + (i.separator ? 7 : 29), 14));
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width: 235,
+      height,
+      ...(atPosition ? { at: atPosition } : {}),
+      props: {
+        filesMenu: { menuId, items },
+      },
+    });
+  }
+
+  openFilesDotsMenu(event, cx) {
+    const root = this.filesRoot;
+    if (!root) return;
+    const items = [
+      { id: "toggle-ignored", label: "Mostrar archivos ignorados", checked: this.filesShowIgnored },
+      { id: "collapse-all", label: "Colapsar todo", disabled: this.filesExpanded.size === 0 },
+      { id: "refresh", label: "Actualizar árbol" },
+      { separator: true },
+      { id: "open-folder", label: "Abrir carpeta en explorador" },
+    ];
+    for (const ed of this.installedEditors) {
+      items.push({ id: `editor:${ed.bin}`, label: `Abrir en ${ed.label}` });
+    }
+    this.openFilesMenuPopup(items, (item, menuCx) => {
+      if (item.id === "toggle-ignored") {
+        this.filesShowIgnored = !this.filesShowIgnored;
+        saveShowIgnoredState(this.filesShowIgnored);
+        this.refreshFilesTree(cx);
+      } else if (item.id === "collapse-all") {
+        this.filesExpanded = new Set();
+        cx.notify();
+      } else if (item.id === "refresh") {
+        this.refreshFilesTree(cx);
+      } else if (item.id === "open-folder") {
+        exec("xdg-open", [root]).catch(() => {});
+      } else if (item.id.startsWith("editor:")) {
+        const bin = item.id.slice("editor:".length);
+        exec(bin, [root]).catch(() => {});
+      }
+      menuCx.notify?.();
+    }, event?.position ? { x: Math.max(8, event.position.x - 210), y: event.position.y + 8 } : null);
+  }
+
+  openFilesRowContextMenu(snapshot, row, event, cx) {
+    const root = this.filesRoot;
+    if (!root || !row) return;
+    const absPath = joinRootPath(root, row.path);
+    const targetDir = row.dir ? row.path : (row.dirLabel || "");
+    const hasPaste = Boolean(this.filesClipboard?.path);
+    const items = [
+      ...(row.dir
+        ? [
+            { id: "new-file", label: "Archivo nuevo aquí" },
+            { id: "new-folder", label: "Carpeta nueva aquí" },
+          ]
+        : [
+            { id: "open", label: "Abrir en editor flotante" },
+            { id: "open-external", label: "Abrir con app del sistema" },
+            ...(row.dirty ? [{ id: "open-diff", label: "Ver diff" }] : []),
+          ]),
+      { separator: true },
+      { id: "copy-rel", label: "Copiar ruta relativa" },
+      { id: "copy-abs", label: "Copiar ruta absoluta" },
+      { id: "reveal", label: "Mostrar en explorador" },
+      { separator: true },
+      { id: "rename", label: "Renombrar" },
+      { id: "duplicate", label: "Duplicar" },
+      { id: "cut", label: "Cortar" },
+      { id: "copy", label: "Copiar" },
+      { id: "paste", label: hasPaste ? `Pegar (${this.filesClipboard.path.split("/").pop()})` : "Pegar", disabled: !hasPaste },
+      { separator: true },
+      { id: "trash", label: "Mover a la papelera", danger: true },
+    ];
+
+    this.openFilesMenuPopup(items, (item, menuCx) => {
+      if (item.id === "open") {
+        this.openFileInViewer(snapshot, row.path);
+      } else if (item.id === "open-external") {
+        exec("xdg-open", [absPath]).catch(() => {});
+      } else if (item.id === "open-diff") {
+        this.handleInspectChange(snapshot, { path: row.path });
+      } else if (item.id === "copy-rel") {
+        this.setFilesCopiedPath(row.path, row.path, cx);
+      } else if (item.id === "copy-abs") {
+        this.setFilesCopiedPath(row.path, absPath, cx);
+      } else if (item.id === "reveal") {
+        const dirToOpen = row.dir ? absPath : joinRootPath(root, row.dirLabel || "");
+        exec("xdg-open", [dirToOpen]).catch(() => {});
+      } else if (item.id === "new-file") {
+        this.startFilesInlineOp("new-file", targetDir, cx);
+      } else if (item.id === "new-folder") {
+        this.startFilesInlineOp("new-folder", targetDir, cx);
+      } else if (item.id === "rename") {
+        this.startFilesInlineOp("rename", row.path, cx);
+      } else if (item.id === "duplicate") {
+        const siblings = new Set((this.filesEntries.get(row.dirLabel || "") ?? []).map((e) => (row.dirLabel ? `${row.dirLabel}/${e.name}` : e.name)));
+        const destRel = computeDuplicateName(row.path, siblings);
+        cx.spawn(async (cx) => {
+          try {
+            await copyEntry(exec, root, row.path, destRel);
+            this.refreshFilesTree(cx);
+          } catch (err) {
+            this.filesError = String(err?.message ?? err);
+            cx.notify();
+          }
+        });
+      } else if (item.id === "cut") {
+        this.filesClipboard = { mode: "cut", path: row.path };
+        cx.notify();
+      } else if (item.id === "copy") {
+        this.filesClipboard = { mode: "copy", path: row.path };
+        cx.notify();
+      } else if (item.id === "paste" && this.filesClipboard?.path) {
+        const clip = this.filesClipboard;
+        const baseName = clip.path.split("/").pop();
+        const destBase = targetDir ? `${targetDir}/${baseName}` : baseName;
+        const siblings = new Set((this.filesEntries.get(targetDir) ?? []).map((e) => (targetDir ? `${targetDir}/${e.name}` : e.name)));
+        const destRel = siblings.has(destBase) ? computeDuplicateName(destBase, siblings) : destBase;
+        cx.spawn(async (cx) => {
+          try {
+            if (clip.mode === "cut") {
+              await renameEntry(exec, root, clip.path, destRel);
+              this.filesClipboard = null;
+            } else {
+              await copyEntry(exec, root, clip.path, destRel);
+            }
+            this.refreshFilesTree(cx);
+          } catch (err) {
+            this.filesError = String(err?.message ?? err);
+            cx.notify();
+          }
+        });
+      } else if (item.id === "trash") {
+        cx.spawn(async (cx) => {
+          try {
+            await moveEntryToTrash(exec, root, row.path);
+            this.refreshFilesTree(cx);
+          } catch (err) {
+            this.filesError = String(err?.message ?? err);
+            cx.notify();
+          }
+        });
+      }
+      menuCx.notify?.();
+    }, event?.position ? { x: Math.max(8, event.position.x - 190), y: event.position.y + 4 } : null);
   }
 
   handleCancelAgent(snapshot, agentId, cx) {
@@ -1113,6 +1755,86 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.fileViewer) {
+      const fv = this.fileViewer;
+      const isExpanded = Boolean(fv.restoreSize)
+        || (fv.width >= FILE_VIEWER_SIZE_LIMITS.expandedWidth && fv.height >= FILE_VIEWER_SIZE_LIMITS.expandedHeight);
+      const font = fv.editorState ? settings() : null;
+      return renderFileViewer({
+        relPath: fv.relPath,
+        absPath: fv.absPath,
+        language: fv.language,
+        editorState: fv.editorState,
+        font,
+        loading: fv.loading,
+        error: fv.error,
+        dirty: fv.dirty,
+        saving: fv.saving,
+        savedNotice: fv.savedNotice,
+        hasGitChange: fv.hasGitChange,
+        copiedKind: fv.copiedKind,
+        width: fv.width,
+        height: fv.height,
+        isExpanded,
+        isResizing: Boolean(fv.resize),
+        focusHandle: fv.focus,
+        t,
+        onSave: (_e, cx) => this.handleFileViewerSave(cx),
+        onOpenDiff: () => {
+          openOverlay({
+            mod: "thiscloud-gentle-panel",
+            kind: "window",
+            frame: "none",
+            key: "thiscloud-diff-inspector",
+            props: {
+              inspectChange: {
+                cwd: fv.cwd,
+                branch: fv.branch,
+                files: fv.changeFiles,
+                selectedPath: fv.relPath,
+              },
+            },
+          });
+        },
+        onCopyPath: (_e, cx) => this.setFileViewerCopied("path", fv.absPath, cx),
+        onCopyContent: (_e, cx) => {
+          const val = fv.editorState?.value?.();
+          if (typeof val === "string") this.setFileViewerCopied("content", val, cx);
+        },
+        onOpenExternal: () => {
+          if (fv.absPath) exec("xdg-open", [fv.absPath]).catch(() => {});
+        },
+        onToggleExpand: (_e, cx) => this.handleFileViewerToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleFileViewerResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleFileViewerResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleFileViewerResizeEnd(cx),
+        onClose: () => {
+          fv.editorState?.release?.();
+          closeOverlay(props().overlay);
+        },
+      });
+    }
+
+    if (this.filesMenu) {
+      const fm = this.filesMenu;
+      const overlayId = props().overlay;
+      return renderFilesPopupMenu({
+        items: fm.items,
+        focusHandle: fm.focus,
+        t,
+        onPick: (item, cx) => {
+          const handler = FILES_MENU_HANDLERS.get(fm.menuId);
+          FILES_MENU_HANDLERS.delete(fm.menuId);
+          closeOverlay(overlayId);
+          handler?.(item, cx);
+        },
+        onClose: () => {
+          FILES_MENU_HANDLERS.delete(fm.menuId);
+          closeOverlay(overlayId);
+        },
+      });
+    }
+
     const ctx = readFocusedContext();
     const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
     if (!checking() && termKey !== this.lastTerminalKey) {
@@ -1135,6 +1857,15 @@ export default class ThiscloudGentlePanel extends View {
     const { snapshot } = matchSessionSnapshot(target, this.snapshots);
     const companion = snapshot ? this.companions.get(snapshot.identity.sessionId) ?? null : null;
     const oddTaskFile = snapshot ? (this.oddFileCache.get(snapshot.identity.sessionId)?.path ?? null) : null;
+    const activeFilesRoot = !ctx.machine
+      ? (snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? meta?.cwd ?? ctx.cwd ?? null)
+      : null;
+    if (!checking() && activeFilesRoot && activeFilesRoot !== this.filesRoot) {
+      const nextRoot = activeFilesRoot;
+      cx.timer.after(1, (cx) => {
+        if (this.filesRoot !== nextRoot) this.loadFilesRoot(nextRoot, cx);
+      });
+    }
 
     const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
     const modelId = snapshot?.model?.id ?? null;
@@ -1259,6 +1990,48 @@ export default class ThiscloudGentlePanel extends View {
                 this.mcpShowDisabled = !this.mcpShowDisabled;
                 cx.notify();
               },
+            }),
+          )
+          .child(
+            renderFilesCard({
+              rootLabel: shortFolder(activeFilesRoot),
+              hasRoot: Boolean(activeFilesRoot),
+              loading: this.filesLoading,
+              error: this.filesError,
+              entriesByDir: this.filesEntries,
+              expandedDirs: this.filesExpanded,
+              ignoredPaths: this.filesIgnored,
+              showIgnored: this.filesShowIgnored,
+              changeFiles: snapshot?.changes?.files ?? [],
+              searchInput: this.filesSearchInput,
+              searchQuery: this.filesSearchQuery,
+              allIndexedFiles: this.filesIndex,
+              inlineOp: this.filesInlineOp,
+              inlineInput: this.filesInlineInput,
+              inlineError: this.filesInlineError,
+              clipboard: this.filesClipboard,
+              copiedPath: this.filesCopiedPath,
+              collapsed: Boolean(this.collapsed.files),
+              treeScroll: this.filesTreeScroll,
+              t,
+              onToggle: (_e, cx) => this.toggleCard("files", cx),
+              onStartNewFile: (_e, cx) => this.startFilesInlineOp("new-file", "", cx),
+              onStartNewFolder: (_e, cx) => this.startFilesInlineOp("new-folder", "", cx),
+              onOpenDotsMenu: (e, cx) => this.openFilesDotsMenu(e, cx),
+              onClearSearch: (_e, cx) => {
+                this.filesSearchInput.set_value("");
+                this.filesSearchQuery = "";
+                cx.notify();
+              },
+              onConfirmInline: (cx) => this.confirmFilesInlineOp(cx),
+              onCancelInline: (cx) => {
+                this.filesInlineOp = null;
+                this.filesInlineError = null;
+                cx.notify();
+              },
+              onToggleDir: (relDir, cx) => this.toggleFilesDir(relDir, cx),
+              onOpenFile: (relPath) => this.openFileInViewer(snapshot, relPath),
+              onOpenRowMenu: (row, e, cx) => this.openFilesRowContextMenu(snapshot, row, e, cx),
             }),
           ),
       );
