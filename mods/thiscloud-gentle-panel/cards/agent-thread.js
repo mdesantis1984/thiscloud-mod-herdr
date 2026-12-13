@@ -3,10 +3,21 @@ const MAX_TEXT_CHARS = 1200;
 const MAX_OUTPUT_CHARS = 450;
 const MAX_DETAIL_CHARS = 140;
 
-function clip(raw, maxLen) {
+export const INSPECTOR_SIZE_LIMITS = {
+  minWidth: 480,
+  maxWidth: 1600,
+  minHeight: 340,
+  maxHeight: 1000,
+  defaultWidth: 780,
+  defaultHeight: 560,
+  expandedWidth: 1160,
+  expandedHeight: 760,
+};
+
+function clip(raw, maxLen, full = false) {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
-  if (trimmed.length <= maxLen) return trimmed;
+  if (full || trimmed.length <= maxLen) return trimmed;
   return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
@@ -82,7 +93,8 @@ function formatStepLabel(name, detail) {
  * Parses an Antigravity CLI subagent `transcript.jsonl` into bounded, human-readable thread items
  * plus a live `currentStep` summary of what the agent is doing right now.
  */
-export function parseAgyTranscript(jsonlText) {
+export function parseAgyTranscript(jsonlText, opts = {}) {
+  const full = Boolean(opts?.full);
   if (typeof jsonlText !== "string" || !jsonlText.trim()) {
     return { prompt: null, model: null, stepCount: 0, currentStep: null, items: [] };
   }
@@ -109,7 +121,7 @@ export function parseAgyTranscript(jsonlText) {
 
     if (entry.type === "USER_INPUT" && !prompt && typeof entry.content === "string") {
       const cleaned = entry.content.replace(/<\/?USER_REQUEST>/g, "").trim();
-      if (cleaned) prompt = clip(cleaned, 400);
+      if (cleaned) prompt = clip(cleaned, 400, full);
       continue;
     }
 
@@ -135,7 +147,7 @@ export function parseAgyTranscript(jsonlText) {
       if (typeof entry.content === "string" && entry.content.trim()) {
         items.push({
           kind: "text",
-          text: clip(entry.content, MAX_TEXT_CHARS),
+          text: clip(entry.content, MAX_TEXT_CHARS, full),
         });
       }
       continue;
@@ -144,7 +156,7 @@ export function parseAgyTranscript(jsonlText) {
     if (entry.type === "GENERIC") {
       const running = entry.status === "RUNNING";
       const isError = typeof entry.exit_code === "number" && entry.exit_code !== 0;
-      const body = clip(stripTimestampsHeader(entry.content ?? ""), MAX_OUTPUT_CHARS);
+      const body = clip(stripTimestampsHeader(entry.content ?? ""), MAX_OUTPUT_CHARS, full);
 
       // Attach to the most recent tool item without output yet (or last tool item)
       let target = null;
@@ -164,7 +176,7 @@ export function parseAgyTranscript(jsonlText) {
     }
   }
 
-  const bounded = items.slice(-MAX_THREAD_ITEMS);
+  const bounded = full ? items : items.slice(-MAX_THREAD_ITEMS);
   let currentStep = null;
   for (let i = bounded.length - 1; i >= 0; i -= 1) {
     const it = bounded[i];
@@ -193,7 +205,8 @@ export function parseAgyTranscript(jsonlText) {
 /**
  * Parses a Gentle Shell persisted task file (`<agentDir>/gentle-agents/tasks/<id>.json`).
  */
-export function parseGentleAgentTask(jsonText) {
+export function parseGentleAgentTask(jsonText, opts = {}) {
+  const full = Boolean(opts?.full);
   if (typeof jsonText !== "string" || !jsonText.trim()) {
     return { prompt: null, model: null, stepCount: 0, currentStep: null, items: [] };
   }
@@ -206,12 +219,13 @@ export function parseGentleAgentTask(jsonText) {
   const task = data?.task ?? {};
   const rawItems = Array.isArray(data?.thread?.items) ? data.thread.items : [];
   const prompt = typeof task.task === "string" && task.task.trim()
-    ? clip(task.task, 400)
+    ? clip(task.task, 400, full)
     : typeof task.prompt === "string" && task.prompt.trim()
-      ? clip(task.prompt, 400)
+      ? clip(task.prompt, 400, full)
       : null;
 
-  const items = rawItems.slice(-MAX_THREAD_ITEMS).map((raw) => {
+  const selectedItems = full ? rawItems : rawItems.slice(-MAX_THREAD_ITEMS);
+  const items = selectedItems.map((raw) => {
     if (raw?.kind === "tool") {
       return {
         kind: "tool",
@@ -219,12 +233,12 @@ export function parseGentleAgentTask(jsonText) {
         detail: summarizeToolArgs(raw.args),
         running: Boolean(raw.running),
         isError: Boolean(raw.isError),
-        output: typeof raw.output === "string" && raw.output.trim() ? clip(raw.output, MAX_OUTPUT_CHARS) : null,
+        output: typeof raw.output === "string" && raw.output.trim() ? clip(raw.output, MAX_OUTPUT_CHARS, full) : null,
       };
     }
     return {
       kind: raw?.kind === "thinking" ? "thinking" : raw?.kind === "note" ? "note" : "text",
-      text: clip(typeof raw?.text === "string" ? raw.text : "", MAX_TEXT_CHARS),
+      text: clip(typeof raw?.text === "string" ? raw.text : "", MAX_TEXT_CHARS, full),
     };
   });
 
@@ -279,4 +293,103 @@ export function resolveAgentThreadPath(agent, snapshot = null, homeDir = "") {
     return `${agentDir.replace(/\/+$/, "")}/gentle-agents/tasks/${agent.id}.json`;
   }
   return null;
+}
+
+function formatCodeFence(text, lang = "text") {
+  const clean = typeof text === "string" ? text : "";
+  const fence = clean.includes("```") ? "~~~~" : "```";
+  return `${fence}${lang}\n${clean}\n${fence}`;
+}
+
+function formatBlockquote(text) {
+  return String(text ?? "")
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .join("\n");
+}
+
+function normalizeStatusText(state) {
+  if (state === "running") return "Running";
+  if (state === "done" || state === "completed") return "Completed";
+  if (state === "failed") return "Failed";
+  return state ? String(state) : "Idle";
+}
+
+/**
+ * Formats the full agent thread into a clean, self-contained Markdown (.md) document.
+ */
+export function formatAgentThreadMarkdown(agent, thread = null) {
+  const title = agent?.name?.trim() || "Agent";
+  const status = normalizeStatusText(agent?.state);
+  const sourceModel = agent?.metaText || thread?.model || agent?.source || null;
+  const prompt = thread?.prompt || agent?.prompt || null;
+  const items = Array.isArray(thread?.items) ? thread.items : [];
+  const stepCount = typeof thread?.stepCount === "number" && thread.stepCount > 0
+    ? thread.stepCount
+    : items.length;
+
+  const lines = [`# ${title}`, ""];
+  lines.push(`- **Status:** ${status}`);
+  if (sourceModel) lines.push(`- **Source / Model:** ${sourceModel}`);
+  if (agent?.spendText) lines.push(`- **Duration / Spend:** ${agent.spendText}`);
+  if (stepCount > 0) lines.push(`- **Steps:** ${stepCount}`);
+  if (agent?.threadPath) lines.push(`- **Thread File:** \`${agent.threadPath}\``);
+
+  if (prompt) {
+    lines.push("", "## Assigned Task", "", prompt);
+  }
+
+  lines.push("", "## History", "");
+  if (items.length === 0) {
+    lines.push("_No recorded thread items available yet._");
+  } else {
+    items.forEach((item, idx) => {
+      const n = idx + 1;
+      if (item.kind === "tool") {
+        const glyph = item.running ? "◐" : item.isError ? "✗" : "✓";
+        const detailPart = item.detail ? ` — \`${item.detail}\`` : "";
+        lines.push(`### ${n}. Tool: \`${item.name}\`${detailPart} (${glyph})`);
+        if (item.output) {
+          lines.push("", formatCodeFence(item.output, "text"));
+        }
+        lines.push("");
+        return;
+      }
+      if (item.kind === "thinking") {
+        lines.push(`### ${n}. Thinking`, "", formatBlockquote(item.text), "");
+        return;
+      }
+      if (item.kind === "note") {
+        lines.push(`### ${n}. Note`, "", item.text || "", "");
+        return;
+      }
+      lines.push(`### ${n}. Response`, "", item.text || "", "");
+    });
+  }
+
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+/**
+ * Clamps floating inspector dimensions into safe logical pixel bounds.
+ */
+export function clampInspectorSize(width, height) {
+  const wNum = Number.isFinite(width) ? Math.round(width) : INSPECTOR_SIZE_LIMITS.defaultWidth;
+  const hNum = Number.isFinite(height) ? Math.round(height) : INSPECTOR_SIZE_LIMITS.defaultHeight;
+  return {
+    width: Math.min(INSPECTOR_SIZE_LIMITS.maxWidth, Math.max(INSPECTOR_SIZE_LIMITS.minWidth, wNum)),
+    height: Math.min(INSPECTOR_SIZE_LIMITS.maxHeight, Math.max(INSPECTOR_SIZE_LIMITS.minHeight, hNum)),
+  };
+}
+
+/**
+ * Computes the next inspector size during a pointer drag on the right ("e"), bottom ("s"),
+ * or bottom-right ("se") resize handles.
+ */
+export function computeResizedInspectorSize(start, dx, dy, axis = "se") {
+  const baseW = Number.isFinite(start?.width) ? start.width : INSPECTOR_SIZE_LIMITS.defaultWidth;
+  const baseH = Number.isFinite(start?.height) ? start.height : INSPECTOR_SIZE_LIMITS.defaultHeight;
+  const nextW = axis === "e" || axis === "se" ? baseW + (Number.isFinite(dx) ? dx : 0) : baseW;
+  const nextH = axis === "s" || axis === "se" ? baseH + (Number.isFinite(dy) ? dy : 0) : baseH;
+  return clampInspectorSize(nextW, nextH);
 }

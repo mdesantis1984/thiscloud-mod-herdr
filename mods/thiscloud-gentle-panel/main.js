@@ -25,13 +25,42 @@ import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
-import { parseAgyTranscript, parseGentleAgentTask, resolveAgentThreadPath } from "./cards/agent-thread.js";
+import {
+  INSPECTOR_SIZE_LIMITS,
+  clampInspectorSize,
+  computeResizedInspectorSize,
+  formatAgentThreadMarkdown,
+  parseAgyTranscript,
+  parseGentleAgentTask,
+  resolveAgentThreadPath,
+} from "./cards/agent-thread.js";
 import { renderAgentInspector } from "./cards/agent-inspector-view.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
 const COPY_FEEDBACK_MS = 1500;
 const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
+const INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.agentInspector.size.v1";
+
+function loadInspectorSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(INSPECTOR_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") {
+      return clampInspectorSize(raw.width, raw.height);
+    }
+  } catch {}
+  return {
+    width: INSPECTOR_SIZE_LIMITS.defaultWidth,
+    height: INSPECTOR_SIZE_LIMITS.defaultHeight,
+  };
+}
+
+function saveInspectorSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(INSPECTOR_SIZE_STORAGE_KEY, JSON.stringify(clampInspectorSize(width, height)));
+  } catch {}
+}
 
 function loadCollapsedState() {
   try {
@@ -77,12 +106,18 @@ export default class ThiscloudGentlePanel extends View {
     this.scroll = ScrollHandle.new();
     const inspectAgent = props()?.inspectAgent ?? null;
     if (inspectAgent) {
+      const initialSize = loadInspectorSize();
       this.inspector = {
         agent: inspectAgent,
+        rawText: null,
         thread: null,
         loading: true,
-        copiedPath: false,
+        copiedKind: null,
         copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
         focus: cx.focus_handle(),
       };
       this.inspector.focus.focus();
@@ -136,6 +171,7 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (cx) => {
       try {
         const raw = await readTextFile(threadPath).catch(() => null);
+        ins.rawText = typeof raw === "string" ? raw : null;
         ins.thread = raw
           ? (ins.agent.source === "agy" ? parseAgyTranscript(raw) : parseGentleAgentTask(raw))
           : null;
@@ -151,10 +187,9 @@ export default class ThiscloudGentlePanel extends View {
     if (!agent) return;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
-      modal: true,
-      width: 760,
-      height: 560,
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-agent-inspector",
       props: {
         inspectAgent: {
           id: agent.id,
@@ -170,6 +205,96 @@ export default class ThiscloudGentlePanel extends View {
         },
       },
     });
+  }
+
+  setInspectorCopied(kind, text, cx) {
+    const ins = this.inspector;
+    if (!ins || typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    ins.copiedKind = kind;
+    ins.copiedTimer?.cancel?.();
+    ins.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (ins.copiedKind === kind) {
+        ins.copiedKind = null;
+        ins.copiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleInspectorCopyMarkdown(cx) {
+    const ins = this.inspector;
+    if (!ins) return;
+    const fullThread = ins.rawText
+      ? (ins.agent.source === "agy"
+          ? parseAgyTranscript(ins.rawText, { full: true })
+          : parseGentleAgentTask(ins.rawText, { full: true }))
+      : ins.thread;
+    const markdown = formatAgentThreadMarkdown(ins.agent, fullThread);
+    this.setInspectorCopied("markdown", markdown, cx);
+  }
+
+  handleInspectorToggleExpand(cx) {
+    const ins = this.inspector;
+    if (!ins) return;
+    const isExpanded = Boolean(ins.restoreSize)
+      || (ins.width >= INSPECTOR_SIZE_LIMITS.expandedWidth && ins.height >= INSPECTOR_SIZE_LIMITS.expandedHeight);
+    if (isExpanded) {
+      const target = ins.restoreSize ?? {
+        width: INSPECTOR_SIZE_LIMITS.defaultWidth,
+        height: INSPECTOR_SIZE_LIMITS.defaultHeight,
+      };
+      ins.width = target.width;
+      ins.height = target.height;
+      ins.restoreSize = null;
+    } else {
+      ins.restoreSize = { width: ins.width, height: ins.height };
+      ins.width = INSPECTOR_SIZE_LIMITS.expandedWidth;
+      ins.height = INSPECTOR_SIZE_LIMITS.expandedHeight;
+    }
+    saveInspectorSize(ins.width, ins.height);
+    cx.notify();
+  }
+
+  handleInspectorResizeStart(axis, event, cx) {
+    const ins = this.inspector;
+    if (!ins || !event?.position) return;
+    ins.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: ins.width,
+      startHeight: ins.height,
+    };
+    ins.restoreSize = null;
+    cx.notify();
+  }
+
+  handleInspectorResizeMove(event, cx) {
+    const ins = this.inspector;
+    if (!ins?.resize || !event?.position) return;
+    const dx = event.position.x - ins.resize.startX;
+    const dy = event.position.y - ins.resize.startY;
+    const next = computeResizedInspectorSize(
+      { width: ins.resize.startWidth, height: ins.resize.startHeight },
+      dx,
+      dy,
+      ins.resize.axis,
+    );
+    if (next.width !== ins.width || next.height !== ins.height) {
+      ins.width = next.width;
+      ins.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleInspectorResizeEnd(cx) {
+    const ins = this.inspector;
+    if (!ins?.resize) return;
+    ins.resize = null;
+    saveInspectorSize(ins.width, ins.height);
+    cx.notify();
   }
 
   toggleCard(cardId, cx) {
@@ -519,26 +644,30 @@ export default class ThiscloudGentlePanel extends View {
     const t = theme();
     if (this.inspector) {
       const ins = this.inspector;
+      const isExpanded = Boolean(ins.restoreSize)
+        || (ins.width >= INSPECTOR_SIZE_LIMITS.expandedWidth && ins.height >= INSPECTOR_SIZE_LIMITS.expandedHeight);
       return renderAgentInspector({
         agent: ins.agent,
         thread: ins.thread,
         loading: ins.loading,
-        copiedPath: ins.copiedPath,
+        copiedPath: ins.copiedKind === "path",
+        copiedMarkdown: ins.copiedKind === "markdown",
+        width: ins.width,
+        height: ins.height,
+        isExpanded,
+        isResizing: Boolean(ins.resize),
         focusHandle: ins.focus,
         scroll: this.scroll,
         t,
         onCopyPath: (_e, cx) => {
           if (!ins.agent?.threadPath) return;
-          cx.write_to_clipboard(ins.agent.threadPath);
-          ins.copiedPath = true;
-          ins.copiedTimer?.cancel?.();
-          ins.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
-            ins.copiedPath = false;
-            ins.copiedTimer = null;
-            cx.notify();
-          });
-          cx.notify();
+          this.setInspectorCopied("path", ins.agent.threadPath, cx);
         },
+        onCopyMarkdown: (_e, cx) => this.handleInspectorCopyMarkdown(cx),
+        onToggleExpand: (_e, cx) => this.handleInspectorToggleExpand(cx),
+        onResizeStart: (axis, e, cx) => this.handleInspectorResizeStart(axis, e, cx),
+        onResizeMove: (e, cx) => this.handleInspectorResizeMove(e, cx),
+        onResizeEnd: (cx) => this.handleInspectorResizeEnd(cx),
         onClose: () => closeOverlay(props().overlay),
       });
     }

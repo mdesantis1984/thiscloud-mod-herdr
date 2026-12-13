@@ -1,12 +1,38 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
+import { INSPECTOR_SIZE_LIMITS } from "./agent-thread.js";
+
+function stopMouseDown(_e, cx) {
+  cx.stop_propagation();
+}
 
 /**
- * Renders the native GPUI Agent Inspector dialog opened when clicking an agent in the Agents card.
- * Shows agent name, status, assigned task/prompt, live current step, and scrollable step-by-step thread.
+ * Renders the floating, draggable, resizable GPUI Agent Inspector window opened when clicking
+ * an agent in the Agents card. Shows agent name, status, assigned task/prompt, live current step,
+ * scrollable step-by-step thread, path + full Markdown (.md) copy actions, expand toggle, and resize grips.
  */
-export function renderAgentInspector({ agent, thread, loading, copiedPath, focusHandle, scroll, t, onCopyPath, onClose }) {
+export function renderAgentInspector({
+  agent,
+  thread,
+  loading,
+  copiedPath,
+  copiedMarkdown,
+  width = INSPECTOR_SIZE_LIMITS.defaultWidth,
+  height = INSPECTOR_SIZE_LIMITS.defaultHeight,
+  isExpanded = false,
+  isResizing = false,
+  focusHandle,
+  scroll,
+  t,
+  onCopyPath,
+  onCopyMarkdown,
+  onToggleExpand,
+  onResizeStart,
+  onResizeMove,
+  onResizeEnd,
+  onClose,
+}) {
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -31,6 +57,7 @@ export function renderAgentInspector({ agent, thread, loading, copiedPath, focus
     .border_b(1)
     .border_color(t.border)
     .bg(t.chrome)
+    .cursor_grab()
     .child(div().size(8).rounded_full().bg(statusColor).flex_none())
     .child(div().text_size(13.5).font_semibold().text_color(t.foreground).truncate().flex_1().min_w(0).child(agent.name))
     .when(Boolean(agent.source), (el) =>
@@ -65,9 +92,44 @@ export function renderAgentInspector({ agent, thread, loading, copiedPath, focus
           .tooltip(copiedPath ? "Ruta copiada" : "Copiar ruta del hilo")
           .text_color(copiedPath ? doneColor : t.muted)
           .hover((s) => s.bg(t.hover).text_color(copiedPath ? doneColor : t.foreground))
+          .on_mouse_down("left", stopMouseDown)
           .on_click(onCopyPath)
           .child(svg(copiedPath ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(13)),
       ),
+    )
+    .child(
+      div()
+        .id("inspector-copy-markdown")
+        .size(24)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(5)
+        .cursor_pointer()
+        .tooltip(copiedMarkdown ? "Markdown (.md) copiado" : "Copiar histórico completo en Markdown (.md)")
+        .text_color(copiedMarkdown ? doneColor : t.muted)
+        .hover((s) => s.bg(t.hover).text_color(copiedMarkdown ? doneColor : t.foreground))
+        .on_mouse_down("left", stopMouseDown)
+        .on_click(onCopyMarkdown)
+        .child(svg(copiedMarkdown ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-content.svg").size(13)),
+    )
+    .child(
+      div()
+        .id("inspector-toggle-expand")
+        .size(24)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(5)
+        .cursor_pointer()
+        .tooltip(isExpanded ? "Restaurar tamaño" : "Agrandar ventana")
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", stopMouseDown)
+        .on_click(onToggleExpand)
+        .child(svg(isExpanded ? "mods/thiscloud-gentle-panel/icons/shrink.svg" : "mods/thiscloud-gentle-panel/icons/expand.svg").size(13)),
     )
     .child(
       div()
@@ -82,6 +144,7 @@ export function renderAgentInspector({ agent, thread, loading, copiedPath, focus
         .tooltip("Cerrar (Esc)")
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", stopMouseDown)
         .on_click(onClose)
         .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(13)),
     );
@@ -144,23 +207,12 @@ export function renderAgentInspector({ agent, thread, loading, copiedPath, focus
       );
   };
 
-  return v_flex()
-    .id("agent-inspector-dialog")
-    .track_focus(focusHandle)
-    .size_full()
+  const body = v_flex()
+    .id("agent-inspector-body")
+    .flex_1()
     .min_h(0)
-    .bg(t.background)
-    .rounded(10)
-    .border(1)
-    .border_color(t.border)
-    .overflow_hidden()
-    .on_key_down((e, cx) => {
-      if (e.key === "escape") {
-        cx.stop_propagation();
-        onClose();
-      }
-    })
-    .child(header)
+    .w_full()
+    .on_mouse_down("left", stopMouseDown)
     .when(Boolean(promptText), (el) =>
       el.child(
         v_flex()
@@ -218,5 +270,77 @@ export function renderAgentInspector({ agent, thread, loading, copiedPath, focus
           ),
         )
         .when(items.length > 0, (el) => el.children(items.map(renderThreadItem))),
+    );
+
+  return v_flex()
+    .id("agent-inspector-dialog")
+    .relative()
+    .track_focus(focusHandle)
+    .w(width)
+    .h(height)
+    .min_h(0)
+    .bg(t.background)
+    .rounded(10)
+    .border(1)
+    .border_color(isResizing ? (t.accent ?? t.border) : t.border)
+    .shadow_2xl()
+    .overflow_hidden()
+    .on_key_down((e, cx) => {
+      if (e.key === "escape") {
+        cx.stop_propagation();
+        onClose();
+      }
+    })
+    .on_window_mouse_move((e, cx) => onResizeMove?.(e, cx))
+    .on_window_mouse_up("left", (_e, cx) => onResizeEnd?.(cx))
+    .child(header)
+    .child(body)
+    .child(
+      div()
+        .id("inspector-resize-e")
+        .absolute()
+        .top_12()
+        .bottom_4()
+        .right_0()
+        .w(6)
+        .cursor_ew_resize()
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          onResizeStart?.("e", e, cx);
+        }),
+    )
+    .child(
+      div()
+        .id("inspector-resize-s")
+        .absolute()
+        .left_0()
+        .right_4()
+        .bottom_0()
+        .h(6)
+        .cursor_ns_resize()
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          onResizeStart?.("s", e, cx);
+        }),
+    )
+    .child(
+      div()
+        .id("inspector-resize-se")
+        .absolute()
+        .right_0()
+        .bottom_0()
+        .size(18)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_nwse_resize()
+        .tooltip("Arrastrá para cambiar el tamaño")
+        .text_color(t.dim)
+        .hover((s) => s.text_color(t.foreground))
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          onResizeStart?.("se", e, cx);
+        })
+        .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(12)),
     );
 }

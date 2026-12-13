@@ -7,7 +7,14 @@ import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mod
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
 import { buildAgentsCardModel } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
-import { parseAgyTranscript, parseGentleAgentTask, resolveAgentThreadPath } from "../mods/thiscloud-gentle-panel/cards/agent-thread.js";
+import {
+  parseAgyTranscript,
+  parseGentleAgentTask,
+  resolveAgentThreadPath,
+  formatAgentThreadMarkdown,
+  clampInspectorSize,
+  computeResizedInspectorSize,
+} from "../mods/thiscloud-gentle-panel/cards/agent-thread.js";
 import { desktopSessionSlug, buildCancelSubagentAction, buildInboxActionPath } from "../mods/thiscloud-gentle-panel/actions.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -463,4 +470,72 @@ test("agent-thread.js parses live agy transcript.jsonl and gentle-agents task JS
     resolveAgentThreadPath({ source: "gentle", id: "mxg7-1" }, { identity: { agentDir: "/home/u/.gentle-shell/agent" } }, "/home/u"),
     "/home/u/.gentle-shell/agent/gentle-agents/tasks/mxg7-1.json",
   );
+});
+
+test("agent-thread.js exports full untruncated history as valid Markdown (.md) with safe code fences", () => {
+  const longPrompt = "Investigate profile loading ".repeat(30).trim();
+  const longOutput = "line\n```bash\necho hi\n```\n" + "x".repeat(600);
+  const gentleJson = JSON.stringify({
+    task: {
+      id: "task-md-1",
+      agent: "gentle-ai-explore",
+      model: "agy-cli/gemini-4-hydrogen",
+      status: "completed",
+      task: longPrompt,
+    },
+    thread: {
+      items: [
+        { kind: "thinking", text: "Need to inspect shell rc files without touching secrets." },
+        { kind: "tool", name: "read", args: { path: "/home/u/.bashrc" }, running: false, isError: false, output: longOutput },
+        { kind: "text", text: "Final findings:\n- `gs-work` sets `PI_CODING_AGENT_DIR`." },
+      ],
+    },
+  });
+
+  const fullThread = parseGentleAgentTask(gentleJson, { full: true });
+  assert.equal(fullThread.prompt, longPrompt);
+  assert.equal(fullThread.items.length, 3);
+  assert.equal(fullThread.items[1].output, longOutput);
+
+  const md = formatAgentThreadMarkdown(
+    {
+      name: "validate gs-work profile source",
+      source: "gentle",
+      metaText: "gentle-ai-explore · gemini-4-hydrogen · low",
+      state: "completed",
+      spendText: "55s",
+      threadPath: "/home/u/.gentle-shell/agent/gentle-agents/tasks/task-md-1.json",
+    },
+    fullThread,
+  );
+
+  assert.match(md, /^# validate gs-work profile source\n/);
+  assert.match(md, /- \*\*Status:\*\* Completed/);
+  assert.match(md, /- \*\*Source \/ Model:\*\* gentle-ai-explore · gemini-4-hydrogen · low/);
+  assert.match(md, /- \*\*Steps:\*\* 3/);
+  assert.match(md, /- \*\*Thread File:\*\* `\/home\/u\/\.gentle-shell\/agent\/gentle-agents\/tasks\/task-md-1\.json`/);
+  assert.match(md, /## Assigned Task\n\nInvestigate profile loading/);
+  assert.ok(md.includes(longPrompt), "full prompt must not be truncated in markdown export");
+  assert.match(md, /### 1\. Thinking\n\n> Need to inspect shell rc files without touching secrets\./);
+  assert.match(md, /### 2\. Tool: `read` — `u\/\.bashrc` \(✓\)/);
+  assert.ok(md.includes("~~~~text\n" + longOutput + "\n~~~~"), "code fence must escalate when output contains triple backticks");
+  assert.match(md, /### 3\. Response\n\nFinal findings:\n- `gs-work` sets `PI_CODING_AGENT_DIR`\./);
+
+  // Full agy transcript parsing preserves more than 40 items without truncation
+  const manyLines = Array.from({ length: 45 }, (_, idx) =>
+    JSON.stringify({ step_index: idx, type: "PLANNER_RESPONSE", content: `Step content ${idx}` }),
+  ).join("\n");
+  assert.equal(parseAgyTranscript(manyLines).items.length, 40);
+  assert.equal(parseAgyTranscript(manyLines, { full: true }).items.length, 45);
+});
+
+test("agent-thread.js clamps and computes floating inspector resize geometry", () => {
+  assert.deepEqual(clampInspectorSize(100, 100), { width: 480, height: 340 });
+  assert.deepEqual(clampInspectorSize(5000, 5000), { width: 1600, height: 1000 });
+  assert.deepEqual(clampInspectorSize(900, 620), { width: 900, height: 620 });
+
+  assert.deepEqual(computeResizedInspectorSize({ width: 780, height: 560 }, 120, 80, "e"), { width: 900, height: 560 });
+  assert.deepEqual(computeResizedInspectorSize({ width: 780, height: 560 }, 120, 80, "s"), { width: 780, height: 640 });
+  assert.deepEqual(computeResizedInspectorSize({ width: 780, height: 560 }, 120, 80, "se"), { width: 900, height: 640 });
+  assert.deepEqual(computeResizedInspectorSize({ width: 500, height: 360 }, -100, -100, "se"), { width: 480, height: 340 });
 });
