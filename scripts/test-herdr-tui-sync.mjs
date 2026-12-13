@@ -10,11 +10,16 @@ import {
   resolveHerdrPanelStatePaths,
 } from "../mods/thiscloud-tabs/panel-state.js";
 import {
+  THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  buildMultimodalUserContent,
   createHerdrSidebarController,
+  filterYoloBannerLines,
   isHerdrComposerActive,
   isHerdrGentleShellPanelActive,
   isPlainEditorContainer,
   parseHerdrPanelState,
+  processComposerSubmitFile,
+  stripAnsi,
 } from "../extensions/thiscloud-herdr-tui-sync.js";
 
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
@@ -330,6 +335,137 @@ test("thiscloud-herdr-tui-sync reads live state file from disk cleanly", () => {
     );
     const parsed = parseHerdrPanelState(fs.readFileSync(filePath, "utf8"));
     assert.equal(isHerdrGentleShellPanelActive(parsed, { HERDR_ENV: "1", HERDR_PANE_ID: "p1" }), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("thiscloud-herdr-tui-sync suppresses SUPER YOLO ON from statusBarShowsMode, chatContainer notify, OSC ANSI, and wrapped continuation lines", () => {
+  class MockContainer {
+    constructor(children = []) {
+      this.children = children;
+    }
+    render(width) {
+      return this.children.flatMap((c) => c.render(width));
+    }
+  }
+
+  assert.equal(
+    stripAnsi("\x1b]8;;https://example.com\x07\x1b[33m💥 SUPER YOLO ON\x1b[0m\x1b]8;;\x07"),
+    "💥 SUPER YOLO ON",
+  );
+  assert.deepEqual(
+    filterYoloBannerLines([
+      "TPS 82.8 tok/s",
+      "\x1b]8;;\x07\x1b[33m💥 SUPER YOLO ON\x1b[0m — no permission prompts;",
+      "  private paths stay blocked",
+      "",
+      "Normal chat response line",
+    ]),
+    ["TPS 82.8 tok/s", "", "Normal chat response line"],
+  );
+
+  const chatContainer = new MockContainer([
+    {
+      render: () => [
+        "TPS 82.8 tok/s, out 42.020",
+        "\x1b[33m💥 SUPER YOLO ON\x1b[0m — no permission prompts; private paths stay blocked",
+        "",
+        "Regular assistant output",
+      ],
+    },
+  ]);
+  const statusContainer = new MockContainer([{ render: () => [] }]);
+  const widgetsAbove = new MockContainer([{ render: () => [] }]);
+  const plainEditor = { getText: () => "", setText: () => {}, render: () => ["[editor]"] };
+  const editorContainer = new MockContainer([plainEditor]);
+  const anchor = { render: () => [], invalidate() {} };
+  const widgetsBelow = new MockContainer([anchor]);
+  const footerContainer = new MockContainer([{ render: () => [] }]);
+
+  const state = {
+    active: true,
+    compactWork: () => false,
+    statusBarShowsMode: () => false,
+    parts: new Map(),
+  };
+  const tui = {
+    children: [chatContainer, statusContainer, widgetsAbove, editorContainer, widgetsBelow, footerContainer],
+    terminal: {
+      [SIDEBAR_STATE_SYM]: state,
+      [SIDEBAR_CACHE_SYM]: { revision: 1 },
+    },
+    requestRender() {},
+  };
+
+  const controller = createHerdrSidebarController();
+  controller.attach(tui, anchor);
+  controller.setSuppressed(true, true);
+
+  assert.equal(state.statusBarShowsMode(), true);
+  assert.deepEqual(chatContainer.render(120), [
+    "TPS 82.8 tok/s, out 42.020",
+    "Regular assistant output",
+  ]);
+
+  controller.setSuppressed(false, false);
+  assert.equal(state.statusBarShowsMode(), false);
+  assert.equal(chatContainer.render(120).length, 4);
+
+  controller.dispose();
+  assert.equal(state.statusBarShowsMode(), false);
+});
+
+test("thiscloud-herdr-tui-sync processes thiscloud.composer-submit/v1 with real base64 image blocks and writes outbox receipt", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-composer-submit-test-"));
+  try {
+    const imgPath = path.join(tmp, "shot1.png");
+    // Minimal valid PNG header bytes
+    const fakePng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    fs.writeFileSync(imgPath, fakePng);
+
+    const built = buildMultimodalUserContent({
+      schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+      id: "sub_1",
+      sessionId: "sess-1",
+      text: "Adjuntos:\n- [Imagen 1: shot1.png]\n\nRevisá Imagen 1",
+      images: [{ id: "Imagen 1", path: imgPath, mimeType: "image/png" }],
+    });
+    assert.equal(built.ok, true);
+    assert.equal(built.imageCount, 1);
+    assert.ok(Array.isArray(built.content));
+    assert.equal(built.content[0].type, "text");
+    assert.equal(built.content[1].type, "image");
+    assert.equal(built.content[1].mimeType, "image/png");
+    assert.equal(built.content[1].data, fakePng.toString("base64"));
+
+    const inboxFile = path.join(tmp, "sub_2.json");
+    const outboxDir = path.join(tmp, "outbox");
+    fs.writeFileSync(
+      inboxFile,
+      JSON.stringify({
+        schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+        id: "sub_2",
+        sessionId: "sess-1",
+        text: "Ver Imagen 1",
+        images: [{ id: "Imagen 1", path: imgPath }],
+      }),
+    );
+
+    const delivered = [];
+    const receipt = processComposerSubmitFile(inboxFile, outboxDir, "sess-1", (content, opts) => {
+      delivered.push({ content, opts });
+    });
+    assert.equal(receipt.ok, true);
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].opts.deliverAs, "steer");
+    assert.equal(fs.existsSync(inboxFile), false);
+    const savedReceipt = JSON.parse(fs.readFileSync(path.join(outboxDir, "sub_2.json"), "utf8"));
+    assert.equal(savedReceipt.ok, true);
+    assert.equal(savedReceipt.result.imageCount, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
