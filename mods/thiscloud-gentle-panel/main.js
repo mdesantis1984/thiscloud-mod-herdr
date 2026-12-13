@@ -43,6 +43,13 @@ import {
 import { renderFilesCard, renderFilesPopupMenu } from "./cards/files-view.js";
 import { renderFileViewer } from "./cards/file-viewer-view.js";
 import {
+  buildResumeSessionArgv,
+  buildSessionRenameRecord,
+  encodeSessionDirSlug,
+  parseSessionSummary,
+} from "./cards/sessions-model.js";
+import { renderSessionsCard } from "./cards/sessions-view.js";
+import {
   copyEntry,
   createFileOrFolder,
   detectInstalledEditors,
@@ -367,6 +374,29 @@ export default class ThiscloudGentlePanel extends View {
     this.filesCopiedTimer = null;
     this.filesTreeScroll = ScrollHandle.new();
     this.installedEditors = [];
+
+    // Card 8 (`Sessions`) state
+    this.sessionsKey = null;
+    this.sessionsList = [];
+    this.sessionsScope = "project";
+    this.sessionsLoading = false;
+    this.sessionsError = null;
+    this.sessionsSearchQuery = "";
+    this.sessionsSearchInput = InputState.new({ placeholder: "Buscar sesiones" });
+    this.sessionsSearchInput.on("change", (_e, cx) => {
+      const next = this.sessionsSearchInput.value();
+      if (next !== this.sessionsSearchQuery) {
+        this.sessionsSearchQuery = next;
+        cx.notify();
+      }
+    });
+    this.renamingSession = null;
+    this.renameSessionError = null;
+    this.renameSessionInput = InputState.new({ placeholder: "Nuevo nombre de sesión" });
+    this.renameSessionInput.on("submit", (_e, cx) => this.confirmRenameSession(cx));
+    this.sessionsCopiedId = null;
+    this.sessionsCopiedTimer = null;
+    this.sessionsListScroll = ScrollHandle.new();
 
     if (checking()) return;
 
@@ -1290,6 +1320,169 @@ export default class ThiscloudGentlePanel extends View {
     }, event?.position ? { x: Math.max(8, event.position.x - 190), y: event.position.y + 4 } : null);
   }
 
+  // ---- Card 8 (`Sessions`) methods ----
+
+  loadSessionsList(agentDir, cwd, scope, cx) {
+    const baseRoot = agentDir || this.roots?.[0] || `${home()}/.gentle-shell/agent`;
+    if (!baseRoot) return;
+    const sessionsBase = `${baseRoot.replace(/\/+$/, "")}/sessions`;
+    const reqKey = `${sessionsBase}|${cwd || ""}|${scope}`;
+    this.sessionsKey = reqKey;
+    this.sessionsLoading = true;
+    this.sessionsError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const candidateFiles = [];
+        if (scope === "project" && cwd) {
+          const slug = encodeSessionDirSlug(cwd);
+          if (slug) {
+            const dir = `${sessionsBase}/${slug}`;
+            const names = await readdir(dir).catch(() => []);
+            for (const n of names.filter((x) => x.endsWith(".jsonl")).sort().reverse().slice(0, 30)) {
+              candidateFiles.push(`${dir}/${n}`);
+            }
+          }
+        } else {
+          // Across all workspaces: list newest `.jsonl` files via `ls -1t` / find quickly
+          const res = await exec(
+            "sh",
+            ["-c", 'find "$1" -maxdepth 2 -type f -name "*.jsonl" -printf "%T@ %p\\n" 2>/dev/null | sort -rn | head -n 40 | cut -d" " -f2-', "sess", sessionsBase],
+            { timeout: 5000 },
+          ).catch(() => null);
+          if (res?.code === 0 && res.stdout) {
+            for (const line of res.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
+              candidateFiles.push(line);
+            }
+          }
+        }
+
+        const parsed = [];
+        const nowMs = Date.now();
+        for (const filePath of candidateFiles) {
+          if (this.sessionsKey !== reqKey) return;
+          const raw = await readTextFile(filePath).catch(() => null);
+          if (!raw) continue;
+          const summary = parseSessionSummary(raw, filePath, { nowMs });
+          if (summary) parsed.push(summary);
+        }
+
+        if (this.sessionsKey === reqKey) {
+          this.sessionsList = parsed;
+          this.sessionsError = null;
+        }
+      } catch (err) {
+        if (this.sessionsKey === reqKey) {
+          this.sessionsError = String(err?.message ?? err ?? "Error leyendo sesiones");
+        }
+      } finally {
+        if (this.sessionsKey === reqKey) {
+          this.sessionsLoading = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  handleResumeSession(session, mode) {
+    if (!session?.filePath) return;
+    const argv = buildResumeSessionArgv(session.filePath, mode);
+    if (!argv) return;
+    const tabTitle = (session.displayTitle || session.shortId || "Gentle Shell").slice(0, 48);
+    run("tab.new", {
+      name: mode === "fork" ? `Fork · ${tabTitle}` : tabTitle,
+      ...(session.cwd ? { folder: session.cwd } : {}),
+      argv,
+      focus: true,
+    });
+  }
+
+  startRenameSession(session, cx) {
+    if (!session) return;
+    this.renamingSession = session;
+    this.renameSessionError = null;
+    this.renameSessionInput.set_value(session.name || session.displayTitle || "");
+    this.renameSessionInput.focus();
+    cx.notify();
+  }
+
+  confirmRenameSession(cx) {
+    const sess = this.renamingSession;
+    if (!sess || !sess.filePath) return;
+    const newName = this.renameSessionInput.value();
+    const record = buildSessionRenameRecord(newName, sess.lastEntryId);
+    if (!record) {
+      this.renameSessionError = "Ingresá un nombre válido";
+      cx.notify();
+      return;
+    }
+
+    this.renamingSession = null;
+    this.renameSessionError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec(
+          "sh",
+          ["-c", 'printf "%s\\n" "$1" >> "$2"', "sess-ren", JSON.stringify(record), sess.filePath],
+          { timeout: 4000 },
+        );
+        if (res.code !== 0) {
+          throw new Error((res.stderr || "").trim() || "No se pudo guardar el nombre");
+        }
+        // Update in-memory list immediately for snappy feedback
+        this.sessionsList = this.sessionsList.map((s) =>
+          s.id === sess.id
+            ? { ...s, name: record.name, isNamed: true, displayTitle: record.name, lastEntryId: record.id }
+            : s,
+        );
+        this.sessionsError = null;
+      } catch (err) {
+        this.sessionsError = String(err?.message ?? err ?? "Error renombrando sesión");
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  setSessionCopied(sessionId, text, cx) {
+    if (!text) return;
+    cx.write_to_clipboard(text);
+    this.sessionsCopiedId = sessionId;
+    this.sessionsCopiedTimer?.cancel?.();
+    this.sessionsCopiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+      if (this.sessionsCopiedId === sessionId) {
+        this.sessionsCopiedId = null;
+        this.sessionsCopiedTimer = null;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  openSessionContextMenu(session, event, cx) {
+    if (!session) return;
+    const items = [
+      { id: "resume", label: "Reanudar en nueva pestaña", disabled: session.isActive },
+      { id: "fork", label: "Forkear en nueva pestaña" },
+      { separator: true },
+      { id: "rename", label: "Renombrar sesión" },
+      { separator: true },
+      { id: "copy-id", label: "Copiar ID de sesión" },
+      { id: "copy-path", label: "Copiar ruta del archivo .jsonl" },
+    ];
+    this.openFilesMenuPopup(items, (item, menuCx) => {
+      if (item.id === "resume") this.handleResumeSession(session, "resume");
+      else if (item.id === "fork") this.handleResumeSession(session, "fork");
+      else if (item.id === "rename") this.startRenameSession(session, cx);
+      else if (item.id === "copy-id") this.setSessionCopied(session.id, session.id, cx);
+      else if (item.id === "copy-path") this.setSessionCopied(session.id, session.filePath, cx);
+      menuCx.notify?.();
+    }, event?.position ? { x: Math.max(8, event.position.x - 200), y: event.position.y + 4 } : null);
+  }
+
   handleCancelAgent(snapshot, agentId, cx) {
     if (!snapshot || !agentId || this.cancellingAgents.has(agentId)) return;
     this.cancellingAgents.add(agentId);
@@ -1866,6 +2059,20 @@ export default class ThiscloudGentlePanel extends View {
         if (this.filesRoot !== nextRoot) this.loadFilesRoot(nextRoot, cx);
       });
     }
+    const activeAgentDir = snapshot?.identity?.agentDir ?? this.roots?.[0] ?? null;
+    const expectedSessionsKey = activeAgentDir
+      ? `${activeAgentDir.replace(/\/+$/, "")}/sessions|${activeFilesRoot || ""}|${this.sessionsScope}`
+      : null;
+    if (!checking() && expectedSessionsKey && expectedSessionsKey !== this.sessionsKey) {
+      const nextDir = activeAgentDir;
+      const nextCwd = activeFilesRoot;
+      const nextScope = this.sessionsScope;
+      cx.timer.after(1, (cx) => {
+        if (this.sessionsKey !== expectedSessionsKey) {
+          this.loadSessionsList(nextDir, nextCwd, nextScope, cx);
+        }
+      });
+    }
 
     const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
     const modelId = snapshot?.model?.id ?? null;
@@ -2032,6 +2239,45 @@ export default class ThiscloudGentlePanel extends View {
               onToggleDir: (relDir, cx) => this.toggleFilesDir(relDir, cx),
               onOpenFile: (relPath) => this.openFileInViewer(snapshot, relPath),
               onOpenRowMenu: (row, e, cx) => this.openFilesRowContextMenu(snapshot, row, e, cx),
+            }),
+          )
+          .child(
+            renderSessionsCard({
+              sessions: this.sessionsList,
+              activeSessionId: snapshot?.identity?.sessionId ?? null,
+              scope: this.sessionsScope,
+              loading: this.sessionsLoading,
+              error: this.sessionsError,
+              searchInput: this.sessionsSearchInput,
+              searchQuery: this.sessionsSearchQuery,
+              renamingSession: this.renamingSession,
+              renameInput: this.renameSessionInput,
+              renameError: this.renameSessionError,
+              copiedId: this.sessionsCopiedId,
+              collapsed: Boolean(this.collapsed.sessions),
+              listScroll: this.sessionsListScroll,
+              t,
+              onToggle: (_e, cx) => this.toggleCard("sessions", cx),
+              onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx),
+              onSetScope: (nextScope, cx) => {
+                if (this.sessionsScope === nextScope) return;
+                this.sessionsScope = nextScope;
+                this.loadSessionsList(activeAgentDir, activeFilesRoot, nextScope, cx);
+              },
+              onClearSearch: (_e, cx) => {
+                this.sessionsSearchInput.set_value("");
+                this.sessionsSearchQuery = "";
+                cx.notify();
+              },
+              onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode),
+              onStartRename: (sess, cx) => this.startRenameSession(sess, cx),
+              onConfirmRename: (cx) => this.confirmRenameSession(cx),
+              onCancelRename: (cx) => {
+                this.renamingSession = null;
+                this.renameSessionError = null;
+                cx.notify();
+              },
+              onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),
             }),
           ),
       );

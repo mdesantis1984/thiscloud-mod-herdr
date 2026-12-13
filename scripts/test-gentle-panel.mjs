@@ -40,6 +40,13 @@ import {
   computeDuplicateName,
   buildFilesTreeRows,
 } from "../mods/thiscloud-gentle-panel/cards/files-model.js";
+import {
+  encodeSessionDirSlug,
+  parseSessionSummary,
+  buildSessionRenameRecord,
+  filterAndSortSessions,
+  buildResumeSessionArgv,
+} from "../mods/thiscloud-gentle-panel/cards/sessions-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -1053,4 +1060,72 @@ test("files-model.js propagates git marks to ancestor folders, respects gitignor
   const existing = new Set(["src/app.ts", "src/app copy.ts"]);
   assert.equal(computeDuplicateName("src/app.ts", existing), "src/app copy 2.ts");
   assert.equal(computeDuplicateName("docs", new Set(["docs"])), "docs copy");
+});
+
+test("sessions-model.js encodes workspace slugs, parses JSONL session summaries, renames via session_info, filters, and builds resume argv", () => {
+  assert.equal(
+    encodeSessionDirSlug("/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab"),
+    "--mnt-MDS_DOC-Proyectos-ThisCloudServices-03-Repo-HomeLab--",
+  );
+
+  const jsonl = [
+    JSON.stringify({ type: "session", version: 3, id: "sess-abc-1", timestamp: "2026-12-12T10:00:00.000Z", cwd: "/repo/HomeLab" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      parentId: null,
+      timestamp: "2026-12-12T10:01:00.000Z",
+      message: { role: "user", content: [{ type: "text", text: "Auditar discos de Proxmox" }] },
+    }),
+    JSON.stringify({ type: "session_info", id: "si1", parentId: "m1", timestamp: "2026-12-12T10:05:00.000Z", name: "Nombre viejo" }),
+    JSON.stringify({ type: "session_info", id: "si2", parentId: "si1", timestamp: "2026-12-12T10:09:00.000Z", name: "Auditoría Proxmox NVMe" }),
+  ].join("\n");
+
+  const summary = parseSessionSummary(jsonl, "/home/u/.gentle-shell/agent/sessions/--repo-HomeLab--/2026-12-12_sess-abc-1.jsonl", {
+    nowMs: Date.parse("2026-12-12T12:09:00.000Z"),
+  });
+  assert.equal(summary.id, "sess-abc-1");
+  assert.equal(summary.cwd, "/repo/HomeLab");
+  assert.equal(summary.name, "Auditoría Proxmox NVMe");
+  assert.equal(summary.displayTitle, "Auditoría Proxmox NVMe");
+  assert.equal(summary.firstPrompt, "Auditar discos de Proxmox");
+  assert.equal(summary.lastEntryId, "si2");
+  assert.equal(summary.messageCount, 1);
+  assert.equal(summary.projectLabel, "HomeLab");
+  assert.equal(summary.timeLabel, "hace 2h");
+
+  const renameRec = buildSessionRenameRecord("Nuevo título", "si2", "2026-12-13T01:40:00.000Z", "ren001");
+  assert.deepEqual(renameRec, {
+    type: "session_info",
+    id: "ren001",
+    parentId: "si2",
+    timestamp: "2026-12-13T01:40:00.000Z",
+    name: "Nuevo título",
+  });
+  assert.equal(buildSessionRenameRecord("   ", "si2"), null);
+
+  const sorted = filterAndSortSessions(
+    [
+      summary,
+      {
+        ...summary,
+        id: "sess-active",
+        name: null,
+        displayTitle: "Revisar firewall CT105",
+        firstPrompt: "Revisar firewall CT105",
+        updatedAtMs: Date.parse("2026-12-12T09:00:00.000Z"),
+      },
+    ],
+    { query: "", activeSessionId: "sess-active" },
+  );
+  assert.equal(sorted[0].id, "sess-active");
+  assert.equal(sorted[0].isActive, true);
+  assert.equal(sorted[1].id, "sess-abc-1");
+
+  const filtered = filterAndSortSessions(sorted, { query: "nvme", activeSessionId: "sess-active" });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].id, "sess-abc-1");
+
+  assert.deepEqual(buildResumeSessionArgv("/tmp/s.jsonl", "resume"), ["gentle-shell", "--session", "/tmp/s.jsonl"]);
+  assert.deepEqual(buildResumeSessionArgv("/tmp/s.jsonl", "fork"), ["gentle-shell", "--fork", "/tmp/s.jsonl"]);
 });
