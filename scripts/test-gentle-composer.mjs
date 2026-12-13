@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
@@ -55,6 +56,7 @@ import {
   parseLocalSessionStats,
   subscriptionBarTone,
 } from "../mods/thiscloud-gentle-panel/composer/usage-modal-model.js";
+import { collectLocalStatsForDirs } from "../mods/thiscloud-gentle-panel/composer/local-stats-collector.mjs";
 import {
   ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
@@ -979,4 +981,81 @@ test("usage-modal-model aggregates subscription cards across sessions and comput
   assert.equal(weekStats.sessions, 1);
   assert.equal(weekStats.costLabel, "$ 0.42");
   assert.equal(weekStats.projects[0].label, "repo-a");
+});
+
+test("local-stats-collector streams session JSONL files and computes exact totals, activeDays, 30-day buckets, models, providers, and projects", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-local-stats-"));
+  try {
+    const projDir = path.join(tmp, "proj-a");
+    fs.mkdirSync(projDir, { recursive: true });
+    const nowMs = Date.parse("2026-12-13T18:00:00.000Z");
+    const day1 = "2026-12-12T15:00:00.000Z";
+    const day2 = "2026-12-13T15:00:00.000Z";
+    const oldDay = "2026-10-01T15:00:00.000Z";
+
+    fs.writeFileSync(
+      path.join(projDir, "s1.jsonl"),
+      [
+        JSON.stringify({ type: "session", id: "s1", cwd: "/mock/Thiscloud Center", timestamp: day1 }),
+        JSON.stringify({
+          type: "message",
+          timestamp: day1,
+          message: {
+            role: "assistant",
+            provider: "claude-bridge",
+            model: "claude-opus-5-5",
+            usage: { input: 1000, output: 500, cacheRead: 8500, cacheWrite: 0, totalTokens: 10000, cost: { total: 1.25 } },
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          timestamp: day2,
+          message: {
+            role: "assistant",
+            provider: "agy-cli",
+            model: "gemini-4-neon",
+            usage: { input: 2000, output: 1000, cacheRead: 0, cacheWrite: 0, totalTokens: 3000, cost: { total: 0 } },
+          },
+        }),
+      ].join("\n"),
+    );
+
+    fs.writeFileSync(
+      path.join(projDir, "s2.jsonl"),
+      [
+        JSON.stringify({ type: "session", id: "s2", cwd: "/mock/HomeLab", timestamp: oldDay }),
+        JSON.stringify({
+          type: "message",
+          timestamp: oldDay,
+          message: {
+            role: "assistant",
+            provider: "openai",
+            model: "gpt-6.1-sol",
+            usage: { input: 4000, output: 1000, totalTokens: 5000, cost: { total: 2.5 } },
+          },
+        }),
+      ].join("\n"),
+    );
+
+    const out = await collectLocalStatsForDirs([tmp], nowMs);
+    assert.equal(out.scannedFiles, 2);
+    assert.equal(out.sourceLabel, "Desde Gentle Shell");
+    assert.equal(out.ranges.all.sessions, 2);
+    assert.equal(out.ranges.all.messages, 3);
+    assert.equal(out.ranges.all.activeDays, 3);
+    assert.equal(out.ranges.all.totalTokens, 18000);
+    assert.equal(out.ranges.all.costLabel, "$3.75");
+    assert.equal(out.ranges.all.last30Days.days.length, 30);
+    assert.equal(out.ranges.all.models[0].model, "claude-opus-5-5");
+    assert.equal(out.ranges.all.providers.length, 3);
+    assert.equal(out.ranges.all.projects.length, 2);
+    assert.equal(out.ranges.all.projects[0].project, "Thiscloud Center");
+
+    assert.equal(out.ranges["7d"].sessions, 1);
+    assert.equal(out.ranges["7d"].messages, 2);
+    assert.equal(out.ranges["7d"].activeDays, 2);
+    assert.equal(out.ranges["7d"].costLabel, "$1.25");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

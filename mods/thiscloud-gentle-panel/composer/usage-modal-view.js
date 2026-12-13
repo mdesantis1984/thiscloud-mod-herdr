@@ -175,36 +175,176 @@ function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
 function renderMetricTile(label, value, valueColor, t) {
   return v_flex()
     .flex_1()
-    .min_w(120)
+    .min_w(104)
     .px(12)
     .py(10)
-    .gap(4)
-    .rounded(10)
+    .gap(5)
+    .rounded(11)
     .border(1)
     .border_color(t.border)
     .bg(t.chrome ?? t.background)
     .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(label))
-    .child(div().truncate().text_size(17).font_semibold().text_color(valueColor ?? t.foreground).child(String(value)));
+    .child(div().truncate().text_size(17.5).font_semibold().text_color(valueColor ?? t.foreground).child(String(value)));
 }
 
-function renderLocalStatsTab(statsModel, range, loading, t, warnColor, onSetRange) {
+function renderLast30DaysChart(last30, chartMetric, t, onSetChartMetric) {
+  const days = Array.isArray(last30?.days) ? last30.days : [];
+  const isCost = chartMetric === "cost";
+  const peakVal = isCost ? (last30?.peakCost || 0) : (last30?.peakTokens || 0);
+  const peakLabel = isCost
+    ? (last30?.peakCostLabel || "peak $0")
+    : (last30?.peakTokensLabel || "peak 0");
+  const maxBarH = 104;
+  const barColor = t.accent ?? t.selected;
+
+  return v_flex()
+    .w_full()
+    .p(14)
+    .gap(10)
+    .rounded(12)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.chrome ?? t.background)
+    .child(
+      h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(div().text_size(11).font_semibold().text_color(t.dim).child("LAST 30 DAYS"))
+        .child(
+          h_flex()
+            .p(2)
+            .gap(2)
+            .rounded(8)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.background)
+            .child(
+              div()
+                .id("usage-chart-metric-tokens")
+                .px(10)
+                .py(3.5)
+                .rounded(6)
+                .cursor_pointer()
+                .when(!isCost, (el) =>
+                  el
+                    .bg(t.raised ?? t.hover)
+                    .border(1)
+                    .border_color(withAlphaHex(t.accent ?? t.border, "88")),
+                )
+                .text_size(11.5)
+                .font_medium()
+                .text_color(!isCost ? t.foreground : t.muted)
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onSetChartMetric?.("tokens", cx))
+                .child("Tokens"),
+            )
+            .child(
+              div()
+                .id("usage-chart-metric-cost")
+                .px(10)
+                .py(3.5)
+                .rounded(6)
+                .cursor_pointer()
+                .when(isCost, (el) =>
+                  el
+                    .bg(t.raised ?? t.hover)
+                    .border(1)
+                    .border_color(withAlphaHex(t.accent ?? t.border, "88")),
+                )
+                .text_size(11.5)
+                .font_medium()
+                .text_color(isCost ? t.foreground : t.muted)
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onSetChartMetric?.("cost", cx))
+                .child("Cost"),
+            ),
+        ),
+    )
+    .child(
+      h_flex()
+        .w_full()
+        .h(128)
+        .px(10)
+        .pt(14)
+        .pb(10)
+        .gap(4)
+        .items_end()
+        .rounded(10)
+        .border(1)
+        .border_color(t.border)
+        .bg(t.background)
+        .children(
+          days.map((d) => {
+            const val = isCost ? (d.cost || 0) : (d.tokens || 0);
+            const ratio = peakVal > 0 ? Math.min(1, val / peakVal) : 0;
+            const hPx = val > 0 ? Math.max(4, Math.round(ratio * maxBarH)) : 2;
+            return div()
+              .id(`usage-day-bar-${d.dayKey}`)
+              .flex_1()
+              .min_w(0)
+              .h(hPx)
+              .rounded_t(3)
+              .bg(val > 0 ? barColor : withAlphaHex(barColor, "55"))
+              .hover((s) => s.opacity(0.85))
+              .tooltip(`${d.shortLabel} (${d.dayKey}) · ${d.tokensLabel} tokens · ${d.costLabel}`);
+          }),
+        ),
+    )
+    .child(
+      h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .px(2)
+        .child(div().text_size(11).text_color(t.dim).child(last30?.startLabel || ""))
+        .child(div().text_size(11).text_color(t.muted).child(peakLabel))
+        .child(div().text_size(11).text_color(t.dim).child(last30?.endLabel || "")),
+    );
+}
+
+function renderLocalStatsTab({
+  statsModel,
+  range,
+  chartMetric,
+  loading,
+  t,
+  warnColor,
+  onSetRange,
+  onSetChartMetric,
+}) {
   if (loading) {
-    return div()
-      .py(24)
-      .text_size(13)
-      .text_color(t.muted)
-      .child("Calculando estadísticas locales de tus sesiones…");
+    return h_flex()
+      .w_full()
+      .py(18)
+      .gap(10)
+      .items_center()
+      .child(
+        div()
+          .text_color(t.muted)
+          .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(15).spin(1200)),
+      )
+      .child(
+        div()
+          .text_size(13)
+          .text_color(t.muted)
+          .child("Leyendo el historial de sesiones..."),
+      );
   }
+
   const s = statsModel ?? {
     sessions: 0,
     messages: 0,
+    activeDays: 0,
     totalTokensLabel: "0",
     inputLabel: "0",
     outputLabel: "0",
     cacheReadLabel: "0",
     cacheWriteLabel: "0",
-    costLabel: "$ 0.00",
+    costLabel: "$0",
+    last30Days: { days: [], startLabel: "", endLabel: "", peakTokensLabel: "peak 0", peakCostLabel: "peak $0" },
     models: [],
+    providers: [],
     projects: [],
   };
 
@@ -217,6 +357,7 @@ function renderLocalStatsTab(statsModel, range, loading, t, warnColor, onSetRang
   return v_flex()
     .w_full()
     .gap(14)
+    // Period selector
     .child(
       h_flex()
         .w_full()
@@ -227,7 +368,7 @@ function renderLocalStatsTab(statsModel, range, loading, t, warnColor, onSetRang
           h_flex()
             .p(2)
             .gap(2)
-            .rounded(8)
+            .rounded(9)
             .border(1)
             .border_color(t.border)
             .bg(t.chrome ?? t.background)
@@ -236,12 +377,17 @@ function renderLocalStatsTab(statsModel, range, loading, t, warnColor, onSetRang
                 const active = range === opt.id;
                 return div()
                   .id(`usage-stats-range-${opt.id}`)
-                  .px(10)
-                  .py(3.5)
-                  .rounded(6)
+                  .px(11)
+                  .py(4)
+                  .rounded(7)
                   .cursor_pointer()
-                  .when(active, (el) => el.bg(t.raised ?? t.hover).border(1).border_color(t.accent ?? t.border))
-                  .text_size(11.5)
+                  .when(active, (el) =>
+                    el
+                      .bg(t.raised ?? t.hover)
+                      .border(1)
+                      .border_color(withAlphaHex(t.accent ?? t.border, "88")),
+                  )
+                  .text_size(12)
                   .font_medium()
                   .text_color(active ? t.foreground : t.muted)
                   .on_mouse_down("left", stopMouseDown)
@@ -251,6 +397,7 @@ function renderLocalStatsTab(statsModel, range, loading, t, warnColor, onSetRang
             ),
         ),
     )
+    // 5 KPI tiles: TOKENS, COSTO, SESIONES, MENSAJES, DÍAS ACTIVOS
     .child(
       h_flex()
         .w_full()
@@ -258,63 +405,176 @@ function renderLocalStatsTab(statsModel, range, loading, t, warnColor, onSetRang
         .child(renderMetricTile("TOKENS", s.totalTokensLabel, t.foreground, t))
         .child(renderMetricTile("COSTO", s.costLabel, warnColor, t))
         .child(renderMetricTile("SESIONES", String(s.sessions), t.foreground, t))
-        .child(renderMetricTile("MENSAJES", String(s.messages), t.foreground, t)),
+        .child(renderMetricTile("MENSAJES", String(s.messages), t.foreground, t))
+        .child(renderMetricTile("DÍAS ACTIVOS", String(s.activeDays ?? 0), t.foreground, t)),
     )
+    // Token breakdown line
     .child(
       h_flex()
         .w_full()
-        .gap(16)
+        .gap(14)
         .px(2)
-        .child(div().text_size(11.5).text_color(t.dim).child(`Entrada: ${s.inputLabel}`))
-        .child(div().text_size(11.5).text_color(t.dim).child(`Salida: ${s.outputLabel}`))
-        .child(div().text_size(11.5).text_color(t.dim).child(`Caché lectura: ${s.cacheReadLabel}`))
-        .child(div().text_size(11.5).text_color(t.dim).child(`Caché escritura: ${s.cacheWriteLabel}`)),
+        .child(
+          h_flex()
+            .gap(5)
+            .child(div().text_size(11.5).text_color(t.dim).child("entrada"))
+            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.inputLabel)),
+        )
+        .child(
+          h_flex()
+            .gap(5)
+            .child(div().text_size(11.5).text_color(t.dim).child("salida"))
+            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.outputLabel)),
+        )
+        .child(
+          h_flex()
+            .gap(5)
+            .child(div().text_size(11.5).text_color(t.dim).child("lectura de caché"))
+            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.cacheReadLabel)),
+        )
+        .child(
+          h_flex()
+            .gap(5)
+            .child(div().text_size(11.5).text_color(t.dim).child("escritura de caché"))
+            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.cacheWriteLabel)),
+        ),
     )
-    .when(s.models.length > 0, (el) =>
+    // LAST 30 DAYS bar chart
+    .when((s.last30Days?.days?.length ?? 0) > 0, (el) =>
+      el.child(renderLast30DaysChart(s.last30Days, chartMetric, t, onSetChartMetric)),
+    )
+    // MODELS table
+    .when((s.models?.length ?? 0) > 0, (el) =>
       el.child(
         v_flex()
           .w_full()
           .p(14)
-          .gap(8)
+          .gap(4)
           .rounded(12)
           .border(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().text_size(11).font_semibold().text_color(t.dim).child("MODELOS"))
+          .child(div().pb(4).text_size(11).font_semibold().text_color(t.dim).child("MODELS"))
+          .child(
+            h_flex()
+              .w_full()
+              .px(8)
+              .pb(6)
+              .gap(10)
+              .border_b_1()
+              .border_color(t.border)
+              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Model"))
+              .child(div().w(68).text_right().text_size(11.5).text_color(t.dim).child("Messages"))
+              .child(div().w(82).text_right().text_size(11.5).text_color(t.dim).child("Tokens"))
+              .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child("Cost"))
+              .child(div().w(44).text_right().text_size(11.5).text_color(t.dim).child("Share")),
+          )
           .children(
             s.models.map((m) =>
               h_flex()
                 .w_full()
+                .px(8)
+                .py(6)
                 .gap(10)
+                .rounded(7)
                 .items_center()
-                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(m.label))
-                .child(div().w(72).text_right().text_size(12).text_color(t.muted).child(m.tokensLabel))
-                .child(div().w(68).text_right().text_size(12).text_color(warnColor).child(m.costLabel)),
+                .hover((row) => row.bg(t.hover))
+                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(m.model || m.label))
+                .child(div().w(68).text_right().text_size(12).text_color(t.muted).child(String(m.messages ?? 0)))
+                .child(div().w(82).text_right().text_size(12).text_color(t.foreground).child(m.tokensLabel))
+                .child(div().w(78).text_right().text_size(12).text_color(t.muted).child(m.costLabel))
+                .child(div().w(44).text_right().text_size(12).text_color(t.dim).child(m.shareLabel ?? `${m.share ?? 0}%`)),
             ),
           ),
       ),
     )
-    .when(s.projects.length > 0, (el) =>
+    // PROVIDERS table
+    .when((s.providers?.length ?? 0) > 0, (el) =>
       el.child(
         v_flex()
           .w_full()
           .p(14)
-          .gap(8)
+          .gap(4)
           .rounded(12)
           .border(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().text_size(11).font_semibold().text_color(t.dim).child("PROYECTOS"))
+          .child(div().pb(4).text_size(11).font_semibold().text_color(t.dim).child("PROVIDERS"))
+          .child(
+            h_flex()
+              .w_full()
+              .px(8)
+              .pb(6)
+              .gap(10)
+              .border_b_1()
+              .border_color(t.border)
+              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Provider"))
+              .child(div().w(68).text_right().text_size(11.5).text_color(t.dim).child("Messages"))
+              .child(div().w(82).text_right().text_size(11.5).text_color(t.dim).child("Tokens"))
+              .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child("Cost"))
+              .child(div().w(44).text_right().text_size(11.5).text_color(t.dim).child("Share")),
+          )
+          .children(
+            s.providers.map((p) =>
+              h_flex()
+                .w_full()
+                .px(8)
+                .py(6)
+                .gap(10)
+                .rounded(7)
+                .items_center()
+                .hover((row) => row.bg(t.hover))
+                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(p.provider))
+                .child(div().w(68).text_right().text_size(12).text_color(t.muted).child(String(p.messages ?? 0)))
+                .child(div().w(82).text_right().text_size(12).text_color(t.foreground).child(p.tokensLabel))
+                .child(div().w(78).text_right().text_size(12).text_color(t.muted).child(p.costLabel))
+                .child(div().w(44).text_right().text_size(12).text_color(t.dim).child(p.shareLabel ?? `${p.share ?? 0}%`)),
+            ),
+          ),
+      ),
+    )
+    // PROJECTS table
+    .when((s.projects?.length ?? 0) > 0, (el) =>
+      el.child(
+        v_flex()
+          .w_full()
+          .p(14)
+          .gap(4)
+          .rounded(12)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.chrome ?? t.background)
+          .child(div().pb(4).text_size(11).font_semibold().text_color(t.dim).child("PROJECTS"))
+          .child(
+            h_flex()
+              .w_full()
+              .px(8)
+              .pb(6)
+              .gap(10)
+              .border_b_1()
+              .border_color(t.border)
+              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Project"))
+              .child(div().w(68).text_right().text_size(11.5).text_color(t.dim).child("Sessions"))
+              .child(div().w(72).text_right().text_size(11.5).text_color(t.dim).child("Messages"))
+              .child(div().w(82).text_right().text_size(11.5).text_color(t.dim).child("Tokens"))
+              .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child("Cost")),
+          )
           .children(
             s.projects.map((p) =>
               h_flex()
                 .w_full()
+                .px(8)
+                .py(6)
                 .gap(10)
+                .rounded(7)
                 .items_center()
-                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(p.label))
-                .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child(`${p.sessions} ses.`))
-                .child(div().w(72).text_right().text_size(12).text_color(t.muted).child(p.tokensLabel))
-                .child(div().w(68).text_right().text_size(12).text_color(warnColor).child(p.costLabel)),
+                .hover((row) => row.bg(t.hover))
+                .tooltip(p.cwd || p.project)
+                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(p.project || p.label))
+                .child(div().w(68).text_right().text_size(12).text_color(t.muted).child(String(p.sessions ?? 0)))
+                .child(div().w(72).text_right().text_size(12).text_color(t.muted).child(String(p.messages ?? 0)))
+                .child(div().w(82).text_right().text_size(12).text_color(t.foreground).child(p.tokensLabel))
+                .child(div().w(78).text_right().text_size(12).text_color(t.muted).child(p.costLabel)),
             ),
           ),
       ),
@@ -330,12 +590,15 @@ export function renderUsageModal({
   subscription,
   localStats,
   statsRange = "all",
+  chartMetric = "tokens",
+  statsSourceLabel = "Desde Gentle Shell",
   statsLoading = false,
   refreshing = false,
   scrollHandle,
   t,
   onSetTab,
   onSetStatsRange,
+  onSetChartMetric,
   onRefresh,
   onClose,
 }) {
@@ -346,10 +609,11 @@ export function renderUsageModal({
   const isSub = tab !== "stats";
   const subtitle = isSub
     ? "Ventanas de suscripción de los proveedores conectados"
-    : "Consumo local acumulado en tus sesiones de Gentle Shell";
+    : "Totales de tokens y costo de las sesiones locales";
   const footerLeft = isSub
     ? (subscription?.countLabel ?? "0 proveedores")
-    : (localStats?.filesLabel ?? "");
+    : (statsLoading ? "" : statsSourceLabel);
+  const busy = refreshing || (!isSub && statsLoading);
 
   return v_flex()
     .id("thiscloud-usage-modal")
@@ -500,7 +764,18 @@ export function renderUsageModal({
             ),
         )
         .when(!isSub, (el) =>
-          el.child(renderLocalStatsTab(localStats, statsRange, statsLoading, t, warnColor, onSetStatsRange)),
+          el.child(
+            renderLocalStatsTab({
+              statsModel: localStats,
+              range: statsRange,
+              chartMetric,
+              loading: statsLoading,
+              t,
+              warnColor,
+              onSetRange: onSetStatsRange,
+              onSetChartMetric,
+            }),
+          ),
         ),
     )
     // Footer
@@ -534,15 +809,19 @@ export function renderUsageModal({
             .rounded(9)
             .bg(t.accent ?? t.selected)
             .text_color(t.background)
-            .when(!refreshing, (btn) =>
+            .when(!busy, (btn) =>
               btn
                 .cursor_pointer()
                 .hover((s) => s.opacity(0.92))
                 .on_mouse_down("left", stopMouseDown)
                 .on_click((_e, cx) => onRefresh?.(cx)),
             )
-            .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14))
-            .child(div().text_size(12.5).font_semibold().child(refreshing ? "Actualizando…" : "Actualizar")),
+            .child(
+              busy
+                ? svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14).spin(1200)
+                : svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14),
+            )
+            .child(div().text_size(12.5).font_semibold().child("Actualizar")),
         ),
     );
 }

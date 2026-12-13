@@ -303,6 +303,7 @@ const SHARED_FEED_CACHE = {
   companions: new Map(),
   terminalMeta: new Map(),
   optimisticPermission: new Map(),
+  localStats: null,
 };
 
 // Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
@@ -372,6 +373,11 @@ export default class ThiscloudGentlePanel extends View {
         snapshots: Array.isArray(usageModal.snapshots) ? usageModal.snapshots : [],
         agentDir: usageModal.agentDir ?? `${home()}/.gentle-shell/agent`,
         statsRange: "all",
+        chartMetric: "tokens",
+        statsByRange: SHARED_FEED_CACHE.localStats && Date.now() - SHARED_FEED_CACHE.localStats.at < 120_000
+          ? SHARED_FEED_CACHE.localStats.ranges
+          : null,
+        statsSourceLabel: SHARED_FEED_CACHE.localStats?.sourceLabel ?? "Desde Gentle Shell",
         statsRecords: null,
         statsLoading: false,
         refreshing: false,
@@ -1128,17 +1134,37 @@ export default class ThiscloudGentlePanel extends View {
   loadUsageModalLocalStats(cx, force = false) {
     const um = this.usageModal;
     if (!um || um.statsLoading) return;
-    if (!force && Array.isArray(um.statsRecords)) return;
+    if (!force && um.statsByRange) return;
     um.statsLoading = true;
     cx.notify();
-    const sessionsRoot = `${um.agentDir.replace(/\/+$/, "")}/sessions`;
+
+    const collectorScript = `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/local-stats-collector.mjs`;
+    const primarySessions = `${um.agentDir.replace(/\/+$/, "")}/sessions`;
+    const legacySessions = `${home().replace(/\/+$/, "")}/.pi/agent/sessions`;
+    const dirs = primarySessions === legacySessions ? [primarySessions] : [primarySessions, legacySessions];
+
     cx.spawn(async (innerCx) => {
       try {
-        const subdirs = await readdir(sessionsRoot).catch(() => []);
+        const res = await exec("node", [collectorScript, ...dirs], { timeout: 30_000 }).catch(() => null);
+        if (res && res.code === 0 && typeof res.stdout === "string" && res.stdout.trim()) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ranges?.all) {
+            um.statsByRange = parsed.ranges;
+            um.statsSourceLabel = parsed.sourceLabel || "Desde Gentle Shell";
+            SHARED_FEED_CACHE.localStats = {
+              at: Date.now(),
+              ranges: parsed.ranges,
+              sourceLabel: um.statsSourceLabel,
+            };
+            return;
+          }
+        }
+        // Fallback: bounded direct read if Node worker is unavailable.
+        const subdirs = await readdir(primarySessions).catch(() => []);
         const candidates = [];
         for (const sub of subdirs.slice(0, 80)) {
           if (!sub || sub.startsWith(".")) continue;
-          const fullSub = `${sessionsRoot}/${sub}`;
+          const fullSub = `${primarySessions}/${sub}`;
           const files = await readdir(fullSub).catch(() => []);
           for (const f of files) {
             if (f.endsWith(".jsonl")) {
@@ -1146,11 +1172,9 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
         }
-        // Sort newest-named session files first and bound scan so the modal stays responsive.
         candidates.sort((a, b) => b.file.localeCompare(a.file));
-        const limited = candidates.slice(0, 120);
         const records = [];
-        for (const item of limited) {
+        for (const item of candidates.slice(0, 120)) {
           const raw = await readTextFile(item.file).catch(() => null);
           if (!raw) continue;
           const rec = parseLocalSessionStats(raw, item.dirSlug);
@@ -1205,7 +1229,7 @@ export default class ThiscloudGentlePanel extends View {
       kind: "dialog",
       frame: "none",
       width: 760,
-      height: 520,
+      height: 640,
       props: {
         usageModal: {
           tab: "subscription",
@@ -3715,12 +3739,15 @@ export default class ThiscloudGentlePanel extends View {
       const subscription = buildUsageSubscriptionCards(um.activeSnapshot, um.snapshots, {
         refreshing: Boolean(um.refreshing && um.tab === "subscription"),
       });
-      const localStats = buildLocalStatsSummary(um.statsRecords ?? [], um.statsRange);
+      const localStats = um.statsByRange?.[um.statsRange]
+        ?? buildLocalStatsSummary(um.statsRecords ?? [], um.statsRange);
       return renderUsageModal({
         tab: um.tab,
         subscription,
         localStats,
         statsRange: um.statsRange,
+        chartMetric: um.chartMetric,
+        statsSourceLabel: um.statsSourceLabel || "Desde Gentle Shell",
         statsLoading: Boolean(um.statsLoading),
         refreshing: Boolean(um.refreshing),
         scrollHandle: um.scroll,
@@ -3736,6 +3763,11 @@ export default class ThiscloudGentlePanel extends View {
         onSetStatsRange: (nextRange, innerCx) => {
           if (um.statsRange === nextRange) return;
           um.statsRange = nextRange;
+          innerCx.notify();
+        },
+        onSetChartMetric: (nextMetric, innerCx) => {
+          if (um.chartMetric === nextMetric) return;
+          um.chartMetric = nextMetric;
           innerCx.notify();
         },
         onRefresh: (innerCx) => this.handleUsageModalRefresh(innerCx),
