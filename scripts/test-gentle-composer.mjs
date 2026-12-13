@@ -38,7 +38,7 @@ import {
   detectAutocompleteTrigger,
   extractSnapshotCommands,
 } from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
-import { resolveVoicePluginDir } from "../scripts/herdr-voice-bridge.mjs";
+import { loadVoicePluginModules, resolveVoicePluginDir } from "../scripts/herdr-voice-bridge.mjs";
 import {
   DEFAULT_VOICE_SLICE,
   buildIsolatedVoiceLaunch,
@@ -177,13 +177,13 @@ test("settings.json compaction.enabled reader and toggle preserve unrelated sett
 test("dispatchSendPrompt returns outboxPath and waitForActionResult detects rejected actions for hc send fallback", async () => {
   const writes = [];
   const snapshot = {
-    identity: { sessionId: "01a2700c-d79f-7062-8247-e74cd67fd593", agentDir: "/tmp/agent" },
+    identity: { sessionId: "01a2700c-d79f-7062-8247-e74cd67fd593", agentDir: "/mock/agent" },
   };
   const res = await dispatchSendPrompt(snapshot, "hola chat", async (target, content) => {
     writes.push({ target, content });
   });
   assert.equal(res.ok, true);
-  assert.equal(res.outboxPath, buildOutboxActionPath("/tmp/agent", snapshot.identity.sessionId, res.id));
+  assert.equal(res.outboxPath, buildOutboxActionPath("/mock/agent", snapshot.identity.sessionId, res.id));
   assert.equal(writes.length, 1);
 
   const rejected = await waitForActionResult(
@@ -272,16 +272,16 @@ test("mascot-model classifies subagents, rotates parallel mascots, stays idle wi
 });
 
 test("attachments-model classifies images/documents/videos, numbers sequentially, renumbers on delete, and builds unambiguous ID prompt", async () => {
-  assert.equal(classifyAttachmentPath("/tmp/shot.PNG"), "image");
-  assert.equal(classifyAttachmentPath("/tmp/demo.mp4"), "video");
-  assert.equal(classifyAttachmentPath("/tmp/spec.pdf"), "document");
+  assert.equal(classifyAttachmentPath("/mock/shot.PNG"), "image");
+  assert.equal(classifyAttachmentPath("/mock/demo.mp4"), "video");
+  assert.equal(classifyAttachmentPath("/mock/spec.pdf"), "document");
 
   let list = appendComposerAttachments([], [
-    { uid: "u1", sourcePath: "/tmp/a.png", stagedAbsPath: "/staged/u1.png", previewRelPath: "data/thiscloud-composer-attachments/u1.png" },
-    { uid: "u2", sourcePath: "/tmp/b.jpg", stagedAbsPath: "/staged/u2.jpg", previewRelPath: "data/thiscloud-composer-attachments/u2.jpg" },
+    { uid: "u1", sourcePath: "/mock/a.png", stagedAbsPath: "/staged/u1.png", previewRelPath: "data/thiscloud-composer-attachments/u1.png" },
+    { uid: "u2", sourcePath: "/mock/b.jpg", stagedAbsPath: "/staged/u2.jpg", previewRelPath: "data/thiscloud-composer-attachments/u2.jpg" },
     { uid: "u3", sourcePath: "/staged/clip1.png", stagedAbsPath: "/staged/clip1.png", previewRelPath: "data/thiscloud-composer-attachments/clip1.png", fromClipboard: true, name: "portapapeles.png" },
-    { uid: "u4", sourcePath: "/tmp/report.pdf" },
-    { uid: "u5", sourcePath: "/tmp/walkthrough.mp4" },
+    { uid: "u4", sourcePath: "/mock/report.pdf" },
+    { uid: "u5", sourcePath: "/mock/walkthrough.mp4" },
   ]);
   assert.deepEqual(
     list.map((i) => i.label),
@@ -301,20 +301,20 @@ test("attachments-model classifies images/documents/videos, numbers sequentially
   assert.equal(built.images.length, 2);
   assert.equal(built.images[0].id, "Imagen 1");
   assert.equal(built.images[1].id, "Imagen 2");
-  assert.match(built.text, /\[Imagen 1\] \/tmp\/a\.png/);
+  assert.match(built.text, /\[Imagen 1\] \/mock\/a\.png/);
   assert.match(built.text, /\[Imagen 2\] portapapeles\.png \(portapapeles\)/);
-  assert.match(built.text, /\[Doc 1\] \/tmp\/report\.pdf/);
-  assert.match(built.text, /\[Video 1\] walkthrough\.mp4 — enlace\/ruta: file:\/\/\/tmp\/walkthrough\.mp4/);
+  assert.match(built.text, /\[Doc 1\] \/mock\/report\.pdf/);
+  assert.match(built.text, /\[Video 1\] walkthrough\.mp4 — enlace\/ruta: file:\/\/\/mock\/walkthrough\.mp4/);
   assert.match(built.text, /Compará Imagen 1 con Imagen 2/);
 
   // Multimodal dispatch writes thiscloud.composer-submit/v1 into desktop/thiscloud-inbox
   const writes = [];
-  const snapshot = { identity: { sessionId: "sess-multi", agentDir: "/tmp/agent" } };
+  const snapshot = { identity: { sessionId: "sess-multi", agentDir: "/mock/agent" } };
   const res = await dispatchMultimodalPrompt(snapshot, { text: built.text, images: built.images }, async (target, content) => {
     writes.push({ target, content });
   });
   assert.equal(res.ok, true);
-  assert.equal(res.outboxPath, buildThiscloudOutboxPath("/tmp/agent", "sess-multi", res.id));
+  assert.equal(res.outboxPath, buildThiscloudOutboxPath("/mock/agent", "sess-multi", res.id));
   assert.equal(writes.length, 1);
   const parsed = JSON.parse(writes[0].content);
   assert.equal(parsed.schema, THISCLOUD_COMPOSER_SUBMIT_SCHEMA);
@@ -372,21 +372,26 @@ test("herdr-voice-bridge resolves local PI Voice To Text package from settings.j
     const resolved = resolveVoicePluginDir(realAgentDir);
     if (resolved) {
       assert.equal(fs.existsSync(path.join(resolved, "controller.mjs")), true);
+      const mods = loadVoicePluginModules(resolved);
+      assert.equal(typeof mods.Controller, "function");
+      assert.equal(typeof mods.FallbackTransport, "function");
+      assert.equal(typeof mods.capture, "function");
+      assert.equal(typeof mods.resolvePvRecorder, "function");
     }
   }
 });
 
 test("voice-isolation launches voice bridge inside dedicated pi-voice.slice outside Herdr cgroup", () => {
   assert.equal(sanitizeVoiceUnitId("Take_123!@#"), "thiscloud-voice-take_123");
-  const launch = buildIsolatedVoiceLaunch("/tmp/bridge.mjs", ["--state", "/tmp/s.json"], { takeId: "abc_99" });
+  const launch = buildIsolatedVoiceLaunch("/mock/bridge.mjs", ["--state", "/mock/s.json"], { takeId: "abc_99" });
   assert.equal(launch.command, "sh");
   assert.equal(launch.unitName, "thiscloud-voice-abc_99");
   assert.equal(launch.slice, DEFAULT_VOICE_SLICE);
   assert.equal(launch.args[0], "-c");
   assert.equal(launch.args[3], "thiscloud-voice-abc_99");
   assert.equal(launch.args[4], "pi-voice.slice");
-  assert.equal(launch.args[5], "/tmp/bridge.mjs");
-  assert.deepEqual(launch.args.slice(6), ["--state", "/tmp/s.json"]);
+  assert.equal(launch.args[5], "/mock/bridge.mjs");
+  assert.deepEqual(launch.args.slice(6), ["--state", "/mock/s.json"]);
 
   // Live systemd cgroup check when running under Linux user systemd
   const runtimeDir = process.env.XDG_RUNTIME_DIR || "";

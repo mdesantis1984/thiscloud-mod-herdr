@@ -3,6 +3,7 @@
 // package (reusing its exact FallbackTransport, shared voice_server.py NPU/Whisper/Moonshine
 // engines, Controller, and PvRecorder capture). Runs only for the duration of one take.
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,7 +33,7 @@ function parseArgs(argv) {
  */
 export function resolveVoicePluginDir(agentDir, explicitDir = null) {
   if (explicitDir && fs.existsSync(path.join(explicitDir, "controller.mjs"))) {
-    return path.resolve(explicitDir);
+    return fs.realpathSync(path.resolve(explicitDir));
   }
   const settingsPath = path.join(agentDir, "settings.json");
   try {
@@ -42,13 +43,23 @@ export function resolveVoicePluginDir(agentDir, explicitDir = null) {
       if (typeof pkg !== "string" || !/voice\s*to\s*text/i.test(pkg)) continue;
       const resolved = path.isAbsolute(pkg) ? pkg : path.resolve(agentDir, pkg);
       if (fs.existsSync(path.join(resolved, "controller.mjs"))) {
-        return resolved;
+        return fs.realpathSync(resolved);
       }
     }
   } catch {
     // Ignore malformed or missing settings.json.
   }
   return null;
+}
+
+export function loadVoicePluginModules(pluginDir) {
+  const canonicalDir = fs.realpathSync(path.resolve(pluginDir));
+  const pluginRequire = createRequire(pathToFileURL(path.join(canonicalDir, "package.json")).href);
+  const { Controller } = pluginRequire("./controller.mjs");
+  const { FallbackTransport, enginePolicy, engineRuntime } = pluginRequire("./engines.mjs");
+  const { capture } = pluginRequire("./capture.mjs");
+  const { resolvePvRecorder } = pluginRequire("./pvrecorder-resolve.mjs");
+  return { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder };
 }
 
 function writeState(stateFile, payload) {
@@ -73,14 +84,8 @@ async function main() {
     process.exit(1);
   }
 
-  const load = (file) => import(pathToFileURL(path.join(pluginDir, file)).href);
-  const [{ Controller }, { FallbackTransport, enginePolicy, engineRuntime }, { capture }, { resolvePvRecorder }] =
-    await Promise.all([
-      load("controller.mjs"),
-      load("engines.mjs"),
-      load("capture.mjs"),
-      load("pvrecorder-resolve.mjs"),
-    ]);
+  const { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder } =
+    loadVoicePluginModules(pluginDir);
 
   const { candidates } = enginePolicy();
   let settled = false;

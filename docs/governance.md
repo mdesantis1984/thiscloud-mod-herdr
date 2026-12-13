@@ -16,7 +16,7 @@ La [guía de contribución](../CONTRIBUTING.md) documenta un flujo que empieza p
 
 ## Política ejecutable de PR
 
-El [workflow de política de PR](../.github/workflows/pr-policy.yml) ejecuta código de política confiable desde la base del PR mediante `pull_request_target`, con permisos de token de solo lectura. El [validador](../scripts/validate-pr-policy.mjs) comprueba la ruta de ramas, exactamente una etiqueta `type:*`, un issue vinculado y aprobado para los PR que no son de Dependabot, y una sección «Impacto en la entrega» coherente con las clasificaciones del issue vinculado y con evidencia concreta. Antes de abrir un PR, consultá el contenido real del issue: los metadatos de aprobación no demuestran que coincidan las opciones de impacto.
+El [workflow de política de PR](../.github/workflows/pr-policy.yml) ejecuta código de política confiable desde la base del PR mediante `pull_request`, con permisos de token de solo lectura. El [validador](../scripts/validate-pr-policy.mjs) comprueba la ruta de ramas, exactamente una etiqueta `type:*`, un issue vinculado y aprobado para los PR que no son de Dependabot, y una sección «Impacto en la entrega» coherente con las clasificaciones del issue vinculado y con evidencia concreta. Antes de abrir un PR, consultá el contenido real del issue: los metadatos de aprobación no demuestran que coincidan las opciones de impacto.
 
 | Presupuesto | Significado |
 | --- | --- |
