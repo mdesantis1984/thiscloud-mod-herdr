@@ -1,3 +1,5 @@
+import { resolveAgentThreadPath } from "./agent-thread.js";
+
 function normalizeAgentState(raw) {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "idle";
   if (s === "running" || s === "working" || s === "active" || s === "pending" || s === "starting") return "running";
@@ -68,6 +70,8 @@ function shortModelName(model) {
  */
 export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
   const nowMs = typeof options.nowMs === "number" ? options.nowMs : Date.now();
+  const homeDir = typeof options.homeDir === "string" ? options.homeDir : "";
+  const liveStepsById = options.liveStepsById instanceof Map ? options.liveStepsById : null;
   const rawAgents = snapshot?.agents ?? {};
   const rawItems = Array.isArray(rawAgents.items) ? rawAgents.items : [];
 
@@ -75,18 +79,20 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
     const state = normalizeAgentState(item?.state);
     const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : `agent-${idx}`;
     const name = typeof item?.name === "string" && item.name.trim() ? item.name.trim() : id;
-    const step = typeof item?.step === "string" && item.step.trim() ? item.step.trim() : null;
+    const live = liveStepsById?.get(id) ?? null;
+    const rawStep = typeof item?.step === "string" && item.step.trim() ? item.step.trim() : null;
+    const step = live?.currentStep || rawStep;
     const model = shortModelName(item?.model);
     const thinking = typeof item?.thinking === "string" && item.thinking.trim() ? item.thinking.trim() : null;
     const metaParts = [model, thinking].filter(Boolean);
-
-    return {
+    const base = {
       id,
       source: "gentle",
       name,
       state,
       glyph: glyphForAgentState(state),
       step,
+      prompt: live?.prompt ?? null,
       metaText: metaParts.length ? metaParts.join(" · ") : null,
       spendText: formatSpendText(item?.spend),
       isRunning: state === "running",
@@ -95,6 +101,7 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
       isCancelled: state === "cancelled",
       canCancel: state === "running" && Boolean(snapshot?.identity?.sessionId && snapshot?.identity?.agentDir),
     };
+    return { ...base, threadPath: resolveAgentThreadPath(base, snapshot, homeDir) };
   });
 
   const rawBridgeSubagents = Array.isArray(companion?.subagents) ? companion.subagents : [];
@@ -103,20 +110,28 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
     const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : `agy-sub-${idx}`;
     const name = typeof item?.name === "string" && item.name.trim() ? item.name.trim() : "Subagent";
     const typeName = typeof item?.typeName === "string" && item.typeName.trim() ? item.typeName.trim() : null;
+    const prompt = typeof item?.prompt === "string" && item.prompt.trim() ? item.prompt.trim() : null;
+    const conversationId = typeof item?.conversationId === "string" && item.conversationId.trim() ? item.conversationId.trim() : null;
+    const transcriptPath = typeof item?.transcriptPath === "string" && item.transcriptPath.trim() ? item.transcriptPath.trim() : null;
     const startedAtMs = typeof item?.startedAtMs === "number" ? item.startedAtMs : nowMs;
+    const live = liveStepsById?.get(id) ?? null;
     const spendText = state === "running"
       ? formatElapsedCompact(Math.max(0, nowMs - startedAtMs))
       : typeof item?.durationMs === "number"
         ? formatDurationShort(item.durationMs)
         : null;
 
-    return {
+    const base = {
       id,
       source: "agy",
       name,
+      typeName,
+      prompt,
+      conversationId,
+      transcriptPath,
       state,
       glyph: glyphForAgentState(state),
-      step: state === "running" ? "running in agy" : null,
+      step: live?.currentStep || prompt || (state === "running" ? "iniciando en agy…" : null),
       metaText: typeName ? `agy · ${typeName}` : "agy",
       spendText,
       isRunning: state === "running",
@@ -125,6 +140,7 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
       isCancelled: state === "cancelled",
       canCancel: false,
     };
+    return { ...base, threadPath: resolveAgentThreadPath(base, snapshot, homeDir) };
   });
 
   const agents = [...gentleAgents, ...agySubagents];

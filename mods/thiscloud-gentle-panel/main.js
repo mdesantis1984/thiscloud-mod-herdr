@@ -4,11 +4,14 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import {
   appHome,
   checking,
+  closeOverlay,
   exec,
   focused,
   hc,
   home,
+  openOverlay,
   panes,
+  props,
   readTextFile,
   spaces,
   theme,
@@ -22,6 +25,8 @@ import { matchSessionSnapshot } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
+import { parseAgyTranscript, parseGentleAgentTask, resolveAgentThreadPath } from "./cards/agent-thread.js";
+import { renderAgentInspector } from "./cards/agent-inspector-view.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
@@ -70,11 +75,33 @@ function shortFolder(cwd) {
 export default class ThiscloudGentlePanel extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
+    const inspectAgent = props()?.inspectAgent ?? null;
+    if (inspectAgent) {
+      this.inspector = {
+        agent: inspectAgent,
+        thread: null,
+        loading: true,
+        copiedPath: false,
+        copiedTimer: null,
+        focus: cx.focus_handle(),
+      };
+      this.inspector.focus.focus();
+      if (!checking()) {
+        this.loadInspectorThread(cx);
+        cx.timer.every(1200, (cx) => {
+          if (window()?.active === false) return;
+          this.loadInspectorThread(cx);
+        });
+      }
+      return;
+    }
+
     this.collapsed = loadCollapsedState();
     this.snapshots = [];
     this.companions = new Map();
     this.terminalMeta = new Map();
     this.oddFileCache = new Map();
+    this.agentLiveSteps = new Map();
     this.pidAlive = new Map();
     this.pidCheckedAt = 0;
     this.watchers = new Map();
@@ -91,6 +118,55 @@ export default class ThiscloudGentlePanel extends View {
     cx.timer.every(FALLBACK_POLL_MS, (cx) => {
       if (window()?.active === false) return;
       this.scheduleRefresh(cx, false);
+    });
+  }
+
+  loadInspectorThread(cx) {
+    const ins = this.inspector;
+    if (!ins || ins.fetching) return;
+    const threadPath = ins.agent?.threadPath;
+    if (!threadPath) {
+      ins.loading = false;
+      cx.notify();
+      return;
+    }
+    ins.fetching = true;
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(threadPath).catch(() => null);
+        ins.thread = raw
+          ? (ins.agent.source === "agy" ? parseAgyTranscript(raw) : parseGentleAgentTask(raw))
+          : null;
+      } finally {
+        ins.loading = false;
+        ins.fetching = false;
+        cx.notify();
+      }
+    });
+  }
+
+  handleInspectAgent(agent) {
+    if (!agent) return;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      modal: true,
+      width: 760,
+      height: 560,
+      props: {
+        inspectAgent: {
+          id: agent.id,
+          source: agent.source,
+          name: agent.name,
+          typeName: agent.typeName ?? null,
+          state: agent.state,
+          step: agent.step ?? null,
+          prompt: agent.prompt ?? null,
+          metaText: agent.metaText ?? null,
+          spendText: agent.spendText ?? null,
+          threadPath: agent.threadPath ?? null,
+        },
+      },
     });
   }
 
@@ -243,11 +319,13 @@ export default class ThiscloudGentlePanel extends View {
     if (this.loading) return;
     this.loading = true;
     const ctx = readFocusedContext();
+    const homeDir = home();
+    const appHomeDir = appHome();
 
     cx.spawn(async (cx) => {
       try {
-        const rootsOverride = await readTextFile(`${appHome()}/gentle-shell-roots.json`).catch(() => null);
-        const roots = resolveRoots(home(), rootsOverride);
+        const rootsOverride = await readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null);
+        const roots = resolveRoots(homeDir, rootsOverride);
         this.roots = roots;
 
         const loaded = [];
@@ -319,6 +397,31 @@ export default class ThiscloudGentlePanel extends View {
         );
         if (activeSnap) {
           await this.resolveOddTaskFileForSnapshot(activeSnap);
+          const comp = companions.get(activeSnap.identity.sessionId) ?? null;
+          const liveSteps = new Map();
+          const agySubs = Array.isArray(comp?.subagents) ? comp.subagents : [];
+          for (const sub of agySubs) {
+            const tp = resolveAgentThreadPath({ source: "agy", ...sub }, activeSnap, homeDir);
+            if (!tp) continue;
+            const raw = await readTextFile(tp).catch(() => null);
+            if (!raw) continue;
+            const parsed = parseAgyTranscript(raw);
+            if (parsed.currentStep || parsed.prompt) {
+              liveSteps.set(sub.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+            }
+          }
+          const gentleItems = Array.isArray(activeSnap.agents?.items) ? activeSnap.agents.items : [];
+          for (const ga of gentleItems) {
+            const tp = resolveAgentThreadPath({ source: "gentle", id: ga.id }, activeSnap, homeDir);
+            if (!tp) continue;
+            const raw = await readTextFile(tp).catch(() => null);
+            if (!raw) continue;
+            const parsed = parseGentleAgentTask(raw);
+            if (parsed.currentStep || parsed.prompt) {
+              liveSteps.set(ga.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+            }
+          }
+          this.agentLiveSteps = liveSteps;
         }
 
         this.snapshots = liveSnapshots;
@@ -353,6 +456,32 @@ export default class ThiscloudGentlePanel extends View {
 
   render(cx) {
     const t = theme();
+    if (this.inspector) {
+      const ins = this.inspector;
+      return renderAgentInspector({
+        agent: ins.agent,
+        thread: ins.thread,
+        loading: ins.loading,
+        copiedPath: ins.copiedPath,
+        focusHandle: ins.focus,
+        scroll: this.scroll,
+        t,
+        onCopyPath: (_e, cx) => {
+          if (!ins.agent?.threadPath) return;
+          cx.write_to_clipboard(ins.agent.threadPath);
+          ins.copiedPath = true;
+          ins.copiedTimer?.cancel?.();
+          ins.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (cx) => {
+            ins.copiedPath = false;
+            ins.copiedTimer = null;
+            cx.notify();
+          });
+          cx.notify();
+        },
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
     const ctx = readFocusedContext();
     const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
     if (!checking() && termKey !== this.lastTerminalKey) {
@@ -451,8 +580,11 @@ export default class ThiscloudGentlePanel extends View {
             renderAgentsCard(snapshot, companion, t, {
               collapsed: Boolean(this.collapsed.agents),
               cancellingIds: this.cancellingAgents,
+              liveStepsById: this.agentLiveSteps,
+              homeDir: home(),
               onToggle: (_e, cx) => this.toggleCard("agents", cx),
               onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
+              onInspectAgent: (agent) => this.handleInspectAgent(agent),
             }),
           ),
       );

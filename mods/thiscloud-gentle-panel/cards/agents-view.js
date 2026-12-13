@@ -7,8 +7,13 @@ import { buildAgentsCardModel } from "./agents-model.js";
  * Renders Card 2 (`Agents`) natively in GPUI, showing Gentle Shell subagents (`desktop-feed/v1`)
  * and live `pi-bridge-cli-agy` native streaming activity (`thiscloud.bridge-feed/v1`).
  */
-export function renderAgentsCard(snapshot, companion, t, { collapsed, cancellingIds, onToggle, onCancelAgent }) {
-  const model = buildAgentsCardModel(snapshot, companion);
+export function renderAgentsCard(
+  snapshot,
+  companion,
+  t,
+  { collapsed, cancellingIds, liveStepsById, homeDir, onToggle, onCancelAgent, onInspectAgent },
+) {
+  const model = buildAgentsCardModel(snapshot, companion, { liveStepsById, homeDir });
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -50,7 +55,16 @@ export function renderAgentsCard(snapshot, companion, t, { collapsed, cancelling
       .id(`agent-row-${agent.id}-${idx}`)
       .w_full()
       .gap(1.5)
-      .py(2)
+      .px(5)
+      .py(4)
+      .rounded(6)
+      .cursor_pointer()
+      .tooltip("Clic para ver qué está haciendo este agente")
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        onInspectAgent?.(agent, cx);
+      })
       .child(
         h_flex()
           .w_full()
@@ -110,7 +124,8 @@ export function renderAgentsCard(snapshot, companion, t, { collapsed, cancelling
                 .when(isCancelling, (btn) => btn.opacity(0.45).on_mouse_down("left", stop).on_click(stop))
                 .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(12)),
             ),
-          ),
+          )
+          .child(div().text_size(11).text_color(t.dim).flex_none().child("›")),
       )
       .when(Boolean(agent.step || agent.metaText), (el) =>
         el.child(

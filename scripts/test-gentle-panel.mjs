@@ -7,6 +7,7 @@ import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mod
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
 import { buildAgentsCardModel } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
+import { parseAgyTranscript, parseGentleAgentTask, resolveAgentThreadPath } from "../mods/thiscloud-gentle-panel/cards/agent-thread.js";
 import { desktopSessionSlug, buildCancelSubagentAction, buildInboxActionPath } from "../mods/thiscloud-gentle-panel/actions.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -386,5 +387,69 @@ test("actions.js builds valid gentle-shell.desktop-action/v1 cancel_subagent pay
   assert.equal(
     buildInboxActionPath("/home/user/.gentle-shell/agent", "sess-1", "act_1"),
     "/home/user/.gentle-shell/agent/desktop/inbox/sess-1/act_1.json",
+  );
+});
+
+test("agent-thread.js parses live agy transcript.jsonl and gentle-agents task JSON with currentStep and bounded items", () => {
+  const agyJsonl = [
+    JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", content: "Huge system prompt" }),
+    JSON.stringify({
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      model: "gemini-4-neon-high",
+      tool_calls: [{ name: "run_command", arguments: JSON.stringify({ toolSummary: "Check Proxmox ZFS pools", CommandLine: "ssh root@pve zpool list" }) }],
+      content: "",
+    }),
+    JSON.stringify({
+      step_index: 2,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "RUNNING",
+      content: "Created At: 2026-12-12T23:09:07-03:00\nTool is running as a background task",
+    }),
+    JSON.stringify({
+      step_index: 3,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Inspecting backup retention across nas-zfs.",
+    }),
+  ].join("\n");
+
+  const agyThread = parseAgyTranscript(agyJsonl);
+  assert.equal(agyThread.stepCount, 4);
+  assert.equal(agyThread.model, "gemini-4-neon-high");
+  assert.equal(agyThread.items.length, 2);
+  assert.equal(agyThread.items[0].kind, "tool");
+  assert.equal(agyThread.items[0].name, "run_command");
+  assert.equal(agyThread.items[0].detail, "Check Proxmox ZFS pools");
+  assert.equal(agyThread.items[0].running, true);
+  assert.equal(agyThread.items[1].kind, "text");
+  assert.match(agyThread.items[1].text, /backup retention/);
+  assert.equal(agyThread.currentStep, "run_command · Check Proxmox ZFS pools");
+
+  const gentleJson = JSON.stringify({
+    task: { id: "task-1", agent: "gentle-ai-explore", status: "running", task: "Inspect auth middleware" },
+    thread: {
+      items: [
+        { kind: "tool", name: "grep", args: "authMiddleware", running: true, isError: false, output: "" },
+        { kind: "text", text: "Found middleware in src/auth.ts" },
+      ],
+    },
+  });
+  const gentleThread = parseGentleAgentTask(gentleJson);
+  assert.equal(gentleThread.prompt, "Inspect auth middleware");
+  assert.equal(gentleThread.items.length, 2);
+  assert.equal(gentleThread.currentStep, "grep · authMiddleware");
+
+  assert.equal(
+    resolveAgentThreadPath({ source: "agy", conversationId: "abc-123", transcriptPath: null }, null, "/home/u"),
+    "/home/u/.gemini/antigravity-cli/brain/abc-123/.system_generated/logs/transcript.jsonl",
+  );
+  assert.equal(
+    resolveAgentThreadPath({ source: "gentle", id: "mxg7-1" }, { identity: { agentDir: "/home/u/.gentle-shell/agent" } }, "/home/u"),
+    "/home/u/.gentle-shell/agent/gentle-agents/tasks/mxg7-1.json",
   );
 });
