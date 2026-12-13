@@ -68,6 +68,18 @@ function shortModelName(model) {
 }
 
 /**
+ * Returns true only when a persisted gentle-agents task belongs to the active session.
+ * Never falls back to cwd matching so brand-new sessions stay clean.
+ */
+export function matchesSessionHistoricalTask(task, sessionId) {
+  if (!task || typeof task !== "object") return false;
+  const target = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!target) return false;
+  const parent = typeof task.parentSessionId === "string" ? task.parentSessionId.trim() : "";
+  return parent.length > 0 && parent === target;
+}
+
+/**
  * Pure view-model builder for Card 2 (`Agents`), merging Gentle Shell subagents (`desktop-feed/v1`)
  * and live native `pi-bridge-cli-agy` streaming activity (`thiscloud.bridge-feed/v1`).
  */
@@ -76,6 +88,9 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
   const homeDir = typeof options.homeDir === "string" ? options.homeDir : "";
   const liveStepsById = options.liveStepsById instanceof Map ? options.liveStepsById : null;
   const historicalTasks = Array.isArray(options.historicalTasks) ? options.historicalTasks : [];
+  const snapshotSessionId = typeof snapshot?.identity?.sessionId === "string"
+    ? snapshot.identity.sessionId.trim()
+    : "";
   const rawAgents = snapshot?.agents ?? {};
   const rawItems = Array.isArray(rawAgents.items) ? rawAgents.items : [];
 
@@ -112,7 +127,13 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
   });
 
   const historicGentleAgents = historicalTasks
-    .filter((entry) => entry && typeof entry.id === "string" && !seenIds.has(entry.id))
+    .filter((entry) => {
+      if (!entry || typeof entry.id !== "string" || seenIds.has(entry.id)) return false;
+      if (snapshotSessionId && typeof entry.parentSessionId === "string" && entry.parentSessionId.trim()) {
+        return entry.parentSessionId.trim() === snapshotSessionId;
+      }
+      return true;
+    })
     .map((entry) => {
       seenIds.add(entry.id);
       const state = normalizeAgentState(entry.status);

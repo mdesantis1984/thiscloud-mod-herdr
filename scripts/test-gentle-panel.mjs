@@ -6,7 +6,7 @@ import path from "node:path";
 import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mods/thiscloud-gentle-panel/feed.js";
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
-import { buildAgentsCardModel } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
+import { buildAgentsCardModel, matchesSessionHistoricalTask } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
 import { buildChangesCardModel } from "../mods/thiscloud-gentle-panel/cards/changes-model.js";
 import { buildChangesTree, flattenChangesTree } from "../mods/thiscloud-gentle-panel/cards/changes-tree.js";
 import {
@@ -420,6 +420,37 @@ test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and
   assert.equal(agyOnly.agents[2].source, "gentle");
   assert.equal(agyOnly.agents[2].name, "Verify mDNS");
   assert.equal(agyOnly.agents[2].threadPath, "/tmp/mxko-1.json");
+
+  // Historical gentle-agents tasks must strictly match the active sessionId, never leak across sessions via cwd
+  assert.equal(
+    matchesSessionHistoricalTask({ id: "t-old", parentSessionId: "sess-old", cwd: "/repo/CamView" }, "sess-new"),
+    false,
+  );
+  assert.equal(
+    matchesSessionHistoricalTask({ id: "t-same", parentSessionId: "sess-new", cwd: "/repo/CamView" }, "sess-new"),
+    true,
+  );
+  assert.equal(
+    matchesSessionHistoricalTask({ id: "t-missing", cwd: "/repo/CamView" }, "sess-new"),
+    false,
+  );
+  assert.equal(
+    matchesSessionHistoricalTask({ id: "t-same", parentSessionId: "sess-new", cwd: "/repo/CamView" }, ""),
+    false,
+  );
+
+  const scopedSession = buildAgentsCardModel(
+    { identity: { sessionId: "sess-new" }, agents: { items: [], active: 0 } },
+    { schema: "thiscloud.bridge-feed/v1", sessionId: "sess-new", provider: "agy-cli", state: "idle", subagents: [], activity: { active: [], recent: [] } },
+    {
+      historicalTasks: [
+        { id: "old-1", parentSessionId: "sess-old", agent: "gentle-ai-verify", label: "Verify T11-A5", status: "completed" },
+        { id: "cur-1", parentSessionId: "sess-new", agent: "gentle-ai-worker", label: "Current task", status: "completed" },
+      ],
+    },
+  );
+  assert.equal(scopedSession.agents.length, 1);
+  assert.equal(scopedSession.agents[0].id, "cur-1");
 });
 
 test("actions.js builds valid gentle-shell.desktop-action/v1 cancel_subagent payloads and safe inbox paths", () => {

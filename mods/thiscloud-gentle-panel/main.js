@@ -26,6 +26,7 @@ import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
+import { matchesSessionHistoricalTask } from "./cards/agents-model.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
 import { renderChangesCard } from "./cards/changes-view.js";
 import { renderStatsCard } from "./cards/stats-view.js";
@@ -1959,20 +1960,21 @@ export default class ThiscloudGentlePanel extends View {
     return matched;
   }
 
-  async loadHistoricalGentleTasks(snapshot, targetCwd) {
+  async loadHistoricalGentleTasks(snapshot) {
     const agentDir = snapshot?.identity?.agentDir;
-    const sessionId = snapshot?.identity?.sessionId ?? "";
-    const normCwd = normalizePath(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? targetCwd ?? "");
-    if (!agentDir || !normCwd) return [];
+    const sessionId = typeof snapshot?.identity?.sessionId === "string"
+      ? snapshot.identity.sessionId.trim()
+      : "";
+    if (!agentDir || !sessionId) return [];
 
-    const cacheKey = `${agentDir}|${normCwd}|${sessionId}`;
+    const cacheKey = `${agentDir}|${sessionId}`;
     const cached = this.historyCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 15_000) return cached.items;
 
     const tasksDir = `${agentDir.replace(/\/+$/, "")}/gentle-agents/tasks`;
     let names = [];
     try {
-      names = (await readdir(tasksDir)).filter((n) => n.endsWith(".json")).sort().reverse().slice(0, 25);
+      names = (await readdir(tasksDir)).filter((n) => n.endsWith(".json")).sort().reverse().slice(0, 60);
     } catch {
       names = [];
     }
@@ -1990,12 +1992,11 @@ export default class ThiscloudGentlePanel extends View {
       }
       const task = parsed?.task;
       if (!task || typeof task.id !== "string") continue;
-      const sameSession = sessionId && task.parentSessionId === sessionId;
-      const sameCwd = normalizePath(task.cwd) === normCwd;
-      if (!sameSession && !sameCwd) continue;
+      if (!matchesSessionHistoricalTask(task, sessionId)) continue;
       const threadSummary = parseGentleAgentTask(raw);
       matched.push({
         id: task.id,
+        parentSessionId: task.parentSessionId,
         agent: task.agent,
         label: task.label ?? task.explicitLabel ?? null,
         status: task.status,
@@ -2138,7 +2139,7 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
           this.agentLiveSteps = liveSteps;
-          this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap, ctx.cwd);
+          this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap);
           this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
         } else {
           this.agentLiveSteps = new Map();
