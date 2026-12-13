@@ -1,5 +1,45 @@
-const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"]);
-const VIDEO_EXTENSIONS = new Set([".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".flv", ".wmv", ".mpeg", ".mpg"]);
+export const IMAGE_EXTENSIONS_LIST = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"];
+export const AUDIO_EXTENSIONS_LIST = [
+  ".mp3",
+  ".wav",
+  ".m4a",
+  ".ogg",
+  ".oga",
+  ".opus",
+  ".flac",
+  ".aac",
+  ".wma",
+  ".aiff",
+  ".aif",
+  ".amr",
+  ".caf",
+  ".mka",
+  ".mp2",
+  ".ac3",
+  ".wv",
+  ".m4b",
+];
+export const VIDEO_EXTENSIONS_LIST = [
+  ".mp4",
+  ".mkv",
+  ".mov",
+  ".webm",
+  ".avi",
+  ".m4v",
+  ".flv",
+  ".wmv",
+  ".mpeg",
+  ".mpg",
+  ".3gp",
+  ".ts",
+  ".mts",
+  ".m2ts",
+  ".ogv",
+];
+
+const IMAGE_EXTENSIONS = new Set(IMAGE_EXTENSIONS_LIST);
+const AUDIO_EXTENSIONS = new Set(AUDIO_EXTENSIONS_LIST);
+const VIDEO_EXTENSIONS = new Set(VIDEO_EXTENSIONS_LIST);
 
 const MIME_BY_EXT = {
   ".png": "image/png",
@@ -12,6 +52,27 @@ const MIME_BY_EXT = {
 };
 
 export const MAX_COMPOSER_ATTACHMENTS = 12;
+
+export const ATTACH_MENU_OPTIONS = [
+  {
+    kind: "image",
+    label: "Imagen",
+    subtitle: "PNG, JPG, WebP, GIF, SVG",
+    icon: "mods/thiscloud-gentle-panel/icons/image.svg",
+  },
+  {
+    kind: "audio",
+    label: "Audio",
+    subtitle: "MP3, WAV, M4A, OGG, OPUS, FLAC…",
+    icon: "mods/thiscloud-gentle-panel/icons/audio.svg",
+  },
+  {
+    kind: "video",
+    label: "Video",
+    subtitle: "MP4, MKV, MOV, WebM, AVI…",
+    icon: "mods/thiscloud-gentle-panel/icons/video.svg",
+  },
+];
 
 function getExt(filePath) {
   if (typeof filePath !== "string") return "";
@@ -32,8 +93,79 @@ export function basenameOfPath(filePath) {
 export function classifyAttachmentPath(filePath) {
   const ext = getExt(filePath);
   if (IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (AUDIO_EXTENSIONS.has(ext)) return "audio";
   if (VIDEO_EXTENSIONS.has(ext)) return "video";
   return "document";
+}
+
+export function isSupportedAttachmentForKind(filePath, kind) {
+  const ext = getExt(filePath);
+  if (!ext) return false;
+  if (kind === "image") return IMAGE_EXTENSIONS.has(ext);
+  if (kind === "audio") return AUDIO_EXTENSIONS.has(ext);
+  if (kind === "video") return VIDEO_EXTENSIONS.has(ext);
+  return true;
+}
+
+export function isTranscribableAttachmentKind(kind) {
+  return kind === "audio" || kind === "video";
+}
+
+function buildCaseInsensitiveGlobs(extensions) {
+  const out = [];
+  for (const ext of extensions) {
+    out.push(`*${ext.toLowerCase()}`);
+    out.push(`*${ext.toUpperCase()}`);
+  }
+  return out;
+}
+
+/**
+ * Builds OS file-dialog filter descriptors for `zenity` and `kdialog` strictly restricted
+ * to the supported extensions of the chosen attachment category (`image`, `audio`, `video`).
+ */
+export function buildFilteredFilePickerPlan(kind) {
+  if (kind === "image") {
+    const globs = buildCaseInsensitiveGlobs(IMAGE_EXTENSIONS_LIST);
+    return {
+      kind: "image",
+      title: "Adjuntar imágenes",
+      filterLabel: "Imágenes soportadas",
+      extensions: IMAGE_EXTENSIONS_LIST.slice(),
+      zenityFilter: `Imágenes soportadas | ${globs.join(" ")}`,
+      kdialogFilter: `${globs.join(" ")}|Imágenes soportadas`,
+    };
+  }
+  if (kind === "audio") {
+    const globs = buildCaseInsensitiveGlobs(AUDIO_EXTENSIONS_LIST);
+    return {
+      kind: "audio",
+      title: "Adjuntar audios para transcripción",
+      filterLabel: "Audios soportados",
+      extensions: AUDIO_EXTENSIONS_LIST.slice(),
+      zenityFilter: `Audios soportados | ${globs.join(" ")}`,
+      kdialogFilter: `${globs.join(" ")}|Audios soportados`,
+    };
+  }
+  if (kind === "video") {
+    const globs = buildCaseInsensitiveGlobs(VIDEO_EXTENSIONS_LIST);
+    return {
+      kind: "video",
+      title: "Adjuntar videos para transcripción",
+      filterLabel: "Videos soportados",
+      extensions: VIDEO_EXTENSIONS_LIST.slice(),
+      zenityFilter: `Videos soportados | ${globs.join(" ")}`,
+      kdialogFilter: `${globs.join(" ")}|Videos soportados`,
+    };
+  }
+  return {
+    kind: "all",
+    title: "Adjuntar archivos",
+    filterLabel: "Todos los archivos",
+    extensions: [],
+    zenityFilter: "Todos los archivos | *",
+    kdialogFilter: "*|Todos los archivos",
+  };
 }
 
 export function inferImageMimeType(filePath, explicitMime = null) {
@@ -44,22 +176,30 @@ export function inferImageMimeType(filePath, explicitMime = null) {
 }
 
 /**
- * Assigns clean sequential 1-based labels per attachment kind (`Imagen 1`, `Imagen 2`...,
- * `Doc 1`..., `Video 1`...) so users can reference any attachment unambiguously by ID.
+ * Assigns clean sequential 1-based labels per attachment kind (`Imagen 1`, `Audio 1`,
+ * `Video 1`, `Doc 1`) so users can reference any attachment unambiguously by ID.
  */
 export function renumberAttachments(list) {
   const items = Array.isArray(list) ? list : [];
   let imageIdx = 0;
-  let docIdx = 0;
+  let audioIdx = 0;
   let videoIdx = 0;
+  let docIdx = 0;
   return items.map((item) => {
-    const kind = item?.kind === "image" || item?.kind === "video" ? item.kind : "document";
+    const kind =
+      item?.kind === "image" || item?.kind === "audio" || item?.kind === "video"
+        ? item.kind
+        : "document";
     let index;
     let label;
     if (kind === "image") {
       imageIdx += 1;
       index = imageIdx;
       label = `Imagen ${index}`;
+    } else if (kind === "audio") {
+      audioIdx += 1;
+      index = audioIdx;
+      label = `Audio ${index}`;
     } else if (kind === "video") {
       videoIdx += 1;
       index = videoIdx;
@@ -102,9 +242,10 @@ export function appendComposerAttachments(existing, incoming, { maxCount = MAX_C
     if (!raw.fromClipboard && seenPaths.has(sourcePath)) continue;
     seenPaths.add(sourcePath);
 
-    const kind = raw.kind === "image" || raw.kind === "video" || raw.kind === "document"
-      ? raw.kind
-      : classifyAttachmentPath(sourcePath);
+    const kind =
+      raw.kind === "image" || raw.kind === "audio" || raw.kind === "video" || raw.kind === "document"
+        ? raw.kind
+        : classifyAttachmentPath(sourcePath);
     const name = typeof raw.name === "string" && raw.name.trim()
       ? raw.name.trim()
       : basenameOfPath(sourcePath);
@@ -138,10 +279,10 @@ export function removeComposerAttachment(existing, uid) {
 
 /**
  * Formats user text + attachments into a multimodal submission payload.
- * - Images: sent as real binary `ImageContent` (ordered 1..N) AND mapped by exact ID (`Imagen N`)
- *   in the prompt so references like "Imagen 1" are 100% unambiguous to the agent.
- * - Documents: referenced by full path (`[Doc N: /abs/path]`).
- * - Videos: referenced as hyperlink / file address (`[Video N: /abs/path-or-url]`).
+ * - Images: sent as real binary `ImageContent` (ordered 1..N) AND mapped by exact ID (`Imagen N`).
+ * - Audio: referenced by ID + path (`[Audio N]`) with native async transcription tool hint.
+ * - Videos: referenced by ID + file URI/path (`[Video N]`) with native async transcription tool hint.
+ * - Documents: referenced by full path (`[Doc N]`).
  */
 export function buildPromptWithAttachments(userText, attachments) {
   const cleanUserText = typeof userText === "string" ? userText.trim() : "";
@@ -153,11 +294,13 @@ export function buildPromptWithAttachments(userText, attachments) {
       images: [],
       hasAttachments: false,
       hasImages: false,
+      hasTranscribableMedia: false,
     };
   }
 
   const manifestLines = [];
   const images = [];
+  let hasTranscribableMedia = false;
 
   for (const item of numbered) {
     if (item.kind === "image") {
@@ -170,11 +313,22 @@ export function buildPromptWithAttachments(userText, attachments) {
         path: readPath,
         mimeType: item.mimeType || "image/png",
       });
-    } else if (item.kind === "video") {
+    } else if (item.kind === "audio") {
+      hasTranscribableMedia = true;
       const link = /^https?:\/\//i.test(item.sourcePath)
         ? item.sourcePath
         : `file://${item.sourcePath.startsWith("/") ? "" : "/"}${item.sourcePath}`;
-      manifestLines.push(`- [${item.label}] ${item.name} — enlace/ruta: ${link} (${item.sourcePath})`);
+      manifestLines.push(
+        `- [${item.label}] ${item.name} — audio: ${link} (${item.sourcePath}) · transcripción nativa asíncrona: \`thiscloud_transcribe_media\``,
+      );
+    } else if (item.kind === "video") {
+      hasTranscribableMedia = true;
+      const link = /^https?:\/\//i.test(item.sourcePath)
+        ? item.sourcePath
+        : `file://${item.sourcePath.startsWith("/") ? "" : "/"}${item.sourcePath}`;
+      manifestLines.push(
+        `- [${item.label}] ${item.name} — enlace/ruta: ${link} (${item.sourcePath}) · transcripción nativa asíncrona: \`thiscloud_transcribe_media\``,
+      );
     } else {
       manifestLines.push(`- [${item.label}] ${item.sourcePath}`);
     }
@@ -194,5 +348,6 @@ export function buildPromptWithAttachments(userText, attachments) {
     images,
     hasAttachments: true,
     hasImages: images.length > 0,
+    hasTranscribableMedia,
   };
 }

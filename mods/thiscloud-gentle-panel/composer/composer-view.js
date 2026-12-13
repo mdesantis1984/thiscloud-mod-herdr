@@ -2,6 +2,7 @@ import { div, image, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Popup, Textarea } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
 import { renderAutocompletePopup } from "./autocomplete-view.js";
+import { ATTACH_MENU_OPTIONS } from "./attachments-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -195,11 +196,15 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
           .child("×");
 
         const isImage = item.kind === "image" && Boolean(item.previewRelPath);
+        const isAudio = item.kind === "audio";
         const isVideo = item.kind === "video";
-        const pillBg = isVideo ? warnColor : (t.accent ?? t.selected);
+        const audioColor = t.done ?? "#4ade80";
+        const pillBg = isVideo ? warnColor : isAudio ? audioColor : (t.accent ?? t.selected);
         const iconPath = isVideo
           ? "mods/thiscloud-gentle-panel/icons/video.svg"
-          : "mods/thiscloud-gentle-panel/icons/file-doc.svg";
+          : isAudio
+            ? "mods/thiscloud-gentle-panel/icons/audio.svg"
+            : "mods/thiscloud-gentle-panel/icons/file-doc.svg";
 
         const previewTop = isImage
           ? div()
@@ -231,8 +236,13 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
                   .text_color(t.foreground)
                   .child(item.name),
               )
-              .when(isVideo, (el) =>
-                el.child(div().text_size(9).text_color(t.dim).child("enlace / ruta")),
+              .when(isAudio || isVideo, (el) =>
+                el.child(
+                  div()
+                    .text_size(9)
+                    .text_color(t.dim)
+                    .child(isAudio ? "audio · transcribible" : "video · transcribible"),
+                ),
               )
               .child(div().absolute().top(4).right(4).child(removeBtn));
 
@@ -285,6 +295,271 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
 }
 
 /**
+ * Renders the floating dropdown menu anchored directly above the paperclip button
+ * with dedicated icon options for Image, Audio, and Video.
+ */
+function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
+  const colorByKind = {
+    image: t.accent ?? t.selected,
+    audio: doneColor,
+    video: warnColor,
+  };
+
+  return v_flex()
+    .id("thiscloud-composer-attach-menu")
+    .w(236)
+    .p(6)
+    .gap(2)
+    .rounded(12)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_md()
+    .child(
+      div()
+        .px(8)
+        .py(3)
+        .text_size(10)
+        .font_semibold()
+        .text_color(t.dim)
+        .child("Adjuntar archivo"),
+    )
+    .children(
+      ATTACH_MENU_OPTIONS.map((opt) => {
+        const iconColor = colorByKind[opt.kind] ?? (t.accent ?? t.foreground);
+        return h_flex()
+          .id(`composer-attach-opt-${opt.kind}`)
+          .w_full()
+          .px(8)
+          .py(6)
+          .gap(9)
+          .items_center()
+          .rounded(8)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onPickKind?.(opt.kind, cx))
+          .child(
+            div()
+              .size(26)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(7)
+              .bg(t.raised ?? t.background)
+              .text_color(iconColor)
+              .child(svg(opt.icon).size(15)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(1)
+              .child(
+                div()
+                  .text_size(12)
+                  .font_medium()
+                  .text_color(t.foreground)
+                  .child(opt.label),
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(9.5)
+                  .text_color(t.dim)
+                  .child(opt.subtitle),
+              ),
+          );
+      }),
+    );
+}
+
+/**
+ * Renders live background transcription jobs (audio/video) with real-time progress bar
+ * and remaining ETA directly above the composer so conversation keeps flowing unblocked.
+ */
+function renderTranscriptionProgressStrip(
+  transcriptionBanner,
+  t,
+  doneColor,
+  warnColor,
+  dangerColor,
+  { onDismissTranscribe, onCopyTranscribeOutput },
+) {
+  const jobs = Array.isArray(transcriptionBanner?.jobs) ? transcriptionBanner.jobs : [];
+  if (!jobs.length) return div();
+
+  return v_flex()
+    .id("thiscloud-composer-transcribe-strip")
+    .w_full()
+    .max_w(736)
+    .gap(6)
+    .children(
+      jobs.map((job) => {
+        const accent = job.isError
+          ? dangerColor
+          : job.isDone
+            ? doneColor
+            : job.mediaKind === "video"
+              ? warnColor
+              : (t.accent ?? t.selected);
+        const iconPath =
+          job.mediaKind === "video"
+            ? "mods/thiscloud-gentle-panel/icons/video.svg"
+            : "mods/thiscloud-gentle-panel/icons/audio.svg";
+        const barWidthPx = Math.max(8, Math.round((Math.min(100, Math.max(0, job.percent)) / 100) * 140));
+
+        return h_flex()
+          .id(`composer-transcribe-job-${job.jobId}`)
+          .w_full()
+          .px(10)
+          .py(7)
+          .gap(9)
+          .items_center()
+          .rounded(12)
+          .border(1)
+          .border_color(job.isActive ? accent : t.border)
+          .bg(t.popover ?? t.chrome ?? t.background)
+          .shadow_md()
+          .child(
+            div()
+              .size(24)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(7)
+              .bg(t.raised ?? t.background)
+              .text_color(accent)
+              .child(svg(iconPath).size(14)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(2)
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(
+                    div()
+                      .truncate()
+                      .text_size(11.5)
+                      .font_semibold()
+                      .text_color(t.foreground)
+                      .child(job.isDone ? `✓ ${job.label} transcrito` : `Transcribiendo ${job.label}`),
+                  )
+                  .when(Boolean(job.deviceBadge), (el) =>
+                    el.child(
+                      div()
+                        .flex_none()
+                        .px(4.5)
+                        .py(0.5)
+                        .rounded(4)
+                        .bg(t.raised ?? t.hover)
+                        .text_size(9)
+                        .font_semibold()
+                        .text_color(accent)
+                        .child(job.deviceBadge),
+                    ),
+                  )
+                  .when(Boolean(job.timeRangeText), (el) =>
+                    el.child(
+                      div()
+                        .flex_none()
+                        .text_size(10)
+                        .text_color(t.dim)
+                        .child(job.timeRangeText),
+                    ),
+                  ),
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(10)
+                  .text_color(job.isError ? dangerColor : t.muted)
+                  .child(
+                    job.isError
+                      ? (job.error || "Error al transcribir")
+                      : job.isDone
+                        ? `${job.fileName} · listo para el orquestador`
+                        : `${job.fileName} · ${job.etaText}`,
+                  ),
+              ),
+          )
+          .when(job.isActive, (row) =>
+            row.child(
+              h_flex()
+                .flex_none()
+                .gap(7)
+                .items_center()
+                .child(
+                  div()
+                    .w(140)
+                    .h(6)
+                    .rounded(3)
+                    .overflow_hidden()
+                    .bg(t.raised ?? t.hover)
+                    .child(div().w(barWidthPx).h(6).rounded(3).bg(accent)),
+                )
+                .child(
+                  div()
+                    .w(32)
+                    .text_right()
+                    .text_size(10.5)
+                    .font_semibold()
+                    .text_color(accent)
+                    .child(job.percentText),
+                ),
+            ),
+          )
+          .when(job.isDone && Boolean(job.outputPath), (row) =>
+            row.child(
+              div()
+                .id(`composer-transcribe-copy-${job.jobId}`)
+                .flex_none()
+                .px(7)
+                .py(3)
+                .rounded(7)
+                .bg(t.raised ?? t.hover)
+                .text_size(10)
+                .font_medium()
+                .text_color(doneColor)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .tooltip(`Copiar ruta de transcripción (${job.outputPath})`)
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onCopyTranscribeOutput?.(job.outputPath, cx))
+                .child("Copiar .md"),
+            ),
+          )
+          .when(!job.isActive, (row) =>
+            row.child(
+              div()
+                .id(`composer-transcribe-dismiss-${job.jobId}`)
+                .size(20)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(6)
+                .text_size(12)
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .tooltip("Ocultar aviso")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onDismissTranscribe?.(job.jobId, cx))
+                .child("×"),
+            ),
+          );
+      }),
+    );
+}
+
+/**
  * Renders the centered, proportional Herdr Chat Composer bar with full-height 3D mascot avatar,
  * PI Voice To Text mic control (`F8`), `Ctrl+Enter`/`Enter` submission, and `/`, `@`, `!` indicators.
  */
@@ -296,6 +571,8 @@ export function renderComposerBar(
     voice,
     autocomplete,
     attachments = [],
+    attachMenuOpen = false,
+    transcriptionBanner = null,
     textareaState,
     hasText,
     focused,
@@ -306,7 +583,11 @@ export function renderComposerBar(
     onOpenChanges,
     onPlusClick,
     onAttachClick,
+    onAttachPickKind,
+    onCloseAttachMenu,
     onRemoveAttachment,
+    onDismissTranscribe,
+    onCopyTranscribeOutput,
     onDropPaths,
     onAutocompletePick,
     onMascotClick,
@@ -333,7 +614,8 @@ export function renderComposerBar(
   const isShellMode = liveText.startsWith("!");
   const voiceActive = Boolean(voice && voice.state && voice.state !== "idle" && voice.state !== "error");
   const acOpen = Boolean(autocomplete?.open && Array.isArray(autocomplete.items) && autocomplete.items.length > 0);
-  const hasAboveContent = acOpen || hasAttachments;
+  const hasTranscriptionBanner = Boolean(transcriptionBanner?.hasVisible);
+  const hasAboveContent = acOpen || hasAttachments || hasTranscriptionBanner;
 
   const card = v_flex()
     .id("thiscloud-composer-card")
@@ -372,6 +654,10 @@ export function renderComposerBar(
           const mod = e?.modifiers ?? {};
           const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
 
+          if (key === "escape" && attachMenuOpen) {
+            onCloseAttachMenu?.(cx);
+            return;
+          }
           if (key === "f8") {
             cx.stop_propagation();
             onVoiceToggle?.(cx);
@@ -444,37 +730,49 @@ export function renderComposerBar(
             .on_click((_e, cx) => onPlusClick?.(cx))
             .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(19)),
         )
-        // Paperclip attachment button (images, documents, video links)
+        // Paperclip attachment button with dropdown menu anchored directly above it
         .child(
-          div()
-            .id("composer-attach-btn")
-            .relative()
-            .size(32)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(8)
-            .cursor_pointer()
-            .text_color(hasAttachments ? (t.accent ?? t.foreground) : t.muted)
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip("Adjuntar imágenes, documentos o videos (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((_e, cx) => onAttachClick?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(18))
-            .when(hasAttachments, (el) =>
-              el.child(
+          Popup.new(
+            "composer-attach-menu-popup",
+            div()
+              .id("composer-attach-btn")
+              .relative()
+              .size(32)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(8)
+              .cursor_pointer()
+              .when(attachMenuOpen, (el) => el.bg(t.hover))
+              .text_color(attachMenuOpen || hasAttachments ? (t.accent ?? t.foreground) : t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .tooltip("Adjuntar imagen, audio o video (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onAttachClick?.(cx))
+              .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(18))
+              .when(hasAttachments, (el) =>
+                el.child(
+                  div()
+                    .absolute()
+                    .top(2)
+                    .right(2)
+                    .px(3.5)
+                    .rounded(6)
+                    .bg(t.accent ?? t.selected)
+                    .text_size(8.5)
+                    .font_semibold()
+                    .text_color(t.background)
+                    .child(String(attachmentList.length)),
+                ),
+              ),
+          )
+            .anchor("bottom_left")
+            .when(attachMenuOpen, (el) =>
+              el.content(
                 div()
-                  .absolute()
-                  .top(2)
-                  .right(2)
-                  .px(3.5)
-                  .rounded(6)
-                  .bg(t.accent ?? t.selected)
-                  .text_size(8.5)
-                  .font_semibold()
-                  .text_color(t.background)
-                  .child(String(attachmentList.length)),
+                  .pb(8)
+                  .child(renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind: onAttachPickKind })),
               ),
             ),
         )
@@ -701,6 +999,18 @@ export function renderComposerBar(
                         { onPick: onAutocompletePick },
                       ),
                     ),
+                ),
+              )
+              .when(hasTranscriptionBanner, (col) =>
+                col.child(
+                  renderTranscriptionProgressStrip(
+                    transcriptionBanner,
+                    t,
+                    doneColor,
+                    warnColor,
+                    dangerColor,
+                    { onDismissTranscribe, onCopyTranscribeOutput },
+                  ),
                 ),
               )
               .when(hasAttachments, (col) =>

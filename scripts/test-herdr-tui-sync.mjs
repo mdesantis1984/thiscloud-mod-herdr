@@ -12,7 +12,9 @@ import {
 import {
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   buildMultimodalUserContent,
+  buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
+  createTranscriptionTools,
   filterYoloBannerLines,
   isHerdrComposerActive,
   isHerdrGentleShellPanelActive,
@@ -473,4 +475,73 @@ test("thiscloud-herdr-tui-sync processes thiscloud.composer-submit/v1 with real 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("thiscloud_transcribe_media starts non-blocking background job and delivers follow-up transcript on completion", async () => {
+  const followUps = [];
+  let capturedOnComplete = null;
+  const tools = createTranscriptionTools({
+    getAgentDir: () => "/mock/agent",
+    getSessionId: () => "sess-42",
+    sendMessage: (msg, opts) => followUps.push({ msg, opts }),
+    startJob: (opts, hooks) => {
+      capturedOnComplete = hooks.onComplete;
+      return {
+        ok: true,
+        jobId: "tr_abc",
+        label: opts.label || "Audio 1",
+        mediaKind: "audio",
+        sourcePath: opts.inputPath,
+        outputPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc-voz.transcript.md",
+        statusPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc.json",
+      };
+    },
+    listJobs: () => [
+      {
+        jobId: "tr_abc",
+        label: "Audio 1",
+        status: "transcribing",
+        percent: 62,
+        etaSec: 9,
+        outputPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc-voz.transcript.md",
+      },
+    ],
+  });
+
+  const mediaTool = tools.find((t) => t.name === "thiscloud_transcribe_media");
+  const statusTool = tools.find((t) => t.name === "thiscloud_transcribe_status");
+  assert.ok(mediaTool);
+  assert.ok(statusTool);
+
+  // Returns immediately without waiting for transcription to finish
+  const res = await mediaTool.execute("call-1", { filePath: "/mock/voz.m4a", label: "Audio 1" });
+  assert.equal(res.details.ok, true);
+  assert.equal(res.details.jobId, "tr_abc");
+  assert.match(res.content[0].text, /segundo plano/i);
+  assert.equal(followUps.length, 0);
+
+  // Status tool reports live progress & ETA while running
+  const st = await statusTool.execute("call-2", {});
+  assert.match(st.content[0].text, /62%/);
+  assert.match(st.content[0].text, /ETA ~9s/);
+
+  // Completion callback sends followUp message automatically to orchestrator
+  capturedOnComplete({
+    ok: true,
+    jobId: "tr_abc",
+    label: "Audio 1",
+    sourcePath: "/mock/voz.m4a",
+    outputPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc-voz.transcript.md",
+    device: "cuda",
+    model: "large-v3",
+    language: "es",
+    durationSec: 45,
+    elapsedSec: 3.1,
+    text: "Hola equipo, repasemos el sprint.",
+  });
+  assert.equal(followUps.length, 1);
+  assert.equal(followUps[0].opts.triggerTurn, true);
+  assert.equal(followUps[0].opts.deliverAs, "followUp");
+  assert.match(followUps[0].msg.content, /Hola equipo, repasemos el sprint/);
+  assert.match(buildTranscriptionCompletionMessage({ ok: false, label: "Video 1", error: "missing" }), /falló/);
 });

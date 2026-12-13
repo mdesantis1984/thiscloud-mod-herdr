@@ -10,6 +10,7 @@ const LAYOUTS = ["thiscloud-herdr.json"];
 const THEMES = ["rosefall-pink.json"];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js"];
+const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
 
 function parseArgs(argv) {
   const defaultTarget = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
@@ -82,6 +83,9 @@ function showStatus(target, agentDir) {
     for (const ext of PI_EXTENSIONS) {
       console.log(`  pi extension ${path.join(agentDir, "extensions", ext)}: ${fs.existsSync(path.join(agentDir, "extensions", ext)) ? "ok" : "missing"}`);
     }
+    for (const dir of PI_EXTENSION_DIRS) {
+      console.log(`  pi transcriber ${path.join(agentDir, "extensions", dir)}: ${fs.existsSync(path.join(agentDir, "extensions", dir, "herdr-transcribe.py")) ? "ok" : "missing"}`);
+    }
   }
 }
 
@@ -91,6 +95,7 @@ function uninstall(target, agentDir, dryRun) {
     ...THEMES.map((f) => path.join(target, "themes", f)),
     ...MODS.map((m) => path.join(target, "mods", m)),
     ...(agentDir ? PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)) : []),
+    ...(agentDir ? PI_EXTENSION_DIRS.map((dir) => path.join(agentDir, "extensions", dir)) : []),
     path.join(target, MANIFEST_NAME),
   ];
   for (const p of targets) {
@@ -126,11 +131,18 @@ function install(target, agentDir, dryRun) {
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-voice-bridge.mjs"),
     },
     ...(agentDir
-      ? PI_EXTENSIONS.map((ext) => ({
-          kind: "file",
-          src: path.join(REPO_ROOT, "extensions", ext),
-          dest: path.join(agentDir, "extensions", ext),
-        }))
+      ? [
+          ...PI_EXTENSIONS.map((ext) => ({
+            kind: "file",
+            src: path.join(REPO_ROOT, "extensions", ext),
+            dest: path.join(agentDir, "extensions", ext),
+          })),
+          ...PI_EXTENSION_DIRS.map((dir) => ({
+            kind: "dir",
+            src: path.join(REPO_ROOT, "extensions", dir),
+            dest: path.join(agentDir, "extensions", dir),
+          })),
+        ]
       : []),
   ];
 
@@ -159,6 +171,7 @@ function install(target, agentDir, dryRun) {
       themes: THEMES,
       mods: MODS,
       piExtensions: agentDir ? PI_EXTENSIONS : [],
+      piExtensionDirs: agentDir ? PI_EXTENSION_DIRS : [],
     };
     fs.writeFileSync(path.join(target, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
   }

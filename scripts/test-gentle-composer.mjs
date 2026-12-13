@@ -21,11 +21,27 @@ import {
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
 import {
+  ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
+  buildFilteredFilePickerPlan,
   buildPromptWithAttachments,
   classifyAttachmentPath,
+  isSupportedAttachmentForKind,
   removeComposerAttachment,
 } from "../mods/thiscloud-gentle-panel/composer/attachments-model.js";
+import {
+  TRANSCRIBE_JOB_SCHEMA,
+  buildTranscriptionBannerModel,
+  formatDurationClock,
+  formatEtaRemaining,
+  parseTranscribeJobState,
+} from "../mods/thiscloud-gentle-panel/composer/transcription-model.js";
+import {
+  DEFAULT_TRANSCRIBE_SLICE,
+  buildIsolatedTranscribeLaunch,
+  buildTranscribeJobPaths,
+  resolveTranscribeScriptPath,
+} from "../extensions/thiscloud-herdr-transcribe/runner.mjs";
 import {
   classifyMascotRole,
   collectActiveMascots,
@@ -403,4 +419,148 @@ test("voice-isolation launches voice bridge inside dedicated pi-voice.slice outs
     assert.match(out, /pi-voice\.slice/);
     assert.doesNotMatch(out, /herdr/i);
   }
+});
+
+test("clip attachment dropdown defines Imagen/Audio/Video with filtered file pickers, audio numbering, and transcriber icons", () => {
+  assert.deepEqual(
+    ATTACH_MENU_OPTIONS.map((o) => o.kind),
+    ["image", "audio", "video"],
+  );
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const opt of ATTACH_MENU_OPTIONS) {
+    assert.equal(fs.existsSync(path.join(repoRoot, opt.icon)), true, `missing icon ${opt.icon}`);
+  }
+
+  assert.equal(classifyAttachmentPath("/mock/nota.m4a"), "audio");
+  assert.equal(classifyAttachmentPath("/mock/reunion.OPUS"), "audio");
+  assert.equal(classifyAttachmentPath("/mock/clip.mkv"), "video");
+  assert.equal(classifyAttachmentPath("/mock/foto.webp"), "image");
+
+  assert.equal(isSupportedAttachmentForKind("/mock/voz.mp3", "audio"), true);
+  assert.equal(isSupportedAttachmentForKind("/mock/foto.png", "audio"), false);
+  assert.equal(isSupportedAttachmentForKind("/mock/demo.mp4", "video"), true);
+  assert.equal(isSupportedAttachmentForKind("/mock/voz.wav", "video"), false);
+  assert.equal(isSupportedAttachmentForKind("/mock/foto.jpg", "image"), true);
+
+  const audioPlan = buildFilteredFilePickerPlan("audio");
+  assert.match(audioPlan.zenityFilter, /\*\.mp3/);
+  assert.match(audioPlan.zenityFilter, /\*\.m4a/);
+  assert.match(audioPlan.zenityFilter, /\*\.opus/);
+  assert.match(audioPlan.zenityFilter, /\*\.flac/);
+  assert.doesNotMatch(audioPlan.zenityFilter, /\*\.mp4/);
+
+  const videoPlan = buildFilteredFilePickerPlan("video");
+  assert.match(videoPlan.zenityFilter, /\*\.mp4/);
+  assert.match(videoPlan.zenityFilter, /\*\.mkv/);
+  assert.match(videoPlan.zenityFilter, /\*\.mov/);
+  assert.doesNotMatch(videoPlan.zenityFilter, /\*\.mp3/);
+
+  const imagePlan = buildFilteredFilePickerPlan("image");
+  assert.match(imagePlan.zenityFilter, /\*\.png/);
+  assert.match(imagePlan.zenityFilter, /\*\.webp/);
+
+  const mixed = appendComposerAttachments([], [
+    { uid: "i1", sourcePath: "/mock/screen.png", stagedAbsPath: "/staged/i1.png", previewRelPath: "data/i1.png" },
+    { uid: "a1", sourcePath: "/mock/llamada.m4a" },
+    { uid: "v1", sourcePath: "/mock/demo.mp4" },
+  ]);
+  assert.deepEqual(
+    mixed.map((m) => m.label),
+    ["Imagen 1", "Audio 1", "Video 1"],
+  );
+
+  const built = buildPromptWithAttachments("Transcribí Audio 1 y Video 1 usando Imagen 1 de contexto", mixed);
+  assert.equal(built.hasAttachments, true);
+  assert.equal(built.hasImages, true);
+  assert.equal(built.hasTranscribableMedia, true);
+  assert.match(built.text, /\[Audio 1\] llamada\.m4a/);
+  assert.match(built.text, /thiscloud_transcribe_media/);
+  assert.match(built.text, /\[Video 1\] demo\.mp4/);
+});
+
+test("transcription-model parses live progress/ETA jobs and runner builds isolated faster-whisper uv launch", () => {
+  assert.equal(formatDurationClock(125), "2:05");
+  assert.equal(formatDurationClock(3661), "1:01:01");
+  assert.equal(formatEtaRemaining(14, "transcribing"), "~14s restantes");
+  assert.equal(formatEtaRemaining(85, "transcribing"), "~1m 25s restantes");
+  assert.equal(formatEtaRemaining(12, "loading_model"), "Cargando modelo · ~12s restantes");
+
+  const now = Date.parse("2026-12-13T18:30:00.000Z");
+  const activeJob = parseTranscribeJobState(
+    JSON.stringify({
+      schema: TRANSCRIBE_JOB_SCHEMA,
+      jobId: "tr_1",
+      sessionId: "sess-1",
+      label: "Audio 1",
+      fileName: "reunion.m4a",
+      mediaKind: "audio",
+      sourcePath: "/mock/reunion.m4a",
+      outputPath: "/mock/reunion.transcript.md",
+      status: "transcribing",
+      device: "cuda",
+      model: "large-v3",
+      totalSec: 180,
+      processedSec: 90,
+      percent: 50,
+      etaSec: 8,
+      updatedAt: "2026-12-13T18:29:59.000Z",
+    }),
+  );
+  const doneJob = parseTranscribeJobState(
+    JSON.stringify({
+      schema: TRANSCRIBE_JOB_SCHEMA,
+      jobId: "tr_2",
+      sessionId: "sess-1",
+      label: "Video 1",
+      fileName: "clip.mp4",
+      mediaKind: "video",
+      sourcePath: "/mock/clip.mp4",
+      outputPath: "/mock/clip.transcript.md",
+      status: "done",
+      device: "cuda",
+      totalSec: 60,
+      processedSec: 60,
+      percent: 100,
+      etaSec: 0,
+      finishedAt: "2026-12-13T18:29:50.000Z",
+      updatedAt: "2026-12-13T18:29:50.000Z",
+    }),
+  );
+
+  const banner = buildTranscriptionBannerModel([doneJob, activeJob], { nowMs: now });
+  assert.equal(banner.hasVisible, true);
+  assert.equal(banner.activeCount, 1);
+  assert.equal(banner.jobs[0].jobId, "tr_1");
+  assert.equal(banner.jobs[0].deviceBadge, "GPU");
+  assert.equal(banner.jobs[0].timeRangeText, "1:30 / 3:00");
+  assert.equal(banner.jobs[0].etaText, "~8s restantes");
+  assert.equal(banner.jobs[1].isDone, true);
+
+  const dismissed = buildTranscriptionBannerModel([doneJob], {
+    nowMs: now,
+    dismissedIds: new Set(["tr_2"]),
+  });
+  assert.equal(dismissed.hasVisible, false);
+
+  const scriptPath = resolveTranscribeScriptPath();
+  assert.equal(fs.existsSync(scriptPath), true);
+  const paths = buildTranscribeJobPaths("/mock/agent", "sess-1", "tr_99", "/mock/audio.m4a");
+  assert.match(paths.statusPath, /thiscloud-transcribe\/sess-1\/tr_99\.json$/);
+  assert.match(paths.outputPath, /tr_99-audio\.transcript\.md$/);
+
+  const launch = buildIsolatedTranscribeLaunch(scriptPath, {
+    inputPath: "/mock/audio.m4a",
+    outputPath: paths.outputPath,
+    statusPath: paths.statusPath,
+    jobId: "tr_99",
+    sessionId: "sess-1",
+    label: "Audio 1",
+    mediaKind: "audio",
+  });
+  assert.equal(launch.command, "sh");
+  assert.equal(launch.slice, DEFAULT_TRANSCRIBE_SLICE);
+  assert.equal(launch.args.includes("faster-whisper"), true);
+  assert.equal(launch.args.includes("av>=16,<17"), true);
+  assert.equal(launch.args.includes("nvidia-cublas-cu12"), true);
+  assert.equal(launch.args.includes("nvidia-cudnn-cu12>=9"), true);
 });

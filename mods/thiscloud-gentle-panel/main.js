@@ -33,10 +33,16 @@ import {
 import {
   appendComposerAttachments,
   basenameOfPath,
+  buildFilteredFilePickerPlan,
   buildPromptWithAttachments,
   classifyAttachmentPath,
+  isSupportedAttachmentForKind,
   removeComposerAttachment,
 } from "./composer/attachments-model.js";
+import {
+  buildTranscriptionBannerModel,
+  parseTranscribeJobState,
+} from "./composer/transcription-model.js";
 import { buildIsolatedVoiceLaunch } from "./composer/voice-isolation.js";
 import {
   buildComposerModel,
@@ -480,6 +486,12 @@ export default class ThiscloudGentlePanel extends View {
       this.lastSnapshotByTerminal = new Map();
       this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
       this.composerAttachments = [];
+      this.composerAttachMenuOpen = false;
+      this.transcribeJobs = [];
+      this.transcribeSessionKey = null;
+      this.transcribePollTimer = null;
+      this.transcribeFastMode = false;
+      this.dismissedTranscribeIds = new Set();
       this.composerShellHistory = [];
       this.composerFilesRoot = null;
       this.composerFilesList = [];
@@ -848,12 +860,60 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleComposerAttachClick(cx) {
+    this.composerAttachMenuOpen = !this.composerAttachMenuOpen;
+    if (this.composerAttachMenuOpen && this.composerAc?.open) {
+      this.closeComposerAutocomplete();
+    }
+    cx.notify();
+  }
+
+  handleComposerCloseAttachMenu(cx) {
+    if (!this.composerAttachMenuOpen) return;
+    this.composerAttachMenuOpen = false;
+    cx.notify();
+  }
+
+  handleComposerAttachPickKind(kind, cx) {
+    this.composerAttachMenuOpen = false;
+    cx.notify();
+    const plan = buildFilteredFilePickerPlan(kind);
+
     cx.spawn(async (innerCx) => {
       try {
-        const picked = await pickFiles({
-          prompt: "Adjuntar imágenes, documentos o videos",
-          multiple: true,
-        });
+        let picked = null;
+        // Prefer native OS filtered file picker (`zenity` -> `kdialog`) so only supported
+        // extensions for the selected category (image / audio / video) are shown.
+        const pickerScript = [
+          'title="$1"; zfilter="$2"; kfilter="$3"',
+          'if command -v zenity >/dev/null 2>&1; then',
+          '  exec zenity --file-selection --multiple --separator="$(printf \'\\n\')" --title="$title" --file-filter="$zfilter"',
+          'fi',
+          'if command -v kdialog >/dev/null 2>&1; then',
+          '  exec kdialog --getopenfilename --multiple --separate-output "$HOME" "$kfilter" --title "$title"',
+          'fi',
+          'exit 127',
+        ].join("\n");
+
+        const res = await exec(
+          "sh",
+          ["-c", pickerScript, "_", plan.title, plan.zenityFilter, plan.kdialogFilter],
+          { timeout_ms: 180_000 },
+        ).catch(() => null);
+
+        if (res && res.code === 0 && typeof res.stdout === "string") {
+          picked = res.stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean);
+        } else if (!res || res.code === 127) {
+          // Fallback to Herdr built-in picker if neither zenity nor kdialog is installed,
+          // then filter by the category's supported extensions.
+          const fallback = await pickFiles({ prompt: plan.title, multiple: true }).catch(() => null);
+          if (Array.isArray(fallback)) {
+            picked = fallback.filter((p) => isSupportedAttachmentForKind(p, kind));
+          }
+        }
+
         if (Array.isArray(picked) && picked.length > 0) {
           this.stageComposerAttachmentPaths(picked, innerCx);
         }
@@ -861,8 +921,82 @@ export default class ThiscloudGentlePanel extends View {
         // Ignore picker cancellation / errors.
       } finally {
         this.composerInput?.focus?.();
+        innerCx.notify();
       }
     });
+  }
+
+  ensureComposerTranscribePolling(snapshot, cx) {
+    if (checking()) return;
+    const sessionId = snapshot?.identity?.sessionId ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const key = sessionId ? `${agentDir}|${sessionId}` : null;
+    if (key !== this.transcribeSessionKey) {
+      this.transcribeSessionKey = key;
+      this.transcribeJobs = [];
+      this.refreshComposerTranscribeJobs(agentDir, sessionId, cx);
+    }
+    const desiredInterval = this.transcribeJobs.some(
+      (j) => j.status === "starting" || j.status === "loading_model" || j.status === "transcribing",
+    )
+      ? 600
+      : 2200;
+    const wantsFast = desiredInterval === 600;
+    if (!this.transcribePollTimer || this.transcribeFastMode !== wantsFast) {
+      this.transcribePollTimer?.cancel?.();
+      this.transcribeFastMode = wantsFast;
+      this.transcribePollTimer = cx.timer.every(desiredInterval, (pollCx) => {
+        const curCtx = readFocusedContext();
+        const curSnap = this.resolveComposerSnapshot(curCtx, pollCx);
+        const curSid = curSnap?.identity?.sessionId ?? null;
+        const curAgentDir = curSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+        this.refreshComposerTranscribeJobs(curAgentDir, curSid, pollCx);
+      });
+    }
+  }
+
+  refreshComposerTranscribeJobs(agentDir, sessionId, cx) {
+    if (!agentDir || !sessionId) return;
+    const safeSlug = String(sessionId).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+    if (!safeSlug) return;
+    const jobsDir = `${agentDir.replace(/\/+$/, "")}/desktop/thiscloud-transcribe/${safeSlug}`;
+    cx.spawn(async (innerCx) => {
+      let names;
+      try {
+        names = await readdir(jobsDir);
+      } catch {
+        if (this.transcribeJobs.length > 0) {
+          this.transcribeJobs = [];
+          innerCx.notify();
+        }
+        return;
+      }
+      const jsonNames = names.filter((n) => n.endsWith(".json")).sort();
+      const loaded = [];
+      for (const name of jsonNames) {
+        const raw = await readTextFile(`${jobsDir}/${name}`).catch(() => null);
+        const parsed = parseTranscribeJobState(raw);
+        if (parsed) loaded.push(parsed);
+      }
+      const prevSig = JSON.stringify(this.transcribeJobs.map((j) => [j.jobId, j.status, j.percent, j.etaSec, j.updatedAt]));
+      const nextSig = JSON.stringify(loaded.map((j) => [j.jobId, j.status, j.percent, j.etaSec, j.updatedAt]));
+      if (prevSig !== nextSig) {
+        this.transcribeJobs = loaded;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleDismissTranscribeJob(jobId, cx) {
+    if (!jobId) return;
+    this.dismissedTranscribeIds.add(jobId);
+    cx.notify();
+  }
+
+  handleCopyTranscribeOutput(outputPath, cx) {
+    if (!outputPath) return;
+    cx.write_to_clipboard(String(outputPath));
+    cx.notify();
   }
 
   handleComposerPasteImage(cx) {
@@ -1162,6 +1296,7 @@ export default class ThiscloudGentlePanel extends View {
     this.composerInput.set_value("");
     this.composerText = "";
     this.composerAttachments = [];
+    this.composerAttachMenuOpen = false;
     this.composerSending = true;
     cx.notify();
 
@@ -3046,11 +3181,17 @@ export default class ThiscloudGentlePanel extends View {
         rotationTick: this.mascotRotation,
       });
       this.syncMascotTimer(mascot.active, cx);
+      this.ensureComposerTranscribePolling(snapshot, cx);
+      const transcriptionBanner = buildTranscriptionBannerModel(this.transcribeJobs, {
+        dismissedIds: this.dismissedTranscribeIds,
+      });
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
         autocomplete: this.composerAc,
         attachments: this.composerAttachments,
+        attachMenuOpen: this.composerAttachMenuOpen,
+        transcriptionBanner,
         textareaState: this.composerInput,
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
         focused: this.composerFocused,
@@ -3068,6 +3209,7 @@ export default class ThiscloudGentlePanel extends View {
           }
         },
         onPlusClick: (cx) => {
+          this.composerAttachMenuOpen = false;
           if (this.composerInput) {
             if (this.composerAc?.open && this.composerText.trim() === "/") {
               this.closeComposerAutocomplete();
@@ -3083,7 +3225,11 @@ export default class ThiscloudGentlePanel extends View {
           }
         },
         onAttachClick: (cx) => this.handleComposerAttachClick(cx),
+        onAttachPickKind: (kind, cx) => this.handleComposerAttachPickKind(kind, cx),
+        onCloseAttachMenu: (cx) => this.handleComposerCloseAttachMenu(cx),
         onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
+        onDismissTranscribe: (jobId, cx) => this.handleDismissTranscribeJob(jobId, cx),
+        onCopyTranscribeOutput: (outPath, cx) => this.handleCopyTranscribeOutput(outPath, cx),
         onDropPaths: (paths, cx) => this.stageComposerAttachmentPaths(paths, cx),
         onAutocompletePick: (item, cx) => this.acceptComposerAutocomplete(item, cx),
         onMascotClick: (m) => this.handleComposerMascotClick(m, snapshot),

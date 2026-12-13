@@ -5,6 +5,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  listSessionTranscribeJobs,
+  readTranscribeJobStatus,
+  startBackgroundTranscriptionJob,
+} from "./thiscloud-herdr-transcribe/runner.mjs";
 
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
@@ -750,12 +755,218 @@ export function createHerdrSidebarController() {
   };
 }
 
+export function buildTranscriptionCompletionMessage(result) {
+  if (!result || !result.ok) {
+    return [
+      `La transcripción en segundo plano de **${result?.label || "media"}** (\`${result?.sourcePath || ""}\`) falló:`,
+      `> ${result?.error || "Error desconocido"}`,
+    ].join("\n");
+  }
+  const text = typeof result.text === "string" && result.text.trim()
+    ? result.text.trim()
+    : "(Sin voz detectada en el archivo.)";
+  const maxInline = 12_000;
+  const body = text.length > maxInline
+    ? `${text.slice(0, maxInline)}\n\n… *(truncado en mensaje; transcripción completa guardada en \`${result.outputPath}\`)*`
+    : text;
+  return [
+    `Transcripción completada para **${result.label}** (\`${path.basename(result.sourcePath || "archivo")}\`):`,
+    `- **Archivo transcrito:** \`${result.outputPath}\``,
+    `- **Motor:** \`faster-whisper\` (${result.model || "large-v3"}, ${result.device || "auto"}) · idioma \`${result.language || "es"}\` · duración ${Math.round(result.durationSec || 0)}s · cómputo ${Number(result.elapsedSec || 0).toFixed(1)}s`,
+    "",
+    body,
+  ].join("\n");
+}
+
+/**
+ * Creates the native non-blocking transcription tools (`thiscloud_transcribe_media` &
+ * `thiscloud_transcribe_status`) registered by `thiscloud-herdr-tui-sync.js`.
+ */
+export function createTranscriptionTools({
+  getAgentDir,
+  getSessionId,
+  sendMessage,
+  startJob = startBackgroundTranscriptionJob,
+  readStatus = readTranscribeJobStatus,
+  listJobs = listSessionTranscribeJobs,
+}) {
+  const transcribeMediaTool = {
+    name: "thiscloud_transcribe_media",
+    label: "Transcribir audio o video (GPU/local)",
+    description:
+      "Starts a non-blocking local audio or video transcription job using Thiscloud Mod Herdr's native faster-whisper (large-v3 GPU/CUDA with automatic CPU fallback) engine. Returns immediately with jobId, statusPath, and outputPath so the orchestrator can keep conversing freely while Herdr displays a live ETA indicator. When finished, the completed transcript is delivered back to the session automatically.",
+    promptSnippet:
+      "Transcribe attached audio or video files locally in the background (non-blocking, with live ETA in Herdr)",
+    promptGuidelines: [
+      "When the user asks to transcribe an attached [Audio N] or [Video N] (or any local audio/video file), call `thiscloud_transcribe_media` immediately.",
+      "`thiscloud_transcribe_media` runs asynchronously in the background so you can reply immediately and keep chatting with the user without blocking; you will receive the finished transcript automatically via a follow-up message.",
+      "Use `thiscloud_transcribe_status` only if the user asks for current progress or to re-read an already completed transcript.",
+    ],
+    parameters: {
+      type: "object",
+      properties: {
+        filePath: {
+          type: "string",
+          description: "Absolute path to the audio or video file to transcribe.",
+        },
+        label: {
+          type: "string",
+          description: "Human label shown in Herdr ETA bar (e.g., 'Audio 1', 'Video 1').",
+        },
+        language: {
+          type: "string",
+          description: "BCP-47 language code (default 'es') or 'auto' for auto-detection.",
+        },
+        model: {
+          type: "string",
+          description: "Whisper model name (default 'large-v3').",
+        },
+        outputPath: {
+          type: "string",
+          description: "Optional custom output Markdown path for the transcript.",
+        },
+      },
+      required: ["filePath"],
+      additionalProperties: false,
+    },
+    async execute(_toolCallId, params) {
+      const filePath = typeof params?.filePath === "string" ? params.filePath.trim() : "";
+      if (!filePath) {
+        return {
+          content: [{ type: "text", text: "Error: `filePath` es requerido para transcribir." }],
+          details: { ok: false, error: "missing_file_path" },
+        };
+      }
+      const agentDir = getAgentDir();
+      const sessionId = getSessionId() || "global";
+      const started = startJob(
+        {
+          agentDir,
+          sessionId,
+          inputPath: filePath,
+          outputPath: typeof params?.outputPath === "string" && params.outputPath.trim()
+            ? params.outputPath.trim()
+            : null,
+          label: typeof params?.label === "string" && params.label.trim() ? params.label.trim() : null,
+          language: typeof params?.language === "string" && params.language.trim() ? params.language.trim() : "es",
+          model: typeof params?.model === "string" && params.model.trim() ? params.model.trim() : "large-v3",
+        },
+        {
+          onComplete: (result) => {
+            if (typeof sendMessage === "function") {
+              try {
+                sendMessage(
+                  {
+                    customType: "thiscloud-transcription-result",
+                    content: buildTranscriptionCompletionMessage(result),
+                    display: true,
+                    details: result,
+                  },
+                  { triggerTurn: true, deliverAs: "followUp" },
+                );
+              } catch {
+                // Ignore if session already closed.
+              }
+            }
+          },
+        },
+      );
+
+      if (!started?.ok) {
+        return {
+          content: [{ type: "text", text: `Error al iniciar la transcripción: ${started?.error || "desconocido"}` }],
+          details: started || { ok: false },
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: [
+              `Transcripción iniciada en segundo plano para **${started.label}** (job \`${started.jobId}\`).`,
+              `- Estado y ETA en vivo: \`${started.statusPath}\``,
+              `- Transcripción final: \`${started.outputPath}\``,
+              "Podés responderle al usuario inmediatamente y seguir conversando; cuando termine llegará el resultado automáticamente.",
+            ].join("\n"),
+          },
+        ],
+        details: started,
+      };
+    },
+  };
+
+  const transcribeStatusTool = {
+    name: "thiscloud_transcribe_status",
+    label: "Estado de transcripciones",
+    description:
+      "Checks live progress, ETA, or final output path of active or recent background transcription jobs for this session.",
+    promptSnippet: "Check progress/ETA or output of background audio/video transcription jobs",
+    parameters: {
+      type: "object",
+      properties: {
+        jobId: {
+          type: "string",
+          description: "Optional specific jobId to inspect; omit to list all session transcription jobs.",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(_toolCallId, params) {
+      const agentDir = getAgentDir();
+      const sessionId = getSessionId() || "global";
+      const jobs = listJobs(agentDir, sessionId);
+      const targetId = typeof params?.jobId === "string" && params.jobId.trim() ? params.jobId.trim() : null;
+      const filtered = targetId ? jobs.filter((j) => j.jobId === targetId) : jobs;
+      if (!filtered.length) {
+        return {
+          content: [{ type: "text", text: "No hay trabajos de transcripción registrados en esta sesión." }],
+          details: { jobs: [] },
+        };
+      }
+      const lines = filtered.map((j) => {
+        const refreshed = j.statusPath ? readStatus(j.statusPath) || j : j;
+        const eta = Number.isFinite(Number(refreshed.etaSec)) ? `, ETA ~${Math.round(Number(refreshed.etaSec))}s` : "";
+        return `- [${refreshed.jobId}] ${refreshed.label}: ${refreshed.status} (${refreshed.percent ?? 0}%${eta}) -> ${refreshed.outputPath}`;
+      });
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: { jobs: filtered },
+      };
+    },
+  };
+
+  return [transcribeMediaTool, transcribeStatusTool];
+}
+
 export default function thiscloudHerdrTuiSync(pi) {
+  const agentDir = resolveAgentDir();
+  let activeSessionId = null;
+
+  // Register native non-blocking audio/video transcription tools unconditionally
+  // so anyone installing Thiscloud Mod Herdr gets native local transcription out of the box.
+  if (typeof pi?.registerTool === "function") {
+    const tools = createTranscriptionTools({
+      getAgentDir: () => agentDir,
+      getSessionId: () => activeSessionId,
+      sendMessage: typeof pi.sendMessage === "function" ? (msg, opts) => pi.sendMessage(msg, opts) : null,
+    });
+    for (const tool of tools) {
+      pi.registerTool(tool);
+    }
+  }
+
   if (!isRunningInsideHerdr(process.env)) {
+    pi.on?.("session_start", (_event, ctx) => {
+      try {
+        activeSessionId = ctx?.sessionManager?.getSessionId?.() ?? null;
+      } catch {
+        activeSessionId = null;
+      }
+    });
     return;
   }
 
-  const agentDir = resolveAgentDir();
   const desktopDir = path.join(agentDir, "desktop");
   const statePath = path.join(desktopDir, "herdr-panel-state.json");
   const controller = createHerdrSidebarController();
@@ -764,7 +975,6 @@ export default function thiscloudHerdrTuiSync(pi) {
   let pollTimer = null;
   let inboxWatcher = null;
   let inboxPollTimer = null;
-  let activeSessionId = null;
   let activeInboxDir = null;
   let activeOutboxDir = null;
   let lastMtimeMs = -1;
