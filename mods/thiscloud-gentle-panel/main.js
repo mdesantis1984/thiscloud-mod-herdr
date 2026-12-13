@@ -143,6 +143,11 @@ import {
   parseUnifiedDiff,
 } from "./cards/diff-parser.js";
 import { renderDiffInspector } from "./cards/diff-inspector-view.js";
+import {
+  computeAnchoredPopupAt,
+  computeZoomAdjustedDelta,
+  readHerdrZoom,
+} from "./overlay-geometry.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
@@ -903,23 +908,17 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerAttachClick(event) {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
-    const zoom = Number(settings()?.zoom) || 1;
     const width = 240;
     const height = 204;
-    const renderedH = height * zoom;
-    const anchorX = Number.isFinite(event?.bounds?.x)
-      ? event.bounds.x
-      : Number.isFinite(event?.position?.x)
-        ? event.position.x - 16
-        : null;
-    const anchorY = Number.isFinite(event?.bounds?.y)
-      ? event.bounds.y - renderedH - 10
-      : Number.isFinite(event?.position?.y)
-        ? event.position.y - renderedH - 18
-        : null;
-    const at = anchorX !== null && anchorY !== null
-      ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
-      : "pointer";
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "popup",
@@ -950,24 +949,17 @@ export default class ThiscloudGentlePanel extends View {
       statusNote: this.composerPermissionStatusNote,
     });
 
-    const zoom = Number(settings()?.zoom) || 1;
     const width = 340;
     const height = 380;
-    const renderedW = width * zoom;
-    const renderedH = height * zoom;
-    const anchorX = Number.isFinite(event?.bounds?.x) && Number.isFinite(event?.bounds?.width)
-      ? event.bounds.x + event.bounds.width - renderedW
-      : Number.isFinite(event?.position?.x)
-        ? event.position.x - renderedW + 14
-        : null;
-    const anchorY = Number.isFinite(event?.bounds?.y)
-      ? event.bounds.y - renderedH - 10
-      : Number.isFinite(event?.position?.y)
-        ? event.position.y - renderedH - 18
-        : null;
-    const at = anchorX !== null && anchorY !== null
-      ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
-      : "pointer";
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "popup",
@@ -1695,24 +1687,17 @@ export default class ThiscloudGentlePanel extends View {
 
   openContextPopover(snapshot, ctx, event) {
     if (!snapshot) return;
-    const zoom = Number(settings()?.zoom) || 1;
     const width = 380;
     const height = 580;
-    const renderedW = width * zoom;
-    const renderedH = height * zoom;
-    const anchorX = Number.isFinite(event?.bounds?.x) && Number.isFinite(event?.bounds?.width)
-      ? event.bounds.x + event.bounds.width / 2 - renderedW / 2
-      : Number.isFinite(event?.position?.x)
-        ? event.position.x - renderedW / 2
-        : null;
-    const anchorY = Number.isFinite(event?.bounds?.y)
-      ? event.bounds.y - renderedH - 10
-      : Number.isFinite(event?.position?.y)
-        ? event.position.y - renderedH - 18
-        : null;
-    const at = anchorX !== null && anchorY !== null
-      ? { x: Math.max(12, Math.round(anchorX)), y: Math.max(12, Math.round(anchorY)) }
-      : "pointer";
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "center",
+      placement: "above",
+      gap: 10,
+    });
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "popup",
@@ -1846,8 +1831,11 @@ export default class ThiscloudGentlePanel extends View {
   handleInspectorResizeMove(event, cx) {
     const ins = this.inspector;
     if (!ins?.resize || !event?.position) return;
-    const dx = event.position.x - ins.resize.startX;
-    const dy = event.position.y - ins.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: ins.resize.startX, y: ins.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedInspectorSize(
       { width: ins.resize.startWidth, height: ins.resize.startHeight },
       dx,
@@ -2110,8 +2098,11 @@ export default class ThiscloudGentlePanel extends View {
   handleDiffResizeMove(event, cx) {
     const di = this.diffInspector;
     if (!di?.resize || !event?.position) return;
-    const dx = event.position.x - di.resize.startX;
-    const dy = event.position.y - di.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: di.resize.startX, y: di.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedDiffSize(
       { width: di.resize.startWidth, height: di.resize.startHeight },
       dx,
@@ -2270,8 +2261,11 @@ export default class ThiscloudGentlePanel extends View {
   handleFileViewerResizeMove(event, cx) {
     const fv = this.fileViewer;
     if (!fv?.resize || !event?.position) return;
-    const dx = event.position.x - fv.resize.startX;
-    const dy = event.position.y - fv.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: fv.resize.startX, y: fv.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedFileViewerSize(
       { width: fv.resize.startWidth, height: fv.resize.startHeight },
       dx,
@@ -2535,7 +2529,7 @@ export default class ThiscloudGentlePanel extends View {
         exec(bin, [root]).catch(() => {});
       }
       menuCx.notify?.();
-    }, event?.position ? { x: Math.max(8, event.position.x - 210), y: event.position.y + 8 } : null);
+    }, computeAnchoredPopupAt({ event, width: 235, height: 180, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 6, minMargin: 8 }));
   }
 
   openFilesRowContextMenu(snapshot, row, event, cx) {
@@ -2639,7 +2633,7 @@ export default class ThiscloudGentlePanel extends View {
         });
       }
       menuCx.notify?.();
-    }, event?.position ? { x: Math.max(8, event.position.x - 190), y: event.position.y + 4 } : null);
+    }, computeAnchoredPopupAt({ event, width: 235, height: 220, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 4, minMargin: 8 }));
   }
 
   // ---- Card 8 (`Sessions`) & Floating `Sesiones` Modal methods ----
@@ -2927,8 +2921,11 @@ export default class ThiscloudGentlePanel extends View {
   handleSessionsModalResizeMove(event, cx) {
     const sm = this.sessionsModal;
     if (!sm?.resize || !event?.position) return;
-    const dx = event.position.x - sm.resize.startX;
-    const dy = event.position.y - sm.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: sm.resize.startX, y: sm.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedSessionsModalSize(
       { width: sm.resize.startWidth, height: sm.resize.startHeight },
       dx,
@@ -3059,7 +3056,7 @@ export default class ThiscloudGentlePanel extends View {
       } else if (item.id === "copy-id") this.setSessionCopied(session.id, session.id, cx);
       else if (item.id === "copy-path") this.setSessionCopied(session.id, session.filePath, cx);
       menuCx.notify?.();
-    }, event?.position ? { x: Math.max(8, event.position.x - 200), y: event.position.y + 4 } : null);
+    }, computeAnchoredPopupAt({ event, width: 235, height: 220, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 4, minMargin: 8 }));
   }
 
   handleCancelAgent(snapshot, agentId, cx) {

@@ -37,6 +37,11 @@ import {
   serializePermissionModePolicy,
 } from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
 import {
+  computeAnchoredPopupAt,
+  computeZoomAdjustedDelta,
+  readHerdrZoom,
+} from "../mods/thiscloud-gentle-panel/overlay-geometry.js";
+import {
   ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
   buildFilteredFilePickerPlan,
@@ -708,4 +713,60 @@ test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERM
   assert.equal(travRes.ok, true);
   assert.match(travRes.path, /\/desktop\/thiscloud-inbox\/[a-f0-9]{64}\/act_/);
   assert.doesNotMatch(travRes.path, /\.\./);
+});
+
+test("overlay-geometry scales anchored popups and floating resize deltas cleanly for any Herdr zoom level", () => {
+  assert.equal(readHerdrZoom({ zoom: 0.9 }), 0.9);
+  assert.equal(readHerdrZoom({ zoom: 0 }), 1);
+  assert.equal(readHerdrZoom(null), 1);
+  assert.equal(readHerdrZoom({ zoom: 10 }), 4);
+
+  // PERMISOS popover: right-aligned and 10px above trigger at zoom 0.9
+  const bounds = { x: 900, y: 1000, width: 30, height: 30 };
+  const zoom = 0.9;
+  const permAt = computeAnchoredPopupAt({
+    event: { bounds },
+    width: 340,
+    height: 380,
+    zoom,
+    align: "right",
+    placement: "above",
+    gap: 10,
+  });
+  assert.equal(permAt.x + Math.round(340 * zoom), bounds.x + bounds.width);
+  assert.equal(permAt.y + Math.round(380 * zoom), bounds.y - 10);
+
+  // Attach popover: left-aligned and 10px above trigger at zoom 1.25
+  const attachAt = computeAnchoredPopupAt({
+    event: { bounds: { x: 400, y: 1000, width: 32, height: 32 } },
+    width: 240,
+    height: 204,
+    zoom: 1.25,
+    align: "left",
+    placement: "above",
+    gap: 10,
+  });
+  assert.equal(attachAt.x, 400);
+  assert.equal(attachAt.y + Math.round(204 * 1.25), 1000 - 10);
+
+  // Context menu below trigger at zoom 0.9
+  const menuAt = computeAnchoredPopupAt({
+    event: { bounds: { x: 1200, y: 120, width: 24, height: 24 } },
+    width: 235,
+    height: 200,
+    zoom: 0.9,
+    align: "right",
+    placement: "below",
+    gap: 6,
+  });
+  assert.equal(menuAt.x, Math.round(1200 + 24 - 235 * 0.9));
+  assert.equal(menuAt.y, 120 + 24 + 6);
+
+  // Missing event coordinates fall back cleanly to "pointer"
+  assert.equal(computeAnchoredPopupAt({ event: null, width: 340, height: 380, zoom: 0.9 }), "pointer");
+
+  // Floating window resize delta converts window px -> logical px 1:1
+  const delta = computeZoomAdjustedDelta({ x: 190, y: 245 }, { x: 100, y: 200 }, 0.9);
+  assert.equal(Math.round(delta.dx), 100);
+  assert.equal(Math.round(delta.dy), 50);
 });
