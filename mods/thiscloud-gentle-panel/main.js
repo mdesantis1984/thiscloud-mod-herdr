@@ -63,7 +63,11 @@ import {
   resolvePermissionPolicyPath,
   serializePermissionModePolicy,
 } from "./composer/permissions-model.js";
-import { buildIsolatedVoiceLaunch } from "./composer/voice-isolation.js";
+import {
+  buildIsolatedVoiceLaunch,
+  mergeVoiceTranscript,
+  parseVoiceBridgeResult,
+} from "./composer/voice-isolation.js";
 import {
   buildComposerModel,
   isBlockingPendingQuestion,
@@ -1144,7 +1148,7 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (cx) => {
       try {
         const res = await exec("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard"], {
-          timeout_ms: 4000,
+          timeout: 4000,
         }).catch(() => null);
         if (res && res.code === 0 && typeof res.stdout === "string") {
           this.composerFilesList = res.stdout
@@ -1154,7 +1158,7 @@ export default class ThiscloudGentlePanel extends View {
             .slice(0, 4000);
         } else {
           const findRes = await exec("find", [root, "-maxdepth", "4", "-not", "-path", "*/.*", "-not", "-path", "*/node_modules/*", "-type", "f"], {
-            timeout_ms: 4000,
+            timeout: 4000,
           }).catch(() => null);
           const prefix = `${root.replace(/\/+$/, "")}/`;
           this.composerFilesList = findRes?.stdout
@@ -1178,7 +1182,7 @@ export default class ThiscloudGentlePanel extends View {
     const dir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
     cx.spawn(async () => {
       await exec("sh", ["-c", 'if [ -d "$1" ]; then find "$1" -type f -mmin +360 -delete 2>/dev/null || true; fi', "_", dir], {
-        timeout_ms: 3000,
+        timeout: 3000,
       }).catch(() => {});
     });
   }
@@ -1203,7 +1207,7 @@ export default class ThiscloudGentlePanel extends View {
           const res = await exec(
             "sh",
             ["-c", 'mkdir -p "$1" && cp -- "$2" "$3" && chmod 600 "$3"', "_", destDir, srcPath, stagedAbsPath],
-            { timeout_ms: 4000 },
+            { timeout: 4000 },
           ).catch(() => null);
           if (res && res.code === 0) {
             ready.push({
@@ -1236,6 +1240,7 @@ export default class ThiscloudGentlePanel extends View {
       }
       if (ready.length > 0) {
         this.composerAttachments = appendComposerAttachments(this.composerAttachments, ready);
+        this.composerInput?.focus?.();
         innerCx.notify();
       }
     });
@@ -2490,7 +2495,7 @@ export default class ThiscloudGentlePanel extends View {
             if (canWrite) {
               const body = serializePermissionModePolicy(mode);
               await writeTextFile(policyPath, body, existing).catch(() => {});
-              await exec("chmod", ["600", policyPath], { timeout_ms: 2000 }).catch(() => {});
+              await exec("chmod", ["600", policyPath], { timeout: 2000 }).catch(() => {});
             }
           }
         }
@@ -2536,7 +2541,7 @@ export default class ThiscloudGentlePanel extends View {
         const res = await exec(
           "sh",
           ["-c", pickerScript, "_", plan.title, plan.zenityFilter, plan.kdialogFilter],
-          { timeout_ms: 180_000 },
+          { timeout: 180_000 },
         ).catch(() => null);
 
         if (res && res.code === 0 && typeof res.stdout === "string") {
@@ -2660,7 +2665,7 @@ export default class ThiscloudGentlePanel extends View {
           "--label",
           item.label || item.name || "Media",
         ],
-        { timeout_ms: 10_000 },
+        { timeout: 10_000 },
       ).catch(() => null);
       this.refreshComposerTranscribeJobs(agentDir, sessionId, innerCx);
     });
@@ -2709,7 +2714,7 @@ export default class ThiscloudGentlePanel extends View {
     ].join("\n");
 
     cx.spawn(async (innerCx) => {
-      const res = await exec("sh", ["-c", script, "_", destDir, uid], { timeout_ms: 4000 }).catch(() => null);
+      const res = await exec("sh", ["-c", script, "_", destDir, uid], { timeout: 4000 }).catch(() => null);
       const line = typeof res?.stdout === "string" ? res.stdout.trim().split("\n")[0] : "";
       if (!res || res.code !== 0 || !line) return;
       const [mimeType, stagedAbsPath, stagedFile] = line.split("|");
@@ -2727,6 +2732,7 @@ export default class ThiscloudGentlePanel extends View {
           fromClipboard: true,
         },
       ]);
+      this.composerInput?.focus?.();
       innerCx.notify();
     });
   }
@@ -2831,8 +2837,10 @@ export default class ThiscloudGentlePanel extends View {
   handleComposerVoiceToggle(cx) {
     const v = this.voice;
     if (!v) return;
-    // Second press while active -> stop recording and transcribe.
+    // Second press while active -> stop recording and transcribe (guard duplicate clicks while stopping).
     if (v.state !== "idle" && v.state !== "error") {
+      if (v.stopping) return;
+      v.stopping = true;
       v.preview = "Transcribiendo…";
       cx.notify();
       const stopFile = v.stopFile;
@@ -2852,16 +2860,22 @@ export default class ThiscloudGentlePanel extends View {
     const stateFile = `${desktopDir}/herdr-voice-state.json`;
     const stopFile = `${desktopDir}/herdr-voice-stop-${takeId}`;
     const cancelFile = `${desktopDir}/herdr-voice-cancel-${takeId}`;
+    const resultFile = `${desktopDir}/herdr-voice-result-${takeId}.json`;
     const bridgeScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs`;
 
     v.state = "starting";
+    v.stopping = false;
     v.level = 0;
     v.preview = "Preparando micrófono…";
     v.error = null;
+    v.errorTimer?.cancel?.();
+    v.errorTimer = null;
     v.takeId = takeId;
     v.stateFile = stateFile;
     v.stopFile = stopFile;
     v.cancelFile = cancelFile;
+    v.resultFile = resultFile;
+    this.composerInput?.focus?.();
     cx.notify();
 
     this.stopVoiceStatePolling();
@@ -2887,6 +2901,18 @@ export default class ThiscloudGentlePanel extends View {
       });
     });
 
+    const showVoiceError = (msg, errCx) => {
+      v.error = msg;
+      v.errorTimer?.cancel?.();
+      v.errorTimer = errCx.timer.after(6500, (tCx) => {
+        if (this.voice && this.voice.error === msg) {
+          this.voice.error = null;
+          this.voice.errorTimer = null;
+          tCx.notify();
+        }
+      });
+    };
+
     cx.spawn(async (innerCx) => {
       try {
         const launch = buildIsolatedVoiceLaunch(
@@ -2898,41 +2924,44 @@ export default class ThiscloudGentlePanel extends View {
             stopFile,
             "--cancel",
             cancelFile,
+            "--result",
+            resultFile,
             "--agent-dir",
             agentDir,
           ],
           { takeId },
         );
-        const res = await exec(launch.command, launch.args, { timeout_ms: 190_000 });
-        const rawOut = typeof res?.stdout === "string" ? res.stdout.trim() : "";
-        const lastLine = rawOut ? rawOut.split("\n").pop() : "";
-        let parsed = null;
-        try {
-          parsed = lastLine ? JSON.parse(lastLine) : null;
-        } catch {
-          parsed = null;
-        }
-        if (parsed?.ok && typeof parsed.text === "string" && parsed.text.trim() && this.composerInput) {
-          const existing = this.composerInput.value();
-          const sep = existing && !/\s$/.test(existing) ? " " : "";
-          const nextValue = `${existing}${sep}${parsed.text.trim()}`;
+        const res = await exec(launch.command, launch.args, { timeout: 190_000 });
+        const resultRaw = await readTextFile(resultFile).catch(() => null);
+        await exec("rm", ["-f", resultFile], { timeout: 2000 }).catch(() => {});
+        const parsed = parseVoiceBridgeResult(res?.stdout, resultRaw);
+        if (parsed.ok && parsed.text && this.composerInput) {
+          const existing = this.composerInput.value() || this.composerText || "";
+          const nextValue = mergeVoiceTranscript(existing, parsed.text);
           this.composerInput.set_value(nextValue);
           this.composerText = nextValue;
+          v.error = null;
           this.composerInput.focus?.();
-        } else if (parsed?.error) {
-          v.error = parsed.error;
+          innerCx.notify();
+        } else if (parsed.error) {
+          showVoiceError(parsed.error, innerCx);
+        } else if (res && res.code !== 0) {
+          showVoiceError("Falló el dictado por voz", innerCx);
         }
       } catch (err) {
-        v.error = String(err?.message ?? err ?? "Error de voz");
+        await exec("rm", ["-f", resultFile], { timeout: 2000 }).catch(() => {});
+        showVoiceError(String(err?.message ?? err ?? "Error de voz"), innerCx);
       } finally {
         if (v.takeId === takeId) {
           this.stopVoiceStatePolling();
           v.state = "idle";
+          v.stopping = false;
           v.level = 0;
           v.preview = "";
           v.takeId = null;
           v.stopFile = null;
           v.cancelFile = null;
+          v.resultFile = null;
           innerCx.notify();
         }
       }

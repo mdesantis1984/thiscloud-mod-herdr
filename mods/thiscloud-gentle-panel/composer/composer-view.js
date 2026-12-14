@@ -1020,6 +1020,34 @@ export function renderComposerBar(
               ),
           ),
         )
+        // Visible voice error pill so failures/timeouts are never swallowed silently
+        .when(!voiceActive && Boolean(voice?.error), (el) =>
+          el.child(
+            h_flex()
+              .id("composer-voice-error-pill")
+              .px(8)
+              .py(3)
+              .gap(5)
+              .min_w(0)
+              .max_w(220)
+              .items_center()
+              .rounded(8)
+              .bg(t.raised ?? t.hover)
+              .border(1)
+              .border_color(dangerColor)
+              .tooltip(String(voice.error))
+              .child(div().size(6).rounded(3).flex_none().bg(dangerColor))
+              .child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .text_size(11)
+                  .font_medium()
+                  .text_color(dangerColor)
+                  .child(String(voice.error)),
+              ),
+          ),
+        )
         // Shell `!` mode badge
         .when(!voiceActive && isShellMode, (el) =>
           el.child(

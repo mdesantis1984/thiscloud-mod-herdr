@@ -39,3 +39,52 @@ export function buildIsolatedVoiceLaunch(
     slice: safeSlice,
   };
 }
+
+function tryParseBridgeJson(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const lines = raw.trim().split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object" && ("ok" in parsed || "text" in parsed || "error" in parsed)) {
+        return {
+          ok: Boolean(parsed.ok),
+          text: typeof parsed.text === "string" ? parsed.text.trim() : "",
+          error: typeof parsed.error === "string" && parsed.error.trim() ? parsed.error.trim() : null,
+        };
+      }
+    } catch {
+      // Skip non-JSON lines emitted by tools/wrapper.
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses the structured JSON output from `herdr-voice-bridge.mjs`, checking stdout
+ * first (scanning backwards to ignore any stray noise lines) and falling back to
+ * the per-take `--result` JSON file so piped stdout truncation can never lose speech.
+ */
+export function parseVoiceBridgeResult(stdout, resultFileRaw = null) {
+  const fromStdout = tryParseBridgeJson(stdout);
+  if (fromStdout && (fromStdout.text || fromStdout.error || fromStdout.ok)) {
+    if (fromStdout.text || !resultFileRaw) return fromStdout;
+  }
+  const fromFile = tryParseBridgeJson(resultFileRaw);
+  if (fromFile) return fromFile;
+  return fromStdout ?? { ok: false, text: "", error: null };
+}
+
+/**
+ * Appends a transcribed voice snippet cleanly to the existing composer input text.
+ */
+export function mergeVoiceTranscript(existingText, transcriptText) {
+  const clean = typeof transcriptText === "string" ? transcriptText.trim() : "";
+  const base = typeof existingText === "string" ? existingText : "";
+  if (!clean) return base;
+  if (!base) return clean;
+  const sep = /\s$/.test(base) ? "" : " ";
+  return `${base}${sep}${clean}`;
+}

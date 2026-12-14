@@ -150,10 +150,17 @@ import {
   detectAutocompleteTrigger,
   extractSnapshotCommands,
 } from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
-import { loadVoicePluginModules, resolveVoicePluginDir } from "../scripts/herdr-voice-bridge.mjs";
+import {
+  isStatusVoicePreview,
+  loadVoicePluginModules,
+  resolveVoiceBridgeTranscript,
+  resolveVoicePluginDir,
+} from "../scripts/herdr-voice-bridge.mjs";
 import {
   DEFAULT_VOICE_SLICE,
   buildIsolatedVoiceLaunch,
+  mergeVoiceTranscript,
+  parseVoiceBridgeResult,
   sanitizeVoiceUnitId,
 } from "../mods/thiscloud-gentle-panel/composer/voice-isolation.js";
 
@@ -515,6 +522,65 @@ test("voice-isolation launches voice bridge inside dedicated pi-voice.slice outs
     assert.match(out, /pi-voice\.slice/);
     assert.doesNotMatch(out, /herdr/i);
   }
+});
+
+test("voice bridge transcript fallback, result parsing, merge, exec timeout contract, and error UI", () => {
+  // 1. Status placeholders are never mistaken for spoken transcript
+  assert.equal(isStatusVoicePreview("Preparando micrófono…"), true);
+  assert.equal(isStatusVoicePreview("Escuchando…"), true);
+  assert.equal(isStatusVoicePreview("Finalizando…"), true);
+  assert.equal(isStatusVoicePreview("Transcribiendo…"), true);
+  assert.equal(isStatusVoicePreview("Grabando · F8/Enter detener · /moonshine-cancel descartar"), true);
+  assert.equal(isStatusVoicePreview("Hola esto es una prueba real"), false);
+
+  // 2. Fallback to last spoken preview when finalText is empty and not cancelled
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "texto final", lastSpokenPreview: "parcial", cancelled: false }),
+    "texto final",
+  );
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "", lastSpokenPreview: "texto hablado en vivo", cancelled: false }),
+    "texto hablado en vivo",
+  );
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "", lastSpokenPreview: "texto hablado en vivo", cancelled: true }),
+    "",
+  );
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "", lastSpokenPreview: "Escuchando…", cancelled: false }),
+    "",
+  );
+
+  // 3. Result parser handles noisy stdout, falls back to --result file, and preserves error
+  assert.deepEqual(
+    parseVoiceBridgeResult('warn line\n{"ok":true,"text":"hola desde stdout"}\ntrailing noise', null),
+    { ok: true, text: "hola desde stdout", error: null },
+  );
+  assert.deepEqual(
+    parseVoiceBridgeResult("", JSON.stringify({ ok: true, text: "hola desde result file" })),
+    { ok: true, text: "hola desde result file", error: null },
+  );
+  assert.deepEqual(
+    parseVoiceBridgeResult("", JSON.stringify({ ok: false, error: "Micrófono ocupado" })),
+    { ok: false, text: "", error: "Micrófono ocupado" },
+  );
+
+  // 4. Transcript merge handles empty and existing composer text cleanly
+  assert.equal(mergeVoiceTranscript("", "  revisa esta captura  "), "revisa esta captura");
+  assert.equal(mergeVoiceTranscript("Mirate esto", "por favor"), "Mirate esto por favor");
+  assert.equal(mergeVoiceTranscript("Mirate esto\n", "por favor"), "Mirate esto\npor favor");
+
+  // 5. Contract: Herdr exec() in main.js must use `timeout` (never `timeout_ms`), and composer-view renders voice.error
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const mainSrc = fs.readFileSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.equal(/\btimeout_ms\s*:/.test(mainSrc), false, "main.js must use Herdr exec `timeout`, not `timeout_ms`");
+  assert.match(mainSrc, /--result/);
+
+  const composerViewSrc = fs.readFileSync(
+    path.join(repoRoot, "mods/thiscloud-gentle-panel/composer/composer-view.js"),
+    "utf8",
+  );
+  assert.match(composerViewSrc, /composer-voice-error-pill/);
 });
 
 test("clip attachment dropdown defines Imagen/Audio/Video with filtered file pickers, audio numbering, and transcriber icons", () => {

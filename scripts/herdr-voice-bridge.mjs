@@ -13,6 +13,7 @@ function parseArgs(argv) {
     stateFile: null,
     stopFile: null,
     cancelFile: null,
+    resultFile: null,
     agentDir: process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".gentle-shell", "agent"),
     pluginDir: null,
   };
@@ -21,10 +22,29 @@ function parseArgs(argv) {
     if (arg === "--state") opts.stateFile = argv[++i];
     else if (arg === "--stop") opts.stopFile = argv[++i];
     else if (arg === "--cancel") opts.cancelFile = argv[++i];
+    else if (arg === "--result") opts.resultFile = argv[++i];
     else if (arg === "--agent-dir") opts.agentDir = argv[++i];
     else if (arg === "--plugin-dir") opts.pluginDir = argv[++i];
   }
   return opts;
+}
+
+const VOICE_STATUS_PREVIEW_RE = /^(?:Preparando|Escuchando|Finalizando|Transcribiendo|Grabando\b)/i;
+
+export function isStatusVoicePreview(text) {
+  if (typeof text !== "string") return true;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  return VOICE_STATUS_PREVIEW_RE.test(trimmed);
+}
+
+export function resolveVoiceBridgeTranscript({ finalText = "", lastSpokenPreview = "", cancelled = false } = {}) {
+  if (cancelled) return "";
+  const cleanFinal = typeof finalText === "string" ? finalText.trim() : "";
+  if (cleanFinal) return cleanFinal;
+  const cleanPreview = typeof lastSpokenPreview === "string" ? lastSpokenPreview.trim() : "";
+  if (cleanPreview && !isStatusVoicePreview(cleanPreview)) return cleanPreview;
+  return "";
 }
 
 /**
@@ -62,26 +82,44 @@ export function loadVoicePluginModules(pluginDir) {
   return { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder };
 }
 
-function writeState(stateFile, payload) {
-  if (!stateFile) return;
+function writeJsonAtomic(filePath, payload, mode = 0o600) {
+  if (!filePath) return;
   try {
-    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-    const tmp = `${stateFile}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ ...payload, updatedAt: new Date().toISOString() })}\n`);
-    fs.renameSync(tmp, stateFile);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ ...payload, updatedAt: new Date().toISOString() })}\n`, { mode });
+    fs.renameSync(tmp, filePath);
   } catch {
-    // Best-effort status reporting.
+    // Best-effort status/result reporting.
   }
+}
+
+function writeState(stateFile, payload) {
+  writeJsonAtomic(stateFile, payload, 0o600);
+}
+
+function exitAfterStdout(payload, exitCode) {
+  const line = `${JSON.stringify(payload)}\n`;
+  let exited = false;
+  const done = () => {
+    if (exited) return;
+    exited = true;
+    process.exit(exitCode);
+  };
+  const guard = setTimeout(done, 400);
+  guard.unref?.();
+  process.stdout.write(line, done);
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const pluginDir = resolveVoicePluginDir(opts.agentDir, opts.pluginDir);
   if (!pluginDir) {
-    const out = { ok: false, error: "No se encontró el paquete PI Voice To Text en settings.json" };
+    const out = { ok: false, text: "", error: "No se encontró el paquete PI Voice To Text en settings.json" };
     writeState(opts.stateFile, { state: "error", error: out.error });
-    process.stdout.write(`${JSON.stringify(out)}\n`);
-    process.exit(1);
+    writeJsonAtomic(opts.resultFile, out, 0o600);
+    exitAfterStdout(out, 1);
+    return;
   }
 
   const { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder } =
@@ -90,6 +128,7 @@ async function main() {
   const { candidates } = enginePolicy();
   let settled = false;
   let finalText = "";
+  let lastSpokenPreview = "";
   let finalError = null;
   let currentState = "starting";
   let currentLevel = 0;
@@ -125,9 +164,15 @@ async function main() {
     if (pollTimer) clearInterval(pollTimer);
     currentState = "idle";
     currentLevel = 0;
-    finalText = text;
+    finalText = resolveVoiceBridgeTranscript({
+      finalText: text,
+      lastSpokenPreview,
+      cancelled: cancelSent || !ok,
+    });
     finalError = error;
+    const out = { ok, text: finalText, engine: voice.label, error: finalError };
     writeState(opts.stateFile, { state: "idle", level: 0, preview: "", engine: voice.label, error });
+    writeJsonAtomic(opts.resultFile, out, 0o600);
     try {
       await voice.close();
     } catch {
@@ -135,8 +180,7 @@ async function main() {
     }
     if (opts.stopFile) fs.rmSync(opts.stopFile, { force: true });
     if (opts.cancelFile) fs.rmSync(opts.cancelFile, { force: true });
-    process.stdout.write(`${JSON.stringify({ ok, text: finalText, engine: voice.label, error: finalError })}\n`);
-    process.exit(ok ? 0 : 1);
+    exitAfterStdout(out, ok ? 0 : 1);
   };
 
   const invalidRoots = () => candidates.some((name) => !path.isAbsolute(engineRuntime(name).root));
@@ -172,6 +216,9 @@ async function main() {
     },
     preview: (text) => {
       currentPreview = typeof text === "string" ? text : "";
+      if (!isStatusVoicePreview(currentPreview)) {
+        lastSpokenPreview = currentPreview.trim();
+      }
       publish();
     },
     paste: (text) => {
