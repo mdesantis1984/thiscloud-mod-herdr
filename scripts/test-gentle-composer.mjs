@@ -35,6 +35,7 @@ import {
   buildThiscloudClearProfileAction,
   buildThiscloudCommandsCatalogPath,
   buildThiscloudModelsCatalogPath,
+  buildThiscloudPromptHistoryPath,
   buildThiscloudReloadCredentialsAction,
   buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
@@ -60,10 +61,13 @@ import {
 } from "../mods/thiscloud-gentle-panel/feed.js";
 import {
   PROMPT_HISTORY_LIMIT,
+  THISCLOUD_PROMPT_HISTORY_SCHEMA,
   createPromptHistory,
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
   leavePromptHistory,
+  moveCaretByLine,
+  parseSessionPromptHistoryPayload,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
@@ -152,6 +156,7 @@ import {
   classifyAttachmentPath,
   isSupportedAttachmentForKind,
   removeComposerAttachment,
+  shouldRestoreClearedComposerText,
 } from "../mods/thiscloud-gentle-panel/composer/attachments-model.js";
 import {
   TRANSCRIBE_JOB_SCHEMA,
@@ -1898,4 +1903,195 @@ test("S2 regression: stripSyntheticPromptHeaders strips real buildPromptWithAtta
   );
   assert.match(mainSrc, /\bleavePromptHistory\(/);
   assert.doesNotMatch(mainSrc, /\bcomposerSuppressAcOnce\b/);
+});
+
+test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionPromptHistoryPayload, GPUI action interception and >1MiB tail seeding", () => {
+  // Logical multiline vertical caret movement preserves column and clamps to shorter lines
+  const text = "hola mundo\nab\n1234567890";
+  // Line 3 col 7 (offset 14 + 7 = 21) -> Up goes to line 2 end (offset 11 + 2 = 13)
+  assert.deepEqual(moveCaretByLine(text, { start: 21, end: 21 }, "up"), {
+    moved: true,
+    range: { start: 13, end: 13 },
+  });
+  // Line 2 col 2 (offset 13) -> Up goes to line 1 col 2 (offset 2)
+  assert.deepEqual(moveCaretByLine(text, { start: 13, end: 13 }, "up"), {
+    moved: true,
+    range: { start: 2, end: 2 },
+  });
+  // Already on line 1 -> Up reports moved: false
+  assert.deepEqual(moveCaretByLine(text, { start: 2, end: 2 }, "up"), {
+    moved: false,
+    range: { start: 2, end: 2 },
+  });
+  // Line 1 col 5 (offset 5) -> Down goes to line 2 end (offset 13)
+  assert.deepEqual(moveCaretByLine(text, { start: 5, end: 5 }, "down"), {
+    moved: true,
+    range: { start: 13, end: 13 },
+  });
+  // Already on last line -> Down reports moved: false
+  assert.deepEqual(moveCaretByLine(text, { start: 16, end: 16 }, "down"), {
+    moved: false,
+    range: { start: 16, end: 16 },
+  });
+
+  // While browsing a recalled multiline prompt with untouched caret at end, Up/Down step history directly
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "linea 1\nlinea 2\nlinea 3",
+      prevRange: { start: 23, end: 23 },
+      currRange: { start: 23, end: 23 },
+      browsing: true,
+      caretUntouchedInHistory: true,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    true,
+  );
+
+  // Parsing exported thiscloud-history payload
+  const parsed = parseSessionPromptHistoryPayload(
+    JSON.stringify({
+      schema: THISCLOUD_PROMPT_HISTORY_SCHEMA,
+      sessionId: "sess-1",
+      prompts: [
+        "  primer prompt  ",
+        "<hc>/reload",
+        "primer prompt",
+        "segundo prompt",
+      ],
+    }),
+  );
+  assert.deepEqual(parsed, ["primer prompt", "segundo prompt"]);
+  assert.deepEqual(parseSessionPromptHistoryPayload("{bad json"), []);
+
+  // Source wiring: GPUI bind_keys + key_context + on_action + tail -c fallback for >1MiB sessions
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.equal(
+    buildThiscloudPromptHistoryPath("/var/lib/thiscloud-test/agent", "sess-42"),
+    "/var/lib/thiscloud-test/agent/desktop/thiscloud-history/sess-42.json",
+  );
+  assert.match(mainSrc, /bind_keys\(/);
+  assert.match(mainSrc, /ThiscloudComposerInput && Input/);
+  assert.match(mainSrc, /thiscloud_composer_up/);
+  assert.match(mainSrc, /thiscloud_composer_down/);
+  assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
+  assert.match(mainSrc, /exec\("tail",\s*\["-c"/);
+  assert.match(viewSrc, /\.key_context\("ThiscloudComposerInput"\)/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_up"/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_down"/);
+});
+
+test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multiline Textarea (no unbounded auto-grow), and overflow_hidden containment", () => {
+  const layoutDoc = JSON.parse(
+    fs.readFileSync(new URL("../layouts/thiscloud-herdr.json", import.meta.url), "utf8"),
+  );
+  const findNode = (node, id) => {
+    if (!node || typeof node !== "object") return null;
+    if (node.id === id) return node;
+    const kids = Array.isArray(node.children) ? node.children : [];
+    for (const k of kids) {
+      const hit = findNode(k, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const composerNode = findNode(layoutDoc.root ?? layoutDoc, "composer");
+  assert.ok(composerNode, "composer node must exist in layouts/thiscloud-herdr.json");
+  assert.ok(
+    typeof composerNode.size?.px === "number" && composerNode.size.px >= 176,
+    `expected composer dock height >= 176px, got ${composerNode.size?.px}`,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /TextareaState\.new\(\{\s*placeholder:\s*"[^"]+",\s*rows:\s*4\s*\}\)/);
+  assert.doesNotMatch(mainSrc, /composerInput\.set_auto_grow\(/);
+  assert.match(mainSrc, /composerInput\.set_soft_wrap\(true\)/);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  // Card, Textarea wrapper, and Textarea itself must clip/bound height so text never overflows onto bottom controls
+  assert.match(viewSrc, /id\("thiscloud-composer-card"\)[\s\S]*?\.overflow_hidden\(\)/);
+  assert.match(
+    viewSrc,
+    /\.flex_1\(\)\s*\.w_full\(\)\s*\.min_w\(0\)\s*\.min_h\(0\)\s*\.overflow_hidden\(\)\s*\.key_context\("ThiscloudComposerInput"\)/,
+  );
+  assert.match(
+    viewSrc,
+    /Textarea\.new\(textareaState\)[\s\S]*?\.h_full\(\)[\s\S]*?\.overflow_hidden\(\)/,
+  );
+});
+
+test("TMH-19 T3 (S3, S4): cursor moves to end on voice dictation/focus return and attachment removal preserves composer text", () => {
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 40,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "otra cosa",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 40,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 500,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "",
+      elapsedMs: 10,
+    }),
+    false,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bmoveComposerCursorToEnd\(\)/);
+  assert.match(mainSrc, /\bfocusComposerInputAtEnd\(/);
+  // Focus event moves cursor to end when returning focus
+  assert.match(mainSrc, /composerInput\.on\("focus",[\s\S]*?moveComposerCursorToEnd\(\)/);
+  // Voice dictation start and completion both place cursor at end
+  assert.match(mainSrc, /mergeVoiceTranscript\(existing,\s*parsed\.text\);[\s\S]*?focusComposerInputAtEnd\(/);
+  // Attachment removal snapshots/preserves text and refocuses at end
+  assert.match(
+    mainSrc,
+    /handleComposerRemoveAttachment\(uid,\s*cx\)\s*\{[\s\S]*?preservedText[\s\S]*?removeComposerAttachment[\s\S]*?focusComposerInputAtEnd\(/,
+  );
+  // removeBtn stops click propagation cleanly
+  assert.match(
+    viewSrc,
+    /composer-att-remove-\$\{item\.uid\}[\s\S]*?\.on_click\(\(_e,\s*cx\)\s*=>\s*\{\s*cx\.stop_propagation\(\);\s*onRemoveAttachment\?\.\(item\.uid,\s*cx\);\s*\}\)/,
+  );
 });

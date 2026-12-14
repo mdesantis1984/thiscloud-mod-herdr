@@ -19,10 +19,12 @@ import {
   THISCLOUD_SET_THINKING_SCHEMA,
   THISCLOUD_COMMANDS_CATALOG_SCHEMA,
   THISCLOUD_EXTENSION_STATUSES_SCHEMA,
+  THISCLOUD_PROMPT_HISTORY_SCHEMA,
   THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   buildMultimodalUserContent,
   buildSessionCommandsCatalog,
   buildSessionModelsCatalog,
+  buildSessionPromptHistory,
   buildSessionStatusesSnapshot,
   buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
@@ -31,9 +33,11 @@ import {
   extractExtensionStatusesFromFooterDigest,
   processSubmitCommandActionFile,
   removeSessionCommandsCatalog,
+  removeSessionPromptHistory,
   removeSessionStatusesSnapshot,
   submitTextViaPiEditor,
   writeSessionCommandsCatalog,
+  writeSessionPromptHistory,
   writeSessionStatusesSnapshot,
   discoverGentleYoloAdapter,
   filterYoloBannerLines,
@@ -1168,6 +1172,47 @@ test("submitTextViaPiEditor y processSubmitCommandActionFile ejecutan comandos v
     const mismatchRes = await processSubmitCommandActionFile(mismatchFile, outboxDir, "sess-abc", () => ({ ok: true }));
     assert.equal(mismatchRes.ok, false);
     assert.equal(mismatchRes.error, "session_mismatch");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("writeSessionPromptHistory exporta historial compacto (0600) sin headers sinteticos y lo limpia al cerrar", () => {
+  const entries = [
+    { type: "message", message: { role: "user", content: "primer prompt" } },
+    { type: "message", message: { role: "assistant", content: "ok" } },
+    {
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "> Adjuntos referenciados por ID:\n- [Imagen 1] /tmp/x.png\n\nrevisar layout",
+          },
+          { type: "image", data: "abc", mimeType: "image/png" },
+        ],
+      },
+    },
+    { type: "message", message: { role: "user", content: "<hc>/reload" } },
+    { type: "message", message: { role: "user", content: "revisar layout" } },
+  ];
+  const payload = buildSessionPromptHistory("sess-hist-1", entries);
+  assert.equal(payload.schema, THISCLOUD_PROMPT_HISTORY_SCHEMA);
+  assert.deepEqual(payload.prompts, ["primer prompt", "revisar layout"]);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-hist-export-"));
+  try {
+    const fakeCtx = { sessionManager: { getBranch: () => entries } };
+    assert.equal(writeSessionPromptHistory(tmp, "sess-hist-1", fakeCtx), true);
+    const outFile = path.join(tmp, "thiscloud-history", "sess-hist-1.json");
+    assert.equal(fs.existsSync(outFile), true);
+    assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
+    const saved = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.deepEqual(saved.prompts, ["primer prompt", "revisar layout"]);
+
+    removeSessionPromptHistory(tmp, "sess-hist-1");
+    assert.equal(fs.existsSync(outFile), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
