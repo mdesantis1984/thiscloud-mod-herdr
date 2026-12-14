@@ -251,10 +251,16 @@ export function buildAutocompleteSuggestions(
   const resolvedLimit = typeof limit === "number" && limit > 0
     ? limit
     : trigger.mode === "command"
-      ? 60
+      ? 400
       : 8;
 
   if (trigger.mode === "command") {
+    const sourceRank = (src) => {
+      if (src === "builtin") return 30;
+      if (src === "extension") return 20;
+      if (src === "prompt") return 10;
+      return 0;
+    };
     const ranked = [];
     for (const cmd of commands) {
       const nameScore = scoreTextMatch(cmd.name, query);
@@ -265,8 +271,9 @@ export function buildAutocompleteSuggestions(
       const best = Math.max(nameScore, descScore);
       if (best < 0) continue;
       const lowerName = cmd.name.toLowerCase();
+      const tieBonus = query ? 0 : sourceRank(cmd.source);
       ranked.push({
-        score: best,
+        score: best + tieBonus,
         item: {
           id: `cmd:${cmd.name}`,
           kind: "command",

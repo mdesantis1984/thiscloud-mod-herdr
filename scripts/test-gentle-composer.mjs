@@ -6,12 +6,18 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  CONTEXT_POPOVER_DIMENSIONS,
+  USAGE_POPOVER_WIDTH,
   buildComposerModel,
+  buildUsagePopoverModel,
+  computeUsagePopoverHeight,
   formatFriendlyModelName,
   isBlockingPendingQuestion,
   normalizeComposerPrompt,
+  parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveContextPopoverHeight,
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
@@ -63,6 +69,7 @@ import {
   recordPrompt,
   seedPromptHistoryOnce,
   shouldTriggerHistoryNavigation,
+  stripSyntheticPromptHeaders,
 } from "../mods/thiscloud-gentle-panel/composer/prompt-history-model.js";
 import {
   buildFallbackModelsCatalog,
@@ -1619,14 +1626,18 @@ test("S1: comandos slash fusionan catalogo sin tope + builtins, filtran internos
   assert.equal(shouldSubmitSlashOnEnter("/mod", modelItem), true);
 
   // Action builder & dispatcher
+  const fixtureAgentDir = "/var/lib/thiscloud-test/agent";
   const action = buildSubmitCommandAction("s-1", "/reload", "2026-12-14T00:00:00Z", "act_test1");
   assert.equal(action.schema, THISCLOUD_SUBMIT_COMMAND_SCHEMA);
   assert.equal(action.text, "/reload");
-  assert.equal(buildThiscloudCommandsCatalogPath("/tmp/agent", "s-1"), "/tmp/agent/desktop/thiscloud-commands/s-1.json");
+  assert.equal(
+    buildThiscloudCommandsCatalogPath(fixtureAgentDir, "s-1"),
+    `${fixtureAgentDir}/desktop/thiscloud-commands/s-1.json`,
+  );
 
   const writes = [];
   const res = await dispatchSubmitCommand(
-    { identity: { sessionId: "s-1", agentDir: "/tmp/agent" } },
+    { identity: { sessionId: "s-1", agentDir: fixtureAgentDir } },
     "/engram",
     async (p, body) => writes.push({ p, body }),
   );
@@ -1793,4 +1804,98 @@ test("S2: prompt-history-model navega con flecha arriba/abajo, preserva borrador
     }),
     false,
   );
+});
+
+test("S3: Contexto popover usa umbrales GPUI 70/90, consejo dinamico y altura compacta vs expandida scrolleable", () => {
+  assert.equal(CONTEXT_POPOVER_DIMENSIONS.width, 360);
+  assert.ok(CONTEXT_POPOVER_DIMENSIONS.collapsedHeight < 330);
+  assert.ok(CONTEXT_POPOVER_DIMENSIONS.expandedHeight >= 500);
+
+  assert.equal(resolveContextPopoverHeight(false, 1080), CONTEXT_POPOVER_DIMENSIONS.collapsedHeight);
+  assert.equal(resolveContextPopoverHeight(true, 1080), CONTEXT_POPOVER_DIMENSIONS.expandedHeight);
+  assert.ok(resolveContextPopoverHeight(true, 700) <= Math.round(700 * 0.6));
+
+  const mOk = buildComposerModel({ context: { percent: 68, tokens: 680_000, window: 1_000_000 } });
+  assert.equal(mOk.context.tone, "ok");
+  assert.match(mOk.context.advice, /Compactar resume la conversación/);
+
+  const mWarn = buildComposerModel({ context: { percent: 72, tokens: 720_000, window: 1_000_000 } });
+  assert.equal(mWarn.context.tone, "warning");
+  assert.match(mWarn.context.advice, /se está llenando/i);
+
+  const mDanger = buildComposerModel({ context: { percent: 91, tokens: 910_000, window: 1_000_000 } });
+  assert.equal(mDanger.context.tone, "danger");
+  assert.match(mDanger.context.advice, /casi llena/i);
+});
+
+test("S4: popover $ Uso muestra ultimo turno (Entrada, Salida, Lectura de cache) + Costo de la sesion estilo GPUI", () => {
+  assert.equal(USAGE_POPOVER_WIDTH, 360);
+
+  const jsonl = [
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: "primera",
+        usage: { input: 100, output: 200, cacheRead: 300, cacheWrite: 50 },
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: "segunda",
+        usage: { input: 4300, output: 7600, cacheRead: 114700, cacheWrite: 900 },
+      },
+    }),
+  ].join("\n");
+
+  const lastUsage = parseLastAssistantUsage(jsonl);
+  assert.deepEqual(lastUsage, { input: 4300, output: 7600, cacheRead: 114700, cacheWrite: 900 });
+  assert.equal(parseLastAssistantUsage(""), null);
+
+  const snap = {
+    cost: { total: 1.09 },
+    stats: { input: 10_000, output: 20_000, cacheRead: 300_000, cost: 1.09 },
+  };
+  const model = buildUsagePopoverModel(snap, { lastUsage });
+  assert.equal(model.title, "Uso");
+  assert.deepEqual(model.rows, [
+    { id: "input", label: "Entrada", value: "4.3k" },
+    { id: "output", label: "Salida", value: "7.6k" },
+    { id: "cacheRead", label: "Lectura de caché", value: "114.7k" },
+    { id: "cost", label: "Costo de la sesión", value: "$1.09" },
+  ]);
+  assert.ok(computeUsagePopoverHeight(model.rows.length) <= 200);
+
+  // Fallback to snapshot.stats when lastUsage is not yet loaded
+  const fallbackModel = buildUsagePopoverModel(snap, { lastUsage: null });
+  assert.equal(fallbackModel.rows.length, 4);
+  assert.equal(fallbackModel.rows[0].value, "10k");
+
+  // Brand-new empty session still shows Costo de la sesion ($0.00)
+  const emptyModel = buildUsagePopoverModel({ cost: { total: 0 }, stats: {} }, { lastUsage: null });
+  assert.deepEqual(emptyModel.rows, [{ id: "cost", label: "Costo de la sesión", value: "$0.00" }]);
+});
+
+test("S2 regression: stripSyntheticPromptHeaders strips real buildPromptWithAttachments output (image/audio) and unclosed <hc>/reload, and main.js exits history browsing on manual edit", () => {
+  const imgPayload = buildPromptWithAttachments("Revisá el header", [
+    { kind: "image", sourcePath: "/var/lib/thiscloud-test/screen.png", name: "screen.png" },
+  ]);
+  assert.equal(stripSyntheticPromptHeaders(imgPayload.text), "Revisá el header");
+
+  const audioPayload = buildPromptWithAttachments("Transcribí esto", [
+    { kind: "audio", sourcePath: "/var/lib/thiscloud-test/voice.mp3", name: "voice.mp3" },
+  ]);
+  assert.equal(stripSyntheticPromptHeaders(audioPayload.text), "Transcribí esto");
+
+  assert.equal(stripSyntheticPromptHeaders("<hc>/reload"), "");
+  assert.equal(stripSyntheticPromptHeaders('<hc from="t1">/compact</hc>'), "");
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bleavePromptHistory\(/);
+  assert.doesNotMatch(mainSrc, /\bcomposerSuppressAcOnce\b/);
 });

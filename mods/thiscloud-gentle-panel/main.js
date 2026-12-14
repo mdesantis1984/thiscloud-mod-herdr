@@ -70,11 +70,17 @@ import {
   parseVoiceBridgeResult,
 } from "./composer/voice-isolation.js";
 import {
+  CONTEXT_POPOVER_DIMENSIONS,
+  USAGE_POPOVER_WIDTH,
   buildComposerModel,
+  buildUsagePopoverModel,
+  computeUsagePopoverHeight,
   isBlockingPendingQuestion,
   normalizeComposerPrompt,
+  parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveContextPopoverHeight,
   toggleAutoCompactInSettings,
 } from "./composer/composer-model.js";
 import {
@@ -84,6 +90,7 @@ import {
 } from "./composer/composer-view.js";
 import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
+import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
 import { renderPlanLimitsPopover } from "./composer/plan-limits-view.js";
 import {
@@ -145,6 +152,7 @@ import {
   createPromptHistory,
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
+  leavePromptHistory,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
@@ -681,10 +689,13 @@ export default class ThiscloudGentlePanel extends View {
         snapshot: contextPopover.snapshot ?? null,
         terminal: contextPopover.terminal ?? null,
         machine: contextPopover.machine ?? null,
-        messageBreakdown: null,
-        autoCompactEnabled: true,
+        anchorEvent: contextPopover.anchorEvent ?? null,
+        messageBreakdown: contextPopover.messageBreakdown ?? null,
+        autoCompactEnabled: typeof contextPopover.autoCompactEnabled === "boolean"
+          ? contextPopover.autoCompactEnabled
+          : true,
         savingAutoCompact: false,
-        sessionInfoOpen: false,
+        sessionInfoOpen: Boolean(contextPopover.sessionInfoOpen),
         compactSent: false,
         compactTimer: null,
         copiedField: null,
@@ -693,6 +704,18 @@ export default class ThiscloudGentlePanel extends View {
       };
       if (!checking()) {
         this.loadContextPopoverDetails(cx);
+      }
+      return;
+    }
+
+    const usagePopover = props()?.usagePopover ?? null;
+    if (usagePopover) {
+      this.usagePopover = {
+        snapshot: usagePopover.snapshot ?? null,
+        lastUsage: usagePopover.lastUsage ?? null,
+      };
+      if (!checking()) {
+        this.loadUsagePopoverDetails(cx);
       }
       return;
     }
@@ -904,7 +927,6 @@ export default class ThiscloudGentlePanel extends View {
       this.composerPromptHistoryBySession = new Map();
       this.composerHistorySeededFiles = new Set();
       this.composerLastRange = { start: 0, end: 0 };
-      this.composerSuppressAcOnce = false;
       this.composerFilesRoot = null;
       this.composerFilesList = [];
       this.composerFilesLoading = false;
@@ -927,12 +949,9 @@ export default class ThiscloudGentlePanel extends View {
         this.syncComposerCursorRange();
         if (next !== this.composerText) {
           this.composerText = next;
-          if (this.composerSuppressAcOnce) {
-            this.composerSuppressAcOnce = false;
-            if (this.composerAc?.open) this.closeComposerAutocomplete();
-          } else {
-            this.updateComposerAutocomplete(next, cx);
-          }
+          const snap = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          leavePromptHistory(this.getComposerPromptHistory(snap));
+          this.updateComposerAutocomplete(next, cx);
           cx.notify();
         }
       });
@@ -1063,6 +1082,22 @@ export default class ThiscloudGentlePanel extends View {
     cx.timer.every(FALLBACK_POLL_MS, (cx) => {
       if (window()?.active === false) return;
       this.scheduleRefresh(cx, false);
+    });
+  }
+
+  loadUsagePopoverDetails(cx) {
+    const up = this.usagePopover;
+    if (!up) return;
+    const sessionFile = up.snapshot?.identity?.sessionFile ?? null;
+    if (!sessionFile) return;
+    cx.spawn(async (innerCx) => {
+      const jsonlRaw = await readTextFile(sessionFile).catch(() => null);
+      if (!jsonlRaw || !this.usagePopover) return;
+      const parsed = parseLastAssistantUsage(jsonlRaw);
+      if (parsed) {
+        this.usagePopover.lastUsage = parsed;
+        innerCx.notify();
+      }
     });
   }
 
@@ -2817,7 +2852,7 @@ export default class ThiscloudGentlePanel extends View {
       commands: extractSnapshotCommands(snapshot),
       files: this.composerFilesRoot === root ? this.composerFilesList : [],
       shellHistory: this.composerShellHistory,
-      limit: trigger.mode === "command" ? 60 : 8,
+      limit: trigger.mode === "command" ? 400 : 8,
     });
     if (!items.length) {
       if (this.composerAc?.open) {
@@ -3133,9 +3168,11 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (typeof res.text === "string") {
       if (this.composerAc?.open) this.closeComposerAutocomplete();
-      this.composerSuppressAcOnce = true;
-      this.composerInput.set_value(res.text);
+      // Set composerText BEFORE set_value so sync or async change events from
+      // programmatic recall see `next === this.composerText` and never reopen
+      // autocomplete or prematurely leave history browsing.
       this.composerText = res.text;
+      this.composerInput.set_value(res.text);
       const end = res.text.length;
       this.composerInput.set_selected_range?.({ start: end, end });
       this.composerLastRange = { start: end, end };
@@ -3279,6 +3316,7 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
         }
+        let blockedByOpenDialog = false;
         if (!delivered && isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
           const cmdRes = await dispatchSubmitCommand(snapshot, finalPrompt, writeTextFile);
           if (cmdRes.ok && cmdRes.outboxPath) {
@@ -3288,17 +3326,19 @@ export default class ThiscloudGentlePanel extends View {
             });
             if (receipt.ok) {
               delivered = true;
+            } else if (receipt.error?.code === "editor_not_active") {
+              blockedByOpenDialog = true;
             }
           }
         }
-        if (!delivered && isSlashOrBang && terminal && finalPrompt && /^[\x20-\x7e]{1,120}$/.test(finalPrompt)) {
+        if (!delivered && !blockedByOpenDialog && isSlashOrBang && terminal && finalPrompt && /^[\x20-\x7e]{1,120}$/.test(finalPrompt)) {
           const keyTokens = Array.from(finalPrompt).map((ch) => (ch === " " ? "space" : ch));
           const rk = await hc(["keys", terminal, ...keyTokens, "enter"]).catch(() => null);
           if (rk && rk.code === 0) {
             delivered = true;
           }
         }
-        if (!delivered && terminal && finalPrompt) {
+        if (!delivered && !blockedByOpenDialog && terminal && finalPrompt) {
           let r = await hc(["send", terminal, finalPrompt]).catch(() => null);
           if (!r || r.code !== 0) {
             r = await hc(["send", "--force", terminal, finalPrompt]).catch(() => null);
@@ -3388,12 +3428,16 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
-  openContextPopover(snapshot, ctx, event) {
+  openContextPopover(snapshot, ctx, event, options = {}) {
     if (!snapshot) return;
-    const width = 380;
-    const height = 580;
+    const expanded = Boolean(options?.sessionInfoOpen);
+    const width = CONTEXT_POPOVER_DIMENSIONS.width;
+    const height = resolveContextPopoverHeight(expanded, window()?.height);
+    const anchorEvent = event?.position
+      ? { position: { x: event.position.x, y: event.position.y } }
+      : options?.anchorEvent ?? null;
     const at = computeAnchoredPopupAt({
-      event,
+      event: anchorEvent,
       width,
       height,
       zoom: readHerdrZoom(settings()),
@@ -3413,6 +3457,44 @@ export default class ThiscloudGentlePanel extends View {
           snapshot,
           terminal: ctx?.terminal ?? null,
           machine: ctx?.machine ?? null,
+          anchorEvent,
+          sessionInfoOpen: expanded,
+          messageBreakdown: options?.messageBreakdown ?? null,
+          autoCompactEnabled: typeof options?.autoCompactEnabled === "boolean"
+            ? options.autoCompactEnabled
+            : undefined,
+        },
+      },
+    });
+  }
+
+  openUsagePopover(snapshot, event) {
+    if (!snapshot) return;
+    const previewModel = buildUsagePopoverModel(snapshot);
+    const expectedRows = previewModel.rows.length > 1 || (snapshot?.context?.tokens ?? 0) > 0
+      ? Math.max(4, previewModel.rows.length)
+      : previewModel.rows.length;
+    const width = USAGE_POPOVER_WIDTH;
+    const height = computeUsagePopoverHeight(expectedRows);
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        usagePopover: {
+          snapshot,
         },
       },
     });
@@ -5685,6 +5767,14 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.usagePopover) {
+      const up = this.usagePopover;
+      const usageModel = buildUsagePopoverModel(up.snapshot, { lastUsage: up.lastUsage });
+      return renderUsagePopover(usageModel, t, {
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
     if (this.contextPopover) {
       const cp = this.contextPopover;
       const model = buildComposerModel(cp.snapshot, {
@@ -5698,9 +5788,21 @@ export default class ThiscloudGentlePanel extends View {
         compactSent: cp.compactSent,
         copiedField: cp.copiedField,
         savingAutoCompact: cp.savingAutoCompact,
-        onToggleSessionInfo: (cx) => {
-          cp.sessionInfoOpen = !cp.sessionInfoOpen;
-          cx.notify();
+        onToggleSessionInfo: () => {
+          const nextExpanded = !cp.sessionInfoOpen;
+          const currentOverlay = props()?.overlay;
+          this.openContextPopover(
+            cp.snapshot,
+            { terminal: cp.terminal, machine: cp.machine },
+            null,
+            {
+              anchorEvent: cp.anchorEvent,
+              sessionInfoOpen: nextExpanded,
+              messageBreakdown: cp.messageBreakdown,
+              autoCompactEnabled: cp.autoCompactEnabled,
+            },
+          );
+          if (currentOverlay) closeOverlay(currentOverlay);
         },
         onCompactNow: (cx) => this.handleContextCompactNow(cx),
         onToggleAutoCompact: (next, cx) => this.handleContextToggleAutoCompact(next, cx),
@@ -5913,6 +6015,7 @@ export default class ThiscloudGentlePanel extends View {
         onSubmit: (cx) => this.handleComposerSubmit(cx),
         onStop: (cx) => this.handleComposerStop(cx),
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
+        onOpenUsagePopover: (e) => this.openUsagePopover(snapshot, e),
         onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
         onOpenEffort: (e) => this.handleComposerEffortClick(snapshot, e),
         onOpenModelPicker: (e) => this.handleComposerModelClick(snapshot, e),

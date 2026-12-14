@@ -1,21 +1,42 @@
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { Scrollbar, h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
+import { formatCompactTokens } from "./composer-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
 }
 
-function renderMetricCell(label, value, valueColor, t) {
+function renderTopMetricCell(label, value, valueColor, t, prominent = false) {
   return v_flex()
     .flex_1()
     .min_w(0)
-    .gap(2)
+    .gap(3)
     .child(div().text_size(9.5).font_semibold().text_color(t.muted).child(label))
-    .child(div().text_size(14.5).font_semibold().text_color(valueColor ?? t.foreground).child(String(value)));
+    .child(
+      div()
+        .text_size(prominent ? 22 : 15)
+        .font_semibold()
+        .text_color(valueColor ?? t.foreground)
+        .child(String(value)),
+    );
 }
 
-function renderTokenCell(label, value, t) {
+function renderDetailTile(label, value, valueColor, t) {
+  return v_flex()
+    .flex_1()
+    .min_w(0)
+    .p(9)
+    .gap(3)
+    .rounded(8)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.raised ?? t.background)
+    .child(div().text_size(9.5).font_semibold().text_color(t.muted).child(label))
+    .child(div().text_size(14).font_semibold().text_color(valueColor ?? t.foreground).child(String(value)));
+}
+
+function renderWellCell(label, value, t) {
   return v_flex()
     .flex_1()
     .min_w(0)
@@ -61,16 +82,23 @@ function renderSessionInfoRow(id, label, value, copiedField, t, doneColor, onCop
               isCopied
                 ? "mods/thiscloud-gentle-panel/icons/check.svg"
                 : "mods/thiscloud-gentle-panel/icons/copy-content.svg",
-            ).size(16),
+            ).size(15),
           ),
       ),
     );
 }
 
+function formatDetailCount(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return value >= 1000 ? formatCompactTokens(value) : String(Math.round(value));
+}
+
 /**
- * Renders the `#1` Contexto & Sesión floating popover matching the 4-section specification:
- * Contexto (with Compactar ahora, auto-compact checkbox, and collapsible Información de la sesión),
- * Totales de la sesión, Desglose de tokens, and Desglose de mensajes.
+ * Renders the Context popover matching `gentle-shell-gpui`:
+ * - Collapsed (default): compact card with USO / TOKENS USADOS / VENTANA DE CONTEXTO,
+ *   progress bar, advice, Compactar ahora, auto-compact toggle, and `▸ Información de la sesión`.
+ * - Expanded (`sessionInfoOpen = true`): reveals Totales de la sesión, Desglose de tokens,
+ *   Desglose de mensajes, and Conversación inside a true vertical scrollable viewport.
  */
 export function renderContextPopover(
   model,
@@ -101,53 +129,31 @@ export function renderContextPopover(
   const pct = Math.max(0, Math.min(100, model.context.percent));
   const fillWidthPct = pct > 0 ? Math.max(2, Math.round(pct)) : 0;
 
-  const sectionCard = (id) =>
+  const detailCard = (id) =>
     v_flex()
       .id(id)
       .w_full()
-      .p(12)
-      .gap(10)
+      .flex_shrink_0()
+      .p(11)
+      .gap(9)
       .rounded(10)
       .border(1)
       .border_color(t.border)
       .bg(t.chrome ?? t.background);
 
-  const contextSection = sectionCard("ctx-section-contexto")
-    .child(
-      h_flex()
-        .w_full()
-        .items_center()
-        .gap(6)
-        .text_color(t.foreground)
-        .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(19))
-        .child(div().flex_1().text_size(12.5).font_semibold().text_color(t.foreground).child("Contexto"))
-        .child(
-          div()
-            .id("ctx-popover-close")
-            .size(22)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(5)
-            .cursor_pointer()
-            .text_size(12)
-            .text_color(t.muted)
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip("Cerrar (Esc)")
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((_e, cx) => onClose?.(cx))
-            .child("✕"),
-        ),
-    )
+  const summaryBlock = v_flex()
+    .id("ctx-section-contexto")
+    .w_full()
+    .flex_shrink_0()
+    .gap(10)
     .child(
       h_flex()
         .w_full()
         .gap(12)
         .items_end()
-        .child(renderMetricCell("USO", model.context.percentLabel, toneColor, t))
-        .child(renderMetricCell("TOKENS USADOS", model.context.usedLabel, t.foreground, t))
-        .child(renderMetricCell("VENTANA DE CONTEXTO", model.context.windowLabel, t.foreground, t)),
+        .child(renderTopMetricCell("USO", model.context.percentLabel, toneColor, t, true))
+        .child(renderTopMetricCell("TOKENS USADOS", model.context.usedLabel, t.foreground, t, false))
+        .child(renderTopMetricCell("VENTANA DE CONTEXTO", model.context.windowLabel, t.foreground, t, false)),
     )
     .child(
       div()
@@ -163,9 +169,12 @@ export function renderContextPopover(
     .child(
       div()
         .w_full()
-        .text_size(11)
+        .text_size(11.2)
         .text_color(t.muted)
-        .child("Compactar resume la conversación para liberar contexto. Agrega qué conservar con /compact <instructions>."),
+        .child(
+          model.context.advice
+          || "Compactar resume la conversación para liberar contexto. Agrega qué conservar con /compact <instructions>.",
+        ),
     )
     .child(
       h_flex()
@@ -174,11 +183,11 @@ export function renderContextPopover(
         .child(
           h_flex()
             .id("ctx-compact-now-btn")
-            .px(11)
-            .py(5.5)
+            .px(12)
+            .py(6)
             .gap(6)
             .items_center()
-            .rounded(7)
+            .rounded(8)
             .cursor_pointer()
             .bg(compactSent ? doneColor : accentColor)
             .text_color(t.background)
@@ -190,11 +199,11 @@ export function renderContextPopover(
                 compactSent
                   ? "mods/thiscloud-gentle-panel/icons/check.svg"
                   : "mods/thiscloud-gentle-panel/icons/scissors.svg",
-              ).size(16),
+              ).size(15),
             )
             .child(
               div()
-                .text_size(11.5)
+                .text_size(12)
                 .font_semibold()
                 .text_color(t.background)
                 .child(compactSent ? "Compactación enviada" : "Compactar ahora"),
@@ -205,7 +214,7 @@ export function renderContextPopover(
       h_flex()
         .id("ctx-auto-compact-toggle")
         .w_full()
-        .gap(7)
+        .gap(8)
         .items_center()
         .cursor_pointer()
         .when(savingAutoCompact, (el) => el.opacity(0.6))
@@ -220,121 +229,122 @@ export function renderContextPopover(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(4)
+            .rounded(5)
             .border(1)
             .border_color(model.autoCompactEnabled ? accentColor : t.border)
             .bg(model.autoCompactEnabled ? accentColor : t.background)
             .text_color(t.background)
             .when(model.autoCompactEnabled, (box) =>
-              box.child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(14)),
+              box.child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(13)),
             ),
         )
         .child(
           div()
             .flex_1()
-            .text_size(11)
+            .text_size(11.5)
             .text_color(t.foreground)
             .child("Compactar automáticamente cuando esté casi lleno"),
         ),
     )
     .child(
-      div().w_full().h(1).bg(t.border),
-    )
-    .child(
       h_flex()
         .id("ctx-session-info-toggle")
         .w_full()
-        .py(2)
+        .py(5)
         .gap(6)
         .items_center()
         .justify_center()
-        .rounded(5)
+        .rounded(6)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_mouse_down("left", stopMouseDown)
         .on_click((_e, cx) => onToggleSessionInfo?.(cx))
-        .child(div().text_size(11).text_color(t.muted).child(sessionInfoOpen ? "▾" : "▸"))
-        .child(div().text_size(11.5).font_medium().text_color(t.foreground).child("Información de la sesión")),
-    )
-    .when(sessionInfoOpen, (card) =>
-      card.child(
-        v_flex()
-          .id("ctx-session-info-body")
-          .w_full()
-          .pt(4)
-          .gap(2)
-          .border_t(1)
-          .border_color(t.border)
-          .child(renderSessionInfoRow("conversation", "Conversación", model.sessionInfo.conversation, copiedField, t, doneColor, onCopyField))
-          .child(renderSessionInfoRow("project", "Proyecto", model.sessionInfo.project, copiedField, t, doneColor, onCopyField))
-          .child(renderSessionInfoRow("backend", "Backend", model.sessionInfo.backend, copiedField, t, doneColor, onCopyField))
-          .child(renderSessionInfoRow("model", "Modelo", model.sessionInfo.model, copiedField, t, doneColor, onCopyField))
-          .child(renderSessionInfoRow("effort", "Esfuerzo de razonamiento", model.sessionInfo.effort, copiedField, t, doneColor, onCopyField))
-          .child(renderSessionInfoRow("sessionId", "ID de la sesión", model.sessionInfo.sessionId, copiedField, t, doneColor, onCopyField))
-          .child(renderSessionInfoRow("sessionFile", "Archivo de la sesión", model.sessionInfo.sessionFile, copiedField, t, doneColor, onCopyField)),
-      ),
+        .child(div().text_size(11.5).text_color(t.muted).child(sessionInfoOpen ? "▾" : "▸"))
+        .child(div().text_size(12).font_medium().text_color(t.foreground).child("Información de la sesión")),
     );
 
-  const totalsSection = sectionCard("ctx-section-totals")
+  const totalsSection = detailCard("ctx-section-totals")
     .child(div().text_size(10).font_semibold().text_color(t.muted).child("TOTALES DE LA SESIÓN"))
     .child(
       h_flex()
         .w_full()
-        .gap(12)
-        .child(renderMetricCell("TOKENS TOTALES", model.totals.totalTokens, t.foreground, t))
-        .child(renderMetricCell("COSTO INFORMADO (USD)", model.totals.costUsd, warnColor, t)),
+        .gap(8)
+        .child(renderDetailTile("TOKENS TOTALES", formatDetailCount(model.totals.totalTokens), t.foreground, t))
+        .child(renderDetailTile("COSTO INFORMADO (USD)", model.totals.costUsd, warnColor, t)),
     )
     .child(
       h_flex()
         .w_full()
-        .gap(12)
-        .child(renderMetricCell("MENSAJES TOTALES", model.totals.totalMessages, t.foreground, t))
-        .child(renderMetricCell("LLAMADAS A HERRAMIENTAS", model.totals.toolCalls, t.foreground, t)),
+        .gap(8)
+        .child(renderDetailTile("MENSAJES TOTALES", formatDetailCount(model.totals.totalMessages), t.foreground, t))
+        .child(renderDetailTile("LLAMADAS A HERRAMIENTAS", formatDetailCount(model.totals.toolCalls), t.foreground, t)),
     );
 
-  const tokensSection = sectionCard("ctx-section-tokens")
+  const tokensSection = detailCard("ctx-section-tokens")
     .child(div().text_size(10).font_semibold().text_color(t.muted).child("DESGLOSE DE TOKENS"))
     .child(
       h_flex()
         .w_full()
         .gap(12)
-        .child(renderTokenCell("Tokens de entrada", model.tokenBreakdown.input, t))
-        .child(renderTokenCell("Tokens de salida", model.tokenBreakdown.output, t)),
+        .child(renderWellCell("Tokens de entrada", formatDetailCount(model.tokenBreakdown.input), t))
+        .child(renderWellCell("Tokens de salida", formatDetailCount(model.tokenBreakdown.output), t)),
     )
     .child(
       h_flex()
         .w_full()
         .gap(12)
-        .child(renderTokenCell("Lectura de caché", model.tokenBreakdown.cacheRead, t))
-        .child(renderTokenCell("Escritura de caché", model.tokenBreakdown.cacheWrite, t)),
+        .child(renderWellCell("Lectura de caché", formatDetailCount(model.tokenBreakdown.cacheRead), t))
+        .child(renderWellCell("Escritura de caché", formatDetailCount(model.tokenBreakdown.cacheWrite), t)),
     );
 
-  const messagesSection = sectionCard("ctx-section-messages")
+  const messagesSection = detailCard("ctx-section-messages")
     .child(div().text_size(10).font_semibold().text_color(t.muted).child("DESGLOSE DE MENSAJES"))
     .child(
       h_flex()
         .w_full()
         .gap(12)
-        .child(renderTokenCell("Mensajes del usuario", model.messageBreakdown.user, t))
-        .child(renderTokenCell("Mensajes del asistente", model.messageBreakdown.assistant, t)),
+        .child(renderWellCell("Mensajes del usuario", formatDetailCount(model.messageBreakdown.user), t))
+        .child(renderWellCell("Mensajes del asistente", formatDetailCount(model.messageBreakdown.assistant), t)),
     )
     .child(
       h_flex()
         .w_full()
         .gap(12)
-        .child(renderTokenCell("Resultados de herramientas", model.messageBreakdown.toolResults, t))
+        .child(renderWellCell("Resultados de herramientas", formatDetailCount(model.messageBreakdown.toolResults), t))
         .child(div().flex_1()),
     );
+
+  const conversationSection = detailCard("ctx-section-conversation")
+    .child(div().text_size(10).font_semibold().text_color(t.muted).child("CONVERSACIÓN"))
+    .child(
+      v_flex()
+        .id("ctx-session-info-body")
+        .w_full()
+        .gap(2)
+        .child(renderSessionInfoRow("conversation", "Conversación", model.sessionInfo.conversation, copiedField, t, doneColor, onCopyField))
+        .child(renderSessionInfoRow("project", "Proyecto", model.sessionInfo.project, copiedField, t, doneColor, onCopyField))
+        .child(renderSessionInfoRow("backend", "Backend", model.sessionInfo.backend, copiedField, t, doneColor, onCopyField))
+        .child(renderSessionInfoRow("model", "Modelo", model.sessionInfo.model, copiedField, t, doneColor, onCopyField))
+        .child(renderSessionInfoRow("effort", "Esfuerzo de razonamiento", model.sessionInfo.effort, copiedField, t, doneColor, onCopyField))
+        .child(renderSessionInfoRow("sessionId", "ID de la sesión", model.sessionInfo.sessionId, copiedField, t, doneColor, onCopyField))
+        .child(renderSessionInfoRow("sessionFile", "Archivo de la sesión", model.sessionInfo.sessionFile, copiedField, t, doneColor, onCopyField)),
+    );
+
+  const scrollChildren = sessionInfoOpen
+    ? [summaryBlock, totalsSection, tokensSection, messagesSection, conversationSection]
+    : [summaryBlock];
 
   return v_flex()
     .id("thiscloud-context-popover-root")
     .size_full()
     .min_h(0)
-    .p(10)
-    .rounded(12)
+    .p(14)
+    .gap(10)
+    .rounded(14)
     .border(1)
     .border_color(t.border)
-    .bg(t.background)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_lg()
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();
@@ -342,18 +352,51 @@ export function renderContextPopover(
       }
     })
     .child(
+      h_flex()
+        .w_full()
+        .flex_shrink_0()
+        .items_center()
+        .gap(7)
+        .text_color(t.muted)
+        .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(17))
+        .child(div().flex_1().text_size(13.5).font_medium().text_color(t.foreground).child("Contexto"))
+        .child(
+          div()
+            .id("ctx-popover-close")
+            .size(22)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .cursor_pointer()
+            .text_size(11.5)
+            .text_color(t.muted)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("Cerrar (Esc)")
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, cx) => onClose?.(cx))
+            .child("✕"),
+        ),
+    )
+    .child(
       v_flex()
-        .id("ctx-popover-scroll")
+        .relative()
         .flex_1()
         .min_h(0)
         .w_full()
-        .gap(8)
-        .overflow_y_scrollbar()
-        .mode("hover")
-        .track_scroll(scrollHandle)
-        .child(contextSection)
-        .child(totalsSection)
-        .child(tokensSection)
-        .child(messagesSection),
+        .child(
+          v_flex()
+            .id("ctx-popover-scroll")
+            .size_full()
+            .gap(10)
+            .when(sessionInfoOpen, (el) => el.pr(6))
+            .overflow_y_scroll()
+            .track_scroll(scrollHandle)
+            .children(scrollChildren),
+        )
+        .when(sessionInfoOpen, (el) =>
+          el.child(Scrollbar.vertical("ctx-popover-scroll").mode("hover").absolute().inset_0()),
+        ),
     );
 }

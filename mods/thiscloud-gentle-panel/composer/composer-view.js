@@ -708,6 +708,7 @@ export function renderComposerBar(
     onSubmit,
     onStop,
     onOpenContextPopover,
+    onOpenUsagePopover,
     onOpenPlanLimits,
     onOpenEffort,
     onOpenModelPicker,
@@ -1142,10 +1143,10 @@ export function renderComposerBar(
             .bg(t.raised ?? t.hover)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
-            .tooltip(`Costo de la sesión: ${model.totals.costUsd} · Clic para ver detalles`)
+            .tooltip(`Costo de la sesión: ${model.totals.costUsd} · Clic para ver uso`)
             .on_mouse_down("left", (e, cx) => {
               cx.stop_propagation();
-              onOpenContextPopover?.(e, cx);
+              (onOpenUsagePopover ?? onOpenContextPopover)?.(e, cx);
             })
             .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(model.costShort)),
         )

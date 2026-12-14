@@ -999,6 +999,9 @@ export function submitTextViaPiEditor(editorContainer, text) {
   if (typeof text !== "string" || !text.trim()) {
     return { ok: false, code: "empty_text", error: "Texto vacío" };
   }
+  if (!editorContainer) {
+    return { ok: false, code: "editor_not_hooked", error: "El editor de Pi aún no está enlazado" };
+  }
   if (!isPlainEditorContainer(editorContainer)) {
     return { ok: false, code: "editor_not_active", error: "El editor de Pi no está activo (hay un diálogo abierto)" };
   }
