@@ -3,6 +3,8 @@
  * and the `#1` Contexto & Sesión popover.
  */
 
+import { buildPlanLimitsPopoverModel } from "./plan-limits-model.js";
+
 const SYNTHETIC_PROMPT_PREFIX = /^<hc>\s*\/(?:reload|compact|new)\b/i;
 
 export function formatFriendlyModelName(rawId) {
@@ -169,6 +171,7 @@ export function buildComposerModel(snapshot, options = {}) {
   const project = snapshot?.project ?? {};
   const permission = snapshot?.permission ?? {};
   const changes = snapshot?.changes ?? {};
+  const review = snapshot?.review ?? null;
   const breakdown = options.messageBreakdown ?? null;
 
   const rawPercent = typeof ctx.percent === "number" && Number.isFinite(ctx.percent)
@@ -206,6 +209,13 @@ export function buildComposerModel(snapshot, options = {}) {
 
   const changesCount = Array.isArray(changes.files) ? changes.files.length : 0;
   const isWorking = snapshot?.activity?.state === "working";
+  const planLimits = buildPlanLimitsPopoverModel(snapshot, {
+    nowMs: options.nowMs ?? Date.now(),
+    refreshing: Boolean(options.refreshingUsage),
+  });
+  const reviewEnabled = Boolean(
+    review && (review.effective === "enabled" || review.enabled === true),
+  );
   const cwd = project.cwd || identity.realCwd || identity.cwd || "";
   const backend = typeof options.machine === "string" && options.machine.trim()
     ? options.machine.trim()
@@ -251,6 +261,16 @@ export function buildComposerModel(snapshot, options = {}) {
     provider,
     modelLabel,
     effortLabel,
+    planLimits: {
+      ...planLimits,
+      hasWindows: planLimits.hasData,
+    },
+    reviewMode: {
+      enabled: reviewEnabled,
+      tooltip: reviewEnabled
+        ? "Modo revisión (RDD): activo"
+        : "Modo revisión (RDD): desactivado",
+    },
     changesCount,
     isYolo,
     isSuperYolo,
@@ -268,4 +288,26 @@ export function buildComposerModel(snapshot, options = {}) {
       sessionFile: typeof identity.sessionFile === "string" && identity.sessionFile ? identity.sessionFile : "—",
     },
   };
+}
+
+/**
+ * Returns true ONLY when `snapshot.pendingQuestion` represents a real interactive
+ * blocking question (non-empty question text, selectable options, or an active tool call).
+ * Empty synthetic TUI prompts (`promptKind: "custom"`, `question: ""`, `options: []`)
+ * must NOT bypass multimodal `thiscloud-inbox` image delivery.
+ */
+export function isBlockingPendingQuestion(pendingQuestion) {
+  if (!pendingQuestion || typeof pendingQuestion !== "object") return false;
+  if (typeof pendingQuestion.tool === "string" && pendingQuestion.tool.trim().length > 0) return true;
+  if (typeof pendingQuestion.toolCallId === "string" && pendingQuestion.toolCallId.trim().length > 0) return true;
+  if (typeof pendingQuestion.question === "string" && pendingQuestion.question.trim().length > 0) return true;
+  if (Array.isArray(pendingQuestion.options) && pendingQuestion.options.length > 0) return true;
+  if (Array.isArray(pendingQuestion.questions)) {
+    for (const q of pendingQuestion.questions) {
+      if (!q || typeof q !== "object") continue;
+      if (typeof q.question === "string" && q.question.trim().length > 0) return true;
+      if (Array.isArray(q.options) && q.options.length > 0) return true;
+    }
+  }
+  return false;
 }

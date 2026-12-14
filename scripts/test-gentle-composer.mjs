@@ -2,30 +2,142 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
   buildComposerModel,
   formatFriendlyModelName,
+  isBlockingPendingQuestion,
   normalizeComposerPrompt,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
+  DESKTOP_ACTION_SCHEMA,
+  THISCLOUD_CLEAR_PROFILE_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  THISCLOUD_RELOAD_CREDENTIALS_SCHEMA,
+  THISCLOUD_SET_MODEL_SCHEMA,
+  THISCLOUD_SET_PERMISSION_SCHEMA,
+  THISCLOUD_SET_THINKING_SCHEMA,
+  buildApplyProfileAction,
+  buildThiscloudClearProfileAction,
+  buildThiscloudModelsCatalogPath,
+  buildThiscloudReloadCredentialsAction,
+  buildThiscloudSetModelAction,
+  buildThiscloudSetThinkingAction,
+  dispatchApplyProfile,
+  dispatchThiscloudClearProfile,
+  dispatchThiscloudReloadCredentials,
+  dispatchThiscloudSetModel,
+  dispatchThiscloudSetThinkingLevel,
   buildOutboxActionPath,
+  buildSetPermissionModeAction,
   buildThiscloudOutboxPath,
+  buildThiscloudSetPermissionAction,
   dispatchMultimodalPrompt,
   dispatchSendPrompt,
+  dispatchSetPermissionMode,
+  dispatchThiscloudSetPermissionMode,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
 import {
+  buildFallbackModelsCatalog,
+  buildModelPickerSections,
+  filterModelsForPicker,
+  formatContextWindowBadge,
+  parseModelsCatalog,
+} from "../mods/thiscloud-gentle-panel/composer/model-picker-model.js";
+import {
+  applyRouteToAllSubagentsInDoc,
+  buildProfileRoleRows,
+  createProfileInDoc,
+  deleteProfileInDoc,
+  duplicateProfileInDoc,
+  isProfilesDocDirty,
+  isValidProfileName,
+  listProfileNames,
+  parseProfilesDocument,
+  renameProfileInDoc,
+  resolveProfilesJsonPath,
+  serializeProfilesDocument,
+  setDefaultProfileInDoc,
+  suggestDuplicateName,
+  updateProfileRoleInDoc,
+} from "../mods/thiscloud-gentle-panel/composer/profiles-modal-model.js";
+import {
+  buildProviderGroups,
+  parseProvidersListOutput,
+  providerInitial,
+} from "../mods/thiscloud-gentle-panel/composer/providers-modal-model.js";
+import {
+  consumeResponseFileOnce,
+  sweepStaleProviderRuns,
+  validateLoginFlowArgs,
+} from "../mods/thiscloud-gentle-panel/composer/providers-helper.mjs";
+import {
+  PERMISSION_MODES,
+  PERMISSION_MODE_SCHEMA,
+  buildPermissionsPopoverModel,
+  isPermissionModeEscalation,
+  normalizePermissionMode,
+  resolvePermissionModeVisual,
+  resolvePermissionPolicyPath,
+  serializePermissionModePolicy,
+} from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
+import {
+  computeAnchoredPopupAt,
+  computeZoomAdjustedDelta,
+  readHerdrZoom,
+} from "../mods/thiscloud-gentle-panel/overlay-geometry.js";
+import {
+  buildPlanLimitsPopoverModel,
+  formatPlanStatusText,
+  formatResetClockLabel,
+  formatWindowDisplayLabel,
+  planLimitTone,
+} from "../mods/thiscloud-gentle-panel/composer/plan-limits-model.js";
+import {
+  buildLocalStatsSummary,
+  buildUsageSubscriptionCards,
+  formatUsageProviderTitle,
+  parseLocalSessionStats,
+  subscriptionBarTone,
+} from "../mods/thiscloud-gentle-panel/composer/usage-modal-model.js";
+import { collectLocalStatsForDirs } from "../mods/thiscloud-gentle-panel/composer/local-stats-collector.mjs";
+import {
+  buildEffortPopoverModel,
+  effortFillWidth,
+  effortFraction,
+  effortKnobLeft,
+  effortStep,
+  readHideThinkingBlock,
+  toggleHideThinkingBlockInSettings,
+} from "../mods/thiscloud-gentle-panel/composer/effort-model.js";
+import {
+  ATTACH_MENU_OPTIONS,
   appendComposerAttachments,
+  buildFilteredFilePickerPlan,
   buildPromptWithAttachments,
   classifyAttachmentPath,
+  isSupportedAttachmentForKind,
   removeComposerAttachment,
 } from "../mods/thiscloud-gentle-panel/composer/attachments-model.js";
+import {
+  TRANSCRIBE_JOB_SCHEMA,
+  buildTranscriptionBannerModel,
+  formatDurationClock,
+  formatEtaRemaining,
+  parseTranscribeJobState,
+} from "../mods/thiscloud-gentle-panel/composer/transcription-model.js";
+import {
+  DEFAULT_TRANSCRIBE_SLICE,
+  buildIsolatedTranscribeLaunch,
+  buildTranscribeJobPaths,
+  resolveTranscribeScriptPath,
+} from "../extensions/thiscloud-herdr-transcribe/runner.mjs";
 import {
   classifyMascotRole,
   collectActiveMascots,
@@ -402,5 +514,958 @@ test("voice-isolation launches voice bridge inside dedicated pi-voice.slice outs
     const out = execFileSync(probeLaunch.command, probeLaunch.args, { encoding: "utf8" }).trim();
     assert.match(out, /pi-voice\.slice/);
     assert.doesNotMatch(out, /herdr/i);
+  }
+});
+
+test("clip attachment dropdown defines Imagen/Audio/Video with filtered file pickers, audio numbering, and transcriber icons", () => {
+  assert.deepEqual(
+    ATTACH_MENU_OPTIONS.map((o) => o.kind),
+    ["image", "audio", "video"],
+  );
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const opt of ATTACH_MENU_OPTIONS) {
+    assert.equal(fs.existsSync(path.join(repoRoot, opt.icon)), true, `missing icon ${opt.icon}`);
+  }
+
+  assert.equal(classifyAttachmentPath("/mock/nota.m4a"), "audio");
+  assert.equal(classifyAttachmentPath("/mock/reunion.OPUS"), "audio");
+  assert.equal(classifyAttachmentPath("/mock/clip.mkv"), "video");
+  assert.equal(classifyAttachmentPath("/mock/foto.webp"), "image");
+
+  assert.equal(isSupportedAttachmentForKind("/mock/voz.mp3", "audio"), true);
+  assert.equal(isSupportedAttachmentForKind("/mock/foto.png", "audio"), false);
+  assert.equal(isSupportedAttachmentForKind("/mock/demo.mp4", "video"), true);
+  assert.equal(isSupportedAttachmentForKind("/mock/voz.wav", "video"), false);
+  assert.equal(isSupportedAttachmentForKind("/mock/foto.jpg", "image"), true);
+
+  const audioPlan = buildFilteredFilePickerPlan("audio");
+  assert.match(audioPlan.zenityFilter, /\*\.mp3/);
+  assert.match(audioPlan.zenityFilter, /\*\.m4a/);
+  assert.match(audioPlan.zenityFilter, /\*\.opus/);
+  assert.match(audioPlan.zenityFilter, /\*\.flac/);
+  assert.doesNotMatch(audioPlan.zenityFilter, /\*\.mp4/);
+
+  const videoPlan = buildFilteredFilePickerPlan("video");
+  assert.match(videoPlan.zenityFilter, /\*\.mp4/);
+  assert.match(videoPlan.zenityFilter, /\*\.mkv/);
+  assert.match(videoPlan.zenityFilter, /\*\.mov/);
+  assert.doesNotMatch(videoPlan.zenityFilter, /\*\.mp3/);
+
+  const imagePlan = buildFilteredFilePickerPlan("image");
+  assert.match(imagePlan.zenityFilter, /\*\.png/);
+  assert.match(imagePlan.zenityFilter, /\*\.webp/);
+
+  const mixed = appendComposerAttachments([], [
+    { uid: "i1", sourcePath: "/mock/screen.png", stagedAbsPath: "/staged/i1.png", previewRelPath: "data/i1.png" },
+    { uid: "a1", sourcePath: "/mock/llamada.m4a" },
+    { uid: "v1", sourcePath: "/mock/demo.mp4" },
+  ]);
+  assert.deepEqual(
+    mixed.map((m) => m.label),
+    ["Imagen 1", "Audio 1", "Video 1"],
+  );
+
+  const built = buildPromptWithAttachments("Transcribí Audio 1 y Video 1 usando Imagen 1 de contexto", mixed);
+  assert.equal(built.hasAttachments, true);
+  assert.equal(built.hasImages, true);
+  assert.equal(built.hasTranscribableMedia, true);
+  assert.match(built.text, /\[Audio 1\] llamada\.m4a/);
+  assert.match(built.text, /thiscloud_transcribe_media/);
+  assert.match(built.text, /NO uses Read sobre archivos de audio\/video/);
+  assert.match(built.text, /\[Video 1\] demo\.mp4/);
+});
+
+test("isBlockingPendingQuestion ignores empty synthetic TUI prompts so multimodal image delivery is never bypassed", () => {
+  assert.equal(isBlockingPendingQuestion(null), false);
+  assert.equal(isBlockingPendingQuestion(undefined), false);
+  assert.equal(
+    isBlockingPendingQuestion({
+      kind: "prompt",
+      tool: null,
+      toolCallId: null,
+      question: "",
+      header: null,
+      options: [],
+      questions: [{ question: "", header: null, options: [] }],
+      promptKind: "custom",
+      terminalOnly: true,
+    }),
+    false,
+  );
+  assert.equal(isBlockingPendingQuestion({ kind: "prompt", question: "¿Continuar?", options: [] }), true);
+  assert.equal(isBlockingPendingQuestion({ kind: "choice", question: "", options: ["Sí", "No"] }), true);
+  assert.equal(isBlockingPendingQuestion({ kind: "prompt", tool: "ask_user_choice", question: "" }), true);
+});
+
+test("transcription-model parses live progress/ETA jobs and runner builds isolated faster-whisper uv launch", () => {
+  assert.equal(formatDurationClock(125), "2:05");
+  assert.equal(formatDurationClock(3661), "1:01:01");
+  assert.equal(formatEtaRemaining(14, "transcribing"), "~14s restantes");
+  assert.equal(formatEtaRemaining(85, "transcribing"), "~1m 25s restantes");
+  assert.equal(formatEtaRemaining(12, "loading_model"), "Cargando modelo · ~12s restantes");
+
+  const now = Date.parse("2026-12-13T18:30:00.000Z");
+  const activeJob = parseTranscribeJobState(
+    JSON.stringify({
+      schema: TRANSCRIBE_JOB_SCHEMA,
+      jobId: "tr_1",
+      sessionId: "sess-1",
+      label: "Audio 1",
+      fileName: "reunion.m4a",
+      mediaKind: "audio",
+      sourcePath: "/mock/reunion.m4a",
+      outputPath: "/mock/reunion.transcript.md",
+      status: "transcribing",
+      device: "cuda",
+      model: "large-v3",
+      totalSec: 180,
+      processedSec: 90,
+      percent: 50,
+      etaSec: 8,
+      updatedAt: "2026-12-13T18:29:59.000Z",
+    }),
+  );
+  const doneJob = parseTranscribeJobState(
+    JSON.stringify({
+      schema: TRANSCRIBE_JOB_SCHEMA,
+      jobId: "tr_2",
+      sessionId: "sess-1",
+      label: "Video 1",
+      fileName: "clip.mp4",
+      mediaKind: "video",
+      sourcePath: "/mock/clip.mp4",
+      outputPath: "/mock/clip.transcript.md",
+      status: "done",
+      device: "cuda",
+      totalSec: 60,
+      processedSec: 60,
+      percent: 100,
+      etaSec: 0,
+      finishedAt: "2026-12-13T18:29:50.000Z",
+      updatedAt: "2026-12-13T18:29:50.000Z",
+    }),
+  );
+
+  const banner = buildTranscriptionBannerModel([doneJob, activeJob], { nowMs: now });
+  assert.equal(banner.hasVisible, true);
+  assert.equal(banner.activeCount, 1);
+  assert.equal(banner.jobs[0].jobId, "tr_1");
+  assert.equal(banner.jobs[0].deviceBadge, "GPU");
+  assert.equal(banner.jobs[0].timeRangeText, "1:30 / 3:00");
+  assert.equal(banner.jobs[0].etaText, "~8s restantes");
+  assert.equal(banner.jobs[1].isDone, true);
+
+  const dismissed = buildTranscriptionBannerModel([doneJob], {
+    nowMs: now,
+    dismissedIds: new Set(["tr_2"]),
+  });
+  assert.equal(dismissed.hasVisible, false);
+
+  const scriptPath = resolveTranscribeScriptPath();
+  assert.equal(fs.existsSync(scriptPath), true);
+  const paths = buildTranscribeJobPaths("/mock/agent", "sess-1", "tr_99", "/mock/audio.m4a");
+  assert.match(paths.statusPath, /thiscloud-transcribe\/sess-1\/tr_99\.json$/);
+  assert.match(paths.outputPath, /tr_99-audio\.transcript\.md$/);
+
+  const launch = buildIsolatedTranscribeLaunch(scriptPath, {
+    inputPath: "/mock/audio.m4a",
+    outputPath: paths.outputPath,
+    statusPath: paths.statusPath,
+    jobId: "tr_99",
+    sessionId: "sess-1",
+    label: "Audio 1",
+    mediaKind: "audio",
+  });
+  assert.equal(launch.command, "sh");
+  assert.equal(launch.slice, DEFAULT_TRANSCRIBE_SLICE);
+  assert.equal(launch.args.includes("faster-whisper"), true);
+  assert.equal(launch.args.includes("av>=16,<17"), true);
+  assert.equal(launch.args.includes("nvidia-cublas-cu12"), true);
+  assert.equal(launch.args.includes("nvidia-cudnn-cu12>=9"), true);
+});
+
+test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERMISOS and Gentle Shell policy", async () => {
+  assert.deepEqual(
+    PERMISSION_MODES.map((m) => m.id),
+    ["normal", "auto", "yolo", "super-yolo"],
+  );
+  assert.equal(normalizePermissionMode("SUPER_YOLO"), "super-yolo");
+  assert.equal(normalizePermissionMode("unknown"), "normal");
+
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  for (const mode of PERMISSION_MODES) {
+    assert.equal(fs.existsSync(path.join(repoRoot, mode.icon)), true, `missing icon ${mode.icon}`);
+    const vis = resolvePermissionModeVisual(mode.id, {
+      muted: "#a695a8",
+      accent: "#e884b0",
+      inProgress: "#e5c07b",
+      blocked: "#e06c75",
+    });
+    assert.match(vis.tileBg, /^#[0-9a-fA-F]{8}$/);
+  }
+
+  const snap = {
+    identity: { sessionId: "sess-perm", agentDir: "/mock/home/.gentle-shell/agent" },
+    permission: { mode: "super-yolo", defaultMode: "super-yolo" },
+  };
+  const pm = buildPermissionsPopoverModel(snap);
+  assert.equal(pm.currentId, "super-yolo");
+  assert.equal(pm.activeRowId, "super-yolo");
+  assert.equal(pm.footerText, "Se aplica ahora a esta conversación y a las nuevas.");
+
+  const pendingPm = buildPermissionsPopoverModel(snap, { pendingMode: "normal" });
+  assert.equal(pendingPm.pendingId, "normal");
+  assert.equal(pendingPm.activeRowId, "normal");
+  assert.match(pendingPm.footerText, /Cambiará a Normal al terminar el turno/);
+
+  // Differing saved defaultMode on an idle session must NOT be shown as a pending mid-turn switch
+  const divergedDefault = buildPermissionsPopoverModel({
+    identity: { sessionId: "sess-perm", agentDir: "/mock/home/.gentle-shell/agent" },
+    permission: { mode: "yolo", defaultMode: "super-yolo" },
+  });
+  assert.equal(divergedDefault.currentId, "yolo");
+  assert.equal(divergedDefault.pendingId, null);
+  assert.equal(divergedDefault.activeRowId, "yolo");
+  assert.equal(divergedDefault.footerText, "Se aplica ahora a esta conversación y a las nuevas.");
+
+  assert.equal(isPermissionModeEscalation("yolo", "super-yolo"), true);
+  assert.equal(isPermissionModeEscalation("super-yolo", "yolo"), false);
+  assert.equal(isPermissionModeEscalation("normal", "normal"), false);
+
+  assert.equal(
+    resolvePermissionPolicyPath("/mock/home/.gentle-shell/agent"),
+    "/mock/home/.gentle-shell/gentle-ai/permission-mode.json",
+  );
+  const serialized = JSON.parse(serializePermissionModePolicy("super-yolo"));
+  assert.deepEqual(serialized, { schema: PERMISSION_MODE_SCHEMA, mode: "super-yolo" });
+
+  const action = buildSetPermissionModeAction("sess-perm", "super-yolo");
+  assert.equal(action.kind, "set_permission_mode");
+  assert.deepEqual(action.args, { mode: "super-yolo" });
+  assert.equal(buildSetPermissionModeAction("sess-perm", "invalid"), null);
+
+  const writes = [];
+  const res = await dispatchSetPermissionMode(snap, "yolo", async (target, content) => {
+    writes.push({ target, content });
+  });
+  assert.equal(res.ok, true);
+  assert.equal(writes.length, 1);
+  assert.equal(JSON.parse(writes[0].content).kind, "set_permission_mode");
+  assert.deepEqual(JSON.parse(writes[0].content).args, { mode: "yolo" });
+
+  const tcAction = buildThiscloudSetPermissionAction("sess-perm", "super-yolo", true);
+  assert.equal(tcAction.schema, THISCLOUD_SET_PERMISSION_SCHEMA);
+  assert.equal(tcAction.mode, "super-yolo");
+  assert.equal(tcAction.persist, true);
+  const tcWrites = [];
+  const tcRes = await dispatchThiscloudSetPermissionMode(snap, "super-yolo", async (target, content) => {
+    tcWrites.push({ target, content });
+  });
+  assert.equal(tcRes.ok, true);
+  assert.match(tcRes.path, /thiscloud-inbox\/sess-perm\//);
+  assert.match(tcRes.outboxPath, /thiscloud-outbox\/sess-perm\//);
+  assert.equal(JSON.parse(tcWrites[0].content).mode, "super-yolo");
+
+  // Negative & security cases for native permission IPC
+  assert.equal(buildThiscloudSetPermissionAction("sess-perm", "invalid-mode", true), null);
+  assert.equal(buildThiscloudSetPermissionAction("sess-perm", "yolo", true, "2026-12-13T00:00:00Z", "../evil"), null);
+  assert.equal(buildThiscloudSetPermissionAction("", "yolo", true), null);
+  const missingCtxRes = await dispatchThiscloudSetPermissionMode(null, "yolo", async () => {});
+  assert.equal(missingCtxRes.ok, false);
+  assert.equal(missingCtxRes.reason, "missing_session_context");
+  const badModeDispatch = await dispatchThiscloudSetPermissionMode(snap, "invalid-mode", async () => {});
+  assert.equal(badModeDispatch.ok, false);
+  assert.equal(badModeDispatch.reason, "invalid_action");
+
+  // Traversal sessionId must be hashed to a 64-hex SHA-256 slug, never interpolated raw
+  const travSnap = {
+    identity: { sessionId: "../../etc/passwd", agentDir: "/mock/home/.gentle-shell/agent" },
+  };
+  const travWrites = [];
+  const travRes = await dispatchThiscloudSetPermissionMode(travSnap, "normal", async (target, content) => {
+    travWrites.push({ target, content });
+  });
+  assert.equal(travRes.ok, true);
+  assert.match(travRes.path, /\/desktop\/thiscloud-inbox\/[a-f0-9]{64}\/act_/);
+  assert.doesNotMatch(travRes.path, /\.\./);
+});
+
+test("overlay-geometry scales anchored popups and floating resize deltas cleanly for any Herdr zoom level", () => {
+  assert.equal(readHerdrZoom({ zoom: 0.9 }), 0.9);
+  assert.equal(readHerdrZoom({ zoom: 0 }), 1);
+  assert.equal(readHerdrZoom(null), 1);
+  assert.equal(readHerdrZoom({ zoom: 10 }), 4);
+
+  // PERMISOS popover: right-aligned and 10px above trigger at zoom 0.9
+  const bounds = { x: 900, y: 1000, width: 30, height: 30 };
+  const zoom = 0.9;
+  const permAt = computeAnchoredPopupAt({
+    event: { bounds },
+    width: 340,
+    height: 380,
+    zoom,
+    align: "right",
+    placement: "above",
+    gap: 10,
+  });
+  assert.equal(permAt.x + Math.round(340 * zoom), bounds.x + bounds.width);
+  assert.equal(permAt.y + Math.round(380 * zoom), bounds.y - 10);
+
+  // Attach popover: left-aligned and 10px above trigger at zoom 1.25
+  const attachAt = computeAnchoredPopupAt({
+    event: { bounds: { x: 400, y: 1000, width: 32, height: 32 } },
+    width: 240,
+    height: 204,
+    zoom: 1.25,
+    align: "left",
+    placement: "above",
+    gap: 10,
+  });
+  assert.equal(attachAt.x, 400);
+  assert.equal(attachAt.y + Math.round(204 * 1.25), 1000 - 10);
+
+  // Context menu below trigger at zoom 0.9
+  const menuAt = computeAnchoredPopupAt({
+    event: { bounds: { x: 1200, y: 120, width: 24, height: 24 } },
+    width: 235,
+    height: 200,
+    zoom: 0.9,
+    align: "right",
+    placement: "below",
+    gap: 6,
+  });
+  assert.equal(menuAt.x, Math.round(1200 + 24 - 235 * 0.9));
+  assert.equal(menuAt.y, 120 + 24 + 6);
+
+  // Missing event coordinates fall back cleanly to "pointer"
+  assert.equal(computeAnchoredPopupAt({ event: null, width: 340, height: 380, zoom: 0.9 }), "pointer");
+
+  // Floating window resize delta converts window px -> logical px 1:1
+  const delta = computeZoomAdjustedDelta({ x: 190, y: 245 }, { x: 100, y: 200 }, 0.9);
+  assert.equal(Math.round(delta.dx), 100);
+  assert.equal(Math.round(delta.dy), 50);
+});
+
+test("buildComposerModel extracts planLimits max usedPercent and reviewMode state for Gentle GPUI toolbar", () => {
+  const model = buildComposerModel({
+    model: { id: "gemini-4-neon", provider: "agy-cli", effort: "medium" },
+    context: { percent: 12, tokens: 120_000, window: 1_000_000 },
+    stats: { cost: 1.09 },
+    changes: { files: [{ path: "a.js" }, { path: "b.js" }] },
+    usage: {
+      plan: "Antigravity CLI",
+      limits: [
+        { name: "Gemini", windows: [{ label: "Weekly", usedPercent: 4 }, { label: "5h", usedPercent: 19 }] },
+        { name: "Claude", windows: [{ label: "5h", usedPercent: 12 }] },
+      ],
+    },
+    review: { effective: "enabled" },
+  });
+  assert.equal(model.planLimits.hasWindows, true);
+  assert.equal(model.planLimits.percent, 19);
+  assert.equal(model.planLimits.percentLabel, "19%");
+  assert.equal(model.planLimits.tone, "ok");
+  assert.match(model.planLimits.tooltip, /19%/);
+  assert.equal(model.reviewMode.enabled, true);
+  assert.equal(model.costShort, "$ 1.09");
+  assert.equal(model.changesCount, 2);
+
+  const offModel = buildComposerModel({ usage: null, review: null });
+  assert.equal(offModel.planLimits.hasWindows, false);
+  assert.equal(offModel.reviewMode.enabled, false);
+});
+
+test("plan-limits-model sorts windows shortest-first, handles multi-group and multi-provider scopes, reset clocks, and 80/95 thresholds", () => {
+  const nowMs = 1_800_000_000_000;
+  assert.equal(formatWindowDisplayLabel("5h"), "5-hour limit");
+  assert.equal(formatWindowDisplayLabel("Weekly"), "Weekly · all models");
+  assert.equal(planLimitTone(79), "ok");
+  assert.equal(planLimitTone(80), "warning");
+  assert.equal(planLimitTone(95), "danger");
+  assert.equal(planLimitTone(10, true), "danger");
+  assert.equal(formatPlanStatusText("stale"), "desactualizado");
+  assert.equal(formatPlanStatusText("pending"), "actualizando…");
+  assert.equal(formatPlanStatusText("ok", nowMs - 180_000, nowMs), "actualizado hace 3 min");
+  assert.equal(formatResetClockLabel(nowMs + 7_500_000, nowMs), "reinicia en 2h 5m");
+
+  const single = buildPlanLimitsPopoverModel(
+    {
+      usage: {
+        provider: "agy-cli",
+        plan: "Antigravity CLI",
+        status: "stale",
+        fetchedAt: nowMs - 300_000,
+        limits: [
+          {
+            name: "Gemini Models",
+            limitReached: false,
+            windows: [
+              { label: "Weekly", usedPercent: 19, windowSeconds: 604800, resetAt: nowMs + 86_400_000 },
+              { label: "5h", usedPercent: 2, windowSeconds: 18000, resetAt: nowMs + 3_600_000 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            limitReached: false,
+            windows: [
+              { label: "Weekly", usedPercent: 0, windowSeconds: 604800, resetAt: null },
+              { label: "5h", usedPercent: 0, windowSeconds: 18000, resetAt: null },
+            ],
+          },
+        ],
+      },
+    },
+    { nowMs },
+  );
+  assert.equal(single.hasData, true);
+  assert.equal(single.title, "Límites de uso del plan · Antigravity CLI");
+  assert.equal(single.percent, 19);
+  assert.equal(single.triggerLabel, "19%");
+  assert.equal(single.isStale, true);
+  assert.equal(single.statusText, "desactualizado");
+  assert.equal(single.rows.length, 4);
+  // Shortest windows (5h) come before Weekly windows
+  assert.equal(single.rows[0].label, "5-hour limit");
+  assert.equal(single.rows[0].groupName, "Gemini Models");
+  assert.equal(single.rows[0].percent, 2);
+  assert.equal(single.rows[1].label, "5-hour limit");
+  assert.equal(single.rows[1].groupName, "Claude and GPT models");
+  assert.equal(single.rows[2].label, "Weekly · all models");
+  assert.equal(single.rows[2].percent, 19);
+  assert.equal(single.rows[3].label, "Weekly · all models");
+
+  // Multi-provider profile orders most pressing first and adds +N badge
+  const mixed = buildPlanLimitsPopoverModel(
+    {
+      usage: {
+        providers: [
+          {
+            provider: "claude",
+            plan: "max",
+            status: "ok",
+            fetchedAt: nowMs - 30_000,
+            limits: [{ name: "All", windows: [{ label: "5h", usedPercent: 42, windowSeconds: 18000 }] }],
+          },
+          {
+            provider: "agy-cli",
+            plan: "Antigravity CLI",
+            status: "ok",
+            fetchedAt: nowMs - 30_000,
+            limits: [{ name: "Gemini", windows: [{ label: "5h", usedPercent: 84, windowSeconds: 18000 }] }],
+          },
+        ],
+      },
+    },
+    { nowMs },
+  );
+  assert.equal(mixed.percent, 84);
+  assert.equal(mixed.tone, "warning");
+  assert.equal(mixed.triggerLabel, "84% +1");
+  assert.equal(mixed.providers.length, 2);
+  assert.equal(mixed.providers[0].row.percent, 84);
+});
+
+test("usage-modal-model aggregates subscription cards across sessions and computes local stats by range", () => {
+  const nowMs = 1_800_000_000_000;
+  assert.equal(formatUsageProviderTitle("agy-cli"), "Agy Cli");
+  assert.equal(formatUsageProviderTitle("claude-bridge"), "Claude Code · bridge");
+  assert.equal(subscriptionBarTone(19), "done");
+  assert.equal(subscriptionBarTone(55), "accent");
+  assert.equal(subscriptionBarTone(82), "warning");
+  assert.equal(subscriptionBarTone(96), "danger");
+
+  const agySnap = {
+    model: { provider: "agy-cli" },
+    usage: {
+      provider: "agy-cli",
+      plan: "Antigravity CLI",
+      status: "stale",
+      fetchedAt: nowMs - 60_000,
+      limits: [
+        {
+          name: "Gemini Models",
+          windows: [
+            { label: "Weekly", usedPercent: 19, resetAt: nowMs - 1000 },
+            { label: "5h", usedPercent: 2, resetAt: nowMs + 3_600_000 },
+          ],
+        },
+      ],
+    },
+  };
+  const claudeSnap = {
+    model: { provider: "claude-bridge" },
+    usage: { provider: "claude-bridge", status: "unavailable", limits: [] },
+  };
+  const sub = buildUsageSubscriptionCards(agySnap, [agySnap, claudeSnap], { nowMs });
+  assert.equal(sub.countLabel, "2 proveedores");
+  assert.equal(sub.cards.length, 2);
+  assert.equal(sub.cards[0].title, "Agy Cli");
+  assert.equal(sub.cards[0].inUse, true);
+  assert.equal(sub.cards[0].plan, "Antigravity CLI");
+  assert.equal(sub.cards[0].statusChip.label, "desactualizado");
+  assert.equal(sub.cards[0].limits[0].windows[0].percent, 19);
+  assert.equal(sub.cards[1].title, "Claude Code · bridge");
+  assert.equal(sub.cards[1].statusChip.label, "no disponible");
+  assert.match(sub.cards[1].emptyMessage, /No hay uso de suscripción disponible/);
+
+  const recentIso = new Date(nowMs - 2 * 86_400_000).toISOString();
+  const oldIso = new Date(nowMs - 45 * 86_400_000).toISOString();
+  const recRecent = parseLocalSessionStats(
+    [
+      JSON.stringify({ type: "session", cwd: "/mock/repo-a", timestamp: recentIso }),
+      JSON.stringify({
+        type: "message",
+        timestamp: recentIso,
+        message: { role: "assistant", model: "gemini-4-neon", usage: { input: 1000, output: 500, cacheRead: 200, cost: { total: 0.42 } } },
+      }),
+    ].join("\n"),
+  );
+  const recOld = parseLocalSessionStats(
+    [
+      JSON.stringify({ type: "session", cwd: "/mock/repo-b", timestamp: oldIso }),
+      JSON.stringify({
+        type: "message",
+        timestamp: oldIso,
+        message: { role: "assistant", model: "claude-sonnet-4", usage: { input: 5000, output: 1000, cost: { total: 1.5 } } },
+      }),
+    ].join("\n"),
+  );
+  const allStats = buildLocalStatsSummary([recRecent, recOld], "all", nowMs);
+  assert.equal(allStats.sessions, 2);
+  assert.equal(allStats.costLabel, "$ 1.92");
+  assert.equal(allStats.models.length, 2);
+  assert.equal(allStats.projects.length, 2);
+
+  const weekStats = buildLocalStatsSummary([recRecent, recOld], "7d", nowMs);
+  assert.equal(weekStats.sessions, 1);
+  assert.equal(weekStats.costLabel, "$ 0.42");
+  assert.equal(weekStats.projects[0].label, "repo-a");
+});
+
+test("local-stats-collector streams session JSONL files and computes exact totals, activeDays, 30-day buckets, models, providers, and projects", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-local-stats-"));
+  try {
+    const projDir = path.join(tmp, "proj-a");
+    fs.mkdirSync(projDir, { recursive: true });
+    const nowMs = Date.parse("2026-12-13T18:00:00.000Z");
+    const day1 = "2026-12-12T15:00:00.000Z";
+    const day2 = "2026-12-13T15:00:00.000Z";
+    const oldDay = "2026-10-01T15:00:00.000Z";
+
+    fs.writeFileSync(
+      path.join(projDir, "s1.jsonl"),
+      [
+        JSON.stringify({ type: "session", id: "s1", cwd: "/mock/Thiscloud Center", timestamp: day1 }),
+        JSON.stringify({
+          type: "message",
+          timestamp: day1,
+          message: {
+            role: "assistant",
+            provider: "claude-bridge",
+            model: "claude-opus-5-5",
+            usage: { input: 1000, output: 500, cacheRead: 8500, cacheWrite: 0, totalTokens: 10000, cost: { total: 1.25 } },
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          timestamp: day2,
+          message: {
+            role: "assistant",
+            provider: "agy-cli",
+            model: "gemini-4-neon",
+            usage: { input: 2000, output: 1000, cacheRead: 0, cacheWrite: 0, totalTokens: 3000, cost: { total: 0 } },
+          },
+        }),
+      ].join("\n"),
+    );
+
+    fs.writeFileSync(
+      path.join(projDir, "s2.jsonl"),
+      [
+        JSON.stringify({ type: "session", id: "s2", cwd: "/mock/HomeLab", timestamp: oldDay }),
+        JSON.stringify({
+          type: "message",
+          timestamp: oldDay,
+          message: {
+            role: "assistant",
+            provider: "openai",
+            model: "gpt-6.1-sol",
+            usage: { input: 4000, output: 1000, totalTokens: 5000, cost: { total: 2.5 } },
+          },
+        }),
+      ].join("\n"),
+    );
+
+    const out = await collectLocalStatsForDirs([tmp], nowMs);
+    assert.equal(out.scannedFiles, 2);
+    assert.equal(out.sourceLabel, "Desde Gentle Shell");
+    assert.equal(out.ranges.all.sessions, 2);
+    assert.equal(out.ranges.all.messages, 3);
+    assert.equal(out.ranges.all.activeDays, 3);
+    assert.equal(out.ranges.all.totalTokens, 18000);
+    assert.equal(out.ranges.all.costLabel, "$3.75");
+    assert.equal(out.ranges.all.last30Days.days.length, 30);
+    assert.equal(out.ranges.all.models[0].model, "claude-opus-5-5");
+    assert.equal(out.ranges.all.providers.length, 3);
+    assert.equal(out.ranges.all.projects.length, 2);
+    assert.equal(out.ranges.all.projects[0].project, "Thiscloud Center");
+
+    assert.equal(out.ranges["7d"].sessions, 1);
+    assert.equal(out.ranges["7d"].messages, 2);
+    assert.equal(out.ranges["7d"].activeDays, 2);
+    assert.equal(out.ranges["7d"].costLabel, "$1.25");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("effort-model and dispatchThiscloudSetThinkingLevel replicate Gentle GPUI ESFUERZO slider and settings toggle", async () => {
+  const levels = ["low", "medium", "high", "xhigh"];
+  assert.equal(effortFraction(levels, "low"), 0);
+  assert.equal(effortFraction(levels, "xhigh"), 1);
+  assert.equal(effortStep(levels, "medium", true), "high");
+  assert.equal(effortStep(levels, "medium", false), "low");
+  assert.equal(effortStep(levels, "low", false), "low");
+  assert.equal(effortStep(levels, "xhigh", true), "xhigh");
+  assert.ok(effortKnobLeft(1) > effortKnobLeft(0));
+  assert.ok(effortFillWidth(1) > effortFillWidth(0));
+
+  const medModel = buildEffortPopoverModel({ model: { effort: "medium" } });
+  assert.equal(medModel.currentId, "medium");
+  assert.equal(medModel.title, "Equilibrado");
+  assert.equal(medModel.detail, "Lo piensa bien sin tardar");
+  assert.match(medModel.icon, /bulb\.svg$/);
+  assert.deepEqual(medModel.levels.map((l) => l.short), ["low", "med", "high", "xhigh"]);
+
+  const highModel = buildEffortPopoverModel({ model: { effort: "high" } });
+  assert.equal(highModel.title, "Pensamiento profundo");
+  assert.match(highModel.icon, /atom\.svg$/);
+
+  const xhighModel = buildEffortPopoverModel({ model: { effort: "xhigh" } });
+  assert.equal(xhighModel.title, "Extra profundo");
+  assert.match(xhighModel.icon, /zap\.svg$/);
+
+  const lowModel = buildEffortPopoverModel({ model: { effort: "low" } });
+  assert.equal(lowModel.title, "Pensamiento liviano");
+  assert.match(lowModel.icon, /leaf\.svg$/);
+
+  assert.equal(readHideThinkingBlock('{"theme":"Rose"}'), false);
+  const hiddenRaw = toggleHideThinkingBlockInSettings('{"theme":"Rose"}', true);
+  assert.equal(readHideThinkingBlock(hiddenRaw), true);
+  assert.equal(JSON.parse(hiddenRaw).theme, "Rose");
+
+  assert.equal(buildThiscloudSetThinkingAction("sess-1", "invalid"), null);
+  assert.equal(buildThiscloudSetThinkingAction("sess-1", "high", "2026-12-13T00:00:00Z", "../bad"), null);
+  const act = buildThiscloudSetThinkingAction("sess-1", "xhigh");
+  assert.equal(act.schema, THISCLOUD_SET_THINKING_SCHEMA);
+  assert.equal(act.level, "xhigh");
+
+  const writes = [];
+  const res = await dispatchThiscloudSetThinkingLevel(
+    { identity: { sessionId: "sess-1", agentDir: "/mock/home/.gentle-shell/agent" } },
+    "high",
+    async (target, content) => writes.push({ target, content }),
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.path, /thiscloud-inbox\/sess-1\//);
+  assert.equal(JSON.parse(writes[0].content).level, "high");
+});
+
+test("model-picker-model formats badges, pins active model first, filters by search terms, and builds fallback from live snapshot", () => {
+  assert.equal(formatContextWindowBadge(1_000_000), "1M");
+  assert.equal(formatContextWindowBadge(200_000), "200k");
+  assert.equal(formatContextWindowBadge(128_000), "128k");
+  assert.equal(formatContextWindowBadge(null), "");
+
+  const parsed = parseModelsCatalog(
+    JSON.stringify({
+      sessionId: "sess-1",
+      updatedAt: "2026-12-14T00:00:00Z",
+      current: { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon" },
+      models: [
+        { provider: "agent-bridge", id: "agent-bridge-free", name: "agent-bridge-free", contextWindow: 128000, reasoning: false },
+        { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1000000, reasoning: true },
+        { provider: "agy-cli", id: "gemini-4-carbon", name: "Gemini 4 Carbon", contextWindow: 1000000, reasoning: true },
+        { provider: "claude-bridge", id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 200000, reasoning: true },
+      ],
+    }),
+  );
+  assert.equal(parsed.models.length, 4);
+
+  // Without query: active model pinned in its own top provider group, matching Gentle GPUI screenshot
+  const grouped = buildModelPickerSections(parsed.models, {
+    currentProvider: "agy-cli",
+    currentModelId: "gemini-4-neon",
+    query: "",
+  });
+  assert.equal(grouped.sections[0].pinned, true);
+  assert.equal(grouped.sections[0].label, "AGY-CLI");
+  assert.equal(grouped.sections[0].items.length, 1);
+  assert.equal(grouped.sections[0].items[0].id, "gemini-4-neon");
+  assert.equal(grouped.sections[0].items[0].isActive, true);
+  assert.equal(grouped.sections[1].label, "AGENT-BRIDGE");
+  assert.equal(grouped.sections[2].label, "AGY-CLI");
+  assert.equal(grouped.sections[2].items[0].id, "gemini-4-carbon");
+  assert.equal(grouped.flatItems.length, 4);
+  assert.deepEqual(grouped.flatItems.map((i) => i.flatIndex), [0, 1, 2, 3]);
+
+  // Search query filters across name, id, and provider
+  const filtered = filterModelsForPicker(parsed.models, "opus claude");
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].id, "claude-opus-5-5");
+
+  const fallback = buildFallbackModelsCatalog({
+    model: { provider: "agy-cli", id: "gemini-4-neon", effort: "high" },
+    context: { window: 1_000_000 },
+    profiles: {
+      items: [
+        {
+          name: "Claude-Plata",
+          orchestrator: { model: "claude-bridge/claude-opus-5-5", thinking: "high" },
+          roles: [{ agent: "voice-ai", model: "inherit", thinking: "inherit" }],
+        },
+      ],
+    },
+  });
+  assert.equal(fallback.length, 2);
+  assert.equal(fallback[0].qualifiedId, "agy-cli/gemini-4-neon");
+  assert.equal(fallback[1].qualifiedId, "claude-bridge/claude-opus-5-5");
+});
+
+test("profiles-modal-model preserves unknown keys losslessly on profiles.json round-trip and validates profile CRUD", () => {
+  assert.equal(
+    resolveProfilesJsonPath("/home/user/.gentle-shell/agent"),
+    "/home/user/.gentle-shell/gentle-ai/profiles.json",
+  );
+  assert.equal(isValidProfileName("Gemini-Custom"), true);
+  assert.equal(isValidProfileName("__proto__"), false);
+  assert.equal(isValidProfileName("bad/name"), false);
+  assert.equal(parseProfilesDocument("{not-json").ok, false);
+
+  const original = {
+    kind: "gentle-pi.agent_model_profiles",
+    version: 1,
+    customTopKey: { keep: "exact" },
+    profiles: {
+      "Gemini-Plata": {
+        orchestrator: { model: "agy-cli/gemini-4-neon", thinking: "high", customRoleFlag: 42 },
+        "gentle-ai-worker": { model: "agy-cli/gemini-4-neon", thinking: "medium" },
+      },
+    },
+    active: "Gemini-Plata",
+    workflow: {
+      "Gemini-Plata": { orchestratorMode: "organic", controlledEngineering: true },
+    },
+  };
+  const parsed = parseProfilesDocument(JSON.stringify(original, null, 2));
+  assert.equal(parsed.ok, true);
+  const baseline = serializeProfilesDocument(parsed.doc);
+  assert.equal(isProfilesDocDirty(baseline, parsed.doc), false);
+
+  // Editing role thinking preserves customRoleFlag and customTopKey + workflow
+  const updated = updateProfileRoleInDoc(parsed.doc, "Gemini-Plata", "orchestrator", { thinking: "medium" });
+  assert.equal(isProfilesDocDirty(baseline, updated), true);
+  const roundTripped = JSON.parse(serializeProfilesDocument(updated));
+  assert.deepEqual(roundTripped.customTopKey, { keep: "exact" });
+  assert.equal(roundTripped.profiles["Gemini-Plata"].orchestrator.customRoleFlag, 42);
+  assert.equal(roundTripped.profiles["Gemini-Plata"].orchestrator.thinking, "medium");
+  assert.deepEqual(roundTripped.workflow["Gemini-Plata"], { orchestratorMode: "organic", controlledEngineering: true });
+
+  // Duplicate, apply to all subagents, set default, delete
+  const dupName = suggestDuplicateName(updated, "Gemini-Plata");
+  assert.equal(dupName, "Gemini-Plata-copia");
+  const dupRes = duplicateProfileInDoc(updated, "Gemini-Plata", dupName);
+  assert.equal(dupRes.ok, true);
+  const allSub = applyRouteToAllSubagentsInDoc(dupRes.doc, dupName, { model: "agy-cli/gemini-4-carbon", thinking: "low" });
+  const rows = buildProfileRoleRows(allSub, dupName);
+  assert.equal(rows[0].role, "orchestrator");
+  assert.equal(rows[0].model, "agy-cli/gemini-4-neon");
+  assert.equal(rows.find((r) => r.role === "gentle-ai-worker").model, "agy-cli/gemini-4-carbon");
+  assert.equal(rows.find((r) => r.role === "gentle-ai-worker").thinking, "low");
+
+  const withDefault = setDefaultProfileInDoc(allSub, dupName);
+  assert.equal(withDefault.active, dupName);
+
+  const created = createProfileInDoc(withDefault, "Nuevo-Perfil", "openai/gpt-6-astra");
+  assert.equal(created.ok, true);
+  assert.equal(created.doc.profiles["Nuevo-Perfil"].orchestrator.model, "openai/gpt-6-astra");
+
+  const deleted = deleteProfileInDoc(created.doc, dupName);
+  assert.equal(deleted.ok, true);
+  assert.equal(Boolean(deleted.doc.profiles[dupName]), false);
+  assert.notEqual(deleted.doc.active, dupName);
+});
+
+test("model switching and profile apply/clear actions build valid payloads, reject traversal, and ship required SVG icons", async () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/star.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/layers.svg")), true);
+
+  assert.equal(
+    buildThiscloudModelsCatalogPath("/mock/agent", "sess-1"),
+    "/mock/agent/desktop/thiscloud-models/sess-1.json",
+  );
+  assert.equal(buildThiscloudSetModelAction("sess-1", "../evil", "m"), null);
+  assert.equal(buildThiscloudSetModelAction("sess-1", "agy-cli", "m\n1"), null);
+  assert.equal(buildApplyProfileAction("sess-1", ""), null);
+
+  const setModelAct = buildThiscloudSetModelAction("sess-1", "agy-cli", "gemini-4-carbon");
+  assert.equal(setModelAct.schema, THISCLOUD_SET_MODEL_SCHEMA);
+  assert.equal(setModelAct.provider, "agy-cli");
+  assert.equal(setModelAct.modelId, "gemini-4-carbon");
+
+  const applyProfAct = buildApplyProfileAction("sess-1", "Gemini-Plata", "tok_123");
+  assert.equal(applyProfAct.schema, DESKTOP_ACTION_SCHEMA);
+  assert.equal(applyProfAct.kind, "apply_profile");
+  assert.deepEqual(applyProfAct.args, { name: "Gemini-Plata", confirmation: "tok_123" });
+
+  const clearAct = buildThiscloudClearProfileAction("sess-1");
+  assert.equal(clearAct.schema, THISCLOUD_CLEAR_PROFILE_SCHEMA);
+
+  const snap = { identity: { sessionId: "sess-1", agentDir: "/mock/agent" } };
+  const writes = [];
+  const w = async (target, content) => writes.push({ target, content });
+  const r1 = await dispatchThiscloudSetModel(snap, "agy-cli", "gemini-4-carbon", w);
+  const r2 = await dispatchApplyProfile(snap, "Gemini-Plata", w);
+  const r3 = await dispatchThiscloudClearProfile(snap, w);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, true);
+  assert.match(r1.path, /thiscloud-inbox\/sess-1\//);
+  assert.match(r2.path, /desktop\/inbox\/sess-1\//);
+  assert.match(r3.path, /thiscloud-inbox\/sess-1\//);
+  assert.equal(JSON.parse(writes[1].content).kind, "apply_profile");
+});
+
+test("renameProfileInDoc preserves key order, workflow metadata, and default active pointer while rejecting conflicts", () => {
+  const parsed = parseProfilesDocument(
+    JSON.stringify({
+      kind: "gentle-pi.agent_model_profiles",
+      version: 1,
+      profiles: {
+        "OpenAI-Plata": { orchestrator: { model: "openai/gpt-6-astra", thinking: "high" } },
+        "Gemini-Plata": { orchestrator: { model: "agy-cli/gemini-4-neon", thinking: "high", customTag: "keep" } },
+        "Claude-Plata": { orchestrator: { model: "claude-bridge/claude-opus-5-5", thinking: "high" } },
+      },
+      active: "Gemini-Plata",
+      workflow: {
+        "Gemini-Plata": { orchestratorMode: "organic", controlledEngineering: true },
+      },
+    }),
+  );
+  assert.equal(parsed.ok, true);
+
+  // Reject duplicate or unsafe names
+  assert.equal(renameProfileInDoc(parsed.doc, "Gemini-Plata", "OpenAI-Plata").ok, false);
+  assert.equal(renameProfileInDoc(parsed.doc, "Gemini-Plata", "__proto__").ok, false);
+  assert.equal(renameProfileInDoc(parsed.doc, "Gemini-Plata", "bad/name").ok, false);
+
+  // Rename preserves position, active pointer, workflow entry, and custom role keys
+  const renamed = renameProfileInDoc(parsed.doc, "Gemini-Plata", "Gemini-Pro");
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.unchanged, false);
+  assert.deepEqual(listProfileNames(renamed.doc), ["OpenAI-Plata", "Gemini-Pro", "Claude-Plata"]);
+  assert.equal(renamed.doc.active, "Gemini-Pro");
+  assert.equal(renamed.doc.profiles["Gemini-Pro"].orchestrator.customTag, "keep");
+  assert.deepEqual(renamed.doc.workflow["Gemini-Pro"], { orchestratorMode: "organic", controlledEngineering: true });
+  assert.equal(Boolean(renamed.doc.workflow["Gemini-Plata"]), false);
+
+  // Unchanged name succeeds as no-op
+  const same = renameProfileInDoc(renamed.doc, "Gemini-Pro", "Gemini-Pro");
+  assert.equal(same.ok, true);
+  assert.equal(same.unchanged, true);
+});
+
+test("providers-modal-model groups signed-in, subscriptions, and API keys cleanly and reload-credentials IPC validates payloads", async () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/key.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/log-in.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/log-out.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/composer/providers-helper.mjs")), true);
+
+  assert.equal(providerInitial("Anthropic"), "A");
+  assert.equal(providerInitial("xAI"), "X");
+
+  const sample = [
+    { id: "anthropic", name: "Anthropic", configured: true, source: "stored", oauth: { label: "Anthropic (Claude Pro/Max)", subscription: true }, apiKey: { interactive: true } },
+    { id: "openai", name: "OpenAI", configured: true, source: "environment", oauth: { label: "Sign in with ChatGPT", subscription: true }, apiKey: { interactive: true } },
+    { id: "openrouter", name: "OpenRouter", configured: false, source: null, oauth: { label: "Sign in with OpenRouter", subscription: false }, apiKey: { interactive: true } },
+    { id: "github-copilot", name: "GitHub Copilot", configured: false, source: null, oauth: { label: "GitHub Copilot", subscription: true }, apiKey: { interactive: true } },
+    { id: "mistral", name: "Mistral", configured: false, source: null, oauth: null, apiKey: { interactive: false } },
+  ];
+
+  const { groups, totalMatching } = buildProviderGroups(sample, "");
+  assert.equal(totalMatching, 5);
+  assert.deepEqual(groups.map((g) => g.title), ["CON SESIÓN INICIADA", "SUSCRIPCIONES", "CLAVES DE API"]);
+  assert.equal(groups[0].items[0].canLogout, true);
+  assert.equal(groups[0].items[0].statusLabel, "con sesión");
+  assert.equal(groups[0].items[1].canLogout, false);
+  assert.equal(groups[0].items[1].statusLabel, "entorno");
+  // Subscription=true sorted before subscription=false
+  assert.equal(groups[1].items[0].id, "github-copilot");
+  assert.equal(groups[1].items[1].id, "openrouter");
+
+  const filtered = buildProviderGroups(sample, "copilot");
+  assert.equal(filtered.totalMatching, 1);
+  assert.equal(filtered.groups[0].items[0].id, "github-copilot");
+
+  const parsedOut = parseProvidersListOutput('noise\n{"ok":true,"providers":[{"id":"anthropic"}]}\n');
+  assert.equal(parsedOut.ok, true);
+  assert.equal(parsedOut.providers.length, 1);
+
+  const relAct = buildThiscloudReloadCredentialsAction("sess-1");
+  assert.equal(relAct.schema, THISCLOUD_RELOAD_CREDENTIALS_SCHEMA);
+  const writes = [];
+  const res = await dispatchThiscloudReloadCredentials(
+    { identity: { sessionId: "sess-1", agentDir: "/mock/agent" } },
+    async (target, content) => writes.push({ target, content }),
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.path, /thiscloud-inbox\/sess-1\//);
+  assert.equal(JSON.parse(writes[0].content).schema, THISCLOUD_RELOAD_CREDENTIALS_SCHEMA);
+});
+
+test("providers-helper security guards reject traversal/invalid args, unlink stray response.json fail-closed, and sweep stale runs", () => {
+  assert.equal(validateLoginFlowArgs("/mock/agent", "../escape", "openai", "oauth").ok, false);
+  assert.equal(validateLoginFlowArgs("/mock/agent", "prov_abc123", "../evil", "oauth").ok, false);
+  assert.equal(validateLoginFlowArgs("/mock/agent", "prov_abc123", "openai", "shell").ok, false);
+  const okArgs = validateLoginFlowArgs("/mock/agent", "prov_abc123", "openai", "api_key");
+  assert.equal(okArgs.ok, true);
+  assert.match(okArgs.runDir, /\/desktop\/thiscloud-providers\/prov_abc123$/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-prov-sec-"));
+  try {
+    // 1. Fail-closed unlink even when activePrompt is null (stray late secret must not linger)
+    const strayResp = path.join(tmp, "response.json");
+    fs.writeFileSync(strayResp, JSON.stringify({ id: 1, value: "sk-secret-never-linger" }), { mode: 0o600 });
+    const strayOutcome = consumeResponseFileOnce(strayResp, null);
+    assert.equal(strayOutcome.consumed, true);
+    assert.equal(strayOutcome.matched, false);
+    assert.equal(fs.existsSync(strayResp), false);
+
+    // 2. Active prompt consumes value and unlinks file immediately
+    fs.writeFileSync(strayResp, JSON.stringify({ id: 7, value: "code-xyz" }), { mode: 0o600 });
+    const matched = consumeResponseFileOnce(strayResp, { id: 7 });
+    assert.equal(matched.consumed, true);
+    assert.equal(matched.matched, true);
+    assert.equal(matched.value, "code-xyz");
+    assert.equal(fs.existsSync(strayResp), false);
+
+    // 3. Stale/finished run sweep removes stray response.json and finished run dirs while keeping active run
+    const agentDir = path.join(tmp, "agent");
+    const finishedDir = path.join(agentDir, "desktop", "thiscloud-providers", "prov_done");
+    const activeDir = path.join(agentDir, "desktop", "thiscloud-providers", "prov_active");
+    fs.mkdirSync(finishedDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(activeDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(finishedDir, "state.json"), JSON.stringify({ finished: true }), { mode: 0o600 });
+    fs.writeFileSync(path.join(finishedDir, "response.json"), JSON.stringify({ id: 1, value: "leak" }), { mode: 0o600 });
+    fs.writeFileSync(path.join(activeDir, "state.json"), JSON.stringify({ finished: false }), { mode: 0o600 });
+
+    const swept = sweepStaleProviderRuns(agentDir, "prov_active");
+    assert.equal(swept, 1);
+    assert.equal(fs.existsSync(finishedDir), false);
+    assert.equal(fs.existsSync(activeDir), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

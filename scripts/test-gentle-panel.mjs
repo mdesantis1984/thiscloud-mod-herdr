@@ -52,6 +52,15 @@ import {
   clampSessionsModalSize,
   computeResizedSessionsModalSize,
 } from "../mods/thiscloud-gentle-panel/cards/sessions-model.js";
+import {
+  DEFAULT_RAIL_SECTION,
+  RAIL_SECTIONS,
+  RAIL_UTILITY_ACTIONS,
+  buildRailBadges,
+  getRailSectionMeta,
+  normalizeRailSection,
+  resolveRailSectionClick,
+} from "../mods/thiscloud-gentle-panel/rail/rail-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -73,6 +82,81 @@ test("layout thiscloud-herdr clones main default structure and adds gentle-shell
   const ids = body.children.map((c) => c.id);
   assert.deepEqual(ids, ["files", "changes", "gentle-shell"]);
   assert.equal(body.children[2].content.mod, "thiscloud-gentle-panel");
+  const rail = find(layout, "activity-rail");
+  assert.equal(rail?.size?.px, 42);
+  assert.equal(rail?.content?.mod, "thiscloud-gentle-panel");
+  assert.equal(rail?.content?.props?.view, "rail");
+});
+
+test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click toggle reducer, badges, and SVG icons", () => {
+  assert.deepEqual(
+    RAIL_SECTIONS.map((s) => s.id),
+    ["files", "changes", "todos", "agents", "stats", "integrations", "mcp", "sessions"],
+  );
+  assert.deepEqual(
+    RAIL_UTILITY_ACTIONS.map((u) => u.id),
+    ["profiles", "providers", "usage"],
+  );
+  for (const item of [...RAIL_SECTIONS, ...RAIL_UTILITY_ACTIONS]) {
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, item.icon)), true, `missing icon ${item.icon}`);
+  }
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/icons/panel-right-open.svg")), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/icons/panel-right-close.svg")), true);
+
+  assert.equal(normalizeRailSection("unknown"), DEFAULT_RAIL_SECTION);
+  assert.equal(normalizeRailSection("changes"), "changes");
+  assert.equal(getRailSectionMeta("mcp").label, "MCP Servers");
+
+  // Click active while open collapses drawer; click another switches & opens; click while collapsed opens
+  assert.deepEqual(resolveRailSectionClick("files", true, "files"), { section: "files", open: false });
+  assert.deepEqual(resolveRailSectionClick("files", true, "changes"), { section: "changes", open: true });
+  assert.deepEqual(resolveRailSectionClick("files", false, "files"), { section: "files", open: true });
+
+  // Verify real desktop-feed/v1 (`state`, `agents.active`) and bridge-feed/v1 (`activity.active`, `subagents[].state`) schemas
+  const badges = buildRailBadges(
+    {
+      changes: { files: [{ path: "a.js" }, { path: "b.js" }] },
+      todo: {
+        items: [
+          { state: "in_progress" },
+          { state: "done" },
+          { state: "cancelled" },
+        ],
+      },
+      agents: { active: 0, items: [{ state: "running" }, { state: "done" }] },
+    },
+    {
+      state: "idle",
+      activity: { active: [], recent: [] },
+      subagents: [{ state: "running" }, { state: "completed" }],
+      mcpServers: [{ name: "engram", enabled: true }, { name: "off", enabled: false }],
+    },
+  );
+  assert.deepEqual(badges.changes, { count: 2, tone: "warning" });
+  assert.deepEqual(badges.todos, { count: 1, tone: "accent" });
+  assert.deepEqual(badges.agents, { count: 2, tone: "done" });
+  assert.deepEqual(badges.mcp, { count: 1, tone: "done" });
+
+  // Completed/cancelled todos & idle agents (including real empty Array `activity.active: []`) yield null badges
+  const idleBadges = buildRailBadges(
+    {
+      changes: { files: [] },
+      todo: { items: [{ state: "done" }, { state: "completed" }, { state: "cancelled" }] },
+      agents: { active: 0, items: [{ state: "done" }] },
+    },
+    { state: "idle", activity: { active: [], recent: [] }, subagents: [], mcpServers: [] },
+  );
+  assert.equal(idleBadges.changes, null);
+  assert.equal(idleBadges.todos, null);
+  assert.equal(idleBadges.agents, null);
+  assert.equal(idleBadges.mcp, null);
+
+  // Active bridge tool calls in `companion.activity.active` array trigger agents badge
+  const activeToolBadges = buildRailBadges(
+    { agents: { active: 0, items: [] } },
+    { state: "idle", activity: { active: [{ id: "call-1" }], recent: [] }, subagents: [] },
+  );
+  assert.deepEqual(activeToolBadges.agents, { count: 1, tone: "done" });
 });
 
 test("resolveRoots returns default roots, expands ~/, ignores invalid entries and caps at 8", () => {

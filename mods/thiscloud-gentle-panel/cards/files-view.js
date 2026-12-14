@@ -29,6 +29,7 @@ export function renderFilesCard({
   clipboard,
   copiedPath,
   collapsed,
+  fullHeight = false,
   treeScroll,
   t,
   onToggle,
@@ -79,7 +80,7 @@ export function renderFilesCard({
         cx.stop_propagation();
         onClick?.(e, cx);
       })
-      .child(svg(iconPath).size(16));
+      .child(svg(iconPath).size(17));
 
   const header = h_flex()
     .id("card-files-header")
@@ -149,7 +150,7 @@ export function renderFilesCard({
             .child(row.dir ? (row.open ? "▾" : "▸") : ""),
         ),
       )
-      .child(svg(row.icon).size(16.5).flex_none().text_color(row.iconColor))
+      .child(svg(row.icon).size(17.5).flex_none().text_color(row.iconColor))
       .child(
         h_flex()
           .flex_1()
@@ -203,6 +204,7 @@ export function renderFilesCard({
 
   const body = v_flex()
     .w_full()
+    .when(fullHeight, (el) => el.flex_1().min_h(0))
     .px(8)
     .pb(8)
     .pt(2)
@@ -226,7 +228,7 @@ export function renderFilesCard({
             .bg(t.chrome)
             .cursor_text()
             .on_mouse_down("left", stop)
-            .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(15).flex_none().text_color(t.dim))
+            .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(16).flex_none().text_color(t.dim))
             .child(Input.new(searchInput).flex_1().min_w(0).h_full().text_size(11.2).text_color(t.foreground))
             .when(Boolean(searchQuery), (box) =>
               box.child(
@@ -243,7 +245,7 @@ export function renderFilesCard({
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
                   .on_mouse_down("left", stop)
                   .on_click(onClearSearch)
-                  .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(13.5)),
+                  .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(14.5)),
               ),
             ),
         )
@@ -330,7 +332,8 @@ export function renderFilesCard({
           v_flex()
             .id("files-tree-scroll")
             .w_full()
-            .max_h(340)
+            .when(fullHeight, (el) => el.flex_1())
+            .when(!fullHeight, (el) => el.max_h(340))
             .min_h(0)
             .gap(0.5)
             .overflow_y_scrollbar()
@@ -356,13 +359,12 @@ export function renderFilesCard({
   return v_flex()
     .id("card-files")
     .w_full()
-    .rounded(10)
-    .border(1)
-    .border_color(t.border)
+    .when(fullHeight, (el) => el.flex_1().min_h(0))
+    .when(!fullHeight, (el) => el.rounded(10).border(1).border_color(t.border))
     .bg(t.background)
     .overflow_hidden()
     .child(header)
-    .when(!collapsed, (el) => el.child(body));
+    .when(!collapsed || fullHeight, (el) => el.child(body));
 }
 
 /**

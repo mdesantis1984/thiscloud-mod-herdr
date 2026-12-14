@@ -58,7 +58,7 @@ export function renderAutocompletePopup(acState, t, { onPick }) {
           .on_mouse_down("left", stopMouseDown)
           .on_click((_e, cx) => onPick?.(item, cx))
           .when(Boolean(item.icon), (el) =>
-            el.child(svg(item.icon).size(15).flex_none().text_color(item.iconColor ?? t.muted)),
+            el.child(svg(item.icon).size(16).flex_none().text_color(item.iconColor ?? t.muted)),
           )
           .child(
             div()

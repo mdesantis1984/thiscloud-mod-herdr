@@ -10,16 +10,36 @@ import {
   resolveHerdrPanelStatePaths,
 } from "../mods/thiscloud-tabs/panel-state.js";
 import {
+  THISCLOUD_CLEAR_PROFILE_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  THISCLOUD_MODELS_CATALOG_SCHEMA,
+  THISCLOUD_RELOAD_CREDENTIALS_SCHEMA,
+  THISCLOUD_SET_MODEL_SCHEMA,
+  THISCLOUD_SET_PERMISSION_SCHEMA,
+  THISCLOUD_SET_THINKING_SCHEMA,
   buildMultimodalUserContent,
+  buildSessionModelsCatalog,
+  buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
+  createTranscriptionTools,
+  discoverGentleProfilesService,
+  discoverGentleYoloAdapter,
   filterYoloBannerLines,
   isHerdrComposerActive,
   isHerdrGentleShellPanelActive,
   isPlainEditorContainer,
   parseHerdrPanelState,
+  processClearProfileActionFile,
   processComposerSubmitFile,
+  processPermissionModeActionFile,
+  processReloadCredentialsActionFile,
+  processSetModelActionFile,
+  processThinkingLevelActionFile,
+  removeEmptyDirSafe,
+  removeSessionModelsCatalog,
   stripAnsi,
+  sweepStaleComposerDirs,
+  writeSessionModelsCatalog,
 } from "../extensions/thiscloud-herdr-tui-sync.js";
 
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
@@ -470,6 +490,485 @@ test("thiscloud-herdr-tui-sync processes thiscloud.composer-submit/v1 with real 
     const savedReceipt = JSON.parse(fs.readFileSync(path.join(outboxDir, "sub_2.json"), "utf8"));
     assert.equal(savedReceipt.ok, true);
     assert.equal(savedReceipt.result.imageCount, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("thiscloud_transcribe_media starts non-blocking background job and delivers follow-up transcript on completion", async () => {
+  const followUps = [];
+  let capturedOnComplete = null;
+  const tools = createTranscriptionTools({
+    getAgentDir: () => "/mock/agent",
+    getSessionId: () => "sess-42",
+    sendMessage: (msg, opts) => followUps.push({ msg, opts }),
+    startJob: (opts, hooks) => {
+      capturedOnComplete = hooks.onComplete;
+      return {
+        ok: true,
+        jobId: "tr_abc",
+        label: opts.label || "Audio 1",
+        mediaKind: "audio",
+        sourcePath: opts.inputPath,
+        outputPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc-voz.transcript.md",
+        statusPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc.json",
+      };
+    },
+    listJobs: () => [
+      {
+        jobId: "tr_abc",
+        label: "Audio 1",
+        status: "transcribing",
+        percent: 62,
+        etaSec: 9,
+        outputPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc-voz.transcript.md",
+      },
+    ],
+  });
+
+  const mediaTool = tools.find((t) => t.name === "thiscloud_transcribe_media");
+  const statusTool = tools.find((t) => t.name === "thiscloud_transcribe_status");
+  assert.ok(mediaTool);
+  assert.ok(statusTool);
+  assert.equal(mediaTool.exposure, "direct");
+  assert.equal(mediaTool.defaultActive, true);
+  assert.equal(statusTool.exposure, "direct");
+  assert.equal(statusTool.defaultActive, true);
+
+  // Returns immediately without waiting for transcription to finish
+  const res = await mediaTool.execute("call-1", { filePath: "/mock/voz.m4a", label: "Audio 1" });
+  assert.equal(res.details.ok, true);
+  assert.equal(res.details.jobId, "tr_abc");
+  assert.match(res.content[0].text, /segundo plano/i);
+  assert.equal(followUps.length, 0);
+
+  // Status tool reports live progress & ETA while running
+  const st = await statusTool.execute("call-2", {});
+  assert.match(st.content[0].text, /62%/);
+  assert.match(st.content[0].text, /ETA ~9s/);
+
+  // Completion callback sends followUp message automatically to orchestrator
+  capturedOnComplete({
+    ok: true,
+    jobId: "tr_abc",
+    label: "Audio 1",
+    sourcePath: "/mock/voz.m4a",
+    outputPath: "/mock/agent/desktop/thiscloud-transcribe/sess-42/tr_abc-voz.transcript.md",
+    device: "cuda",
+    model: "large-v3",
+    language: "es",
+    durationSec: 45,
+    elapsedSec: 3.1,
+    text: "Hola equipo, repasemos el sprint.",
+  });
+  assert.equal(followUps.length, 1);
+  assert.equal(followUps[0].opts.triggerTurn, true);
+  assert.equal(followUps[0].opts.deliverAs, "followUp");
+  assert.match(followUps[0].msg.content, /Hola equipo, repasemos el sprint/);
+  assert.match(buildTranscriptionCompletionMessage({ ok: false, label: "Video 1", error: "missing" }), /falló/);
+});
+
+test("sweepStaleComposerDirs removes empty orphaned inbox/outbox session dirs while keeping active and non-empty dirs", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-sweep-test-"));
+  try {
+    fs.mkdirSync(path.join(tmp, "thiscloud-inbox", "stale-empty"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "thiscloud-inbox", "active-sess"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "thiscloud-inbox", "non-empty"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "thiscloud-inbox", "non-empty", "msg.json"), "{}\n");
+    fs.mkdirSync(path.join(tmp, "thiscloud-outbox", "stale-empty"), { recursive: true });
+
+    const removed = sweepStaleComposerDirs(tmp, "active-sess");
+    assert.equal(removed, 2);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "stale-empty")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-outbox", "stale-empty")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "active-sess")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "non-empty")), true);
+    assert.equal(removeEmptyDirSafe(path.join(tmp, "thiscloud-inbox", "non-empty")), false);
+    assert.equal(removeEmptyDirSafe(path.join(tmp, "thiscloud-inbox", "active-sess")), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("discoverGentleYoloAdapter and processPermissionModeActionFile switch live mode and persist default via gentle:yolo:host-ui", async () => {
+  const fakeAdapter = {
+    setMode: async () => true,
+    saveDefault: async () => true,
+    readSnapshot: async () => ({ yolo: "ON", mode: "super-yolo", defaultMode: "super-yolo" }),
+    dispose: () => {},
+  };
+  const pi = {
+    events: {
+      emit(channel, req) {
+        if (channel === "gentle:yolo:host-ui") req.respond(fakeAdapter);
+      },
+    },
+  };
+  const found = await discoverGentleYoloAdapter(pi, { cwd: "/mock/repo" });
+  assert.equal(found, fakeAdapter);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-perm-action-"));
+  try {
+    const inboxFile = path.join(tmp, "act_perm_1.json");
+    const outboxDir = path.join(tmp, "outbox");
+    fs.writeFileSync(
+      inboxFile,
+      JSON.stringify({
+        schema: THISCLOUD_SET_PERMISSION_SCHEMA,
+        id: "act_perm_1",
+        sessionId: "sess-99",
+        mode: "super-yolo",
+        persist: true,
+      }),
+    );
+    const applied = [];
+    const res = await processPermissionModeActionFile(inboxFile, outboxDir, "sess-99", async (mode, persist) => {
+      applied.push({ mode, persist });
+      return { ok: true, mode, defaultMode: mode, persisted: persist };
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(applied, [{ mode: "super-yolo", persist: true }]);
+    assert.equal(fs.existsSync(inboxFile), false);
+    const receipt = JSON.parse(fs.readFileSync(path.join(outboxDir, "act_perm_1.json"), "utf8"));
+    assert.equal(receipt.ok, true);
+    assert.equal(receipt.result.mode, "super-yolo");
+    assert.equal(receipt.result.persisted, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("processPermissionModeActionFile and discoverGentleYoloAdapter enforce session scoping, allowlist, traversal containment, unlink races, and late-adapter disposal", async () => {
+  // Timeout + late responder must dispose the late adapter cleanly.
+  let lateDisposed = false;
+  let capturedRespond = null;
+  const slowPi = {
+    events: {
+      emit(channel, req) {
+        if (channel === "gentle:yolo:host-ui") capturedRespond = req.respond;
+      },
+    },
+  };
+  const timedOut = await discoverGentleYoloAdapter(slowPi, { cwd: "/mock/repo" }, 15);
+  assert.equal(timedOut, null);
+  capturedRespond?.({
+    setMode: async () => true,
+    dispose: () => {
+      lateDisposed = true;
+    },
+  });
+  assert.equal(lateDisposed, true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-perm-sec-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const applied = [];
+    const applyFn = async (mode, persist) => {
+      applied.push({ mode, persist });
+      return { ok: true, mode, defaultMode: mode, persisted: persist };
+    };
+
+    // 1. Missing sessionId must NOT bypass expectedSessionId scoping.
+    const missingSidFile = path.join(tmp, "act_missing_sid.json");
+    fs.writeFileSync(
+      missingSidFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "act_missing_sid", mode: "super-yolo" }),
+    );
+    const missingSidRes = await processPermissionModeActionFile(missingSidFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(missingSidRes.ok, false);
+    assert.equal(missingSidRes.error, "session_mismatch");
+    assert.equal(fs.existsSync(missingSidFile), false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(outboxDir, "act_missing_sid.json"), "utf8")).error.code, "session_mismatch");
+
+    // 2. Mismatched sessionId must be rejected.
+    const wrongSidFile = path.join(tmp, "act_wrong_sid.json");
+    fs.writeFileSync(
+      wrongSidFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "act_wrong_sid", sessionId: "sess-other", mode: "yolo" }),
+    );
+    const wrongSidRes = await processPermissionModeActionFile(wrongSidFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(wrongSidRes.ok, false);
+    assert.equal(wrongSidRes.error, "session_mismatch");
+
+    // 3. Invalid mode rejected by allowlist.
+    const badModeFile = path.join(tmp, "act_bad_mode.json");
+    fs.writeFileSync(
+      badModeFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "act_bad_mode", sessionId: "sess-expected", mode: "god-mode" }),
+    );
+    const badModeRes = await processPermissionModeActionFile(badModeFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(badModeRes.ok, false);
+    assert.equal(badModeRes.error, "invalid_mode");
+
+    // 4. Malformed JSON & wrong schema are cleaned up without executing applyFn.
+    const badJsonFile = path.join(tmp, "act_bad_json.json");
+    fs.writeFileSync(badJsonFile, "{broken");
+    const badJsonRes = await processPermissionModeActionFile(badJsonFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(badJsonRes.ok, false);
+    assert.equal(badJsonRes.error, "invalid_json");
+    assert.equal(fs.existsSync(badJsonFile), false);
+
+    const badSchemaFile = path.join(tmp, "act_bad_schema.json");
+    fs.writeFileSync(badSchemaFile, JSON.stringify({ schema: "evil/v1", id: "act_bad_schema", sessionId: "sess-expected", mode: "yolo" }));
+    const badSchemaRes = await processPermissionModeActionFile(badSchemaFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(badSchemaRes.ok, false);
+    assert.equal(badSchemaRes.error, "invalid_schema");
+    assert.equal(fs.existsSync(badSchemaFile), false);
+
+    // 5. Path-traversal actionId must never write outside outboxDir.
+    const travFile = path.join(tmp, "act_trav.json");
+    fs.writeFileSync(
+      travFile,
+      JSON.stringify({ schema: THISCLOUD_SET_PERMISSION_SCHEMA, id: "../escape", sessionId: "sess-expected", mode: "invalid" }),
+    );
+    const travRes = await processPermissionModeActionFile(travFile, outboxDir, "sess-expected", applyFn);
+    assert.equal(travRes.ok, false);
+    assert.equal(fs.existsSync(path.join(tmp, "escape.json")), false);
+
+    // 6. Missing file / concurrent consume race returns read_failed without applying.
+    const raceRes = await processPermissionModeActionFile(path.join(tmp, "nonexistent.json"), outboxDir, "sess-expected", applyFn);
+    assert.equal(raceRes.ok, false);
+    assert.equal(raceRes.error, "read_failed");
+
+    assert.equal(applied.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("processThinkingLevelActionFile applies valid levels and rejects invalid level or session mismatch", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-think-action-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const applied = [];
+    const applyFn = async (level) => {
+      applied.push(level);
+      return { ok: true, requested: level, level };
+    };
+
+    const okFile = path.join(tmp, "act_think_1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({ schema: THISCLOUD_SET_THINKING_SCHEMA, id: "act_think_1", sessionId: "sess-42", level: "xhigh" }),
+    );
+    const okRes = await processThinkingLevelActionFile(okFile, outboxDir, "sess-42", applyFn);
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(applied, ["xhigh"]);
+    const receipt = JSON.parse(fs.readFileSync(path.join(outboxDir, "act_think_1.json"), "utf8"));
+    assert.equal(receipt.ok, true);
+    assert.equal(receipt.result.level, "xhigh");
+
+    const missingSid = path.join(tmp, "act_think_nosid.json");
+    fs.writeFileSync(
+      missingSid,
+      JSON.stringify({ schema: THISCLOUD_SET_THINKING_SCHEMA, id: "act_think_nosid", level: "low" }),
+    );
+    const missingRes = await processThinkingLevelActionFile(missingSid, outboxDir, "sess-42", applyFn);
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.error, "session_mismatch");
+
+    const badLevel = path.join(tmp, "act_think_bad.json");
+    fs.writeFileSync(
+      badLevel,
+      JSON.stringify({ schema: THISCLOUD_SET_THINKING_SCHEMA, id: "act_think_bad", sessionId: "sess-42", level: "turbo" }),
+    );
+    const badRes = await processThinkingLevelActionFile(badLevel, outboxDir, "sess-42", applyFn);
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.error, "invalid_level");
+    assert.deepEqual(applied, ["xhigh"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("buildSessionModelsCatalog and writeSessionModelsCatalog export sanitized 0600 catalog and clean up on shutdown", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-models-cat-"));
+  try {
+    const ctx = {
+      model: { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon" },
+      modelRegistry: {
+        getAvailable: () => [
+          { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1000000, reasoning: true },
+          { provider: "agy-cli", id: "gemini-4-neon", name: "Duplicate", contextWindow: 1000000, reasoning: true },
+          { provider: "claude-bridge", id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 200000, reasoning: true },
+          { provider: "evil\nprov", id: "bad-id", name: "Bad" },
+        ],
+      },
+    };
+    const cat = buildSessionModelsCatalog("sess-cat-1", ctx);
+    assert.equal(cat.schema, THISCLOUD_MODELS_CATALOG_SCHEMA);
+    assert.equal(cat.models.length, 2);
+    assert.equal(cat.current.id, "gemini-4-neon");
+
+    assert.equal(writeSessionModelsCatalog(tmp, "sess-cat-1", ctx), true);
+    const outPath = path.join(tmp, "thiscloud-models", "sess-cat-1.json");
+    assert.equal(fs.existsSync(outPath), true);
+    assert.equal(fs.statSync(outPath).mode & 0o777, 0o600);
+    const onDisk = JSON.parse(fs.readFileSync(outPath, "utf8"));
+    assert.equal(onDisk.models.length, 2);
+
+    assert.equal(removeSessionModelsCatalog(tmp, "sess-cat-1"), true);
+    assert.equal(fs.existsSync(outPath), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("processSetModelActionFile switches models and enforces strict session scoping, provider validation, and fail-closed unlink", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-set-model-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const calls = [];
+    const applyModel = async (provider, modelId) => {
+      calls.push({ provider, modelId });
+      return { ok: true, provider, modelId, name: modelId };
+    };
+
+    // Valid switch
+    const okFile = path.join(tmp, "act_m1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({
+        schema: THISCLOUD_SET_MODEL_SCHEMA,
+        id: "act_m1",
+        sessionId: "sess-1",
+        provider: "agy-cli",
+        modelId: "gemini-4-carbon",
+      }),
+    );
+    const okRes = await processSetModelActionFile(okFile, outboxDir, "sess-1", applyModel);
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(calls, [{ provider: "agy-cli", modelId: "gemini-4-carbon" }]);
+    assert.equal(fs.existsSync(okFile), false);
+    const receiptPath = path.join(outboxDir, "act_m1.json");
+    assert.equal(fs.statSync(receiptPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).result.modelId, "gemini-4-carbon");
+
+    // Missing sessionId must NOT bypass expectedSessionId
+    const noSidFile = path.join(tmp, "act_m_nosid.json");
+    fs.writeFileSync(
+      noSidFile,
+      JSON.stringify({ schema: THISCLOUD_SET_MODEL_SCHEMA, id: "act_m_nosid", provider: "agy-cli", modelId: "gemini-4-neon" }),
+    );
+    const noSidRes = await processSetModelActionFile(noSidFile, outboxDir, "sess-1", applyModel);
+    assert.equal(noSidRes.ok, false);
+    assert.equal(noSidRes.error, "session_mismatch");
+    assert.equal(fs.existsSync(noSidFile), false);
+
+    // Traversal / slash provider must be rejected
+    const badProvFile = path.join(tmp, "act_m_badprov.json");
+    fs.writeFileSync(
+      badProvFile,
+      JSON.stringify({ schema: THISCLOUD_SET_MODEL_SCHEMA, id: "act_m_badprov", sessionId: "sess-1", provider: "../etc", modelId: "x" }),
+    );
+    const badProvRes = await processSetModelActionFile(badProvFile, outboxDir, "sess-1", applyModel);
+    assert.equal(badProvRes.ok, false);
+    assert.equal(badProvRes.error, "invalid_model");
+
+    // Path traversal actionId must not write outside outboxDir
+    const travIdFile = path.join(tmp, "act_m_travid.json");
+    fs.writeFileSync(
+      travIdFile,
+      JSON.stringify({ schema: THISCLOUD_SET_MODEL_SCHEMA, id: "../escape", sessionId: "sess-1", provider: "agy-cli", modelId: "ok" }),
+    );
+    const travIdRes = await processSetModelActionFile(travIdFile, outboxDir, "sess-1", applyModel);
+    assert.equal(travIdRes.ok, true);
+    assert.equal(fs.existsSync(path.join(tmp, "escape.json")), false);
+
+    assert.equal(calls.length, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("discoverGentleProfilesService and processClearProfileActionFile clear session profile safely and dispose late responders", async () => {
+  let lateDisposed = false;
+  let capturedRespond = null;
+  const slowPi = {
+    events: {
+      emit(channel, req) {
+        if (channel === "gentle:desktop:profiles-service") capturedRespond = req.respond;
+      },
+    },
+  };
+  const timedOut = await discoverGentleProfilesService(slowPi, { cwd: "/mock" }, 15);
+  assert.equal(timedOut, null);
+  capturedRespond?.({
+    schema: "gentle-pi.desktop-profiles-service/v1",
+    apply: async () => ({ status: "applied", notes: [] }),
+    clear: async () => ({ status: "cleared" }),
+    dispose: () => {
+      lateDisposed = true;
+    },
+  });
+  assert.equal(lateDisposed, true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-clear-prof-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const okFile = path.join(tmp, "act_clr_1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({ schema: THISCLOUD_CLEAR_PROFILE_SCHEMA, id: "act_clr_1", sessionId: "sess-p1" }),
+    );
+    let cleared = 0;
+    const res = await processClearProfileActionFile(okFile, outboxDir, "sess-p1", async () => {
+      cleared += 1;
+      return { ok: true, status: "cleared" };
+    });
+    assert.equal(res.ok, true);
+    assert.equal(cleared, 1);
+
+    const wrongSid = path.join(tmp, "act_clr_2.json");
+    fs.writeFileSync(
+      wrongSid,
+      JSON.stringify({ schema: THISCLOUD_CLEAR_PROFILE_SCHEMA, id: "act_clr_2", sessionId: "sess-other" }),
+    );
+    const badRes = await processClearProfileActionFile(wrongSid, outboxDir, "sess-p1", async () => {
+      cleared += 1;
+      return { ok: true, status: "cleared" };
+    });
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.error, "session_mismatch");
+    assert.equal(cleared, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("processReloadCredentialsActionFile refreshes credentials with strict session scoping and fail-closed unlink", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-reload-cred-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    let reloaded = 0;
+    const okFile = path.join(tmp, "act_rel_1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({ schema: THISCLOUD_RELOAD_CREDENTIALS_SCHEMA, id: "act_rel_1", sessionId: "sess-r1" }),
+    );
+    const okRes = await processReloadCredentialsActionFile(okFile, outboxDir, "sess-r1", async () => {
+      reloaded += 1;
+      return { ok: true, availableCount: 86 };
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(reloaded, 1);
+    assert.equal(fs.existsSync(okFile), false);
+    const receiptPath = path.join(outboxDir, "act_rel_1.json");
+    assert.equal(fs.statSync(receiptPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).result.availableCount, 86);
+
+    const noSidFile = path.join(tmp, "act_rel_nosid.json");
+    fs.writeFileSync(
+      noSidFile,
+      JSON.stringify({ schema: THISCLOUD_RELOAD_CREDENTIALS_SCHEMA, id: "act_rel_nosid" }),
+    );
+    const noSidRes = await processReloadCredentialsActionFile(noSidFile, outboxDir, "sess-r1", async () => {
+      reloaded += 1;
+      return { ok: true };
+    });
+    assert.equal(noSidRes.ok, false);
+    assert.equal(noSidRes.error, "session_mismatch");
+    assert.equal(reloaded, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -1,5 +1,6 @@
+import { randomBytes } from "crypto";
 import { readdir } from "fs/promises";
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, InputState, EditorState, TextareaState } from "gpui-base";
 import {
   appHome,
@@ -9,13 +10,16 @@ import {
   focused,
   hc,
   home,
+  layout,
   openOverlay,
   panes,
   pickFiles,
   props,
   readTextFile,
   run,
+  setShared,
   settings,
+  shared,
   spaces,
   theme,
   watchFolder,
@@ -23,31 +27,107 @@ import {
   writeTextFile,
 } from "herdr";
 import {
+  buildThiscloudModelsCatalogPath,
+  dispatchApplyProfile,
   dispatchCancelSubagent,
   dispatchRefreshUsage,
   dispatchSendPrompt,
   dispatchMultimodalPrompt,
+  dispatchSetPermissionMode,
+  dispatchThiscloudClearProfile,
+  dispatchThiscloudReloadCredentials,
+  dispatchThiscloudSetModel,
+  dispatchThiscloudSetPermissionMode,
+  dispatchThiscloudSetThinkingLevel,
   dispatchAbortTurn,
   waitForActionResult,
 } from "./actions.js";
 import {
   appendComposerAttachments,
   basenameOfPath,
+  buildFilteredFilePickerPlan,
   buildPromptWithAttachments,
   classifyAttachmentPath,
+  isSupportedAttachmentForKind,
   removeComposerAttachment,
 } from "./composer/attachments-model.js";
+import {
+  buildTranscriptionBannerModel,
+  parseTranscribeJobState,
+} from "./composer/transcription-model.js";
+import {
+  buildPermissionsPopoverModel,
+  getPermissionModeMeta,
+  isPermissionModeEscalation,
+  normalizePermissionMode,
+  resolvePermissionPolicyPath,
+  serializePermissionModePolicy,
+} from "./composer/permissions-model.js";
 import { buildIsolatedVoiceLaunch } from "./composer/voice-isolation.js";
 import {
   buildComposerModel,
+  isBlockingPendingQuestion,
   normalizeComposerPrompt,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
   toggleAutoCompactInSettings,
 } from "./composer/composer-model.js";
-import { renderComposerBar } from "./composer/composer-view.js";
+import {
+  renderAttachMenuPopup,
+  renderComposerBar,
+  renderPermissionsPopover,
+} from "./composer/composer-view.js";
 import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
+import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
+import { renderPlanLimitsPopover } from "./composer/plan-limits-view.js";
+import {
+  buildEffortPopoverModel,
+  effortStep,
+  normalizeEffortLevel,
+  readHideThinkingBlock,
+  toggleHideThinkingBlockInSettings,
+} from "./composer/effort-model.js";
+import { renderEffortPopover } from "./composer/effort-view.js";
+import {
+  buildLocalStatsSummary,
+  buildUsageSubscriptionCards,
+  parseLocalSessionStats,
+} from "./composer/usage-modal-model.js";
+import { renderUsageModal } from "./composer/usage-modal-view.js";
+import {
+  buildFallbackModelsCatalog,
+  buildModelPickerSections,
+  parseModelsCatalog,
+} from "./composer/model-picker-model.js";
+import { renderModelPickerPopover } from "./composer/model-picker-view.js";
+import {
+  applyRouteToAllSubagentsInDoc,
+  createProfileInDoc,
+  deleteProfileInDoc,
+  duplicateProfileInDoc,
+  isProfilesDocDirty,
+  listProfileNames,
+  parseProfilesDocument,
+  renameProfileInDoc,
+  resolveProfilesJsonPath,
+  serializeProfilesDocument,
+  setDefaultProfileInDoc,
+  suggestDuplicateName,
+  updateProfileRoleInDoc,
+} from "./composer/profiles-modal-model.js";
+import { renderProfilesModal } from "./composer/profiles-modal-view.js";
+import { parseProvidersListOutput } from "./composer/providers-modal-model.js";
+import { renderProvidersModal } from "./composer/providers-modal-view.js";
+import {
+  RAIL_SECTION_STORAGE_KEY,
+  RAIL_STATE_SHARED_KEY,
+  buildRailBadges,
+  getRailSectionMeta,
+  normalizeRailSection,
+  resolveRailSectionClick,
+} from "./rail/rail-model.js";
+import { renderActivityRail } from "./rail/rail-view.js";
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
@@ -120,6 +200,11 @@ import {
   parseUnifiedDiff,
 } from "./cards/diff-parser.js";
 import { renderDiffInspector } from "./cards/diff-inspector-view.js";
+import {
+  computeAnchoredPopupAt,
+  computeZoomAdjustedDelta,
+  readHerdrZoom,
+} from "./overlay-geometry.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
@@ -135,6 +220,7 @@ const SHOW_IGNORED_STORAGE_KEY = "thiscloud.files.showIgnored.v1";
 const SESSIONS_PAGE_SIZE = 50;
 const MAX_VIEWER_FILE_BYTES = 512 * 1024;
 const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
+const COMPOSER_POPUP_ACTION_KEY = "thiscloud.composer.popupAction.v1";
 
 function loadSessionsModalSize() {
   try {
@@ -265,6 +351,11 @@ const SHARED_FEED_CACHE = {
   snapshots: [],
   companions: new Map(),
   terminalMeta: new Map(),
+  optimisticPermission: new Map(),
+  optimisticEffort: new Map(),
+  optimisticModel: new Map(),
+  optimisticProfile: new Map(),
+  localStats: null,
 };
 
 // Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
@@ -290,9 +381,269 @@ function shortFolder(cwd) {
   return parts.length ? parts[parts.length - 1] : cwd;
 }
 
+function findLayoutNode(node, id) {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      const hit = findLayoutNode(child, id);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function readSavedRailSection() {
+  try {
+    return normalizeRailSection(localStorage.getItem(RAIL_SECTION_STORAGE_KEY));
+  } catch {
+    return "files";
+  }
+}
+
+function saveRailSection(sectionId) {
+  const norm = normalizeRailSection(sectionId);
+  try {
+    localStorage.setItem(RAIL_SECTION_STORAGE_KEY, norm);
+  } catch {
+    // Ignore storage unavailability during checks.
+  }
+  return norm;
+}
+
 export default class ThiscloudGentlePanel extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
+
+    const permissionsPopover = props()?.permissionsPopover ?? null;
+    if (permissionsPopover) {
+      this.permissionsPopover = {
+        permissionsModel: permissionsPopover.permissionsModel ?? null,
+        originId: permissionsPopover.originId ?? null,
+      };
+      return;
+    }
+
+    const attachMenuPopover = props()?.attachMenuPopover ?? null;
+    if (attachMenuPopover) {
+      this.attachMenuPopover = {
+        open: true,
+        originId: attachMenuPopover.originId ?? null,
+      };
+      return;
+    }
+
+    const planLimitsPopover = props()?.planLimitsPopover ?? null;
+    if (planLimitsPopover) {
+      this.planLimitsPopover = {
+        planModel: planLimitsPopover.planModel ?? null,
+        snapshotPath: planLimitsPopover.snapshotPath ?? null,
+        originId: planLimitsPopover.originId ?? null,
+        refreshing: Boolean(planLimitsPopover.refreshing),
+      };
+      if (!checking() && this.planLimitsPopover.refreshing && this.planLimitsPopover.snapshotPath) {
+        this.schedulePlanLimitsPopoverReload(cx, 1200);
+      }
+      return;
+    }
+
+    const effortPopover = props()?.effortPopover ?? null;
+    if (effortPopover) {
+      this.effortPopover = {
+        snapshot: effortPopover.snapshot ?? null,
+        currentLevel: normalizeEffortLevel(effortPopover.currentLevel ?? effortPopover.snapshot?.model?.effort ?? "medium"),
+        thinkingShown: effortPopover.thinkingShown !== false,
+        settingsPath: effortPopover.settingsPath ?? null,
+        originId: effortPopover.originId ?? null,
+        focus: cx.focus_handle(),
+      };
+      this.effortPopover.focus.focus();
+      if (!checking() && this.effortPopover.settingsPath) {
+        const sp = this.effortPopover.settingsPath;
+        cx.spawn(async (innerCx) => {
+          const raw = await readTextFile(sp).catch(() => null);
+          if (raw !== null && this.effortPopover) {
+            this.effortPopover.thinkingShown = !readHideThinkingBlock(raw);
+            innerCx.notify();
+          }
+        });
+      }
+      return;
+    }
+
+    const usageModal = props()?.usageModal ?? null;
+    if (usageModal) {
+      this.usageModal = {
+        tab: usageModal.tab === "stats" ? "stats" : "subscription",
+        activeSnapshot: usageModal.activeSnapshot ?? null,
+        snapshots: Array.isArray(usageModal.snapshots) ? usageModal.snapshots : [],
+        agentDir: usageModal.agentDir ?? `${home()}/.gentle-shell/agent`,
+        statsRange: "all",
+        chartMetric: "tokens",
+        statsByRange: SHARED_FEED_CACHE.localStats && Date.now() - SHARED_FEED_CACHE.localStats.at < 120_000
+          ? SHARED_FEED_CACHE.localStats.ranges
+          : null,
+        statsSourceLabel: SHARED_FEED_CACHE.localStats?.sourceLabel ?? "Desde Gentle Shell",
+        statsRecords: null,
+        statsLoading: false,
+        refreshing: false,
+        scroll: ScrollHandle.new(),
+      };
+      if (!checking()) {
+        this.reloadUsageModalSnapshots(cx);
+      }
+      return;
+    }
+
+    const modelPickerPopover = props()?.modelPickerPopover ?? null;
+    if (modelPickerPopover) {
+      const searchInput = InputState.new({ placeholder: "Buscar modelos..." });
+      const snap = modelPickerPopover.snapshot ?? null;
+      this.modelPickerPopover = {
+        snapshot: snap,
+        agentDir: modelPickerPopover.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`,
+        sessionId: snap?.identity?.sessionId ?? null,
+        currentProvider: modelPickerPopover.currentProvider ?? snap?.model?.provider ?? "",
+        currentModelId: modelPickerPopover.currentModelId ?? snap?.model?.id ?? "",
+        activeProfileName: modelPickerPopover.activeProfileName ?? snap?.model?.profile?.name ?? snap?.profiles?.active ?? null,
+        originId: modelPickerPopover.originId ?? null,
+        query: "",
+        selectedIndex: 0,
+        models: buildFallbackModelsCatalog(snap),
+        isFallbackCatalog: true,
+        statusMessage: null,
+        searchInput,
+        scroll: ScrollHandle.new(),
+      };
+      searchInput.on("change", (_e, innerCx) => {
+        if (!this.modelPickerPopover) return;
+        const next = searchInput.value();
+        if (next !== this.modelPickerPopover.query) {
+          this.modelPickerPopover.query = next;
+          this.modelPickerPopover.selectedIndex = 0;
+          innerCx.notify();
+        }
+      });
+      searchInput.on("submit", () => {
+        const mp = this.modelPickerPopover;
+        if (!mp) return;
+        const { flatItems } = buildModelPickerSections(mp.models, {
+          currentProvider: mp.currentProvider,
+          currentModelId: mp.currentModelId,
+          query: mp.query,
+        });
+        const picked = flatItems[Math.max(0, Math.min(flatItems.length - 1, mp.selectedIndex))];
+        if (!picked) return;
+        setShared(COMPOSER_POPUP_ACTION_KEY, {
+          t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          originId: mp.originId ?? null,
+          type: "pick-model",
+          provider: picked.provider,
+          modelId: picked.id,
+        });
+        closeOverlay(props().overlay);
+      });
+      searchInput.focus();
+      if (!checking()) {
+        this.loadModelPickerCatalog(cx);
+      }
+      return;
+    }
+
+    const profilesModal = props()?.profilesModal ?? null;
+    if (profilesModal) {
+      const snap = profilesModal.snapshot ?? null;
+      const agentDir = profilesModal.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const nameInput = InputState.new({ placeholder: "Nombre del perfil (ej. Gemini-Custom)" });
+      const modelFilterInput = InputState.new({ placeholder: "Filtrar modelos..." });
+      this.profilesModal = {
+        snapshot: snap,
+        agentDir,
+        profilesPath: resolveProfilesJsonPath(agentDir, home()),
+        originId: profilesModal.originId ?? null,
+        doc: null,
+        rawFileText: null,
+        baselineSerialized: "",
+        selectedProfile: snap?.model?.profile?.name ?? snap?.profiles?.active ?? snap?.profiles?.default ?? null,
+        sessionProfileName: snap?.model?.profile?.name ?? snap?.profiles?.active ?? null,
+        availableModels: buildFallbackModelsCatalog(snap),
+        sidebarMode: null,
+        nameInput,
+        confirmDeleteName: null,
+        editingCell: null,
+        modelFilterInput,
+        modelFilterQuery: "",
+        pendingConfirmation: null,
+        isSaving: false,
+        isApplying: false,
+        statusMessage: null,
+        statusTone: "muted",
+        errorMessage: null,
+        sidebarScroll: ScrollHandle.new(),
+        tableScroll: ScrollHandle.new(),
+        focus: cx.focus_handle(),
+      };
+      this.profilesModal.focus.focus();
+      modelFilterInput.on("change", (_e, innerCx) => {
+        if (!this.profilesModal) return;
+        const next = modelFilterInput.value();
+        if (next !== this.profilesModal.modelFilterQuery) {
+          this.profilesModal.modelFilterQuery = next;
+          innerCx.notify();
+        }
+      });
+      nameInput.on("submit", (_e, innerCx) => this.confirmProfilesNameForm(innerCx));
+      if (!checking()) {
+        this.loadProfilesModalData(cx);
+      }
+      return;
+    }
+
+    const providersModal = props()?.providersModal ?? null;
+    if (providersModal) {
+      const snap = providersModal.snapshot ?? null;
+      const agentDir = providersModal.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const searchInput = InputState.new({ placeholder: "Buscar proveedores" });
+      const answerInput = InputState.new({ placeholder: "" });
+      this.providersModal = {
+        snapshot: snap,
+        agentDir,
+        originId: providersModal.originId ?? null,
+        providers: [],
+        query: "",
+        loading: true,
+        busyProvider: null,
+        errorMessage: null,
+        statusMessage: null,
+        statusTone: "muted",
+        confirmLogoutProvider: null,
+        flow: null,
+        openedAuthUrl: null,
+        lastPromptId: null,
+        pollTimer: null,
+        searchInput,
+        answerInput,
+        scroll: ScrollHandle.new(),
+        focus: cx.focus_handle(),
+      };
+      searchInput.on("change", (_e, innerCx) => {
+        if (!this.providersModal) return;
+        const next = searchInput.value();
+        if (next !== this.providersModal.query) {
+          this.providersModal.query = next;
+          innerCx.notify();
+        }
+      });
+      answerInput.on("submit", (_e, innerCx) => {
+        const promptId = this.providersModal?.flow?.prompt?.id;
+        if (promptId) this.submitProvidersModalAnswer(promptId, innerCx);
+      });
+      searchInput.focus();
+      if (!checking()) {
+        this.loadProvidersModalList(cx);
+      }
+      return;
+    }
 
     const contextPopover = props()?.contextPopover ?? null;
     if (contextPopover) {
@@ -468,6 +819,32 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    this.railMode = props()?.view === "rail";
+    if (this.railMode) {
+      this.snapshots = SHARED_FEED_CACHE.snapshots;
+      this.companions = SHARED_FEED_CACHE.companions;
+      this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
+      this.fallbackMcpServers = [];
+      this.roots = [];
+      this.watchers = new Map();
+      this.pidAlive = new Map();
+      this.pidCheckedAt = 0;
+      this.oddFileCache = new Map();
+      this.historyCache = new Map();
+      this.mcpFallbackCache = new Map();
+      this.lastSnapshotByTerminal = new Map();
+      this.lastTerminalKey = "";
+      this.loading = false;
+      if (!checking()) {
+        this.scheduleRefresh(cx, true);
+        cx.timer.every(2000, (innerCx) => {
+          if (window()?.active === false) return;
+          this.scheduleRefresh(innerCx, false);
+        });
+      }
+      return;
+    }
+
     this.composerMode = props()?.view === "composer";
     if (this.composerMode) {
       this.composerText = "";
@@ -480,6 +857,18 @@ export default class ThiscloudGentlePanel extends View {
       this.lastSnapshotByTerminal = new Map();
       this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
       this.composerAttachments = [];
+      this.composerAttachMenuOpen = false;
+      this.composerPermissionsMenuOpen = false;
+      this.composerPendingPermissionMode = null;
+      this.composerPermissionStatusNote = null;
+      this.composerThinkingShown = true;
+      this.composerOriginId = `comp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      this.lastComposerPopupActionToken = shared(COMPOSER_POPUP_ACTION_KEY)?.t ?? null;
+      this.transcribeJobs = [];
+      this.transcribeSessionKey = null;
+      this.transcribePollTimer = null;
+      this.transcribeFastMode = false;
+      this.dismissedTranscribeIds = new Set();
       this.composerShellHistory = [];
       this.composerFilesRoot = null;
       this.composerFilesList = [];
@@ -728,10 +1117,10 @@ export default class ThiscloudGentlePanel extends View {
     );
     const now = Date.now();
     if (snapshot && ctx.terminal) {
-      this.lastSnapshotByTerminal.set(ctx.terminal, { snapshot, at: now });
+      this.lastSnapshotByTerminal?.set(ctx.terminal, { snapshot, at: now });
       return snapshot;
     }
-    if (ctx.terminal) {
+    if (ctx.terminal && this.lastSnapshotByTerminal) {
       const cached = this.lastSnapshotByTerminal.get(ctx.terminal);
       if (cached && now - cached.at < 15_000) {
         if (cx && !this.loading) this.scheduleRefresh(cx, true);
@@ -783,7 +1172,7 @@ export default class ThiscloudGentlePanel extends View {
   cleanupOldStagedAttachments(cx) {
     const dir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
     cx.spawn(async () => {
-      await exec("sh", ["-c", 'if [ -d "$1" ]; then find "$1" -type f -mmin +1440 -delete 2>/dev/null || true; fi', "_", dir], {
+      await exec("sh", ["-c", 'if [ -d "$1" ]; then find "$1" -type f -mmin +360 -delete 2>/dev/null || true; fi', "_", dir], {
         timeout_ms: 3000,
       }).catch(() => {});
     });
@@ -808,7 +1197,7 @@ export default class ThiscloudGentlePanel extends View {
           const previewRelPath = `${COMPOSER_ATTACHMENTS_REL_DIR}/${stagedFile}`;
           const res = await exec(
             "sh",
-            ["-c", 'mkdir -p "$1" && cp -- "$2" "$3"', "_", destDir, srcPath, stagedAbsPath],
+            ["-c", 'mkdir -p "$1" && cp -- "$2" "$3" && chmod 600 "$3"', "_", destDir, srcPath, stagedAbsPath],
             { timeout_ms: 4000 },
           ).catch(() => null);
           if (res && res.code === 0) {
@@ -847,13 +1236,1317 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerAttachClick(cx) {
+  handleComposerAttachClick(event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const width = 240;
+    const height = 240;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: { attachMenuPopover: { open: true, originId: this.composerOriginId } },
+    });
+  }
+
+  handleComposerCloseAttachMenu(cx) {
+    if (!this.composerAttachMenuOpen) return;
+    this.composerAttachMenuOpen = false;
+    cx.notify();
+  }
+
+  handleComposerPermissionsClick(snapshot, event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const optimistic = sid ? SHARED_FEED_CACHE.optimisticPermission.get(sid) : null;
+    const effectiveSnapshot =
+      optimistic && Date.now() - optimistic.at < 8000 && snapshot
+        ? { ...snapshot, permission: { ...(snapshot.permission ?? {}), mode: optimistic.mode } }
+        : snapshot;
+    const permissionsModel = buildPermissionsPopoverModel(effectiveSnapshot, {
+      pendingMode: this.composerPendingPermissionMode,
+      statusNote: this.composerPermissionStatusNote,
+    });
+
+    const width = 340;
+    const height = 440;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: { permissionsPopover: { permissionsModel, originId: this.composerOriginId } },
+    });
+  }
+
+  schedulePlanLimitsPopoverReload(cx, delayMs = 1000) {
+    const pp = this.planLimitsPopover;
+    if (!pp?.snapshotPath) return;
+    cx.timer.after(delayMs, (tCx) => {
+      const active = this.planLimitsPopover;
+      if (!active?.snapshotPath) return;
+      tCx.spawn(async (innerCx) => {
+        try {
+          const raw = await readTextFile(active.snapshotPath).catch(() => null);
+          const snap = raw ? parseDesktopSnapshot(raw) : null;
+          if (snap) {
+            active.planModel = buildPlanLimitsPopoverModel(snap);
+            active.refreshing = false;
+            innerCx.notify();
+            return;
+          }
+        } catch {
+          // Ignore transient read errors while snapshot rewrites.
+        }
+        active.refreshing = false;
+        innerCx.notify();
+      });
+    });
+  }
+
+  handleComposerPlanLimitsClick(snapshot, event, cx) {
+    if (!snapshot) return;
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const planModel = buildPlanLimitsPopoverModel(snapshot);
+    const itemCount = Math.max(1, planModel.rows.length || planModel.providers.length);
+    const width = 396;
+    const height = Math.min(480, Math.max(196, 124 + itemCount * 48));
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const snapshotPath = sid ? `${agentDir.replace(/\/+$/, "")}/desktop/sessions/${sid}.json` : null;
+
+    if (planModel.isStale) {
+      this.handleComposerRefreshPlanUsage(snapshot, planModel.providerId, cx);
+    }
+
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        planLimitsPopover: {
+          planModel,
+          snapshotPath,
+          originId: this.composerOriginId,
+          refreshing: planModel.isStale,
+        },
+      },
+    });
+  }
+
+  handleComposerRefreshPlanUsage(snapshot, providerId, cx) {
+    if (!snapshot || this.refreshingUsage) return;
+    this.refreshingUsage = true;
     cx.spawn(async (innerCx) => {
       try {
-        const picked = await pickFiles({
-          prompt: "Adjuntar imágenes, documentos o videos",
-          multiple: true,
+        await dispatchRefreshUsage(snapshot, providerId ?? snapshot?.usage?.provider ?? null, writeTextFile);
+      } finally {
+        innerCx.timer.after(600, (tCx) => this.scheduleRefresh(tCx, true));
+        innerCx.timer.after(1800, (tCx) => {
+          this.refreshingUsage = false;
+          this.scheduleRefresh(tCx, true);
+          tCx.notify();
         });
+      }
+    });
+  }
+
+  reloadUsageModalSnapshots(cx) {
+    const um = this.usageModal;
+    if (!um) return;
+    const sessionsDir = `${um.agentDir.replace(/\/+$/, "")}/desktop/sessions`;
+    cx.spawn(async (innerCx) => {
+      try {
+        const files = await readdir(sessionsDir).catch(() => []);
+        const jsonFiles = files.filter((f) => f.endsWith(".json")).slice(0, 64);
+        const parsed = [];
+        for (const name of jsonFiles) {
+          const raw = await readTextFile(`${sessionsDir}/${name}`).catch(() => null);
+          const snap = raw ? parseDesktopSnapshot(raw) : null;
+          if (snap) parsed.push(snap);
+        }
+        if (parsed.length > 0) {
+          um.snapshots = parsed;
+          const activeId = um.activeSnapshot?.identity?.sessionId;
+          if (activeId) {
+            const freshActive = parsed.find((s) => s.identity?.sessionId === activeId);
+            if (freshActive) um.activeSnapshot = freshActive;
+          }
+        }
+      } finally {
+        um.refreshing = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  loadUsageModalLocalStats(cx, force = false) {
+    const um = this.usageModal;
+    if (!um || um.statsLoading) return;
+    if (!force && um.statsByRange) return;
+    um.statsLoading = true;
+    cx.notify();
+
+    const collectorScript = `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/local-stats-collector.mjs`;
+    const primarySessions = `${um.agentDir.replace(/\/+$/, "")}/sessions`;
+    const legacySessions = `${home().replace(/\/+$/, "")}/.pi/agent/sessions`;
+    const dirs = primarySessions === legacySessions ? [primarySessions] : [primarySessions, legacySessions];
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec("node", [collectorScript, ...dirs], { timeout: 30_000 }).catch(() => null);
+        if (res && res.code === 0 && typeof res.stdout === "string" && res.stdout.trim()) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ranges?.all) {
+            um.statsByRange = parsed.ranges;
+            um.statsSourceLabel = parsed.sourceLabel || "Desde Gentle Shell";
+            SHARED_FEED_CACHE.localStats = {
+              at: Date.now(),
+              ranges: parsed.ranges,
+              sourceLabel: um.statsSourceLabel,
+            };
+            return;
+          }
+        }
+        // Fallback: bounded direct read if Node worker is unavailable.
+        const subdirs = await readdir(primarySessions).catch(() => []);
+        const candidates = [];
+        for (const sub of subdirs.slice(0, 80)) {
+          if (!sub || sub.startsWith(".")) continue;
+          const fullSub = `${primarySessions}/${sub}`;
+          const files = await readdir(fullSub).catch(() => []);
+          for (const f of files) {
+            if (f.endsWith(".jsonl")) {
+              candidates.push({ file: `${fullSub}/${f}`, dirSlug: sub });
+            }
+          }
+        }
+        candidates.sort((a, b) => b.file.localeCompare(a.file));
+        const records = [];
+        for (const item of candidates.slice(0, 120)) {
+          const raw = await readTextFile(item.file).catch(() => null);
+          if (!raw) continue;
+          const rec = parseLocalSessionStats(raw, item.dirSlug);
+          if (rec.messages > 0 || rec.input > 0 || rec.output > 0 || rec.cost > 0) {
+            records.push(rec);
+          }
+        }
+        um.statsRecords = records;
+      } finally {
+        um.statsLoading = false;
+        um.refreshing = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleUsageModalRefresh(cx) {
+    const um = this.usageModal;
+    if (!um || um.refreshing) return;
+    um.refreshing = true;
+    cx.notify();
+    if (um.tab === "stats") {
+      this.loadUsageModalLocalStats(cx, true);
+      return;
+    }
+    cx.spawn(async (innerCx) => {
+      try {
+        const targets = [];
+        if (um.activeSnapshot) targets.push(um.activeSnapshot);
+        for (const s of um.snapshots) {
+          if (s && s !== um.activeSnapshot) targets.push(s);
+        }
+        const seenSessions = new Set();
+        for (const snap of targets) {
+          const sid = snap?.identity?.sessionId;
+          if (!sid || seenSessions.has(sid)) continue;
+          seenSessions.add(sid);
+          const provider = snap?.usage?.provider ?? snap?.model?.provider ?? null;
+          await dispatchRefreshUsage(snap, provider, writeTextFile).catch(() => {});
+        }
+      } finally {
+        innerCx.timer.after(1200, (tCx) => this.reloadUsageModalSnapshots(tCx));
+      }
+    });
+  }
+
+  handleComposerOpenUsageModal(snapshot) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      frame: "none",
+      width: 760,
+      height: 640,
+      props: {
+        usageModal: {
+          tab: "subscription",
+          activeSnapshot: activeSnap ?? null,
+          snapshots: this.snapshots,
+          agentDir,
+        },
+      },
+    });
+  }
+
+  handleComposerModelClick(snapshot, event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const optModel = sid ? SHARED_FEED_CACHE.optimisticModel.get(sid) : null;
+    const currentProvider = (optModel && Date.now() - optModel.at < 8000 ? optModel.provider : null)
+      ?? snapshot?.model?.provider
+      ?? "";
+    const currentModelId = (optModel && Date.now() - optModel.at < 8000 ? optModel.id : null)
+      ?? snapshot?.model?.id
+      ?? "";
+    const optProfile = sid ? SHARED_FEED_CACHE.optimisticProfile.get(sid) : null;
+    const activeProfileName = (optProfile && Date.now() - optProfile.at < 8000 ? optProfile.name : undefined)
+      ?? snapshot?.model?.profile?.name
+      ?? snapshot?.profiles?.active
+      ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const width = 380;
+    const height = 468;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        modelPickerPopover: {
+          snapshot: snapshot ?? null,
+          agentDir,
+          currentProvider,
+          currentModelId,
+          activeProfileName,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  loadModelPickerCatalog(cx) {
+    const mp = this.modelPickerPopover;
+    if (!mp) return;
+    const catalogPath = mp.sessionId ? buildThiscloudModelsCatalogPath(mp.agentDir, mp.sessionId) : null;
+    const profilesPath = resolveProfilesJsonPath(mp.agentDir, home());
+    cx.spawn(async (innerCx) => {
+      try {
+        let loadedLive = false;
+        if (catalogPath) {
+          const raw = await readTextFile(catalogPath).catch(() => null);
+          const parsed = raw ? parseModelsCatalog(raw) : null;
+          if (parsed && parsed.models.length > 0 && this.modelPickerPopover) {
+            this.modelPickerPopover.models = parsed.models;
+            this.modelPickerPopover.isFallbackCatalog = false;
+            if (parsed.current?.provider && parsed.current?.id) {
+              this.modelPickerPopover.currentProvider = parsed.current.provider;
+              this.modelPickerPopover.currentModelId = parsed.current.id;
+            }
+            loadedLive = true;
+          }
+        }
+        if (!loadedLive && profilesPath && this.modelPickerPopover) {
+          const rawProf = await readTextFile(profilesPath).catch(() => null);
+          const parsedProf = rawProf ? parseProfilesDocument(rawProf) : null;
+          const fallback = buildFallbackModelsCatalog(mp.snapshot, parsedProf?.ok ? parsedProf.doc : null);
+          if (fallback.length > 0 && this.modelPickerPopover) {
+            this.modelPickerPopover.models = fallback;
+            this.modelPickerPopover.isFallbackCatalog = true;
+          }
+        }
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerPickModel(provider, modelId, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    const cleanProvider = typeof provider === "string" ? provider.trim() : "";
+    const cleanModelId = typeof modelId === "string" ? modelId.trim() : "";
+    if (!cleanProvider || !cleanModelId) return;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const sid = snapshot?.identity?.sessionId ?? null;
+    if (sid) {
+      SHARED_FEED_CACHE.optimisticModel.set(sid, {
+        provider: cleanProvider,
+        id: cleanModelId,
+        at: Date.now(),
+      });
+    }
+    if (!fromRender) cx.notify();
+    if (!snapshot) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await dispatchThiscloudSetModel(snapshot, cleanProvider, cleanModelId, writeTextFile);
+        if (res.ok && res.outboxPath) {
+          const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+            timeoutMs: 1800,
+            intervalMs: 60,
+          });
+          if (receipt?.ok && receipt.result?.provider && receipt.result?.modelId && sid) {
+            SHARED_FEED_CACHE.optimisticModel.set(sid, {
+              provider: receipt.result.provider,
+              id: receipt.result.modelId,
+              at: Date.now(),
+            });
+          } else if (!receipt?.ok && sid) {
+            SHARED_FEED_CACHE.optimisticModel.delete(sid);
+          }
+        }
+        this.scheduleRefresh(innerCx, true);
+        innerCx.timer.after(500, (tCx) => this.scheduleRefresh(tCx, true));
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerLoginProvider(cx) {
+    const ctx = readFocusedContext();
+    const terminal = ctx?.terminal;
+    if (!terminal) return;
+    cx.spawn(async () => {
+      const r = await hc(["keys", terminal, "/", "l", "o", "g", "i", "n", "enter"]).catch(() => null);
+      if (!r || r.code !== 0) {
+        await hc(["send", terminal, "/login"]).catch(() => {});
+      }
+    });
+  }
+
+  handleComposerOpenProvidersModal(snapshot) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      modal: true,
+      frame: "none",
+      width: 760,
+      height: 640,
+      props: {
+        providersModal: {
+          snapshot: activeSnap ?? null,
+          agentDir,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  resolveProvidersHelperPath() {
+    return `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/providers-helper.mjs`;
+  }
+
+  loadProvidersModalList(cx) {
+    const pv = this.providersModal;
+    if (!pv) return;
+    pv.loading = true;
+    pv.errorMessage = null;
+    cx.notify();
+    const helper = this.resolveProvidersHelperPath();
+    const agentDir = pv.agentDir;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec("node", [helper, "list", agentDir]).catch((err) => ({
+          code: 1,
+          stdout: "",
+          stderr: String(err?.message ?? err),
+        }));
+        if (!this.providersModal) return;
+        const parsed = parseProvidersListOutput(res?.stdout ?? "");
+        if (parsed.ok) {
+          this.providersModal.providers = parsed.providers;
+          this.providersModal.errorMessage = null;
+        } else {
+          this.providersModal.errorMessage = parsed.error || (res?.stderr || "Error al consultar proveedores");
+        }
+      } finally {
+        if (this.providersModal) this.providersModal.loading = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  reloadSessionCredentialsAfterAuthChange(cx) {
+    const pv = this.providersModal;
+    if (!pv) return;
+    if (pv.snapshot) {
+      cx.spawn(async () => {
+        const dispatch = await dispatchThiscloudReloadCredentials(pv.snapshot, writeTextFile).catch(() => null);
+        if (dispatch?.ok && dispatch.outboxPath) {
+          await waitForActionResult(dispatch.outboxPath, readTextFile, { timeoutMs: 2000, intervalMs: 70 }).catch(() => null);
+        }
+        setShared(COMPOSER_POPUP_ACTION_KEY, {
+          t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          originId: pv.originId ?? null,
+          type: "credentials-reloaded",
+        });
+      });
+    }
+  }
+
+  stopProvidersModalPolling() {
+    if (this.providersModal?.pollTimer) {
+      this.providersModal.pollTimer.cancel?.();
+      this.providersModal.pollTimer = null;
+    }
+  }
+
+  cleanupProvidersRunDir(runDir, cx) {
+    if (!runDir || !runDir.includes("/desktop/thiscloud-providers/")) return;
+    cx.spawn(async () => {
+      await exec("rm", ["-rf", "--", runDir]).catch(() => {});
+    });
+  }
+
+  startProvidersModalLogin(provider, authType, cx) {
+    const pv = this.providersModal;
+    if (!pv || !provider?.id || pv.flow) return;
+    const runId = `prov_${Date.now().toString(36)}_${randomBytes(6).toString("hex")}`;
+    const cleanAgent = pv.agentDir.replace(/\/+$/, "");
+    const runDir = `${cleanAgent}/desktop/thiscloud-providers/${runId}`;
+    const helper = this.resolveProvidersHelperPath();
+    pv.confirmLogoutProvider = null;
+    pv.statusMessage = null;
+    pv.openedAuthUrl = null;
+    pv.lastPromptId = null;
+    pv.answerInput.set_value("");
+    pv.answerInput.set_masked(authType === "api_key");
+    pv.focus?.focus?.();
+    pv.flow = {
+      runId,
+      runDir,
+      statePath: `${runDir}/state.json`,
+      responsePath: `${runDir}/response.json`,
+      cancelPath: `${runDir}/cancel.flag`,
+      provider: provider.id,
+      providerName: provider.name || provider.id,
+      authType,
+      status: "starting",
+      log: [],
+      authUrl: null,
+      device: null,
+      prompt: null,
+      finished: false,
+      ok: false,
+      error: null,
+    };
+    cx.notify();
+
+    cx.spawn(async (innerCx) => {
+      try {
+        await exec("sh", [
+          "-c",
+          'nohup node "$1" login "$2" "$3" "$4" "$5" >/dev/null 2>&1 &',
+          "--",
+          helper,
+          pv.agentDir,
+          runId,
+          provider.id,
+          authType,
+        ]);
+      } catch (err) {
+        if (this.providersModal?.flow?.runId === runId) {
+          this.providersModal.flow.finished = true;
+          this.providersModal.flow.ok = false;
+          this.providersModal.flow.error = String(err?.message ?? err ?? "No se pudo iniciar el helper de login");
+          innerCx.notify();
+        }
+        return;
+      }
+      if (!this.providersModal || this.providersModal.flow?.runId !== runId) return;
+      this.stopProvidersModalPolling();
+      this.providersModal.pollTimer = innerCx.timer.every(250, (tCx) => this.pollProvidersModalFlow(tCx));
+    });
+  }
+
+  pollProvidersModalFlow(cx) {
+    const pv = this.providersModal;
+    const flow = pv?.flow;
+    if (!pv || !flow) {
+      this.stopProvidersModalPolling();
+      return;
+    }
+    const statePath = flow.statePath;
+    const runId = flow.runId;
+    cx.spawn(async (innerCx) => {
+      const raw = await readTextFile(statePath).catch(() => null);
+      if (!raw || !this.providersModal?.flow || this.providersModal.flow.runId !== runId) return;
+      let next;
+      try {
+        next = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      const cur = this.providersModal.flow;
+      cur.status = next.status ?? cur.status;
+      cur.log = Array.isArray(next.log) ? next.log : cur.log;
+      cur.authUrl = next.authUrl ?? null;
+      cur.device = next.device ?? null;
+      cur.prompt = next.prompt ?? null;
+      cur.finished = Boolean(next.finished);
+      cur.ok = Boolean(next.ok);
+      cur.error = next.error ?? null;
+
+      if (cur.authUrl?.url && cur.authUrl.url !== this.providersModal.openedAuthUrl) {
+        if (/^https?:\/\//i.test(cur.authUrl.url)) {
+          this.providersModal.openedAuthUrl = cur.authUrl.url;
+          innerCx.open_url(cur.authUrl.url);
+        }
+      }
+      if (cur.prompt && cur.prompt.id !== this.providersModal.lastPromptId) {
+        this.providersModal.lastPromptId = cur.prompt.id;
+        if (cur.prompt.type !== "select") {
+          this.providersModal.answerInput.set_value("");
+          this.providersModal.answerInput.set_masked(cur.prompt.type === "secret");
+          this.providersModal.answerInput.focus();
+        }
+      }
+      if (cur.finished) {
+        this.stopProvidersModalPolling();
+        this.cleanupProvidersRunDir(cur.runDir, innerCx);
+        if (cur.ok) {
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          this.loadProvidersModalList(innerCx);
+        }
+      }
+      innerCx.notify();
+    });
+  }
+
+  submitProvidersModalAnswer(promptId, cx, explicitValue = null) {
+    const pv = this.providersModal;
+    const flow = pv?.flow;
+    if (!pv || !flow || flow.finished || !promptId) return;
+    const value = explicitValue !== null ? String(explicitValue) : (pv.answerInput?.value?.() ?? "");
+    const responsePath = flow.responsePath;
+    const runId = flow.runId;
+    pv.answerInput?.set_value?.("");
+    flow.prompt = null;
+    cx.notify();
+    cx.spawn(async () => {
+      try {
+        await writeTextFile(responsePath, `${JSON.stringify({ id: promptId, value })}\n`, null);
+        await exec("chmod", ["600", "--", responsePath]).catch(() => {});
+        const stillLive = this.providersModal?.flow?.runId === runId && !this.providersModal.flow.finished;
+        if (!stillLive) {
+          await exec("rm", ["-f", "--", responsePath]).catch(() => {});
+        }
+      } catch {
+        await exec("rm", ["-f", "--", responsePath]).catch(() => {});
+      }
+    });
+  }
+
+  cancelProvidersModalFlow(cx) {
+    const pv = this.providersModal;
+    const flow = pv?.flow;
+    this.stopProvidersModalPolling();
+    if (!pv) return;
+    if (flow?.cancelPath) {
+      const cancelPath = flow.cancelPath;
+      const responsePath = flow.responsePath;
+      const runDir = flow.runDir;
+      cx.spawn(async () => {
+        await exec("rm", ["-f", "--", responsePath]).catch(() => {});
+        await writeTextFile(cancelPath, "cancel\n", null).catch(() => {});
+        await new Promise((r) => setTimeout(r, 350));
+        await exec("rm", ["-rf", "--", runDir]).catch(() => {});
+      });
+    }
+    pv.flow = null;
+    pv.openedAuthUrl = null;
+    pv.lastPromptId = null;
+    pv.searchInput?.focus?.();
+    cx.notify();
+  }
+
+  logoutProvidersModalProvider(provider, cx) {
+    const pv = this.providersModal;
+    if (!pv || !provider?.id || pv.busyProvider) return;
+    pv.confirmLogoutProvider = null;
+    pv.busyProvider = provider.id;
+    pv.statusMessage = `Cerrando sesión en ${provider.name}…`;
+    pv.statusTone = "muted";
+    cx.notify();
+    const helper = this.resolveProvidersHelperPath();
+    const agentDir = pv.agentDir;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec("node", [helper, "logout", agentDir, provider.id]).catch((err) => ({
+          code: 1,
+          stdout: "",
+          stderr: String(err?.message ?? err),
+        }));
+        if (!this.providersModal) return;
+        const parsed = parseProvidersListOutput(res?.stdout ?? "");
+        if (parsed.ok) {
+          this.providersModal.statusMessage = `Sesión cerrada en ${provider.name}.`;
+          this.providersModal.statusTone = "success";
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          this.loadProvidersModalList(innerCx);
+        } else {
+          this.providersModal.statusMessage = parsed.error || "No se pudo cerrar la sesión.";
+          this.providersModal.statusTone = "error";
+        }
+      } finally {
+        if (this.providersModal) this.providersModal.busyProvider = null;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerOpenProfilesModal(snapshot) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      frame: "none",
+      width: 980,
+      height: 640,
+      props: {
+        profilesModal: {
+          snapshot: activeSnap ?? null,
+          agentDir,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  loadProfilesModalData(cx) {
+    const pm = this.profilesModal;
+    if (!pm) return;
+    const profilesPath = pm.profilesPath;
+    const sid = pm.snapshot?.identity?.sessionId ?? null;
+    const catalogPath = sid ? buildThiscloudModelsCatalogPath(pm.agentDir, sid) : null;
+    cx.spawn(async (innerCx) => {
+      try {
+        const rawProfiles = profilesPath ? await readTextFile(profilesPath).catch(() => null) : null;
+        const parsed = parseProfilesDocument(rawProfiles ?? "");
+        if (!parsed.ok) {
+          if (this.profilesModal) {
+            this.profilesModal.doc = null;
+            this.profilesModal.statusMessage = null;
+            this.profilesModal.statusTone = "error";
+            this.profilesModal.errorMessage = parsed.error || "Error al analizar profiles.json";
+          }
+          return;
+        }
+        const serialized = serializeProfilesDocument(parsed.doc);
+        let liveModels = [];
+        if (catalogPath) {
+          const rawCat = await readTextFile(catalogPath).catch(() => null);
+          const parsedCat = rawCat ? parseModelsCatalog(rawCat) : null;
+          if (parsedCat?.models?.length) liveModels = parsedCat.models;
+        }
+        const fallbackModels = buildFallbackModelsCatalog(pm.snapshot, parsed.doc);
+        const merged = [];
+        const seen = new Set();
+        for (const m of [...liveModels, ...fallbackModels]) {
+          if (!m?.qualifiedId || seen.has(m.qualifiedId)) continue;
+          seen.add(m.qualifiedId);
+          merged.push(m);
+        }
+        if (this.profilesModal) {
+          this.profilesModal.doc = parsed.doc;
+          this.profilesModal.rawFileText = rawProfiles;
+          this.profilesModal.baselineSerialized = serialized;
+          this.profilesModal.availableModels = merged;
+          this.profilesModal.errorMessage = null;
+          const names = listProfileNames(parsed.doc);
+          if (!this.profilesModal.selectedProfile || !names.includes(this.profilesModal.selectedProfile)) {
+            this.profilesModal.selectedProfile = parsed.doc.active && names.includes(parsed.doc.active)
+              ? parsed.doc.active
+              : (names[0] ?? null);
+          }
+        }
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  confirmProfilesNameForm(cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !pm.sidebarMode) return;
+    const rawName = pm.nameInput?.value?.() ?? "";
+    const mode = pm.sidebarMode;
+    const prevSelected = pm.selectedProfile;
+    let result;
+    if (mode === "rename" && prevSelected) {
+      result = renameProfileInDoc(pm.doc, prevSelected, rawName);
+    } else if (mode === "duplicate" && prevSelected) {
+      result = duplicateProfileInDoc(pm.doc, prevSelected, rawName);
+    } else {
+      const seedModel = pm.snapshot?.model?.provider && pm.snapshot?.model?.id
+        ? `${pm.snapshot.model.provider}/${pm.snapshot.model.id}`
+        : "";
+      result = createProfileInDoc(pm.doc, rawName, seedModel);
+    }
+    if (!result.ok) {
+      pm.statusMessage = result.error;
+      pm.statusTone = "error";
+      cx.notify();
+      return;
+    }
+    pm.doc = result.doc;
+    pm.selectedProfile = result.name;
+    pm.sidebarMode = null;
+    pm.editingCell = null;
+    pm.statusMessage = mode === "rename"
+      ? (result.unchanged
+          ? "El nombre no cambió."
+          : `Perfil renombrado a "${result.name}" (recordá Guardar).`)
+      : `Perfil "${result.name}" creado (recordá Guardar).`;
+    pm.statusTone = result.unchanged ? "muted" : "success";
+    cx.notify();
+  }
+
+  async writeProfilesModalDocToDisk() {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !pm.profilesPath) {
+      return { ok: false, error: "Sin documento de perfiles cargado" };
+    }
+    let serialized;
+    try {
+      serialized = serializeProfilesDocument(pm.doc);
+    } catch (err) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+    try {
+      await writeTextFile(pm.profilesPath, serialized, pm.rawFileText);
+      await exec("chmod", ["600", "--", pm.profilesPath]).catch(() => {});
+      pm.rawFileText = serialized;
+      pm.baselineSerialized = serialized;
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: `Error al guardar profiles.json: ${String(err?.message ?? err)}` };
+    }
+  }
+
+  handleProfilesModalSave(cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || pm.isSaving || pm.isApplying) return;
+    pm.isSaving = true;
+    pm.statusMessage = "Guardando profiles.json…";
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await this.writeProfilesModalDocToDisk();
+        if (this.profilesModal) {
+          this.profilesModal.statusMessage = res.ok
+            ? "Guardado en profiles.json (0600)."
+            : res.error;
+          this.profilesModal.statusTone = res.ok ? "success" : "error";
+        }
+      } finally {
+        if (this.profilesModal) this.profilesModal.isSaving = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleProfilesModalSetDefault(profileName, cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !profileName || pm.isSaving || pm.isApplying) return;
+    pm.doc = setDefaultProfileInDoc(pm.doc, profileName);
+    pm.isSaving = true;
+    pm.statusMessage = `Marcando "${profileName}" como predeterminado…`;
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await this.writeProfilesModalDocToDisk();
+        if (this.profilesModal) {
+          this.profilesModal.statusMessage = res.ok
+            ? `"${profileName}" guardado como predeterminado para nuevas sesiones.`
+            : res.error;
+          this.profilesModal.statusTone = res.ok ? "success" : "error";
+        }
+      } finally {
+        if (this.profilesModal) this.profilesModal.isSaving = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleProfilesModalUseInSession(profileName, cx, { confirmation = null } = {}) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !profileName || pm.isApplying || pm.isSaving) return;
+    pm.isApplying = true;
+    pm.pendingConfirmation = null;
+    pm.statusMessage = `Aplicando "${profileName}" en esta sesión…`;
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        if (isProfilesDocDirty(pm.baselineSerialized, pm.doc)) {
+          pm.isSaving = true;
+          const saved = await this.writeProfilesModalDocToDisk();
+          pm.isSaving = false;
+          if (!saved.ok) {
+            if (this.profilesModal) {
+              this.profilesModal.statusMessage = saved.error;
+              this.profilesModal.statusTone = "error";
+            }
+            return;
+          }
+        }
+        if (!pm.snapshot) {
+          if (this.profilesModal) {
+            this.profilesModal.statusMessage = "Guardado, pero no hay sesión activa vinculada para aplicar.";
+            this.profilesModal.statusTone = "warning";
+          }
+          return;
+        }
+        const dispatch = await dispatchApplyProfile(pm.snapshot, profileName, writeTextFile, { confirmation });
+        if (!dispatch.ok) {
+          if (this.profilesModal) {
+            this.profilesModal.statusMessage = `No se pudo enviar apply_profile: ${dispatch.reason}`;
+            this.profilesModal.statusTone = "error";
+          }
+          return;
+        }
+        const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
+          timeoutMs: 3000,
+          intervalMs: 80,
+        });
+        if (!this.profilesModal) return;
+        const resultStatus = receipt?.result?.status ?? null;
+        const confToken = receipt?.result?.confirmation ?? receipt?.result?.confirmationToken ?? receipt?.error?.confirmation ?? null;
+        if (resultStatus === "confirmation_required" || receipt?.error?.code === "confirmation_required") {
+          if (confToken) {
+            this.profilesModal.pendingConfirmation = {
+              profileName,
+              title: receipt?.result?.title ?? receipt?.error?.title ?? "Confirmar aplicación del perfil",
+              message: receipt?.result?.message ?? receipt?.error?.message ?? "Gentle Shell requiere confirmación explícita.",
+              confirmation: confToken,
+            };
+            this.profilesModal.statusMessage = "Confirmá la aplicación en el aviso superior.";
+            this.profilesModal.statusTone = "warning";
+          } else {
+            this.profilesModal.statusMessage = receipt?.result?.message ?? "Gentle Shell requiere confirmación adicional en la TUI.";
+            this.profilesModal.statusTone = "warning";
+          }
+          return;
+        }
+        const appliedOk = Boolean(receipt?.ok) && (!resultStatus || resultStatus === "applied" || resultStatus === "unchanged");
+        if (appliedOk) {
+          this.profilesModal.sessionProfileName = profileName;
+          this.profilesModal.statusMessage = `Perfil "${profileName}" aplicado a esta sesión.`;
+          this.profilesModal.statusTone = "success";
+          const orchModel = pm.doc?.profiles?.[profileName]?.orchestrator?.model ?? "";
+          setShared(COMPOSER_POPUP_ACTION_KEY, {
+            t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            originId: pm.originId ?? null,
+            type: "profile-applied",
+            profileName,
+            orchestratorModel: orchModel,
+          });
+        } else {
+          const msg = receipt?.error?.message
+            ?? (resultStatus ? `No se pudo aplicar el perfil (${resultStatus})` : null)
+            ?? (receipt?.timedOut ? "Tiempo de espera agotado esperando respuesta de Gentle Shell" : "No se pudo aplicar el perfil");
+          this.profilesModal.statusMessage = msg;
+          this.profilesModal.statusTone = "error";
+        }
+      } finally {
+        if (this.profilesModal) {
+          this.profilesModal.isSaving = false;
+          this.profilesModal.isApplying = false;
+        }
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleProfilesModalClearSession(cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.snapshot || pm.isApplying) return;
+    pm.isApplying = true;
+    pm.statusMessage = "Limpiando perfil de esta sesión…";
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const dispatch = await dispatchThiscloudClearProfile(pm.snapshot, writeTextFile);
+        if (!dispatch.ok) {
+          if (this.profilesModal) {
+            this.profilesModal.statusMessage = `No se pudo limpiar: ${dispatch.reason}`;
+            this.profilesModal.statusTone = "error";
+          }
+          return;
+        }
+        const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
+          timeoutMs: 2000,
+          intervalMs: 70,
+        });
+        if (!this.profilesModal) return;
+        if (receipt?.ok) {
+          this.profilesModal.sessionProfileName = null;
+          this.profilesModal.statusMessage = "Perfil desvinculado de esta sesión.";
+          this.profilesModal.statusTone = "success";
+          setShared(COMPOSER_POPUP_ACTION_KEY, {
+            t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            originId: pm.originId ?? null,
+            type: "profile-cleared",
+          });
+        } else {
+          this.profilesModal.statusMessage = receipt?.error?.message ?? "No se pudo limpiar el perfil de esta sesión.";
+          this.profilesModal.statusTone = "error";
+        }
+      } finally {
+        if (this.profilesModal) this.profilesModal.isApplying = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerEffortClick(snapshot, event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const optimistic = sid ? SHARED_FEED_CACHE.optimisticEffort.get(sid) : null;
+    const currentLevel = normalizeEffortLevel(
+      (optimistic && Date.now() - optimistic.at < 8000 ? optimistic.level : null)
+        ?? snapshot?.model?.effort
+        ?? "medium",
+    );
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    const width = 320;
+    const height = 316;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        effortPopover: {
+          snapshot: snapshot ?? null,
+          currentLevel,
+          thinkingShown: this.composerThinkingShown !== false,
+          settingsPath,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  handleComposerSetThinkingLevel(levelId, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    const level = normalizeEffortLevel(levelId);
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const sid = snapshot?.identity?.sessionId ?? null;
+    if (sid) {
+      SHARED_FEED_CACHE.optimisticEffort.set(sid, { level, at: Date.now() });
+    }
+    if (!fromRender) cx.notify();
+
+    if (!snapshot) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await dispatchThiscloudSetThinkingLevel(snapshot, level, writeTextFile);
+        if (res.ok && res.outboxPath) {
+          const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+            timeoutMs: 1200,
+            intervalMs: 50,
+          });
+          if (receipt?.ok && typeof receipt.result?.level === "string" && sid) {
+            SHARED_FEED_CACHE.optimisticEffort.set(sid, {
+              level: normalizeEffortLevel(receipt.result.level),
+              at: Date.now(),
+            });
+          } else if (!receipt?.ok && sid) {
+            SHARED_FEED_CACHE.optimisticEffort.delete(sid);
+          }
+        }
+        this.scheduleRefresh(innerCx, true);
+        innerCx.timer.after(450, (tCx) => this.scheduleRefresh(tCx, true));
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerSetThinkingShown(shown, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    const nextShown = Boolean(shown);
+    const desiredHide = !nextShown;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    const terminal = ctx.terminal;
+
+    this.composerThinkingShown = nextShown;
+    if (!fromRender) cx.notify();
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const raw = await readTextFile(settingsPath).catch(() => null);
+        const currentHide = readHideThinkingBlock(raw);
+        if (currentHide === desiredHide) return;
+
+        // Prefer Pi's live keybinding (`ctrl+t` = `app.thinking.toggle`), which updates
+        // both visible assistant thinking blocks in the TUI and `settings.json` atomically.
+        let toggledLive = false;
+        if (terminal) {
+          const r = await hc(["keys", terminal, "ctrl+t"]).catch(() => null);
+          if (r && r.code === 0) toggledLive = true;
+        }
+        if (!toggledLive) {
+          const updated = toggleHideThinkingBlockInSettings(raw, desiredHide);
+          await writeTextFile(settingsPath, updated, raw).catch(() => {});
+        }
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerClosePermissionsMenu(cx) {
+    if (!this.composerPermissionsMenuOpen) return;
+    this.composerPermissionsMenuOpen = false;
+    cx.notify();
+  }
+
+  handleComposerPickPermissionMode(modeId, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    const mode = normalizePermissionMode(modeId);
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const terminal = ctx.terminal;
+    const optimisticPrev = sid ? SHARED_FEED_CACHE.optimisticPermission.get(sid) : null;
+    const currentMode = normalizePermissionMode(
+      (optimisticPrev && Date.now() - optimisticPrev.at < 8000 ? optimisticPrev.mode : null)
+        ?? snapshot?.permission?.mode
+        ?? (snapshot?.permission?.yolo ? "yolo" : "normal"),
+    );
+    const isEscalation = isPermissionModeEscalation(currentMode, mode);
+    const isWorking = Boolean(
+      snapshot?.activity?.state === "working"
+        || snapshot?.activity?.working
+        || snapshot?.status === "working"
+        || snapshot?.state === "working"
+        || snapshot?.isWorking,
+    );
+
+    this.composerPermissionsMenuOpen = false;
+    this.composerPermissionStatusNote = null;
+
+    if (isEscalation && isWorking) {
+      this.composerPendingPermissionMode = mode;
+      this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
+      if (!fromRender) cx.notify();
+    } else {
+      // Optimistically update the icon immediately so the user sees instant visual feedback.
+      if (sid) {
+        SHARED_FEED_CACHE.optimisticPermission.set(sid, { mode, at: Date.now() });
+      }
+      this.composerPendingPermissionMode = null;
+      if (!fromRender) cx.notify();
+    }
+
+    cx.spawn(async (innerCx) => {
+      try {
+        let appliedLive = false;
+        let persistedByAdapter = false;
+        let busyEscalation = isEscalation && isWorking;
+
+        // 1. Primary path (<50ms): native `thiscloud.set-permission-mode/v1` handled directly
+        //    inside Pi by `thiscloud-herdr-tui-sync.js` via Gentle Shell's `gentle:yolo:host-ui`
+        //    YoloUiAdapter (`adapter.setMode(mode)` + `adapter.saveDefault(mode)`).
+        if (!busyEscalation && snapshot) {
+          const directRes = await dispatchThiscloudSetPermissionMode(snapshot, mode, writeTextFile, { persist: true });
+          if (directRes.ok && directRes.outboxPath) {
+            const receipt = await waitForActionResult(directRes.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 50,
+            });
+            if (receipt?.ok) {
+              appliedLive = true;
+              persistedByAdapter = Boolean(receipt.result?.persisted);
+            }
+          }
+        }
+
+        // 2. Fallback for sessions that haven't reloaded the extension yet:
+        //    - Downgrades: Gentle Shell desktop-action `set_permission_mode`.
+        //    - Escalations while idle: `hc send --force <terminal> "/gentle:mode <mode>"`.
+        if (!appliedLive && !busyEscalation) {
+          if (isEscalation && terminal) {
+            let r = await hc(["send", "--force", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+            if (!r || r.code !== 0) {
+              r = await hc(["send", terminal, `/gentle:mode ${mode}`]).catch(() => null);
+            }
+            if (r && r.code === 0) {
+              appliedLive = true;
+            }
+          } else if (snapshot) {
+            const res = await dispatchSetPermissionMode(snapshot, mode, writeTextFile);
+            if (res.ok && res.outboxPath) {
+              const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+                timeoutMs: 2000,
+                intervalMs: 80,
+              });
+              if (receipt?.ok) {
+                appliedLive = true;
+              } else if (receipt?.error?.code === "escalation_while_busy") {
+                busyEscalation = true;
+                this.composerPermissionStatusNote = `Cambiará a ${getPermissionModeMeta(mode).label} al terminar el turno.`;
+              }
+            }
+          }
+        }
+
+        // 3. Persist default mode if adapter didn't already persist it (`<configHome>/gentle-ai/permission-mode.json`, 0600).
+        if (!persistedByAdapter) {
+          const policyPath = resolvePermissionPolicyPath(agentDir);
+          if (policyPath) {
+            const existing = await readTextFile(policyPath).catch(() => null);
+            let canWrite = existing === null;
+            if (existing !== null) {
+              try {
+                const parsed = JSON.parse(existing);
+                if (parsed && parsed.schema === "gentle-pi.permission-mode/v1" && typeof parsed.mode === "string") {
+                  canWrite = true;
+                }
+              } catch {
+                canWrite = false;
+              }
+            }
+            if (canWrite) {
+              const body = serializePermissionModePolicy(mode);
+              await writeTextFile(policyPath, body, existing).catch(() => {});
+              await exec("chmod", ["600", policyPath], { timeout_ms: 2000 }).catch(() => {});
+            }
+          }
+        }
+
+        if (!appliedLive && !busyEscalation && sid) {
+          SHARED_FEED_CACHE.optimisticPermission.delete(sid);
+        }
+        if (!busyEscalation) {
+          this.composerPendingPermissionMode = null;
+          this.composerPermissionStatusNote = null;
+        }
+        this.scheduleRefresh(innerCx, true);
+        innerCx.timer.after(450, (tCx) => this.scheduleRefresh(tCx, true));
+      } finally {
+        this.composerInput?.focus?.();
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerAttachPickKind(kind, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    this.composerAttachMenuOpen = false;
+    if (!fromRender) cx.notify();
+    const plan = buildFilteredFilePickerPlan(kind);
+
+    cx.spawn(async (innerCx) => {
+      try {
+        let picked = null;
+        // Prefer native OS filtered file picker (`zenity` -> `kdialog`) so only supported
+        // extensions for the selected category (image / audio / video) are shown.
+        const pickerScript = [
+          'title="$1"; zfilter="$2"; kfilter="$3"',
+          'if command -v zenity >/dev/null 2>&1; then',
+          '  exec zenity --file-selection --multiple --separator="$(printf \'\\n\')" --title="$title" --file-filter="$zfilter"',
+          'fi',
+          'if command -v kdialog >/dev/null 2>&1; then',
+          '  exec kdialog --getopenfilename --multiple --separate-output "$HOME" "$kfilter" --title "$title"',
+          'fi',
+          'exit 127',
+        ].join("\n");
+
+        const res = await exec(
+          "sh",
+          ["-c", pickerScript, "_", plan.title, plan.zenityFilter, plan.kdialogFilter],
+          { timeout_ms: 180_000 },
+        ).catch(() => null);
+
+        if (res && res.code === 0 && typeof res.stdout === "string") {
+          picked = res.stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean);
+        } else if (!res || res.code === 127) {
+          // Fallback to Herdr built-in picker if neither zenity nor kdialog is installed,
+          // then filter by the category's supported extensions.
+          const fallback = await pickFiles({ prompt: plan.title, multiple: true }).catch(() => null);
+          if (Array.isArray(fallback)) {
+            picked = fallback.filter((p) => isSupportedAttachmentForKind(p, kind));
+          }
+        }
+
         if (Array.isArray(picked) && picked.length > 0) {
           this.stageComposerAttachmentPaths(picked, innerCx);
         }
@@ -861,7 +2554,109 @@ export default class ThiscloudGentlePanel extends View {
         // Ignore picker cancellation / errors.
       } finally {
         this.composerInput?.focus?.();
+        innerCx.notify();
       }
+    });
+  }
+
+  ensureComposerTranscribePolling(snapshot, cx) {
+    if (checking()) return;
+    const sessionId = snapshot?.identity?.sessionId ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const key = sessionId ? `${agentDir}|${sessionId}` : null;
+    if (key !== this.transcribeSessionKey) {
+      this.transcribeSessionKey = key;
+      this.transcribeJobs = [];
+      this.refreshComposerTranscribeJobs(agentDir, sessionId, cx);
+    }
+    const desiredInterval = this.transcribeJobs.some(
+      (j) => j.status === "starting" || j.status === "loading_model" || j.status === "transcribing",
+    )
+      ? 600
+      : 2200;
+    const wantsFast = desiredInterval === 600;
+    if (!this.transcribePollTimer || this.transcribeFastMode !== wantsFast) {
+      this.transcribePollTimer?.cancel?.();
+      this.transcribeFastMode = wantsFast;
+      this.transcribePollTimer = cx.timer.every(desiredInterval, (pollCx) => {
+        const curCtx = readFocusedContext();
+        const curSnap = this.resolveComposerSnapshot(curCtx, pollCx);
+        const curSid = curSnap?.identity?.sessionId ?? null;
+        const curAgentDir = curSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+        this.refreshComposerTranscribeJobs(curAgentDir, curSid, pollCx);
+      });
+    }
+  }
+
+  refreshComposerTranscribeJobs(agentDir, sessionId, cx) {
+    if (!agentDir || !sessionId) return;
+    const safeSlug = String(sessionId).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+    if (!safeSlug) return;
+    const jobsDir = `${agentDir.replace(/\/+$/, "")}/desktop/thiscloud-transcribe/${safeSlug}`;
+    cx.spawn(async (innerCx) => {
+      let names;
+      try {
+        names = await readdir(jobsDir);
+      } catch {
+        if (this.transcribeJobs.length > 0) {
+          this.transcribeJobs = [];
+          innerCx.notify();
+        }
+        return;
+      }
+      const jsonNames = names.filter((n) => n.endsWith(".json")).sort();
+      const loaded = [];
+      for (const name of jsonNames) {
+        const raw = await readTextFile(`${jobsDir}/${name}`).catch(() => null);
+        const parsed = parseTranscribeJobState(raw);
+        if (parsed) loaded.push(parsed);
+      }
+      const prevSig = JSON.stringify(this.transcribeJobs.map((j) => [j.jobId, j.status, j.percent, j.etaSec, j.updatedAt]));
+      const nextSig = JSON.stringify(loaded.map((j) => [j.jobId, j.status, j.percent, j.etaSec, j.updatedAt]));
+      if (prevSig !== nextSig) {
+        this.transcribeJobs = loaded;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleDismissTranscribeJob(jobId, cx) {
+    if (!jobId) return;
+    this.dismissedTranscribeIds.add(jobId);
+    cx.notify();
+  }
+
+  handleCopyTranscribeOutput(outputPath, cx) {
+    if (!outputPath) return;
+    cx.write_to_clipboard(String(outputPath));
+    cx.notify();
+  }
+
+  handleTranscribeAttachment(item, cx) {
+    if (!item?.sourcePath) return;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const sessionId = snapshot?.identity?.sessionId ?? "global";
+    const runnerPath = `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/transcribe/runner.mjs`;
+    cx.spawn(async (innerCx) => {
+      await exec(
+        "node",
+        [
+          runnerPath,
+          "--start",
+          "--agent-dir",
+          agentDir,
+          "--session-id",
+          sessionId,
+          "--input",
+          item.sourcePath,
+          "--label",
+          item.label || item.name || "Media",
+        ],
+        { timeout_ms: 10_000 },
+      ).catch(() => null);
+      this.refreshComposerTranscribeJobs(agentDir, sessionId, innerCx);
     });
   }
 
@@ -880,6 +2675,7 @@ export default class ThiscloudGentlePanel extends View {
       '      [ "$ext" = "jpeg" ] && ext="jpg"',
       '      out="$dest_dir/$base.$ext"',
       '      if wl-paste --no-newline --type "$mime" > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        chmod 600 "$out" 2>/dev/null || true',
       '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
       '        exit 0',
       '      fi',
@@ -895,6 +2691,7 @@ export default class ThiscloudGentlePanel extends View {
       '      [ "$ext" = "jpeg" ] && ext="jpg"',
       '      out="$dest_dir/$base.$ext"',
       '      if xclip -selection clipboard -t "$mime" -o > "$out" 2>/dev/null && [ -s "$out" ]; then',
+      '        chmod 600 "$out" 2>/dev/null || true',
       '        printf "%s|%s|%s\\n" "$mime" "$out" "$base.$ext"',
       '        exit 0',
       '      fi',
@@ -1162,11 +2959,13 @@ export default class ThiscloudGentlePanel extends View {
     this.composerInput.set_value("");
     this.composerText = "";
     this.composerAttachments = [];
+    this.composerAttachMenuOpen = false;
+    this.composerPermissionsMenuOpen = false;
     this.composerSending = true;
     cx.notify();
 
     const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
-    const hasPendingQuestion = Boolean(snapshot?.pendingQuestion);
+    const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
     cx.spawn(async (cx) => {
       let delivered = false;
       try {
@@ -1276,6 +3075,8 @@ export default class ThiscloudGentlePanel extends View {
       this.handleInspectAgent(mascot.agentRef);
       return;
     }
+    saveRailSection("agents");
+    setShared(RAIL_STATE_SHARED_KEY, { section: "agents", open: true, t: Date.now() });
     run("layout.select", { stack: "panel-body", child: "gentle-shell" });
     run("layout.show", { id: "panel" });
     if (snapshot && this.collapsed?.agents) {
@@ -1287,12 +3088,15 @@ export default class ThiscloudGentlePanel extends View {
     if (!snapshot) return;
     const width = 380;
     const height = 580;
-    const at = event?.position
-      ? {
-          x: Math.max(12, Math.round(event.position.x - width / 2)),
-          y: Math.max(12, Math.round(event.position.y - height - 12)),
-        }
-      : "pointer";
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "center",
+      placement: "above",
+      gap: 10,
+    });
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "popup",
@@ -1426,8 +3230,11 @@ export default class ThiscloudGentlePanel extends View {
   handleInspectorResizeMove(event, cx) {
     const ins = this.inspector;
     if (!ins?.resize || !event?.position) return;
-    const dx = event.position.x - ins.resize.startX;
-    const dy = event.position.y - ins.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: ins.resize.startX, y: ins.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedInspectorSize(
       { width: ins.resize.startWidth, height: ins.resize.startHeight },
       dx,
@@ -1690,8 +3497,11 @@ export default class ThiscloudGentlePanel extends View {
   handleDiffResizeMove(event, cx) {
     const di = this.diffInspector;
     if (!di?.resize || !event?.position) return;
-    const dx = event.position.x - di.resize.startX;
-    const dy = event.position.y - di.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: di.resize.startX, y: di.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedDiffSize(
       { width: di.resize.startWidth, height: di.resize.startHeight },
       dx,
@@ -1850,8 +3660,11 @@ export default class ThiscloudGentlePanel extends View {
   handleFileViewerResizeMove(event, cx) {
     const fv = this.fileViewer;
     if (!fv?.resize || !event?.position) return;
-    const dx = event.position.x - fv.resize.startX;
-    const dy = event.position.y - fv.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: fv.resize.startX, y: fv.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedFileViewerSize(
       { width: fv.resize.startWidth, height: fv.resize.startHeight },
       dx,
@@ -2115,7 +3928,7 @@ export default class ThiscloudGentlePanel extends View {
         exec(bin, [root]).catch(() => {});
       }
       menuCx.notify?.();
-    }, event?.position ? { x: Math.max(8, event.position.x - 210), y: event.position.y + 8 } : null);
+    }, computeAnchoredPopupAt({ event, width: 235, height: 180, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 6, minMargin: 8 }));
   }
 
   openFilesRowContextMenu(snapshot, row, event, cx) {
@@ -2219,7 +4032,7 @@ export default class ThiscloudGentlePanel extends View {
         });
       }
       menuCx.notify?.();
-    }, event?.position ? { x: Math.max(8, event.position.x - 190), y: event.position.y + 4 } : null);
+    }, computeAnchoredPopupAt({ event, width: 235, height: 220, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 4, minMargin: 8 }));
   }
 
   // ---- Card 8 (`Sessions`) & Floating `Sesiones` Modal methods ----
@@ -2507,8 +4320,11 @@ export default class ThiscloudGentlePanel extends View {
   handleSessionsModalResizeMove(event, cx) {
     const sm = this.sessionsModal;
     if (!sm?.resize || !event?.position) return;
-    const dx = event.position.x - sm.resize.startX;
-    const dy = event.position.y - sm.resize.startY;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: sm.resize.startX, y: sm.resize.startY },
+      readHerdrZoom(settings()),
+    );
     const next = computeResizedSessionsModalSize(
       { width: sm.resize.startWidth, height: sm.resize.startHeight },
       dx,
@@ -2639,7 +4455,7 @@ export default class ThiscloudGentlePanel extends View {
       } else if (item.id === "copy-id") this.setSessionCopied(session.id, session.id, cx);
       else if (item.id === "copy-path") this.setSessionCopied(session.id, session.filePath, cx);
       menuCx.notify?.();
-    }, event?.position ? { x: Math.max(8, event.position.x - 200), y: event.position.y + 4 } : null);
+    }, computeAnchoredPopupAt({ event, width: 235, height: 220, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 4, minMargin: 8 }));
   }
 
   handleCancelAgent(snapshot, agentId, cx) {
@@ -2935,7 +4751,7 @@ export default class ThiscloudGentlePanel extends View {
           },
           liveSnapshots,
         );
-        if (activeSnap && !this.composerMode) {
+        if (activeSnap && !this.composerMode && !this.railMode) {
           await this.resolveOddTaskFileForSnapshot(activeSnap);
           const comp = companions.get(activeSnap.identity.sessionId) ?? null;
           const liveSteps = new Map();
@@ -2963,6 +4779,8 @@ export default class ThiscloudGentlePanel extends View {
           }
           this.agentLiveSteps = liveSteps;
           this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap);
+          this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
+        } else if (activeSnap && this.railMode) {
           this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
         } else {
           this.agentLiveSteps = new Map();
@@ -3005,6 +4823,509 @@ export default class ThiscloudGentlePanel extends View {
 
   render(cx) {
     const t = theme();
+    if (this.permissionsPopover) {
+      const pp = this.permissionsPopover;
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderPermissionsPopover(pp.permissionsModel, t, {
+            onPickMode: (modeId) => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: pp.originId ?? null,
+                type: "pick-permission",
+                modeId,
+              });
+              closeOverlay(props().overlay);
+            },
+          }),
+        );
+    }
+
+    if (this.attachMenuPopover) {
+      const ap = this.attachMenuPopover;
+      const doneColor = t.done ?? "#4ade80";
+      const warnColor = t.inProgress ?? "#e5c07b";
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderAttachMenuPopup(t, doneColor, warnColor, {
+            onPickKind: (kind) => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: ap.originId ?? null,
+                type: "pick-attach",
+                kind,
+              });
+              closeOverlay(props().overlay);
+            },
+          }),
+        );
+    }
+
+    if (this.usageModal) {
+      const um = this.usageModal;
+      const subscription = buildUsageSubscriptionCards(um.activeSnapshot, um.snapshots, {
+        refreshing: Boolean(um.refreshing && um.tab === "subscription"),
+      });
+      const localStats = um.statsByRange?.[um.statsRange]
+        ?? buildLocalStatsSummary(um.statsRecords ?? [], um.statsRange);
+      return renderUsageModal({
+        tab: um.tab,
+        subscription,
+        localStats,
+        statsRange: um.statsRange,
+        chartMetric: um.chartMetric,
+        statsSourceLabel: um.statsSourceLabel || "Desde Gentle Shell",
+        statsLoading: Boolean(um.statsLoading),
+        refreshing: Boolean(um.refreshing),
+        scrollHandle: um.scroll,
+        t,
+        onSetTab: (nextTab, innerCx) => {
+          if (um.tab === nextTab) return;
+          um.tab = nextTab;
+          if (nextTab === "stats") {
+            this.loadUsageModalLocalStats(innerCx, false);
+          }
+          innerCx.notify();
+        },
+        onSetStatsRange: (nextRange, innerCx) => {
+          if (um.statsRange === nextRange) return;
+          um.statsRange = nextRange;
+          innerCx.notify();
+        },
+        onSetChartMetric: (nextMetric, innerCx) => {
+          if (um.chartMetric === nextMetric) return;
+          um.chartMetric = nextMetric;
+          innerCx.notify();
+        },
+        onRefresh: (innerCx) => this.handleUsageModalRefresh(innerCx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
+    if (this.modelPickerPopover) {
+      const mp = this.modelPickerPopover;
+      const { sections, flatItems } = buildModelPickerSections(mp.models, {
+        currentProvider: mp.currentProvider,
+        currentModelId: mp.currentModelId,
+        query: mp.query,
+      });
+      if (flatItems.length > 0 && mp.selectedIndex >= flatItems.length) {
+        mp.selectedIndex = flatItems.length - 1;
+      }
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderModelPickerPopover(
+            {
+              sections,
+              flatItems,
+              selectedIndex: mp.selectedIndex,
+              activeProfileName: mp.activeProfileName,
+              searchInputState: mp.searchInput,
+              scrollHandle: mp.scroll,
+              statusMessage: mp.statusMessage,
+              isFallbackCatalog: mp.isFallbackCatalog,
+            },
+            t,
+            {
+              onPickModel: (item) => {
+                setShared(COMPOSER_POPUP_ACTION_KEY, {
+                  t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  originId: mp.originId ?? null,
+                  type: "pick-model",
+                  provider: item.provider,
+                  modelId: item.id,
+                });
+                closeOverlay(props().overlay);
+              },
+              onOpenProfiles: () => {
+                setShared(COMPOSER_POPUP_ACTION_KEY, {
+                  t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  originId: mp.originId ?? null,
+                  type: "open-profiles-modal",
+                });
+                closeOverlay(props().overlay);
+              },
+              onLoginProvider: () => {
+                setShared(COMPOSER_POPUP_ACTION_KEY, {
+                  t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  originId: mp.originId ?? null,
+                  type: "login-provider",
+                });
+                closeOverlay(props().overlay);
+              },
+              onKeyDown: (e, innerCx) => {
+                const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+                if (key === "escape") {
+                  innerCx.stop_propagation();
+                  closeOverlay(props().overlay);
+                  return;
+                }
+                if (key === "down" && flatItems.length > 0) {
+                  innerCx.stop_propagation();
+                  mp.selectedIndex = (mp.selectedIndex + 1) % flatItems.length;
+                  innerCx.notify();
+                  return;
+                }
+                if (key === "up" && flatItems.length > 0) {
+                  innerCx.stop_propagation();
+                  mp.selectedIndex = (mp.selectedIndex - 1 + flatItems.length) % flatItems.length;
+                  innerCx.notify();
+                  return;
+                }
+                if (key === "enter" && flatItems.length > 0) {
+                  innerCx.stop_propagation();
+                  const picked = flatItems[Math.max(0, Math.min(flatItems.length - 1, mp.selectedIndex))];
+                  if (picked) {
+                    setShared(COMPOSER_POPUP_ACTION_KEY, {
+                      t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                      originId: mp.originId ?? null,
+                      type: "pick-model",
+                      provider: picked.provider,
+                      modelId: picked.id,
+                    });
+                    closeOverlay(props().overlay);
+                  }
+                }
+              },
+            },
+          ),
+        );
+    }
+
+    if (this.profilesModal) {
+      const pm = this.profilesModal;
+      const dirty = isProfilesDocDirty(pm.baselineSerialized, pm.doc);
+      return renderProfilesModal(
+        {
+          doc: pm.doc,
+          selectedProfile: pm.selectedProfile,
+          sessionProfileName: pm.sessionProfileName,
+          availableModels: pm.availableModels,
+          isDirty: dirty,
+          isSaving: Boolean(pm.isSaving),
+          isApplying: Boolean(pm.isApplying),
+          statusMessage: pm.statusMessage,
+          statusTone: pm.statusTone,
+          errorMessage: pm.errorMessage,
+          sidebarMode: pm.sidebarMode,
+          nameInputState: pm.nameInput,
+          confirmDeleteName: pm.confirmDeleteName,
+          editingCell: pm.editingCell,
+          modelFilterInputState: pm.modelFilterInput,
+          modelFilterQuery: pm.modelFilterQuery,
+          pendingConfirmation: pm.pendingConfirmation,
+          sidebarScrollHandle: pm.sidebarScroll,
+          tableScrollHandle: pm.tableScroll,
+          focusHandle: pm.focus,
+        },
+        t,
+        {
+          onSelectProfile: (name, innerCx) => {
+            pm.selectedProfile = name;
+            pm.sidebarMode = null;
+            pm.editingCell = null;
+            pm.confirmDeleteName = null;
+            pm.pendingConfirmation = null;
+            innerCx.notify();
+          },
+          onStartNew: (innerCx) => {
+            pm.sidebarMode = "new";
+            pm.confirmDeleteName = null;
+            pm.nameInput.set_value("");
+            pm.nameInput.focus();
+            innerCx.notify();
+          },
+          onStartDuplicate: (sourceName, innerCx) => {
+            if (!pm.doc || !sourceName) return;
+            pm.sidebarMode = "duplicate";
+            pm.confirmDeleteName = null;
+            pm.nameInput.set_value(suggestDuplicateName(pm.doc, sourceName));
+            pm.nameInput.focus();
+            innerCx.notify();
+          },
+          onStartRename: (sourceName, innerCx) => {
+            if (!pm.doc || !sourceName) return;
+            pm.selectedProfile = sourceName;
+            pm.sidebarMode = "rename";
+            pm.confirmDeleteName = null;
+            pm.editingCell = null;
+            pm.nameInput.set_value(sourceName);
+            pm.nameInput.focus();
+            innerCx.notify();
+          },
+          onConfirmNameForm: (innerCx) => this.confirmProfilesNameForm(innerCx),
+          onCancelNameForm: (innerCx) => {
+            pm.sidebarMode = null;
+            innerCx.notify();
+          },
+          onRequestDelete: (name, innerCx) => {
+            pm.confirmDeleteName = name;
+            pm.sidebarMode = null;
+            innerCx.notify();
+          },
+          onConfirmDelete: (name, innerCx) => {
+            if (!pm.doc) return;
+            const res = deleteProfileInDoc(pm.doc, name);
+            if (res.ok) {
+              pm.doc = res.doc;
+              const remaining = listProfileNames(pm.doc);
+              pm.selectedProfile = remaining[0] ?? null;
+              pm.statusMessage = `Perfil "${name}" eliminado (recordá Guardar).`;
+              pm.statusTone = "warning";
+            }
+            pm.confirmDeleteName = null;
+            pm.editingCell = null;
+            innerCx.notify();
+          },
+          onCancelDelete: (innerCx) => {
+            pm.confirmDeleteName = null;
+            innerCx.notify();
+          },
+          onToggleCellEditor: (role, kind, innerCx) => {
+            if (pm.editingCell?.role === role && pm.editingCell?.kind === kind) {
+              pm.editingCell = null;
+            } else {
+              pm.editingCell = { role, kind };
+              if (kind === "model") {
+                pm.modelFilterQuery = "";
+                pm.modelFilterInput.set_value("");
+                pm.modelFilterInput.focus();
+              }
+            }
+            innerCx.notify();
+          },
+          onPickRoleModel: (profileName, role, qualifiedModel, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = updateProfileRoleInDoc(pm.doc, profileName, role, { model: qualifiedModel });
+            pm.editingCell = null;
+            innerCx.notify();
+          },
+          onApplyModelToAllSubagents: (profileName, qualifiedModel, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = applyRouteToAllSubagentsInDoc(pm.doc, profileName, { model: qualifiedModel });
+            pm.editingCell = null;
+            pm.statusMessage = `Modelo aplicado a todos los subagentes de "${profileName}".`;
+            pm.statusTone = "success";
+            innerCx.notify();
+          },
+          onPickRoleEffort: (profileName, role, thinking, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = updateProfileRoleInDoc(pm.doc, profileName, role, { thinking });
+            pm.editingCell = null;
+            innerCx.notify();
+          },
+          onApplyEffortToAllSubagents: (profileName, thinking, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = applyRouteToAllSubagentsInDoc(pm.doc, profileName, { thinking });
+            pm.editingCell = null;
+            pm.statusMessage = `Esfuerzo aplicado a todos los subagentes de "${profileName}".`;
+            pm.statusTone = "success";
+            innerCx.notify();
+          },
+          onClearSessionProfile: (innerCx) => this.handleProfilesModalClearSession(innerCx),
+          onSave: (innerCx) => this.handleProfilesModalSave(innerCx),
+          onSetDefault: (profileName, innerCx) => this.handleProfilesModalSetDefault(profileName, innerCx),
+          onUseInSession: (profileName, innerCx) => this.handleProfilesModalUseInSession(profileName, innerCx),
+          onConfirmPendingApply: (pending, innerCx) =>
+            this.handleProfilesModalUseInSession(pending.profileName, innerCx, {
+              confirmation: pending.confirmation,
+            }),
+          onDismissPendingApply: (innerCx) => {
+            pm.pendingConfirmation = null;
+            innerCx.notify();
+          },
+          onRefresh: (innerCx) => {
+            pm.statusMessage = "Recargado desde disco.";
+            pm.statusTone = "muted";
+            this.loadProfilesModalData(innerCx);
+          },
+          onKeyDown: (e, innerCx) => {
+            const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+            if (key !== "escape") return;
+            if (pm.editingCell) {
+              innerCx.stop_propagation();
+              pm.editingCell = null;
+              innerCx.notify();
+            } else if (pm.sidebarMode) {
+              innerCx.stop_propagation();
+              pm.sidebarMode = null;
+              innerCx.notify();
+            } else if (pm.confirmDeleteName) {
+              innerCx.stop_propagation();
+              pm.confirmDeleteName = null;
+              innerCx.notify();
+            } else if (pm.pendingConfirmation) {
+              innerCx.stop_propagation();
+              pm.pendingConfirmation = null;
+              innerCx.notify();
+            }
+          },
+          onClose: () => closeOverlay(props().overlay),
+        },
+      );
+    }
+
+    if (this.providersModal) {
+      const pv = this.providersModal;
+      return renderProvidersModal(
+        {
+          providers: pv.providers,
+          query: pv.query,
+          loading: Boolean(pv.loading),
+          busyProvider: pv.busyProvider,
+          errorMessage: pv.errorMessage,
+          statusMessage: pv.statusMessage,
+          statusTone: pv.statusTone,
+          confirmLogoutProvider: pv.confirmLogoutProvider,
+          flow: pv.flow,
+          searchInputState: pv.searchInput,
+          answerInputState: pv.answerInput,
+          scrollHandle: pv.scroll,
+          focusHandle: pv.focus,
+        },
+        t,
+        {
+          onStartLogin: (provider, authType, innerCx) => this.startProvidersModalLogin(provider, authType, innerCx),
+          onRequestLogout: (provider, innerCx) => {
+            pv.confirmLogoutProvider = provider;
+            innerCx.notify();
+          },
+          onConfirmLogout: (provider, innerCx) => this.logoutProvidersModalProvider(provider, innerCx),
+          onCancelLogout: (innerCx) => {
+            pv.confirmLogoutProvider = null;
+            innerCx.notify();
+          },
+          onSubmitAnswer: (promptId, innerCx) => this.submitProvidersModalAnswer(promptId, innerCx),
+          onSelectOption: (promptId, optId, innerCx) => this.submitProvidersModalAnswer(promptId, innerCx, optId),
+          onOpenUrl: (url, innerCx) => {
+            if (typeof url === "string" && /^https?:\/\//i.test(url)) innerCx.open_url(url);
+          },
+          onCopyCode: (code, innerCx) => {
+            if (typeof code === "string" && code) {
+              innerCx.write_to_clipboard(code);
+              pv.statusMessage = "Código copiado al portapapeles.";
+              pv.statusTone = "success";
+              innerCx.notify();
+            }
+          },
+          onCancelFlow: (innerCx) => this.cancelProvidersModalFlow(innerCx),
+          onBackToList: (innerCx) => {
+            this.stopProvidersModalPolling();
+            if (pv.flow?.runDir) this.cleanupProvidersRunDir(pv.flow.runDir, innerCx);
+            pv.flow = null;
+            pv.openedAuthUrl = null;
+            pv.lastPromptId = null;
+            pv.searchInput?.focus?.();
+            innerCx.notify();
+          },
+          onRefresh: (innerCx) => this.loadProvidersModalList(innerCx),
+          onKeyDown: (e, innerCx) => {
+            const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+            if (key !== "escape") return;
+            if (pv.flow) {
+              innerCx.stop_propagation();
+              this.cancelProvidersModalFlow(innerCx);
+            } else if (pv.confirmLogoutProvider) {
+              innerCx.stop_propagation();
+              pv.confirmLogoutProvider = null;
+              innerCx.notify();
+            }
+          },
+          onClose: (innerCx) => {
+            if (pv.flow && !pv.flow.finished) this.cancelProvidersModalFlow(innerCx);
+            else {
+              this.stopProvidersModalPolling();
+              if (pv.flow?.runDir) this.cleanupProvidersRunDir(pv.flow.runDir, innerCx);
+            }
+            closeOverlay(props().overlay);
+          },
+        },
+      );
+    }
+
+    if (this.effortPopover) {
+      const ep = this.effortPopover;
+      const effortModel = buildEffortPopoverModel(ep.snapshot, {
+        levelOverride: ep.currentLevel,
+        thinkingShown: ep.thinkingShown,
+      });
+      const emitLevel = (nextLevel, innerCx) => {
+        const normalized = normalizeEffortLevel(nextLevel);
+        if (ep.currentLevel === normalized) return;
+        ep.currentLevel = normalized;
+        setShared(COMPOSER_POPUP_ACTION_KEY, {
+          t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          originId: ep.originId ?? null,
+          type: "pick-effort",
+          level: normalized,
+        });
+        innerCx.notify();
+      };
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderEffortPopover(effortModel, t, {
+            focusHandle: ep.focus,
+            onSelectLevel: (levelId, innerCx) => emitLevel(levelId, innerCx),
+            onStepLevel: (up, innerCx) => {
+              const ids = effortModel.levels.map((l) => l.id);
+              const next = effortStep(ids, ep.currentLevel, up);
+              if (next) emitLevel(next, innerCx);
+            },
+            onToggleThinkingShown: (shown, innerCx) => {
+              if (ep.thinkingShown === Boolean(shown)) return;
+              ep.thinkingShown = Boolean(shown);
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: ep.originId ?? null,
+                type: "toggle-thinking-shown",
+                shown: Boolean(shown),
+              });
+              innerCx.notify();
+            },
+            onClose: () => closeOverlay(props().overlay),
+          }),
+        );
+    }
+
+    if (this.planLimitsPopover) {
+      const pp = this.planLimitsPopover;
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderPlanLimitsPopover(pp.planModel, t, {
+            refreshing: Boolean(pp.refreshing),
+            onSeeAll: () => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: pp.originId ?? null,
+                type: "plan-see-all",
+              });
+              closeOverlay(props().overlay);
+            },
+            onRefresh: (innerCx) => {
+              pp.refreshing = true;
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: pp.originId ?? null,
+                type: "plan-refresh",
+                providerId: pp.planModel?.providerId ?? null,
+              });
+              this.schedulePlanLimitsPopoverReload(innerCx, 1200);
+              innerCx.notify();
+            },
+          }),
+        );
+    }
+
     if (this.contextPopover) {
       const cp = this.contextPopover;
       const model = buildComposerModel(cp.snapshot, {
@@ -3029,7 +5350,118 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.railMode) {
+      const ctx = readFocusedContext();
+      const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
+      if (!checking() && termKey !== this.lastTerminalKey) {
+        this.lastTerminalKey = termKey;
+        cx.timer.after(1, (innerCx) => this.scheduleRefresh(innerCx, true));
+      }
+      const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+      const target = {
+        pane: ctx.pane,
+        terminal: ctx.terminal,
+        terminalPid: meta?.terminalPid ?? null,
+        foregroundPid: meta?.foregroundPid ?? null,
+        cwd: meta?.cwd ?? ctx.cwd,
+        realCwd: ctx.cwd,
+      };
+      const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+      const companion = snapshot ? (this.companions.get(snapshot.identity.sessionId) ?? null) : null;
+      const panelNode = findLayoutNode(layout(), "panel");
+      const drawerOpen = Boolean(panelNode && !panelNode.hidden);
+      const railShared = shared(RAIL_STATE_SHARED_KEY);
+      const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
+      const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers);
+
+      return renderActivityRail(
+        { activeSection, drawerOpen, badges },
+        t,
+        {
+          onToggleDrawer: () => {
+            if (drawerOpen) {
+              setShared(RAIL_STATE_SHARED_KEY, { section: activeSection, open: false, t: Date.now() });
+              run("layout.hide", { id: "panel" });
+            } else {
+              const sec = saveRailSection(activeSection);
+              setShared(RAIL_STATE_SHARED_KEY, { section: sec, open: true, t: Date.now() });
+              run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+              run("layout.show", { id: "panel" });
+            }
+          },
+          onSelectSection: (sectionId) => {
+            const next = resolveRailSectionClick(activeSection, drawerOpen, sectionId);
+            saveRailSection(next.section);
+            setShared(RAIL_STATE_SHARED_KEY, { section: next.section, open: next.open, t: Date.now() });
+            if (next.open) {
+              run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+              run("layout.show", { id: "panel" });
+            } else {
+              run("layout.hide", { id: "panel" });
+            }
+          },
+          onUtilityAction: (utilId) => {
+            if (utilId === "profiles") {
+              this.handleComposerOpenProfilesModal(snapshot);
+            } else if (utilId === "providers") {
+              this.handleComposerOpenProvidersModal(snapshot);
+            } else if (utilId === "usage") {
+              this.handleComposerOpenUsageModal(snapshot);
+            }
+          },
+        },
+      );
+    }
+
     if (this.composerMode) {
+      const popupAction = shared(COMPOSER_POPUP_ACTION_KEY);
+      if (
+        !checking()
+        && popupAction?.t
+        && popupAction.t !== this.lastComposerPopupActionToken
+        && (!popupAction.originId || popupAction.originId === this.composerOriginId)
+      ) {
+        this.lastComposerPopupActionToken = popupAction.t;
+        if (popupAction.type === "pick-permission" && popupAction.modeId) {
+          this.handleComposerPickPermissionMode(popupAction.modeId, cx, { fromRender: true });
+        } else if (popupAction.type === "pick-attach" && popupAction.kind) {
+          this.handleComposerAttachPickKind(popupAction.kind, cx, { fromRender: true });
+        } else if (popupAction.type === "plan-see-all") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerOpenUsageModal(snapNow);
+        } else if (popupAction.type === "plan-refresh") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerRefreshPlanUsage(snapNow, popupAction.providerId ?? null, cx);
+        } else if (popupAction.type === "pick-effort" && popupAction.level) {
+          this.handleComposerSetThinkingLevel(popupAction.level, cx, { fromRender: true });
+        } else if (popupAction.type === "toggle-thinking-shown" && typeof popupAction.shown === "boolean") {
+          this.handleComposerSetThinkingShown(popupAction.shown, cx, { fromRender: true });
+        } else if (popupAction.type === "pick-model" && popupAction.provider && popupAction.modelId) {
+          this.handleComposerPickModel(popupAction.provider, popupAction.modelId, cx, { fromRender: true });
+        } else if (popupAction.type === "open-profiles-modal") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerOpenProfilesModal(snapNow);
+        } else if (popupAction.type === "login-provider") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerOpenProvidersModal(snapNow);
+        } else if (popupAction.type === "credentials-reloaded") {
+          this.scheduleRefresh(cx, true);
+        } else if (popupAction.type === "profile-applied" && popupAction.profileName) {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          const sidNow = snapNow?.identity?.sessionId ?? null;
+          if (sidNow) {
+            SHARED_FEED_CACHE.optimisticProfile.set(sidNow, { name: popupAction.profileName, at: Date.now() });
+          }
+          this.scheduleRefresh(cx, true);
+        } else if (popupAction.type === "profile-cleared") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          const sidNow = snapNow?.identity?.sessionId ?? null;
+          if (sidNow) {
+            SHARED_FEED_CACHE.optimisticProfile.set(sidNow, { name: null, at: Date.now() });
+          }
+          this.scheduleRefresh(cx, true);
+        }
+      }
       const ctx = readFocusedContext();
       const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
       if (!checking() && termKey !== this.lastTerminalKey) {
@@ -3037,20 +5469,83 @@ export default class ThiscloudGentlePanel extends View {
         this.scheduleRefresh(cx, true);
       }
       const snapshot = this.resolveComposerSnapshot(ctx, cx);
+      const sid = snapshot?.identity?.sessionId ?? null;
+      let effectiveSnapshot = snapshot;
+      const optModel = sid ? SHARED_FEED_CACHE.optimisticModel.get(sid) : null;
+      if (optModel && effectiveSnapshot) {
+        const liveProvider = effectiveSnapshot?.model?.provider ?? "";
+        const liveId = effectiveSnapshot?.model?.id ?? "";
+        if (
+          (liveProvider === optModel.provider && liveId === optModel.id)
+          || Date.now() - optModel.at > 8000
+        ) {
+          SHARED_FEED_CACHE.optimisticModel.delete(sid);
+        } else {
+          effectiveSnapshot = {
+            ...effectiveSnapshot,
+            model: {
+              ...(effectiveSnapshot.model ?? {}),
+              provider: optModel.provider,
+              id: optModel.id,
+            },
+          };
+        }
+      }
       const companion = snapshot?.identity?.sessionId
         ? this.companions.get(snapshot.identity.sessionId) ?? null
         : null;
-      const model = buildComposerModel(snapshot, { machine: ctx.machine });
+      const model = buildComposerModel(effectiveSnapshot, { machine: ctx.machine });
       const mascot = resolveMascotState(snapshot, companion, {
         frameIndex: this.mascotFrame,
         rotationTick: this.mascotRotation,
       });
       this.syncMascotTimer(mascot.active, cx);
+      this.ensureComposerTranscribePolling(snapshot, cx);
+      const transcriptionBanner = buildTranscriptionBannerModel(this.transcribeJobs, {
+        dismissedIds: this.dismissedTranscribeIds,
+      });
+      const optimistic = sid ? SHARED_FEED_CACHE.optimisticPermission.get(sid) : null;
+      if (optimistic && effectiveSnapshot) {
+        const liveMode = normalizePermissionMode(
+          effectiveSnapshot?.permission?.mode ?? (effectiveSnapshot?.permission?.yolo ? "yolo" : "normal"),
+        );
+        if (liveMode === optimistic.mode || Date.now() - optimistic.at > 8000) {
+          SHARED_FEED_CACHE.optimisticPermission.delete(sid);
+        } else {
+          effectiveSnapshot = {
+            ...effectiveSnapshot,
+            permission: { ...(effectiveSnapshot.permission ?? {}), mode: optimistic.mode },
+          };
+        }
+      }
+      const permissionsModel = buildPermissionsPopoverModel(effectiveSnapshot, {
+        pendingMode: this.composerPendingPermissionMode,
+        statusNote: this.composerPermissionStatusNote,
+      });
+      const optimisticEff = sid ? SHARED_FEED_CACHE.optimisticEffort.get(sid) : null;
+      let effectiveEffortLevel = snapshot?.model?.effort ?? "medium";
+      if (optimisticEff && snapshot) {
+        const liveEff = normalizeEffortLevel(snapshot?.model?.effort ?? "medium");
+        if (liveEff === optimisticEff.level || Date.now() - optimisticEff.at > 8000) {
+          SHARED_FEED_CACHE.optimisticEffort.delete(sid);
+        } else {
+          effectiveEffortLevel = optimisticEff.level;
+        }
+      }
+      const effortModel = buildEffortPopoverModel(snapshot, {
+        levelOverride: effectiveEffortLevel,
+        thinkingShown: this.composerThinkingShown !== false,
+      });
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
         autocomplete: this.composerAc,
         attachments: this.composerAttachments,
+        attachMenuOpen: this.composerAttachMenuOpen,
+        permissionsModel,
+        permissionsMenuOpen: this.composerPermissionsMenuOpen,
+        effortModel,
+        transcriptionBanner,
         textareaState: this.composerInput,
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
         focused: this.composerFocused,
@@ -3058,16 +5553,23 @@ export default class ThiscloudGentlePanel extends View {
         onSubmit: (cx) => this.handleComposerSubmit(cx),
         onStop: (cx) => this.handleComposerStop(cx),
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
+        onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
+        onOpenEffort: (e) => this.handleComposerEffortClick(snapshot, e),
+        onOpenModelPicker: (e) => this.handleComposerModelClick(snapshot, e),
         onOpenChanges: () => {
           const firstFile = snapshot?.changes?.files?.[0] ?? null;
           if (snapshot && firstFile) {
             this.handleInspectChange(snapshot, firstFile);
           } else {
+            saveRailSection("changes");
+            setShared(RAIL_STATE_SHARED_KEY, { section: "changes", open: true, t: Date.now() });
             run("layout.select", { stack: "panel-body", child: "gentle-shell" });
             run("layout.show", { id: "panel" });
           }
         },
         onPlusClick: (cx) => {
+          this.composerAttachMenuOpen = false;
+          this.composerPermissionsMenuOpen = false;
           if (this.composerInput) {
             if (this.composerAc?.open && this.composerText.trim() === "/") {
               this.closeComposerAutocomplete();
@@ -3082,8 +5584,16 @@ export default class ThiscloudGentlePanel extends View {
             cx.notify();
           }
         },
-        onAttachClick: (cx) => this.handleComposerAttachClick(cx),
+        onAttachClick: (e) => this.handleComposerAttachClick(e),
+        onAttachPickKind: (kind, cx) => this.handleComposerAttachPickKind(kind, cx),
+        onCloseAttachMenu: (cx) => this.handleComposerCloseAttachMenu(cx),
+        onPermissionsClick: (e) => this.handleComposerPermissionsClick(snapshot, e),
+        onPickPermissionMode: (modeId, cx) => this.handleComposerPickPermissionMode(modeId, cx),
+        onClosePermissionsMenu: (cx) => this.handleComposerClosePermissionsMenu(cx),
         onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
+        onTranscribeAttachment: (item, cx) => this.handleTranscribeAttachment(item, cx),
+        onDismissTranscribe: (jobId, cx) => this.handleDismissTranscribeJob(jobId, cx),
+        onCopyTranscribeOutput: (outPath, cx) => this.handleCopyTranscribeOutput(outPath, cx),
         onDropPaths: (paths, cx) => this.stageComposerAttachmentPaths(paths, cx),
         onAutocompletePick: (item, cx) => this.acceptComposerAutocomplete(item, cx),
         onMascotClick: (m) => this.handleComposerMascotClick(m, snapshot),
@@ -3411,225 +5921,288 @@ export default class ThiscloudGentlePanel extends View {
     const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
     const modelId = snapshot?.model?.id ?? null;
     const isAgyBridge = Boolean(snapshot?.isAgyBridge || companion?.provider === "agy-cli");
+    const railShared = shared(RAIL_STATE_SHARED_KEY);
+    const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
+    const sectionMeta = getRailSectionMeta(activeSection);
+    const branchName = snapshot?.project?.branch ?? snapshot?.changes?.branch ?? null;
+    const changesCount = Array.isArray(snapshot?.changes?.files) ? snapshot.changes.files.length : 0;
 
     const topHeader = h_flex()
       .id("gentle-panel-header")
       .w_full()
+      .flex_none()
       .px(12)
-      .py(9)
+      .py(8)
       .gap(8)
       .items_center()
-      .border_b(1)
+      .border_b_1()
       .border_color(t.border)
-      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).flex_none().child("Gentle Shell"))
+      .child(
+        div()
+          .flex_none()
+          .text_color(t.accent ?? t.muted)
+          .child(svg(sectionMeta.icon).size(15)),
+      )
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).flex_none().child(sectionMeta.label))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(projectLabel))
-      .when(isAgyBridge, (el) =>
+      .when(isAgyBridge && activeSection !== "files", (el) =>
         el.child(
           div()
             .px(6)
             .py(1.5)
             .rounded(5)
             .bg(t.selected)
-            .text_size(10.5)
+            .text_size(10)
             .font_medium()
             .text_color(t.accent)
             .flex_none()
-            .child(modelId ? `agy-cli · ${modelId}` : "agy-cli"),
+            .child(modelId || "agy-cli"),
         ),
       )
       .when(Boolean(snapshot), (el) => el.child(this.renderStatusBadge(snapshot, t)));
+
+    const renderActiveSectionContent = () => {
+      if (activeSection === "files") {
+        return renderFilesCard({
+          rootLabel: shortFolder(activeFilesRoot),
+          hasRoot: Boolean(activeFilesRoot),
+          loading: this.filesLoading,
+          error: this.filesError,
+          entriesByDir: this.filesEntries,
+          expandedDirs: this.filesExpanded,
+          ignoredPaths: this.filesIgnored,
+          showIgnored: this.filesShowIgnored,
+          changeFiles: snapshot?.changes?.files ?? [],
+          searchInput: this.filesSearchInput,
+          searchQuery: this.filesSearchQuery,
+          allIndexedFiles: this.filesIndex,
+          inlineOp: this.filesInlineOp,
+          inlineInput: this.filesInlineInput,
+          inlineError: this.filesInlineError,
+          clipboard: this.filesClipboard,
+          copiedPath: this.filesCopiedPath,
+          collapsed: false,
+          fullHeight: true,
+          treeScroll: this.filesTreeScroll,
+          t,
+          onToggle: () => {},
+          onStartNewFile: (_e, cx) => this.startFilesInlineOp("new-file", "", cx),
+          onStartNewFolder: (_e, cx) => this.startFilesInlineOp("new-folder", "", cx),
+          onOpenDotsMenu: (e, cx) => this.openFilesDotsMenu(e, cx),
+          onClearSearch: (_e, cx) => {
+            this.filesSearchInput.set_value("");
+            this.filesSearchQuery = "";
+            cx.notify();
+          },
+          onConfirmInline: (cx) => this.confirmFilesInlineOp(cx),
+          onCancelInline: (cx) => {
+            this.filesInlineOp = null;
+            this.filesInlineError = null;
+            cx.notify();
+          },
+          onToggleDir: (relDir, cx) => this.toggleFilesDir(relDir, cx),
+          onOpenFile: (relPath) => this.openFileInViewer(snapshot, relPath),
+          onOpenRowMenu: (row, e, cx) => this.openFilesRowContextMenu(snapshot, row, e, cx),
+        });
+      }
+
+      if (activeSection === "sessions") {
+        return renderSessionsCard({
+          sessions: this.sessionsList,
+          hasMore: this.sessionsHasMore,
+          activeSessionId: snapshot?.identity?.sessionId ?? null,
+          liveSessionIds: new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)),
+          scope: this.sessionsScope,
+          loading: this.sessionsLoading,
+          error: this.sessionsError,
+          searchInput: this.sessionsSearchInput,
+          searchQuery: this.sessionsSearchQuery,
+          renamingSession: this.renamingSession,
+          renameInput: this.renameSessionInput,
+          renameError: this.renameSessionError,
+          confirmingTrash: this.confirmingTrashSession,
+          copiedId: this.sessionsCopiedId,
+          collapsed: false,
+          fullHeight: true,
+          listScroll: this.sessionsListScroll,
+          t,
+          onToggle: () => {},
+          onNewSession: () => this.handleNewSession(activeFilesRoot),
+          onOpenModal: () => this.openSessionsModal(activeAgentDir, activeFilesRoot, snapshot?.identity?.sessionId ?? null),
+          onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx),
+          onSetScope: (nextScope, cx) => {
+            if (this.sessionsScope === nextScope) return;
+            this.sessionsScope = nextScope;
+            this.loadSessionsList(activeAgentDir, activeFilesRoot, nextScope, cx);
+          },
+          onClearSearch: (_e, cx) => {
+            this.sessionsSearchInput.set_value("");
+            this.sessionsSearchQuery = "";
+            cx.notify();
+          },
+          onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode),
+          onStartRename: (sess, cx) => this.startRenameSession(sess, cx),
+          onConfirmRename: (cx) => this.confirmRenameSession(cx),
+          onCancelRename: (cx) => {
+            this.renamingSession = null;
+            this.renameSessionError = null;
+            cx.notify();
+          },
+          onRequestTrash: (sess, cx) => {
+            this.renamingSession = null;
+            this.confirmingTrashSession = sess;
+            cx.notify();
+          },
+          onConfirmTrash: (sess, cx) =>
+            this.confirmTrashSession(sess, new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx),
+          onCancelTrash: (cx) => {
+            this.confirmingTrashSession = null;
+            cx.notify();
+          },
+          onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),
+        });
+      }
+
+      let cardEl;
+      if (activeSection === "todos") {
+        cardEl = renderTodosCard(snapshot, t, {
+          collapsed: false,
+          copiedKind: this.copiedKind,
+          oddTaskFile,
+          projectLabel,
+          onToggle: () => {},
+          onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
+        });
+      } else if (activeSection === "agents") {
+        cardEl = renderAgentsCard(snapshot, companion, t, {
+          collapsed: false,
+          cancellingIds: this.cancellingAgents,
+          liveStepsById: this.agentLiveSteps,
+          historicalTasks: this.historicalTasks,
+          homeDir: home(),
+          onToggle: () => {},
+          onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
+          onInspectAgent: (agent) => this.handleInspectAgent(agent),
+        });
+      } else if (activeSection === "changes") {
+        cardEl = renderChangesCard(snapshot, t, {
+          collapsed: false,
+          showAll: Boolean(this.changesShowAll),
+          copiedPath: this.copiedChangePath,
+          onToggle: () => {},
+          onToggleShowAll: (_e, cx) => {
+            this.changesShowAll = !this.changesShowAll;
+            cx.notify();
+          },
+          onOpenChangesTab: () => this.handleOpenChangesTab(),
+          onInspectFile: (file) => this.handleInspectChange(snapshot, file),
+          onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
+        });
+      } else if (activeSection === "stats") {
+        cardEl = renderStatsCard(snapshot, t, {
+          collapsed: false,
+          refreshingUsage: Boolean(this.refreshingUsage),
+          onToggle: () => {},
+          onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
+        });
+      } else if (activeSection === "integrations") {
+        cardEl = renderIntegrationsCard(snapshot, companion, t, {
+          collapsed: false,
+          onToggle: () => {},
+        });
+      } else {
+        cardEl = renderMcpServersCard(companion, this.fallbackMcpServers, t, {
+          collapsed: false,
+          showDisabled: Boolean(this.mcpShowDisabled),
+          onToggle: () => {},
+          onToggleDisabled: (_e, cx) => {
+            this.mcpShowDisabled = !this.mcpShowDisabled;
+            cx.notify();
+          },
+        });
+      }
+
+      return v_flex()
+        .id("gentle-panel-cards")
+        .flex_1()
+        .min_h(0)
+        .w_full()
+        .p(10)
+        .gap(10)
+        .overflow_y_scrollbar()
+        .mode("hover")
+        .track_scroll(this.scroll)
+        .when(Boolean(ctx.machine), (el) =>
+          el.child(
+            div()
+              .w_full()
+              .px(10)
+              .py(8)
+              .rounded(8)
+              .border(1)
+              .border_color(t.border)
+              .bg(t.chrome)
+              .text_size(11.5)
+              .text_color(t.muted)
+              .child(`Remote space (${ctx.machine}): local desktop feeds apply to local sessions.`),
+          ),
+        )
+        .child(cardEl);
+    };
+
+    const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
+    const bottomGitFooter = h_flex()
+      .id("gentle-panel-git-footer")
+      .w_full()
+      .h(34)
+      .flex_none()
+      .px(12)
+      .gap(8)
+      .items_center()
+      .border_t_1()
+      .border_color(t.border)
+      .bg(t.chrome ?? t.background)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(changesCount > 0 ? `${changesCount} archivos modificados — abrir Cambios` : "Ver estado de Git")
+      .on_mouse_down("left", (_e, innerCx) => innerCx.stop_propagation())
+      .on_click(() => {
+        saveRailSection("changes");
+        setShared(RAIL_STATE_SHARED_KEY, { section: "changes", open: true, t: Date.now() });
+      })
+      .child(
+        div()
+          .flex_none()
+          .text_color(t.muted)
+          .child(svg("mods/thiscloud-gentle-panel/icons/git-branch.svg").size(14)),
+      )
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(11.5)
+          .text_color(t.muted)
+          .child(branchName || projectLabel),
+      )
+      .when(changesCount > 0, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .text_size(11.5)
+            .font_medium()
+            .text_color(warnColor)
+            .child(`±${changesCount}`),
+        ),
+      );
 
     return v_flex()
       .id("thiscloud-gentle-panel")
       .size_full()
       .min_h(0)
       .bg(t.background)
-      .child(topHeader)
-      .child(
-        v_flex()
-          .id("gentle-panel-cards")
-          .flex_1()
-          .min_h(0)
-          .w_full()
-          .p(10)
-          .gap(10)
-          .overflow_y_scrollbar()
-          .mode("hover")
-          .track_scroll(this.scroll)
-          .when(Boolean(ctx.machine), (el) =>
-            el.child(
-              div()
-                .w_full()
-                .px(10)
-                .py(8)
-                .rounded(8)
-                .border(1)
-                .border_color(t.border)
-                .bg(t.chrome)
-                .text_size(11.5)
-                .text_color(t.muted)
-                .child(`Remote space (${ctx.machine}): local desktop feeds apply to local sessions.`),
-            ),
-          )
-          .child(
-            renderTodosCard(snapshot, t, {
-              collapsed: Boolean(this.collapsed.todos),
-              copiedKind: this.copiedKind,
-              oddTaskFile,
-              projectLabel,
-              onToggle: (_e, cx) => this.toggleCard("todos", cx),
-              onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
-            }),
-          )
-          .child(
-            renderAgentsCard(snapshot, companion, t, {
-              collapsed: Boolean(this.collapsed.agents),
-              cancellingIds: this.cancellingAgents,
-              liveStepsById: this.agentLiveSteps,
-              historicalTasks: this.historicalTasks,
-              homeDir: home(),
-              onToggle: (_e, cx) => this.toggleCard("agents", cx),
-              onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
-              onInspectAgent: (agent) => this.handleInspectAgent(agent),
-            }),
-          )
-          .child(
-            renderChangesCard(snapshot, t, {
-              collapsed: Boolean(this.collapsed.changes),
-              showAll: Boolean(this.changesShowAll),
-              copiedPath: this.copiedChangePath,
-              onToggle: (_e, cx) => this.toggleCard("changes", cx),
-              onToggleShowAll: (_e, cx) => {
-                this.changesShowAll = !this.changesShowAll;
-                cx.notify();
-              },
-              onOpenChangesTab: () => this.handleOpenChangesTab(),
-              onInspectFile: (file) => this.handleInspectChange(snapshot, file),
-              onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
-            }),
-          )
-          .child(
-            renderStatsCard(snapshot, t, {
-              collapsed: Boolean(this.collapsed.stats),
-              refreshingUsage: Boolean(this.refreshingUsage),
-              onToggle: (_e, cx) => this.toggleCard("stats", cx),
-              onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
-            }),
-          )
-          .child(
-            renderIntegrationsCard(snapshot, companion, t, {
-              collapsed: Boolean(this.collapsed.integrations),
-              onToggle: (_e, cx) => this.toggleCard("integrations", cx),
-            }),
-          )
-          .child(
-            renderMcpServersCard(companion, this.fallbackMcpServers, t, {
-              collapsed: Boolean(this.collapsed.mcp),
-              showDisabled: Boolean(this.mcpShowDisabled),
-              onToggle: (_e, cx) => this.toggleCard("mcp", cx),
-              onToggleDisabled: (_e, cx) => {
-                this.mcpShowDisabled = !this.mcpShowDisabled;
-                cx.notify();
-              },
-            }),
-          )
-          .child(
-            renderFilesCard({
-              rootLabel: shortFolder(activeFilesRoot),
-              hasRoot: Boolean(activeFilesRoot),
-              loading: this.filesLoading,
-              error: this.filesError,
-              entriesByDir: this.filesEntries,
-              expandedDirs: this.filesExpanded,
-              ignoredPaths: this.filesIgnored,
-              showIgnored: this.filesShowIgnored,
-              changeFiles: snapshot?.changes?.files ?? [],
-              searchInput: this.filesSearchInput,
-              searchQuery: this.filesSearchQuery,
-              allIndexedFiles: this.filesIndex,
-              inlineOp: this.filesInlineOp,
-              inlineInput: this.filesInlineInput,
-              inlineError: this.filesInlineError,
-              clipboard: this.filesClipboard,
-              copiedPath: this.filesCopiedPath,
-              collapsed: Boolean(this.collapsed.files),
-              treeScroll: this.filesTreeScroll,
-              t,
-              onToggle: (_e, cx) => this.toggleCard("files", cx),
-              onStartNewFile: (_e, cx) => this.startFilesInlineOp("new-file", "", cx),
-              onStartNewFolder: (_e, cx) => this.startFilesInlineOp("new-folder", "", cx),
-              onOpenDotsMenu: (e, cx) => this.openFilesDotsMenu(e, cx),
-              onClearSearch: (_e, cx) => {
-                this.filesSearchInput.set_value("");
-                this.filesSearchQuery = "";
-                cx.notify();
-              },
-              onConfirmInline: (cx) => this.confirmFilesInlineOp(cx),
-              onCancelInline: (cx) => {
-                this.filesInlineOp = null;
-                this.filesInlineError = null;
-                cx.notify();
-              },
-              onToggleDir: (relDir, cx) => this.toggleFilesDir(relDir, cx),
-              onOpenFile: (relPath) => this.openFileInViewer(snapshot, relPath),
-              onOpenRowMenu: (row, e, cx) => this.openFilesRowContextMenu(snapshot, row, e, cx),
-            }),
-          )
-          .child(
-            renderSessionsCard({
-              sessions: this.sessionsList,
-              hasMore: this.sessionsHasMore,
-              activeSessionId: snapshot?.identity?.sessionId ?? null,
-              liveSessionIds: new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)),
-              scope: this.sessionsScope,
-              loading: this.sessionsLoading,
-              error: this.sessionsError,
-              searchInput: this.sessionsSearchInput,
-              searchQuery: this.sessionsSearchQuery,
-              renamingSession: this.renamingSession,
-              renameInput: this.renameSessionInput,
-              renameError: this.renameSessionError,
-              confirmingTrash: this.confirmingTrashSession,
-              copiedId: this.sessionsCopiedId,
-              collapsed: Boolean(this.collapsed.sessions),
-              listScroll: this.sessionsListScroll,
-              t,
-              onToggle: (_e, cx) => this.toggleCard("sessions", cx),
-              onNewSession: () => this.handleNewSession(activeFilesRoot),
-              onOpenModal: () => this.openSessionsModal(activeAgentDir, activeFilesRoot, snapshot?.identity?.sessionId ?? null),
-              onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx),
-              onSetScope: (nextScope, cx) => {
-                if (this.sessionsScope === nextScope) return;
-                this.sessionsScope = nextScope;
-                this.loadSessionsList(activeAgentDir, activeFilesRoot, nextScope, cx);
-              },
-              onClearSearch: (_e, cx) => {
-                this.sessionsSearchInput.set_value("");
-                this.sessionsSearchQuery = "";
-                cx.notify();
-              },
-              onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode),
-              onStartRename: (sess, cx) => this.startRenameSession(sess, cx),
-              onConfirmRename: (cx) => this.confirmRenameSession(cx),
-              onCancelRename: (cx) => {
-                this.renamingSession = null;
-                this.renameSessionError = null;
-                cx.notify();
-              },
-              onRequestTrash: (sess, cx) => {
-                this.renamingSession = null;
-                this.confirmingTrashSession = sess;
-                cx.notify();
-              },
-              onConfirmTrash: (sess, cx) =>
-                this.confirmTrashSession(sess, new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx),
-              onCancelTrash: (cx) => {
-                this.confirmingTrashSession = null;
-                cx.notify();
-              },
-              onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),
-            }),
-          ),
-      );
+      .when(activeSection !== "files", (el) => el.child(topHeader))
+      .child(renderActiveSectionContent())
+      .when(Boolean(branchName || changesCount > 0), (el) => el.child(bottomGitFooter));
   }
 }

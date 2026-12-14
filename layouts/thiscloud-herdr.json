@@ -384,7 +384,7 @@
                       "type": "block",
                       "hidden": true,
                       "size": {
-                        "px": 118
+                        "px": 142
                       },
                       "content": {
                         "mod": "thiscloud-gentle-panel",
@@ -401,10 +401,10 @@
                   "type": "column",
                   "hidden": true,
                   "size": {
-                    "px": 384
+                    "px": 360
                   },
-                  "min": 280,
-                  "max": 900,
+                  "min": 260,
+                  "max": 860,
                   "children": [
                     {
                       "id": "panel-body",
@@ -448,6 +448,21 @@
                     1,
                     0
                   ]
+                },
+                {
+                  "id": "activity-rail",
+                  "type": "block",
+                  "size": {
+                    "px": 42
+                  },
+                  "resizable": false,
+                  "content": {
+                    "mod": "thiscloud-gentle-panel",
+                    "props": {
+                      "view": "rail",
+                      "bare": true
+                    }
+                  }
                 }
               ],
               "divider": {
