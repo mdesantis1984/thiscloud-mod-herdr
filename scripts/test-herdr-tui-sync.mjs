@@ -10,25 +10,34 @@ import {
   resolveHerdrPanelStatePaths,
 } from "../mods/thiscloud-tabs/panel-state.js";
 import {
+  THISCLOUD_CLEAR_PROFILE_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  THISCLOUD_MODELS_CATALOG_SCHEMA,
+  THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
   buildMultimodalUserContent,
+  buildSessionModelsCatalog,
   buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
   createTranscriptionTools,
+  discoverGentleProfilesService,
   discoverGentleYoloAdapter,
   filterYoloBannerLines,
   isHerdrComposerActive,
   isHerdrGentleShellPanelActive,
   isPlainEditorContainer,
   parseHerdrPanelState,
+  processClearProfileActionFile,
   processComposerSubmitFile,
   processPermissionModeActionFile,
+  processSetModelActionFile,
   processThinkingLevelActionFile,
   removeEmptyDirSafe,
+  removeSessionModelsCatalog,
   stripAnsi,
   sweepStaleComposerDirs,
+  writeSessionModelsCatalog,
 } from "../extensions/thiscloud-herdr-tui-sync.js";
 
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
@@ -765,6 +774,161 @@ test("processThinkingLevelActionFile applies valid levels and rejects invalid le
     assert.equal(badRes.ok, false);
     assert.equal(badRes.error, "invalid_level");
     assert.deepEqual(applied, ["xhigh"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("buildSessionModelsCatalog and writeSessionModelsCatalog export sanitized 0600 catalog and clean up on shutdown", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-models-cat-"));
+  try {
+    const ctx = {
+      model: { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon" },
+      modelRegistry: {
+        getAvailable: () => [
+          { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1000000, reasoning: true },
+          { provider: "agy-cli", id: "gemini-4-neon", name: "Duplicate", contextWindow: 1000000, reasoning: true },
+          { provider: "claude-bridge", id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 200000, reasoning: true },
+          { provider: "evil\nprov", id: "bad-id", name: "Bad" },
+        ],
+      },
+    };
+    const cat = buildSessionModelsCatalog("sess-cat-1", ctx);
+    assert.equal(cat.schema, THISCLOUD_MODELS_CATALOG_SCHEMA);
+    assert.equal(cat.models.length, 2);
+    assert.equal(cat.current.id, "gemini-4-neon");
+
+    assert.equal(writeSessionModelsCatalog(tmp, "sess-cat-1", ctx), true);
+    const outPath = path.join(tmp, "thiscloud-models", "sess-cat-1.json");
+    assert.equal(fs.existsSync(outPath), true);
+    assert.equal(fs.statSync(outPath).mode & 0o777, 0o600);
+    const onDisk = JSON.parse(fs.readFileSync(outPath, "utf8"));
+    assert.equal(onDisk.models.length, 2);
+
+    assert.equal(removeSessionModelsCatalog(tmp, "sess-cat-1"), true);
+    assert.equal(fs.existsSync(outPath), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("processSetModelActionFile switches models and enforces strict session scoping, provider validation, and fail-closed unlink", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-set-model-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const calls = [];
+    const applyModel = async (provider, modelId) => {
+      calls.push({ provider, modelId });
+      return { ok: true, provider, modelId, name: modelId };
+    };
+
+    // Valid switch
+    const okFile = path.join(tmp, "act_m1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({
+        schema: THISCLOUD_SET_MODEL_SCHEMA,
+        id: "act_m1",
+        sessionId: "sess-1",
+        provider: "agy-cli",
+        modelId: "gemini-4-carbon",
+      }),
+    );
+    const okRes = await processSetModelActionFile(okFile, outboxDir, "sess-1", applyModel);
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(calls, [{ provider: "agy-cli", modelId: "gemini-4-carbon" }]);
+    assert.equal(fs.existsSync(okFile), false);
+    const receiptPath = path.join(outboxDir, "act_m1.json");
+    assert.equal(fs.statSync(receiptPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).result.modelId, "gemini-4-carbon");
+
+    // Missing sessionId must NOT bypass expectedSessionId
+    const noSidFile = path.join(tmp, "act_m_nosid.json");
+    fs.writeFileSync(
+      noSidFile,
+      JSON.stringify({ schema: THISCLOUD_SET_MODEL_SCHEMA, id: "act_m_nosid", provider: "agy-cli", modelId: "gemini-4-neon" }),
+    );
+    const noSidRes = await processSetModelActionFile(noSidFile, outboxDir, "sess-1", applyModel);
+    assert.equal(noSidRes.ok, false);
+    assert.equal(noSidRes.error, "session_mismatch");
+    assert.equal(fs.existsSync(noSidFile), false);
+
+    // Traversal / slash provider must be rejected
+    const badProvFile = path.join(tmp, "act_m_badprov.json");
+    fs.writeFileSync(
+      badProvFile,
+      JSON.stringify({ schema: THISCLOUD_SET_MODEL_SCHEMA, id: "act_m_badprov", sessionId: "sess-1", provider: "../etc", modelId: "x" }),
+    );
+    const badProvRes = await processSetModelActionFile(badProvFile, outboxDir, "sess-1", applyModel);
+    assert.equal(badProvRes.ok, false);
+    assert.equal(badProvRes.error, "invalid_model");
+
+    // Path traversal actionId must not write outside outboxDir
+    const travIdFile = path.join(tmp, "act_m_travid.json");
+    fs.writeFileSync(
+      travIdFile,
+      JSON.stringify({ schema: THISCLOUD_SET_MODEL_SCHEMA, id: "../escape", sessionId: "sess-1", provider: "agy-cli", modelId: "ok" }),
+    );
+    const travIdRes = await processSetModelActionFile(travIdFile, outboxDir, "sess-1", applyModel);
+    assert.equal(travIdRes.ok, true);
+    assert.equal(fs.existsSync(path.join(tmp, "escape.json")), false);
+
+    assert.equal(calls.length, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("discoverGentleProfilesService and processClearProfileActionFile clear session profile safely and dispose late responders", async () => {
+  let lateDisposed = false;
+  let capturedRespond = null;
+  const slowPi = {
+    events: {
+      emit(channel, req) {
+        if (channel === "gentle:desktop:profiles-service") capturedRespond = req.respond;
+      },
+    },
+  };
+  const timedOut = await discoverGentleProfilesService(slowPi, { cwd: "/mock" }, 15);
+  assert.equal(timedOut, null);
+  capturedRespond?.({
+    schema: "gentle-pi.desktop-profiles-service/v1",
+    apply: async () => ({ status: "applied", notes: [] }),
+    clear: async () => ({ status: "cleared" }),
+    dispose: () => {
+      lateDisposed = true;
+    },
+  });
+  assert.equal(lateDisposed, true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-clear-prof-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const okFile = path.join(tmp, "act_clr_1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({ schema: THISCLOUD_CLEAR_PROFILE_SCHEMA, id: "act_clr_1", sessionId: "sess-p1" }),
+    );
+    let cleared = 0;
+    const res = await processClearProfileActionFile(okFile, outboxDir, "sess-p1", async () => {
+      cleared += 1;
+      return { ok: true, status: "cleared" };
+    });
+    assert.equal(res.ok, true);
+    assert.equal(cleared, 1);
+
+    const wrongSid = path.join(tmp, "act_clr_2.json");
+    fs.writeFileSync(
+      wrongSid,
+      JSON.stringify({ schema: THISCLOUD_CLEAR_PROFILE_SCHEMA, id: "act_clr_2", sessionId: "sess-other" }),
+    );
+    const badRes = await processClearProfileActionFile(wrongSid, outboxDir, "sess-p1", async () => {
+      cleared += 1;
+      return { ok: true, status: "cleared" };
+    });
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.error, "session_mismatch");
+    assert.equal(cleared, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

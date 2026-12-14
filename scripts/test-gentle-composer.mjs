@@ -15,10 +15,20 @@ import {
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
+  DESKTOP_ACTION_SCHEMA,
+  THISCLOUD_CLEAR_PROFILE_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
+  buildApplyProfileAction,
+  buildThiscloudClearProfileAction,
+  buildThiscloudModelsCatalogPath,
+  buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
+  dispatchApplyProfile,
+  dispatchThiscloudClearProfile,
+  dispatchThiscloudSetModel,
   dispatchThiscloudSetThinkingLevel,
   buildOutboxActionPath,
   buildSetPermissionModeAction,
@@ -30,6 +40,28 @@ import {
   dispatchThiscloudSetPermissionMode,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
+import {
+  buildFallbackModelsCatalog,
+  buildModelPickerSections,
+  filterModelsForPicker,
+  formatContextWindowBadge,
+  parseModelsCatalog,
+} from "../mods/thiscloud-gentle-panel/composer/model-picker-model.js";
+import {
+  applyRouteToAllSubagentsInDoc,
+  buildProfileRoleRows,
+  createProfileInDoc,
+  deleteProfileInDoc,
+  duplicateProfileInDoc,
+  isProfilesDocDirty,
+  isValidProfileName,
+  parseProfilesDocument,
+  resolveProfilesJsonPath,
+  serializeProfilesDocument,
+  setDefaultProfileInDoc,
+  suggestDuplicateName,
+  updateProfileRoleInDoc,
+} from "../mods/thiscloud-gentle-panel/composer/profiles-modal-model.js";
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_SCHEMA,
@@ -1122,4 +1154,170 @@ test("effort-model and dispatchThiscloudSetThinkingLevel replicate Gentle GPUI E
   assert.equal(res.ok, true);
   assert.match(res.path, /thiscloud-inbox\/sess-1\//);
   assert.equal(JSON.parse(writes[0].content).level, "high");
+});
+
+test("model-picker-model formats badges, pins active model first, filters by search terms, and builds fallback from live snapshot", () => {
+  assert.equal(formatContextWindowBadge(1_000_000), "1M");
+  assert.equal(formatContextWindowBadge(200_000), "200k");
+  assert.equal(formatContextWindowBadge(128_000), "128k");
+  assert.equal(formatContextWindowBadge(null), "");
+
+  const parsed = parseModelsCatalog(
+    JSON.stringify({
+      sessionId: "sess-1",
+      updatedAt: "2026-12-14T00:00:00Z",
+      current: { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon" },
+      models: [
+        { provider: "agent-bridge", id: "agent-bridge-free", name: "agent-bridge-free", contextWindow: 128000, reasoning: false },
+        { provider: "agy-cli", id: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1000000, reasoning: true },
+        { provider: "agy-cli", id: "gemini-4-carbon", name: "Gemini 4 Carbon", contextWindow: 1000000, reasoning: true },
+        { provider: "claude-bridge", id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 200000, reasoning: true },
+      ],
+    }),
+  );
+  assert.equal(parsed.models.length, 4);
+
+  // Without query: active model pinned in its own top provider group, matching Gentle GPUI screenshot
+  const grouped = buildModelPickerSections(parsed.models, {
+    currentProvider: "agy-cli",
+    currentModelId: "gemini-4-neon",
+    query: "",
+  });
+  assert.equal(grouped.sections[0].pinned, true);
+  assert.equal(grouped.sections[0].label, "AGY-CLI");
+  assert.equal(grouped.sections[0].items.length, 1);
+  assert.equal(grouped.sections[0].items[0].id, "gemini-4-neon");
+  assert.equal(grouped.sections[0].items[0].isActive, true);
+  assert.equal(grouped.sections[1].label, "AGENT-BRIDGE");
+  assert.equal(grouped.sections[2].label, "AGY-CLI");
+  assert.equal(grouped.sections[2].items[0].id, "gemini-4-carbon");
+  assert.equal(grouped.flatItems.length, 4);
+  assert.deepEqual(grouped.flatItems.map((i) => i.flatIndex), [0, 1, 2, 3]);
+
+  // Search query filters across name, id, and provider
+  const filtered = filterModelsForPicker(parsed.models, "opus claude");
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].id, "claude-opus-5-5");
+
+  const fallback = buildFallbackModelsCatalog({
+    model: { provider: "agy-cli", id: "gemini-4-neon", effort: "high" },
+    context: { window: 1_000_000 },
+    profiles: {
+      items: [
+        {
+          name: "Claude-Plata",
+          orchestrator: { model: "claude-bridge/claude-opus-5-5", thinking: "high" },
+          roles: [{ agent: "voice-ai", model: "inherit", thinking: "inherit" }],
+        },
+      ],
+    },
+  });
+  assert.equal(fallback.length, 2);
+  assert.equal(fallback[0].qualifiedId, "agy-cli/gemini-4-neon");
+  assert.equal(fallback[1].qualifiedId, "claude-bridge/claude-opus-5-5");
+});
+
+test("profiles-modal-model preserves unknown keys losslessly on profiles.json round-trip and validates profile CRUD", () => {
+  assert.equal(
+    resolveProfilesJsonPath("/home/user/.gentle-shell/agent"),
+    "/home/user/.gentle-shell/gentle-ai/profiles.json",
+  );
+  assert.equal(isValidProfileName("Gemini-Custom"), true);
+  assert.equal(isValidProfileName("__proto__"), false);
+  assert.equal(isValidProfileName("bad/name"), false);
+  assert.equal(parseProfilesDocument("{not-json").ok, false);
+
+  const original = {
+    kind: "gentle-pi.agent_model_profiles",
+    version: 1,
+    customTopKey: { keep: "exact" },
+    profiles: {
+      "Gemini-Plata": {
+        orchestrator: { model: "agy-cli/gemini-4-neon", thinking: "high", customRoleFlag: 42 },
+        "gentle-ai-worker": { model: "agy-cli/gemini-4-neon", thinking: "medium" },
+      },
+    },
+    active: "Gemini-Plata",
+    workflow: {
+      "Gemini-Plata": { orchestratorMode: "organic", controlledEngineering: true },
+    },
+  };
+  const parsed = parseProfilesDocument(JSON.stringify(original, null, 2));
+  assert.equal(parsed.ok, true);
+  const baseline = serializeProfilesDocument(parsed.doc);
+  assert.equal(isProfilesDocDirty(baseline, parsed.doc), false);
+
+  // Editing role thinking preserves customRoleFlag and customTopKey + workflow
+  const updated = updateProfileRoleInDoc(parsed.doc, "Gemini-Plata", "orchestrator", { thinking: "medium" });
+  assert.equal(isProfilesDocDirty(baseline, updated), true);
+  const roundTripped = JSON.parse(serializeProfilesDocument(updated));
+  assert.deepEqual(roundTripped.customTopKey, { keep: "exact" });
+  assert.equal(roundTripped.profiles["Gemini-Plata"].orchestrator.customRoleFlag, 42);
+  assert.equal(roundTripped.profiles["Gemini-Plata"].orchestrator.thinking, "medium");
+  assert.deepEqual(roundTripped.workflow["Gemini-Plata"], { orchestratorMode: "organic", controlledEngineering: true });
+
+  // Duplicate, apply to all subagents, set default, delete
+  const dupName = suggestDuplicateName(updated, "Gemini-Plata");
+  assert.equal(dupName, "Gemini-Plata-copia");
+  const dupRes = duplicateProfileInDoc(updated, "Gemini-Plata", dupName);
+  assert.equal(dupRes.ok, true);
+  const allSub = applyRouteToAllSubagentsInDoc(dupRes.doc, dupName, { model: "agy-cli/gemini-4-carbon", thinking: "low" });
+  const rows = buildProfileRoleRows(allSub, dupName);
+  assert.equal(rows[0].role, "orchestrator");
+  assert.equal(rows[0].model, "agy-cli/gemini-4-neon");
+  assert.equal(rows.find((r) => r.role === "gentle-ai-worker").model, "agy-cli/gemini-4-carbon");
+  assert.equal(rows.find((r) => r.role === "gentle-ai-worker").thinking, "low");
+
+  const withDefault = setDefaultProfileInDoc(allSub, dupName);
+  assert.equal(withDefault.active, dupName);
+
+  const created = createProfileInDoc(withDefault, "Nuevo-Perfil", "openai/gpt-6-astra");
+  assert.equal(created.ok, true);
+  assert.equal(created.doc.profiles["Nuevo-Perfil"].orchestrator.model, "openai/gpt-6-astra");
+
+  const deleted = deleteProfileInDoc(created.doc, dupName);
+  assert.equal(deleted.ok, true);
+  assert.equal(Boolean(deleted.doc.profiles[dupName]), false);
+  assert.notEqual(deleted.doc.active, dupName);
+});
+
+test("model switching and profile apply/clear actions build valid payloads, reject traversal, and ship required SVG icons", async () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/star.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/layers.svg")), true);
+
+  assert.equal(
+    buildThiscloudModelsCatalogPath("/mock/agent", "sess-1"),
+    "/mock/agent/desktop/thiscloud-models/sess-1.json",
+  );
+  assert.equal(buildThiscloudSetModelAction("sess-1", "../evil", "m"), null);
+  assert.equal(buildThiscloudSetModelAction("sess-1", "agy-cli", "m\n1"), null);
+  assert.equal(buildApplyProfileAction("sess-1", ""), null);
+
+  const setModelAct = buildThiscloudSetModelAction("sess-1", "agy-cli", "gemini-4-carbon");
+  assert.equal(setModelAct.schema, THISCLOUD_SET_MODEL_SCHEMA);
+  assert.equal(setModelAct.provider, "agy-cli");
+  assert.equal(setModelAct.modelId, "gemini-4-carbon");
+
+  const applyProfAct = buildApplyProfileAction("sess-1", "Gemini-Plata", "tok_123");
+  assert.equal(applyProfAct.schema, DESKTOP_ACTION_SCHEMA);
+  assert.equal(applyProfAct.kind, "apply_profile");
+  assert.deepEqual(applyProfAct.args, { name: "Gemini-Plata", confirmation: "tok_123" });
+
+  const clearAct = buildThiscloudClearProfileAction("sess-1");
+  assert.equal(clearAct.schema, THISCLOUD_CLEAR_PROFILE_SCHEMA);
+
+  const snap = { identity: { sessionId: "sess-1", agentDir: "/mock/agent" } };
+  const writes = [];
+  const w = async (target, content) => writes.push({ target, content });
+  const r1 = await dispatchThiscloudSetModel(snap, "agy-cli", "gemini-4-carbon", w);
+  const r2 = await dispatchApplyProfile(snap, "Gemini-Plata", w);
+  const r3 = await dispatchThiscloudClearProfile(snap, w);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, true);
+  assert.match(r1.path, /thiscloud-inbox\/sess-1\//);
+  assert.match(r2.path, /desktop\/inbox\/sess-1\//);
+  assert.match(r3.path, /thiscloud-inbox\/sess-1\//);
+  assert.equal(JSON.parse(writes[1].content).kind, "apply_profile");
 });

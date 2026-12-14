@@ -15,9 +15,15 @@ export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
 export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1";
 export const THISCLOUD_SET_THINKING_SCHEMA = "thiscloud.set-thinking-level/v1";
+export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
+export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
+export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
+const GENTLE_PROFILES_SERVICE_CHANNEL = "gentle:desktop:profiles-service";
+const GENTLE_PROFILES_SERVICE_SCHEMA = "gentle-pi.desktop-profiles-service/v1";
 const ALLOWED_PERMISSION_MODES = new Set(["normal", "auto", "yolo", "super-yolo"]);
 const ALLOWED_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
 const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
 const LAYOUT_NODE_SYM = Symbol.for("@earendil-works/pi-tui/layout-node");
@@ -433,6 +439,291 @@ export async function processThinkingLevelActionFile(
       error: { code: "apply_exception", message: String(err?.message ?? err ?? "error") },
     });
     return { ok: false, error: "apply_exception" };
+  }
+}
+
+/**
+ * Discovers Gentle Shell's live `DesktopProfilesService` over `pi.events`
+ * (`gentle:desktop:profiles-service`), used for session profile clear/apply.
+ */
+export function discoverGentleProfilesService(pi, context, timeoutMs = 150) {
+  if (!pi?.events?.emit || !context) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, timeoutMs);
+    const respond = (service) => {
+      if (
+        !service
+        || typeof service !== "object"
+        || service.schema !== GENTLE_PROFILES_SERVICE_SCHEMA
+        || typeof service.apply !== "function"
+        || typeof service.dispose !== "function"
+      ) {
+        return;
+      }
+      if (settled) {
+        try { service.dispose(); } catch { /* ignore */ }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(service);
+    };
+    try {
+      pi.events.emit(GENTLE_PROFILES_SERVICE_CHANNEL, { context, respond });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+/**
+ * Builds the sanitized, authenticated model catalog snapshot for a live Pi session
+ * using `ctx.modelRegistry.getAvailable()`.
+ */
+export function buildSessionModelsCatalog(sessionId, ctx) {
+  const rawModels = (() => {
+    try {
+      const list = ctx?.modelRegistry?.getAvailable?.();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const seen = new Set();
+  const models = [];
+  for (const item of rawModels) {
+    if (!item || typeof item !== "object") continue;
+    const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!provider || !id || provider.length > 128 || id.length > 256) continue;
+    if (CONTROL_CHAR_PATTERN.test(provider) || CONTROL_CHAR_PATTERN.test(id)) continue;
+    const key = `${provider}/${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 160) : id;
+    const contextWindow = Number.isFinite(Number(item.contextWindow)) && Number(item.contextWindow) > 0
+      ? Math.round(Number(item.contextWindow))
+      : null;
+    const maxTokens = Number.isFinite(Number(item.maxTokens)) && Number(item.maxTokens) > 0
+      ? Math.round(Number(item.maxTokens))
+      : null;
+    models.push({
+      provider,
+      id,
+      name,
+      contextWindow,
+      maxTokens,
+      reasoning: Boolean(item.reasoning),
+    });
+    if (models.length >= 500) break;
+  }
+
+  const currentModel = ctx?.model && typeof ctx.model === "object" && typeof ctx.model.provider === "string" && typeof ctx.model.id === "string"
+    ? {
+        provider: ctx.model.provider.trim(),
+        id: ctx.model.id.trim(),
+        name: typeof ctx.model.name === "string" && ctx.model.name.trim() ? ctx.model.name.trim() : ctx.model.id.trim(),
+      }
+    : null;
+
+  return {
+    schema: THISCLOUD_MODELS_CATALOG_SCHEMA,
+    sessionId: typeof sessionId === "string" ? sessionId.trim() : "",
+    updatedAt: new Date().toISOString(),
+    current: currentModel,
+    models,
+  };
+}
+
+/**
+ * Atomically persists `<desktopDir>/thiscloud-models/<slug>.json` (`0700` dir, `0600` file).
+ */
+export function writeSessionModelsCatalog(desktopDir, sessionId, ctx) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-models");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    const payload = buildSessionModelsCatalog(sessionId, ctx);
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionModelsCatalog(desktopDir, sessionId) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-models", `${slug}.json`));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Consumes a `thiscloud.set-model/v1` inbox file, validates provider/modelId & strict
+ * sessionId, switches the live session model via `pi.setModel(model)`, and writes an
+ * atomic `0600` receipt to `outboxDir`.
+ */
+export async function processSetModelActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  applyModel,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SET_MODEL_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const provider = typeof parsed.provider === "string" ? parsed.provider.trim() : "";
+  const modelId = typeof parsed.modelId === "string" ? parsed.modelId.trim() : "";
+  if (
+    !provider
+    || !modelId
+    || provider.length > 128
+    || modelId.length > 256
+    || CONTROL_CHAR_PATTERN.test(provider)
+    || CONTROL_CHAR_PATTERN.test(modelId)
+    || provider.includes("..")
+    || provider.includes("/")
+    || provider.includes("\\")
+  ) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_model", message: "Proveedor o identificador de modelo inválido" },
+    });
+    return { ok: false, error: "invalid_model" };
+  }
+  try {
+    const result = await applyModel(provider, modelId);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "apply_failed", message: result?.error || "No se pudo cambiar el modelo" },
+      });
+      return { ok: false, error: result?.code || "apply_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "apply_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "apply_exception" };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.clear-profile/v1` inbox file and clears the active session
+ * profile binding via Gentle Shell's `gentle:desktop:profiles-service`.
+ */
+export async function processClearProfileActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  clearProfile,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_CLEAR_PROFILE_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  try {
+    const result = await clearProfile();
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "clear_failed", message: result?.error || "No se pudo limpiar el perfil" },
+      });
+      return { ok: false, error: result?.code || "clear_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "clear_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "clear_exception" };
   }
 }
 
@@ -1276,6 +1567,65 @@ export default function thiscloudHerdrTuiSync(pi) {
     };
   };
 
+  const applyLiveModel = async (provider, modelId) => {
+    if (typeof pi?.setModel !== "function") {
+      return { ok: false, code: "unsupported", error: "pi.setModel no disponible" };
+    }
+    const registry = activeSessionCtx?.modelRegistry;
+    let model = typeof registry?.find === "function" ? registry.find(provider, modelId) : null;
+    if (!model && typeof registry?.getAvailable === "function") {
+      try {
+        const available = registry.getAvailable();
+        if (Array.isArray(available)) {
+          model = available.find((m) => m && m.provider === provider && m.id === modelId) ?? null;
+        }
+      } catch {
+        model = null;
+      }
+    }
+    if (!model) {
+      return { ok: false, code: "model_not_found", error: `Modelo no disponible: ${provider}/${modelId}` };
+    }
+    const switched = await pi.setModel(model);
+    if (!switched) {
+      return { ok: false, code: "no_auth", error: `Sin credenciales válidas para ${provider}/${modelId}` };
+    }
+    if (activeSessionId) {
+      writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+    }
+    try {
+      activeSessionCtx?.ui?.requestRender?.();
+    } catch {
+      // Best-effort UI refresh.
+    }
+    return {
+      ok: true,
+      provider: model.provider,
+      modelId: model.id,
+      name: model.name || model.id,
+    };
+  };
+
+  const applyClearSessionProfile = async () => {
+    const service = await discoverGentleProfilesService(pi, activeSessionCtx);
+    if (!service || typeof service.clear !== "function") {
+      return { ok: false, code: "profiles_unavailable", error: "Servicio de perfiles no disponible en esta sesión" };
+    }
+    try {
+      const res = await service.clear();
+      const status = res?.status ?? "not_cleared";
+      if (status !== "cleared" && status !== "unchanged") {
+        return { ok: false, code: status, error: `No se pudo limpiar el perfil (${status})` };
+      }
+      if (activeSessionId) {
+        writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+      }
+      return { ok: true, status };
+    } finally {
+      try { service.dispose(); } catch { /* ignore */ }
+    }
+  };
+
   let permissionActionQueue = Promise.resolve();
 
   const drainComposerInbox = () => {
@@ -1335,6 +1685,44 @@ export default function thiscloudHerdrTuiSync(pi) {
           });
         continue;
       }
+      if (schema === THISCLOUD_SET_MODEL_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processSetModelActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyLiveModel,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (schema === THISCLOUD_CLEAR_PROFILE_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processClearProfileActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyClearSessionProfile,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
       if (typeof pi?.sendUserMessage !== "function") continue;
       processComposerSubmitFile(
         fullPath,
@@ -1353,6 +1741,9 @@ export default function thiscloudHerdrTuiSync(pi) {
     if (inboxPollTimer) {
       clearInterval(inboxPollTimer);
       inboxPollTimer = null;
+    }
+    if (activeSessionId) {
+      removeSessionModelsCatalog(desktopDir, activeSessionId);
     }
     removeEmptyDirSafe(activeInboxDir);
     removeEmptyDirSafe(activeOutboxDir);
@@ -1446,7 +1837,10 @@ export default function thiscloudHerdrTuiSync(pi) {
     const sid = (() => {
       try { return ctx?.sessionManager?.getSessionId?.() ?? null; } catch { return null; }
     })();
-    if (sid) startComposerInbox(sid);
+    if (sid) {
+      startComposerInbox(sid);
+      writeSessionModelsCatalog(desktopDir, sid, ctx);
+    }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
     startWatching();
     ctx.ui.setWidget(
@@ -1469,6 +1863,13 @@ export default function thiscloudHerdrTuiSync(pi) {
       },
       { placement: "belowEditor" },
     );
+  });
+
+  pi.on("model_select", (_event, ctx) => {
+    if (ctx) activeSessionCtx = ctx;
+    if (activeSessionId) {
+      writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+    }
   });
 
   pi.on("session_shutdown", () => {

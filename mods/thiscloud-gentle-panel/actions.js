@@ -4,9 +4,13 @@ export const DESKTOP_ACTION_SCHEMA = "gentle-shell.desktop-action/v1";
 export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
 export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1";
 export const THISCLOUD_SET_THINKING_SCHEMA = "thiscloud.set-thinking-level/v1";
+export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
+export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
+export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 const SAFE_ACTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 
 export function desktopSessionSlug(sessionId) {
   if (typeof sessionId !== "string" || !sessionId.trim()) return "";
@@ -244,6 +248,14 @@ export function buildThiscloudOutboxPath(agentDir, sessionId, actionId) {
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
   const cleanDir = agentDir.replace(/\/+$/, "");
   return `${cleanDir}/desktop/thiscloud-outbox/${slug}/${actionId.trim()}.json`;
+}
+
+export function buildThiscloudModelsCatalogPath(agentDir, sessionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-models/${slug}.json`;
 }
 
 export function buildMultimodalSubmitAction(
@@ -486,6 +498,161 @@ export async function dispatchAbortTurn(snapshot, writeTextFile) {
       id: action.id,
       path: targetPath,
       outboxPath: buildOutboxActionPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
+export function buildThiscloudSetModelAction(
+  sessionId,
+  provider,
+  modelId,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const cleanProvider = typeof provider === "string" ? provider.trim() : "";
+  const cleanModelId = typeof modelId === "string" ? modelId.trim() : "";
+  if (
+    !cleanProvider
+    || !cleanModelId
+    || cleanProvider.length > 128
+    || cleanModelId.length > 256
+    || CONTROL_CHAR_PATTERN.test(cleanProvider)
+    || CONTROL_CHAR_PATTERN.test(cleanModelId)
+    || cleanProvider.includes("..")
+    || cleanProvider.includes("/")
+    || cleanProvider.includes("\\")
+  ) {
+    return null;
+  }
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_SET_MODEL_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    provider: cleanProvider,
+    modelId: cleanModelId,
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchThiscloudSetModel(snapshot, provider, modelId, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildThiscloudSetModelAction(sessionId, provider, modelId);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildThiscloudInboxPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildThiscloudOutboxPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
+export function buildApplyProfileAction(
+  sessionId,
+  name,
+  confirmation = null,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const cleanName = typeof name === "string" ? name.trim() : "";
+  if (!cleanName || cleanName.length > 128 || CONTROL_CHAR_PATTERN.test(cleanName)) return null;
+  const cleanConf = typeof confirmation === "string" && confirmation.trim()
+    ? confirmation.trim()
+    : null;
+  if (cleanConf && (cleanConf.length > 128 || CONTROL_CHAR_PATTERN.test(cleanConf))) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: DESKTOP_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: "apply_profile",
+    args: cleanConf ? { name: cleanName, confirmation: cleanConf } : { name: cleanName },
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchApplyProfile(snapshot, name, writeTextFile, { confirmation = null } = {}) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildApplyProfileAction(sessionId, name, confirmation);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildInboxActionPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildOutboxActionPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
+export function buildThiscloudClearProfileAction(
+  sessionId,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_CLEAR_PROFILE_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchThiscloudClearProfile(snapshot, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildThiscloudClearProfileAction(sessionId);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildThiscloudInboxPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildThiscloudOutboxPath(agentDir, sessionId, action.id),
     };
   } catch (err) {
     return { ok: false, reason: String(err ?? "write_failed") };

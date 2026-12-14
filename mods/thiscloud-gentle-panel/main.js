@@ -25,11 +25,15 @@ import {
   writeTextFile,
 } from "herdr";
 import {
+  buildThiscloudModelsCatalogPath,
+  dispatchApplyProfile,
   dispatchCancelSubagent,
   dispatchRefreshUsage,
   dispatchSendPrompt,
   dispatchMultimodalPrompt,
   dispatchSetPermissionMode,
+  dispatchThiscloudClearProfile,
+  dispatchThiscloudSetModel,
   dispatchThiscloudSetPermissionMode,
   dispatchThiscloudSetThinkingLevel,
   dispatchAbortTurn,
@@ -88,6 +92,27 @@ import {
   parseLocalSessionStats,
 } from "./composer/usage-modal-model.js";
 import { renderUsageModal } from "./composer/usage-modal-view.js";
+import {
+  buildFallbackModelsCatalog,
+  buildModelPickerSections,
+  parseModelsCatalog,
+} from "./composer/model-picker-model.js";
+import { renderModelPickerPopover } from "./composer/model-picker-view.js";
+import {
+  applyRouteToAllSubagentsInDoc,
+  createProfileInDoc,
+  deleteProfileInDoc,
+  duplicateProfileInDoc,
+  isProfilesDocDirty,
+  listProfileNames,
+  parseProfilesDocument,
+  resolveProfilesJsonPath,
+  serializeProfilesDocument,
+  setDefaultProfileInDoc,
+  suggestDuplicateName,
+  updateProfileRoleInDoc,
+} from "./composer/profiles-modal-model.js";
+import { renderProfilesModal } from "./composer/profiles-modal-view.js";
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
@@ -313,6 +338,8 @@ const SHARED_FEED_CACHE = {
   terminalMeta: new Map(),
   optimisticPermission: new Map(),
   optimisticEffort: new Map(),
+  optimisticModel: new Map(),
+  optimisticProfile: new Map(),
   localStats: null,
 };
 
@@ -419,6 +446,108 @@ export default class ThiscloudGentlePanel extends View {
       };
       if (!checking()) {
         this.reloadUsageModalSnapshots(cx);
+      }
+      return;
+    }
+
+    const modelPickerPopover = props()?.modelPickerPopover ?? null;
+    if (modelPickerPopover) {
+      const searchInput = InputState.new({ placeholder: "Buscar modelos..." });
+      const snap = modelPickerPopover.snapshot ?? null;
+      this.modelPickerPopover = {
+        snapshot: snap,
+        agentDir: modelPickerPopover.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`,
+        sessionId: snap?.identity?.sessionId ?? null,
+        currentProvider: modelPickerPopover.currentProvider ?? snap?.model?.provider ?? "",
+        currentModelId: modelPickerPopover.currentModelId ?? snap?.model?.id ?? "",
+        activeProfileName: modelPickerPopover.activeProfileName ?? snap?.model?.profile?.name ?? snap?.profiles?.active ?? null,
+        originId: modelPickerPopover.originId ?? null,
+        query: "",
+        selectedIndex: 0,
+        models: buildFallbackModelsCatalog(snap),
+        isFallbackCatalog: true,
+        statusMessage: null,
+        searchInput,
+        scroll: ScrollHandle.new(),
+      };
+      searchInput.on("change", (_e, innerCx) => {
+        if (!this.modelPickerPopover) return;
+        const next = searchInput.value();
+        if (next !== this.modelPickerPopover.query) {
+          this.modelPickerPopover.query = next;
+          this.modelPickerPopover.selectedIndex = 0;
+          innerCx.notify();
+        }
+      });
+      searchInput.on("submit", () => {
+        const mp = this.modelPickerPopover;
+        if (!mp) return;
+        const { flatItems } = buildModelPickerSections(mp.models, {
+          currentProvider: mp.currentProvider,
+          currentModelId: mp.currentModelId,
+          query: mp.query,
+        });
+        const picked = flatItems[Math.max(0, Math.min(flatItems.length - 1, mp.selectedIndex))];
+        if (!picked) return;
+        setShared(COMPOSER_POPUP_ACTION_KEY, {
+          t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          originId: mp.originId ?? null,
+          type: "pick-model",
+          provider: picked.provider,
+          modelId: picked.id,
+        });
+        closeOverlay(props().overlay);
+      });
+      searchInput.focus();
+      if (!checking()) {
+        this.loadModelPickerCatalog(cx);
+      }
+      return;
+    }
+
+    const profilesModal = props()?.profilesModal ?? null;
+    if (profilesModal) {
+      const snap = profilesModal.snapshot ?? null;
+      const agentDir = profilesModal.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const nameInput = InputState.new({ placeholder: "Nombre del perfil (ej. Gemini-Custom)" });
+      const modelFilterInput = InputState.new({ placeholder: "Filtrar modelos..." });
+      this.profilesModal = {
+        snapshot: snap,
+        agentDir,
+        profilesPath: resolveProfilesJsonPath(agentDir, home()),
+        originId: profilesModal.originId ?? null,
+        doc: null,
+        rawFileText: null,
+        baselineSerialized: "",
+        selectedProfile: snap?.model?.profile?.name ?? snap?.profiles?.active ?? snap?.profiles?.default ?? null,
+        sessionProfileName: snap?.model?.profile?.name ?? snap?.profiles?.active ?? null,
+        availableModels: buildFallbackModelsCatalog(snap),
+        sidebarMode: null,
+        nameInput,
+        confirmDeleteName: null,
+        editingCell: null,
+        modelFilterInput,
+        modelFilterQuery: "",
+        pendingConfirmation: null,
+        isSaving: false,
+        isApplying: false,
+        statusMessage: null,
+        statusTone: "muted",
+        errorMessage: null,
+        sidebarScroll: ScrollHandle.new(),
+        tableScroll: ScrollHandle.new(),
+      };
+      modelFilterInput.on("change", (_e, innerCx) => {
+        if (!this.profilesModal) return;
+        const next = modelFilterInput.value();
+        if (next !== this.profilesModal.modelFilterQuery) {
+          this.profilesModal.modelFilterQuery = next;
+          innerCx.notify();
+        }
+      });
+      nameInput.on("submit", (_e, innerCx) => this.confirmProfilesNameForm(innerCx));
+      if (!checking()) {
+        this.loadProfilesModalData(cx);
       }
       return;
     }
@@ -1273,6 +1402,429 @@ export default class ThiscloudGentlePanel extends View {
           agentDir,
         },
       },
+    });
+  }
+
+  handleComposerModelClick(snapshot, event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const sid = snapshot?.identity?.sessionId ?? null;
+    const optModel = sid ? SHARED_FEED_CACHE.optimisticModel.get(sid) : null;
+    const currentProvider = (optModel && Date.now() - optModel.at < 8000 ? optModel.provider : null)
+      ?? snapshot?.model?.provider
+      ?? "";
+    const currentModelId = (optModel && Date.now() - optModel.at < 8000 ? optModel.id : null)
+      ?? snapshot?.model?.id
+      ?? "";
+    const optProfile = sid ? SHARED_FEED_CACHE.optimisticProfile.get(sid) : null;
+    const activeProfileName = (optProfile && Date.now() - optProfile.at < 8000 ? optProfile.name : undefined)
+      ?? snapshot?.model?.profile?.name
+      ?? snapshot?.profiles?.active
+      ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const width = 380;
+    const height = 468;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "left",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        modelPickerPopover: {
+          snapshot: snapshot ?? null,
+          agentDir,
+          currentProvider,
+          currentModelId,
+          activeProfileName,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  loadModelPickerCatalog(cx) {
+    const mp = this.modelPickerPopover;
+    if (!mp) return;
+    const catalogPath = mp.sessionId ? buildThiscloudModelsCatalogPath(mp.agentDir, mp.sessionId) : null;
+    const profilesPath = resolveProfilesJsonPath(mp.agentDir, home());
+    cx.spawn(async (innerCx) => {
+      try {
+        let loadedLive = false;
+        if (catalogPath) {
+          const raw = await readTextFile(catalogPath).catch(() => null);
+          const parsed = raw ? parseModelsCatalog(raw) : null;
+          if (parsed && parsed.models.length > 0 && this.modelPickerPopover) {
+            this.modelPickerPopover.models = parsed.models;
+            this.modelPickerPopover.isFallbackCatalog = false;
+            if (parsed.current?.provider && parsed.current?.id) {
+              this.modelPickerPopover.currentProvider = parsed.current.provider;
+              this.modelPickerPopover.currentModelId = parsed.current.id;
+            }
+            loadedLive = true;
+          }
+        }
+        if (!loadedLive && profilesPath && this.modelPickerPopover) {
+          const rawProf = await readTextFile(profilesPath).catch(() => null);
+          const parsedProf = rawProf ? parseProfilesDocument(rawProf) : null;
+          const fallback = buildFallbackModelsCatalog(mp.snapshot, parsedProf?.ok ? parsedProf.doc : null);
+          if (fallback.length > 0 && this.modelPickerPopover) {
+            this.modelPickerPopover.models = fallback;
+            this.modelPickerPopover.isFallbackCatalog = true;
+          }
+        }
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerPickModel(provider, modelId, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
+    const cleanProvider = typeof provider === "string" ? provider.trim() : "";
+    const cleanModelId = typeof modelId === "string" ? modelId.trim() : "";
+    if (!cleanProvider || !cleanModelId) return;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const sid = snapshot?.identity?.sessionId ?? null;
+    if (sid) {
+      SHARED_FEED_CACHE.optimisticModel.set(sid, {
+        provider: cleanProvider,
+        id: cleanModelId,
+        at: Date.now(),
+      });
+    }
+    if (!fromRender) cx.notify();
+    if (!snapshot) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await dispatchThiscloudSetModel(snapshot, cleanProvider, cleanModelId, writeTextFile);
+        if (res.ok && res.outboxPath) {
+          const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+            timeoutMs: 1800,
+            intervalMs: 60,
+          });
+          if (receipt?.ok && receipt.result?.provider && receipt.result?.modelId && sid) {
+            SHARED_FEED_CACHE.optimisticModel.set(sid, {
+              provider: receipt.result.provider,
+              id: receipt.result.modelId,
+              at: Date.now(),
+            });
+          } else if (!receipt?.ok && sid) {
+            SHARED_FEED_CACHE.optimisticModel.delete(sid);
+          }
+        }
+        this.scheduleRefresh(innerCx, true);
+        innerCx.timer.after(500, (tCx) => this.scheduleRefresh(tCx, true));
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerLoginProvider(cx) {
+    const ctx = readFocusedContext();
+    const terminal = ctx?.terminal;
+    if (!terminal) return;
+    cx.spawn(async () => {
+      const r = await hc(["keys", terminal, "/", "l", "o", "g", "i", "n", "enter"]).catch(() => null);
+      if (!r || r.code !== 0) {
+        await hc(["send", terminal, "/login"]).catch(() => {});
+      }
+    });
+  }
+
+  handleComposerOpenProfilesModal(snapshot) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      frame: "none",
+      width: 980,
+      height: 640,
+      props: {
+        profilesModal: {
+          snapshot: activeSnap ?? null,
+          agentDir,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  loadProfilesModalData(cx) {
+    const pm = this.profilesModal;
+    if (!pm) return;
+    const profilesPath = pm.profilesPath;
+    const sid = pm.snapshot?.identity?.sessionId ?? null;
+    const catalogPath = sid ? buildThiscloudModelsCatalogPath(pm.agentDir, sid) : null;
+    cx.spawn(async (innerCx) => {
+      try {
+        const rawProfiles = profilesPath ? await readTextFile(profilesPath).catch(() => null) : null;
+        const parsed = parseProfilesDocument(rawProfiles ?? "");
+        if (!parsed.ok) {
+          if (this.profilesModal) {
+            this.profilesModal.doc = null;
+            this.profilesModal.errorMessage = parsed.error || "Error al analizar profiles.json";
+          }
+          return;
+        }
+        const serialized = serializeProfilesDocument(parsed.doc);
+        let liveModels = [];
+        if (catalogPath) {
+          const rawCat = await readTextFile(catalogPath).catch(() => null);
+          const parsedCat = rawCat ? parseModelsCatalog(rawCat) : null;
+          if (parsedCat?.models?.length) liveModels = parsedCat.models;
+        }
+        const fallbackModels = buildFallbackModelsCatalog(pm.snapshot, parsed.doc);
+        const merged = [];
+        const seen = new Set();
+        for (const m of [...liveModels, ...fallbackModels]) {
+          if (!m?.qualifiedId || seen.has(m.qualifiedId)) continue;
+          seen.add(m.qualifiedId);
+          merged.push(m);
+        }
+        if (this.profilesModal) {
+          this.profilesModal.doc = parsed.doc;
+          this.profilesModal.rawFileText = rawProfiles;
+          this.profilesModal.baselineSerialized = serialized;
+          this.profilesModal.availableModels = merged;
+          this.profilesModal.errorMessage = null;
+          const names = listProfileNames(parsed.doc);
+          if (!this.profilesModal.selectedProfile || !names.includes(this.profilesModal.selectedProfile)) {
+            this.profilesModal.selectedProfile = parsed.doc.active && names.includes(parsed.doc.active)
+              ? parsed.doc.active
+              : (names[0] ?? null);
+          }
+        }
+      } finally {
+        innerCx.notify();
+      }
+    });
+  }
+
+  confirmProfilesNameForm(cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !pm.sidebarMode) return;
+    const rawName = pm.nameInput?.value?.() ?? "";
+    let result;
+    if (pm.sidebarMode === "duplicate" && pm.selectedProfile) {
+      result = duplicateProfileInDoc(pm.doc, pm.selectedProfile, rawName);
+    } else {
+      const seedModel = pm.snapshot?.model?.provider && pm.snapshot?.model?.id
+        ? `${pm.snapshot.model.provider}/${pm.snapshot.model.id}`
+        : "";
+      result = createProfileInDoc(pm.doc, rawName, seedModel);
+    }
+    if (!result.ok) {
+      pm.statusMessage = result.error;
+      pm.statusTone = "error";
+      cx.notify();
+      return;
+    }
+    pm.doc = result.doc;
+    pm.selectedProfile = result.name;
+    pm.sidebarMode = null;
+    pm.editingCell = null;
+    pm.statusMessage = `Perfil "${result.name}" creado (recordá Guardar).`;
+    pm.statusTone = "success";
+    cx.notify();
+  }
+
+  async writeProfilesModalDocToDisk() {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !pm.profilesPath) {
+      return { ok: false, error: "Sin documento de perfiles cargado" };
+    }
+    let serialized;
+    try {
+      serialized = serializeProfilesDocument(pm.doc);
+    } catch (err) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+    try {
+      await writeTextFile(pm.profilesPath, serialized, pm.rawFileText);
+      await exec("chmod", ["600", pm.profilesPath]).catch(() => {});
+      pm.rawFileText = serialized;
+      pm.baselineSerialized = serialized;
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: `Error al guardar profiles.json: ${String(err?.message ?? err)}` };
+    }
+  }
+
+  handleProfilesModalSave(cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || pm.isSaving) return;
+    pm.isSaving = true;
+    pm.statusMessage = "Guardando profiles.json…";
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await this.writeProfilesModalDocToDisk();
+        if (this.profilesModal) {
+          this.profilesModal.statusMessage = res.ok
+            ? "Guardado en profiles.json (0600)."
+            : res.error;
+          this.profilesModal.statusTone = res.ok ? "success" : "error";
+        }
+      } finally {
+        if (this.profilesModal) this.profilesModal.isSaving = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleProfilesModalSetDefault(profileName, cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !profileName || pm.isSaving) return;
+    pm.doc = setDefaultProfileInDoc(pm.doc, profileName);
+    pm.isSaving = true;
+    pm.statusMessage = `Marcando "${profileName}" como predeterminado…`;
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await this.writeProfilesModalDocToDisk();
+        if (this.profilesModal) {
+          this.profilesModal.statusMessage = res.ok
+            ? `"${profileName}" guardado como predeterminado para nuevas sesiones.`
+            : res.error;
+          this.profilesModal.statusTone = res.ok ? "success" : "error";
+        }
+      } finally {
+        if (this.profilesModal) this.profilesModal.isSaving = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleProfilesModalUseInSession(profileName, cx, { confirmation = null } = {}) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.doc || !profileName || pm.isApplying) return;
+    pm.isApplying = true;
+    pm.pendingConfirmation = null;
+    pm.statusMessage = `Aplicando "${profileName}" en esta sesión…`;
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        if (isProfilesDocDirty(pm.baselineSerialized, pm.doc)) {
+          const saved = await this.writeProfilesModalDocToDisk();
+          if (!saved.ok) {
+            if (this.profilesModal) {
+              this.profilesModal.statusMessage = saved.error;
+              this.profilesModal.statusTone = "error";
+            }
+            return;
+          }
+        }
+        if (!pm.snapshot) {
+          if (this.profilesModal) {
+            this.profilesModal.statusMessage = "Guardado, pero no hay sesión activa vinculada para aplicar.";
+            this.profilesModal.statusTone = "warning";
+          }
+          return;
+        }
+        const dispatch = await dispatchApplyProfile(pm.snapshot, profileName, writeTextFile, { confirmation });
+        if (!dispatch.ok) {
+          if (this.profilesModal) {
+            this.profilesModal.statusMessage = `No se pudo enviar apply_profile: ${dispatch.reason}`;
+            this.profilesModal.statusTone = "error";
+          }
+          return;
+        }
+        const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
+          timeoutMs: 3000,
+          intervalMs: 80,
+        });
+        if (!this.profilesModal) return;
+        const confToken = receipt?.result?.confirmation ?? receipt?.error?.confirmation ?? null;
+        if (confToken && (receipt?.result?.status === "confirmation_required" || receipt?.error?.code === "confirmation_required")) {
+          this.profilesModal.pendingConfirmation = {
+            profileName,
+            title: receipt?.result?.title ?? receipt?.error?.title ?? "Confirmar aplicación del perfil",
+            message: receipt?.result?.message ?? receipt?.error?.message ?? "Gentle Shell requiere confirmación explícita.",
+            confirmation: confToken,
+          };
+          this.profilesModal.statusMessage = "Confirmá la aplicación en el aviso superior.";
+          this.profilesModal.statusTone = "warning";
+          return;
+        }
+        if (receipt?.ok) {
+          this.profilesModal.sessionProfileName = profileName;
+          this.profilesModal.statusMessage = `Perfil "${profileName}" aplicado a esta sesión.`;
+          this.profilesModal.statusTone = "success";
+          const orchModel = pm.doc?.profiles?.[profileName]?.orchestrator?.model ?? "";
+          setShared(COMPOSER_POPUP_ACTION_KEY, {
+            t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            originId: pm.originId ?? null,
+            type: "profile-applied",
+            profileName,
+            orchestratorModel: orchModel,
+          });
+        } else {
+          const msg = receipt?.error?.message ?? (receipt?.timedOut ? "Tiempo de espera agotado esperando respuesta de Gentle Shell" : "No se pudo aplicar el perfil");
+          this.profilesModal.statusMessage = msg;
+          this.profilesModal.statusTone = "error";
+        }
+      } finally {
+        if (this.profilesModal) this.profilesModal.isApplying = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleProfilesModalClearSession(cx) {
+    const pm = this.profilesModal;
+    if (!pm || !pm.snapshot || pm.isApplying) return;
+    pm.isApplying = true;
+    pm.statusMessage = "Limpiando perfil de esta sesión…";
+    pm.statusTone = "muted";
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const dispatch = await dispatchThiscloudClearProfile(pm.snapshot, writeTextFile);
+        if (!dispatch.ok) {
+          if (this.profilesModal) {
+            this.profilesModal.statusMessage = `No se pudo limpiar: ${dispatch.reason}`;
+            this.profilesModal.statusTone = "error";
+          }
+          return;
+        }
+        const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
+          timeoutMs: 2000,
+          intervalMs: 70,
+        });
+        if (!this.profilesModal) return;
+        if (receipt?.ok) {
+          this.profilesModal.sessionProfileName = null;
+          this.profilesModal.statusMessage = "Perfil desvinculado de esta sesión.";
+          this.profilesModal.statusTone = "success";
+          setShared(COMPOSER_POPUP_ACTION_KEY, {
+            t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            originId: pm.originId ?? null,
+            type: "profile-cleared",
+          });
+        } else {
+          this.profilesModal.statusMessage = receipt?.error?.message ?? "No se pudo limpiar el perfil de esta sesión.";
+          this.profilesModal.statusTone = "error";
+        }
+      } finally {
+        if (this.profilesModal) this.profilesModal.isApplying = false;
+        innerCx.notify();
+      }
     });
   }
 
@@ -3924,6 +4476,238 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.modelPickerPopover) {
+      const mp = this.modelPickerPopover;
+      const { sections, flatItems } = buildModelPickerSections(mp.models, {
+        currentProvider: mp.currentProvider,
+        currentModelId: mp.currentModelId,
+        query: mp.query,
+      });
+      if (flatItems.length > 0 && mp.selectedIndex >= flatItems.length) {
+        mp.selectedIndex = flatItems.length - 1;
+      }
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderModelPickerPopover(
+            {
+              sections,
+              flatItems,
+              selectedIndex: mp.selectedIndex,
+              activeProfileName: mp.activeProfileName,
+              searchInputState: mp.searchInput,
+              scrollHandle: mp.scroll,
+              statusMessage: mp.statusMessage,
+              isFallbackCatalog: mp.isFallbackCatalog,
+            },
+            t,
+            {
+              onPickModel: (item) => {
+                setShared(COMPOSER_POPUP_ACTION_KEY, {
+                  t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  originId: mp.originId ?? null,
+                  type: "pick-model",
+                  provider: item.provider,
+                  modelId: item.id,
+                });
+                closeOverlay(props().overlay);
+              },
+              onOpenProfiles: () => {
+                setShared(COMPOSER_POPUP_ACTION_KEY, {
+                  t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  originId: mp.originId ?? null,
+                  type: "open-profiles-modal",
+                });
+                closeOverlay(props().overlay);
+              },
+              onLoginProvider: () => {
+                setShared(COMPOSER_POPUP_ACTION_KEY, {
+                  t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  originId: mp.originId ?? null,
+                  type: "login-provider",
+                });
+                closeOverlay(props().overlay);
+              },
+              onKeyDown: (e, innerCx) => {
+                const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+                if (key === "escape") {
+                  innerCx.stop_propagation();
+                  closeOverlay(props().overlay);
+                  return;
+                }
+                if (key === "down" && flatItems.length > 0) {
+                  innerCx.stop_propagation();
+                  mp.selectedIndex = (mp.selectedIndex + 1) % flatItems.length;
+                  innerCx.notify();
+                  return;
+                }
+                if (key === "up" && flatItems.length > 0) {
+                  innerCx.stop_propagation();
+                  mp.selectedIndex = (mp.selectedIndex - 1 + flatItems.length) % flatItems.length;
+                  innerCx.notify();
+                  return;
+                }
+                if (key === "enter" && flatItems.length > 0) {
+                  innerCx.stop_propagation();
+                  const picked = flatItems[Math.max(0, Math.min(flatItems.length - 1, mp.selectedIndex))];
+                  if (picked) {
+                    setShared(COMPOSER_POPUP_ACTION_KEY, {
+                      t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                      originId: mp.originId ?? null,
+                      type: "pick-model",
+                      provider: picked.provider,
+                      modelId: picked.id,
+                    });
+                    closeOverlay(props().overlay);
+                  }
+                }
+              },
+            },
+          ),
+        );
+    }
+
+    if (this.profilesModal) {
+      const pm = this.profilesModal;
+      const dirty = isProfilesDocDirty(pm.baselineSerialized, pm.doc);
+      return renderProfilesModal(
+        {
+          doc: pm.doc,
+          selectedProfile: pm.selectedProfile,
+          sessionProfileName: pm.sessionProfileName,
+          availableModels: pm.availableModels,
+          isDirty: dirty,
+          isSaving: Boolean(pm.isSaving),
+          isApplying: Boolean(pm.isApplying),
+          statusMessage: pm.statusMessage,
+          statusTone: pm.statusTone,
+          errorMessage: pm.errorMessage,
+          sidebarMode: pm.sidebarMode,
+          nameInputState: pm.nameInput,
+          confirmDeleteName: pm.confirmDeleteName,
+          editingCell: pm.editingCell,
+          modelFilterInputState: pm.modelFilterInput,
+          modelFilterQuery: pm.modelFilterQuery,
+          pendingConfirmation: pm.pendingConfirmation,
+          sidebarScrollHandle: pm.sidebarScroll,
+          tableScrollHandle: pm.tableScroll,
+        },
+        t,
+        {
+          onSelectProfile: (name, innerCx) => {
+            pm.selectedProfile = name;
+            pm.editingCell = null;
+            pm.confirmDeleteName = null;
+            pm.pendingConfirmation = null;
+            innerCx.notify();
+          },
+          onStartNew: (innerCx) => {
+            pm.sidebarMode = "new";
+            pm.confirmDeleteName = null;
+            pm.nameInput.set_value("");
+            pm.nameInput.focus();
+            innerCx.notify();
+          },
+          onStartDuplicate: (sourceName, innerCx) => {
+            if (!pm.doc || !sourceName) return;
+            pm.sidebarMode = "duplicate";
+            pm.confirmDeleteName = null;
+            pm.nameInput.set_value(suggestDuplicateName(pm.doc, sourceName));
+            pm.nameInput.focus();
+            innerCx.notify();
+          },
+          onConfirmNameForm: (innerCx) => this.confirmProfilesNameForm(innerCx),
+          onCancelNameForm: (innerCx) => {
+            pm.sidebarMode = null;
+            innerCx.notify();
+          },
+          onRequestDelete: (name, innerCx) => {
+            pm.confirmDeleteName = name;
+            pm.sidebarMode = null;
+            innerCx.notify();
+          },
+          onConfirmDelete: (name, innerCx) => {
+            if (!pm.doc) return;
+            const res = deleteProfileInDoc(pm.doc, name);
+            if (res.ok) {
+              pm.doc = res.doc;
+              const remaining = listProfileNames(pm.doc);
+              pm.selectedProfile = remaining[0] ?? null;
+              pm.statusMessage = `Perfil "${name}" eliminado (recordá Guardar).`;
+              pm.statusTone = "warning";
+            }
+            pm.confirmDeleteName = null;
+            pm.editingCell = null;
+            innerCx.notify();
+          },
+          onCancelDelete: (innerCx) => {
+            pm.confirmDeleteName = null;
+            innerCx.notify();
+          },
+          onToggleCellEditor: (role, kind, innerCx) => {
+            if (pm.editingCell?.role === role && pm.editingCell?.kind === kind) {
+              pm.editingCell = null;
+            } else {
+              pm.editingCell = { role, kind };
+              if (kind === "model") {
+                pm.modelFilterQuery = "";
+                pm.modelFilterInput.set_value("");
+                pm.modelFilterInput.focus();
+              }
+            }
+            innerCx.notify();
+          },
+          onPickRoleModel: (profileName, role, qualifiedModel, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = updateProfileRoleInDoc(pm.doc, profileName, role, { model: qualifiedModel });
+            pm.editingCell = null;
+            innerCx.notify();
+          },
+          onApplyModelToAllSubagents: (profileName, qualifiedModel, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = applyRouteToAllSubagentsInDoc(pm.doc, profileName, { model: qualifiedModel });
+            pm.editingCell = null;
+            pm.statusMessage = `Modelo aplicado a todos los subagentes de "${profileName}".`;
+            pm.statusTone = "success";
+            innerCx.notify();
+          },
+          onPickRoleEffort: (profileName, role, thinking, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = updateProfileRoleInDoc(pm.doc, profileName, role, { thinking });
+            pm.editingCell = null;
+            innerCx.notify();
+          },
+          onApplyEffortToAllSubagents: (profileName, thinking, innerCx) => {
+            if (!pm.doc) return;
+            pm.doc = applyRouteToAllSubagentsInDoc(pm.doc, profileName, { thinking });
+            pm.editingCell = null;
+            pm.statusMessage = `Esfuerzo aplicado a todos los subagentes de "${profileName}".`;
+            pm.statusTone = "success";
+            innerCx.notify();
+          },
+          onClearSessionProfile: (innerCx) => this.handleProfilesModalClearSession(innerCx),
+          onSave: (innerCx) => this.handleProfilesModalSave(innerCx),
+          onSetDefault: (profileName, innerCx) => this.handleProfilesModalSetDefault(profileName, innerCx),
+          onUseInSession: (profileName, innerCx) => this.handleProfilesModalUseInSession(profileName, innerCx),
+          onConfirmPendingApply: (pending, innerCx) =>
+            this.handleProfilesModalUseInSession(pending.profileName, innerCx, {
+              confirmation: pending.confirmation,
+            }),
+          onDismissPendingApply: (innerCx) => {
+            pm.pendingConfirmation = null;
+            innerCx.notify();
+          },
+          onRefresh: (innerCx) => {
+            pm.statusMessage = "Recargado desde disco.";
+            pm.statusTone = "muted";
+            this.loadProfilesModalData(innerCx);
+          },
+          onClose: () => closeOverlay(props().overlay),
+        },
+      );
+    }
+
     if (this.effortPopover) {
       const ep = this.effortPopover;
       const effortModel = buildEffortPopoverModel(ep.snapshot, {
@@ -4048,6 +4832,27 @@ export default class ThiscloudGentlePanel extends View {
           this.handleComposerSetThinkingLevel(popupAction.level, cx, { fromRender: true });
         } else if (popupAction.type === "toggle-thinking-shown" && typeof popupAction.shown === "boolean") {
           this.handleComposerSetThinkingShown(popupAction.shown, cx, { fromRender: true });
+        } else if (popupAction.type === "pick-model" && popupAction.provider && popupAction.modelId) {
+          this.handleComposerPickModel(popupAction.provider, popupAction.modelId, cx, { fromRender: true });
+        } else if (popupAction.type === "open-profiles-modal") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerOpenProfilesModal(snapNow);
+        } else if (popupAction.type === "login-provider") {
+          this.handleComposerLoginProvider(cx);
+        } else if (popupAction.type === "profile-applied" && popupAction.profileName) {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          const sidNow = snapNow?.identity?.sessionId ?? null;
+          if (sidNow) {
+            SHARED_FEED_CACHE.optimisticProfile.set(sidNow, { name: popupAction.profileName, at: Date.now() });
+          }
+          this.scheduleRefresh(cx, true);
+        } else if (popupAction.type === "profile-cleared") {
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          const sidNow = snapNow?.identity?.sessionId ?? null;
+          if (sidNow) {
+            SHARED_FEED_CACHE.optimisticProfile.set(sidNow, { name: null, at: Date.now() });
+          }
+          this.scheduleRefresh(cx, true);
         }
       }
       const ctx = readFocusedContext();
@@ -4057,10 +4862,32 @@ export default class ThiscloudGentlePanel extends View {
         this.scheduleRefresh(cx, true);
       }
       const snapshot = this.resolveComposerSnapshot(ctx, cx);
+      const sid = snapshot?.identity?.sessionId ?? null;
+      let effectiveSnapshot = snapshot;
+      const optModel = sid ? SHARED_FEED_CACHE.optimisticModel.get(sid) : null;
+      if (optModel && effectiveSnapshot) {
+        const liveProvider = effectiveSnapshot?.model?.provider ?? "";
+        const liveId = effectiveSnapshot?.model?.id ?? "";
+        if (
+          (liveProvider === optModel.provider && liveId === optModel.id)
+          || Date.now() - optModel.at > 8000
+        ) {
+          SHARED_FEED_CACHE.optimisticModel.delete(sid);
+        } else {
+          effectiveSnapshot = {
+            ...effectiveSnapshot,
+            model: {
+              ...(effectiveSnapshot.model ?? {}),
+              provider: optModel.provider,
+              id: optModel.id,
+            },
+          };
+        }
+      }
       const companion = snapshot?.identity?.sessionId
         ? this.companions.get(snapshot.identity.sessionId) ?? null
         : null;
-      const model = buildComposerModel(snapshot, { machine: ctx.machine });
+      const model = buildComposerModel(effectiveSnapshot, { machine: ctx.machine });
       const mascot = resolveMascotState(snapshot, companion, {
         frameIndex: this.mascotFrame,
         rotationTick: this.mascotRotation,
@@ -4070,19 +4897,17 @@ export default class ThiscloudGentlePanel extends View {
       const transcriptionBanner = buildTranscriptionBannerModel(this.transcribeJobs, {
         dismissedIds: this.dismissedTranscribeIds,
       });
-      const sid = snapshot?.identity?.sessionId ?? null;
       const optimistic = sid ? SHARED_FEED_CACHE.optimisticPermission.get(sid) : null;
-      let effectiveSnapshot = snapshot;
-      if (optimistic && snapshot) {
+      if (optimistic && effectiveSnapshot) {
         const liveMode = normalizePermissionMode(
-          snapshot?.permission?.mode ?? (snapshot?.permission?.yolo ? "yolo" : "normal"),
+          effectiveSnapshot?.permission?.mode ?? (effectiveSnapshot?.permission?.yolo ? "yolo" : "normal"),
         );
         if (liveMode === optimistic.mode || Date.now() - optimistic.at > 8000) {
           SHARED_FEED_CACHE.optimisticPermission.delete(sid);
         } else {
           effectiveSnapshot = {
-            ...snapshot,
-            permission: { ...(snapshot.permission ?? {}), mode: optimistic.mode },
+            ...effectiveSnapshot,
+            permission: { ...(effectiveSnapshot.permission ?? {}), mode: optimistic.mode },
           };
         }
       }
@@ -4123,6 +4948,7 @@ export default class ThiscloudGentlePanel extends View {
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
         onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
         onOpenEffort: (e) => this.handleComposerEffortClick(snapshot, e),
+        onOpenModelPicker: (e) => this.handleComposerModelClick(snapshot, e),
         onOpenChanges: () => {
           const firstFile = snapshot?.changes?.files?.[0] ?? null;
           if (snapshot && firstFile) {

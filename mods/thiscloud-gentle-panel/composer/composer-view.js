@@ -4,6 +4,7 @@ import { resolveDoneColor } from "../cards/todos-model.js";
 import { renderAutocompletePopup } from "./autocomplete-view.js";
 import { ATTACH_MENU_OPTIONS } from "./attachments-model.js";
 import { resolvePermissionModeVisual } from "./permissions-model.js";
+import { resolveProviderColor, splitQualifiedModel } from "./model-picker-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -708,6 +709,7 @@ export function renderComposerBar(
     onOpenContextPopover,
     onOpenPlanLimits,
     onOpenEffort,
+    onOpenModelPicker,
     onOpenChanges,
     onPlusClick,
     onAttachClick,
@@ -921,20 +923,28 @@ export function renderComposerBar(
             .on_click((_e, cx) => onVoiceToggle?.(cx))
             .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(19)),
         )
-        // Model indicator (dot + model name + chevron, matching Gentle GPUI)
-        .child(
-          h_flex()
+        // Model indicator (dot + model name + chevron, clickable to open Model Picker & Profiles)
+        .child((() => {
+          const { provider } = splitQualifiedModel(model.sessionInfo?.model ?? "");
+          const dotColor = resolveProviderColor(provider, t);
+          return h_flex()
             .id("composer-model-pill")
-            .px(6)
-            .py(3)
+            .px(7)
+            .py(3.5)
             .gap(6)
             .items_center()
-            .rounded(7)
-            .tooltip(model.sessionInfo.model)
-            .child(div().size(8).rounded(4).flex_none().bg(warnColor))
+            .rounded(8)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.raised ?? t.hover))
+            .tooltip(`${model.sessionInfo.model} · Clic para elegir modelo o gestionar perfiles`)
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenModelPicker?.(e, cx);
+            })
+            .child(div().size(8).rounded(4).flex_none().bg(dotColor))
             .child(div().text_size(12.5).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
-            .child(div().text_size(11).text_color(t.muted).child("▾")),
-        )
+            .child(div().text_size(11).text_color(t.muted).child("▾"));
+        })())
         // Reasoning effort selector trigger (opens "ESFUERZO" slider popover)
         .child((() => {
           const effIcon = effortModel?.icon ?? "mods/thiscloud-gentle-panel/icons/bulb.svg";
