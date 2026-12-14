@@ -53,6 +53,18 @@ import {
   parseCommandsCatalogSnapshot,
 } from "../mods/thiscloud-gentle-panel/feed.js";
 import {
+  PROMPT_HISTORY_LIMIT,
+  createPromptHistory,
+  extractUserPromptsFromSessionJsonl,
+  isBrowsingPromptHistory,
+  leavePromptHistory,
+  recallNewerPrompt,
+  recallOlderPrompt,
+  recordPrompt,
+  seedPromptHistoryOnce,
+  shouldTriggerHistoryNavigation,
+} from "../mods/thiscloud-gentle-panel/composer/prompt-history-model.js";
+import {
   buildFallbackModelsCatalog,
   buildModelPickerSections,
   filterModelsForPicker,
@@ -1622,4 +1634,163 @@ test("S1: comandos slash fusionan catalogo sin tope + builtins, filtran internos
   assert.equal(writes.length, 1);
   assert.equal(JSON.parse(writes[0].body).schema, THISCLOUD_SUBMIT_COMMAND_SCHEMA);
   assert.equal(JSON.parse(writes[0].body).text, "/engram");
+});
+
+test("S2: prompt-history-model navega con flecha arriba/abajo, preserva borrador, siembra desde .jsonl y respeta multilinea", () => {
+  const hist = createPromptHistory();
+  assert.equal(isBrowsingPromptHistory(hist), false);
+  assert.deepEqual(recallOlderPrompt(hist, "borrador"), { handled: false, text: null });
+
+  const jsonl = [
+    JSON.stringify({ type: "message", message: { role: "user", content: "primer prompt" } }),
+    JSON.stringify({ type: "message", message: { role: "assistant", content: "respuesta" } }),
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "> Adjuntos referenciados por ID (las imágenes adjuntas siguen exactamente este orden):\n- [Imagen 1] clip.png\n\nrevisa esta captura",
+          },
+          { type: "image", data: "abc", mimeType: "image/png" },
+        ],
+      },
+    }),
+    JSON.stringify({ type: "message", message: { role: "user", content: "   " } }),
+    JSON.stringify({ type: "message", message: { role: "user", content: "revisa esta captura" } }),
+  ].join("\n");
+
+  const seeded = extractUserPromptsFromSessionJsonl(jsonl);
+  assert.deepEqual(seeded, ["primer prompt", "revisa esta captura"]);
+
+  seedPromptHistoryOnce(hist, seeded);
+  assert.deepEqual(hist.entries, ["primer prompt", "revisa esta captura"]);
+  // Second seed is a no-op
+  seedPromptHistoryOnce(hist, ["otro"]);
+  assert.deepEqual(hist.entries, ["primer prompt", "revisa esta captura"]);
+
+  // Record dedupes consecutive & trims
+  recordPrompt(hist, "revisa esta captura");
+  assert.equal(hist.entries.length, 2);
+  recordPrompt(hist, "  /compact  ");
+  assert.equal(hist.entries.length, 3);
+  assert.equal(hist.entries[2], "/compact");
+
+  // Up walks older and saves draft; Down walks newer and restores draft
+  assert.deepEqual(recallOlderPrompt(hist, "mi borrador actual"), { handled: true, text: "/compact" });
+  assert.equal(isBrowsingPromptHistory(hist), true);
+  assert.deepEqual(recallOlderPrompt(hist, "/compact"), { handled: true, text: "revisa esta captura" });
+  assert.deepEqual(recallOlderPrompt(hist, "revisa esta captura"), { handled: true, text: "primer prompt" });
+  // Already at oldest -> consumes key, stays put
+  assert.deepEqual(recallOlderPrompt(hist, "primer prompt"), { handled: true, text: null });
+
+  assert.deepEqual(recallNewerPrompt(hist), { handled: true, text: "revisa esta captura" });
+  assert.deepEqual(recallNewerPrompt(hist), { handled: true, text: "/compact" });
+  assert.deepEqual(recallNewerPrompt(hist), { handled: true, text: "mi borrador actual" });
+  assert.equal(isBrowsingPromptHistory(hist), false);
+  assert.deepEqual(recallNewerPrompt(hist), { handled: false, text: null });
+
+  // Cap at PROMPT_HISTORY_LIMIT (200)
+  const capped = createPromptHistory();
+  for (let i = 0; i < PROMPT_HISTORY_LIMIT + 15; i += 1) {
+    recordPrompt(capped, `msg-${i}`);
+  }
+  assert.equal(capped.entries.length, PROMPT_HISTORY_LIMIT);
+  assert.equal(capped.entries[0], "msg-15");
+
+  leavePromptHistory(hist);
+  assert.equal(isBrowsingPromptHistory(hist), false);
+
+  // Multiline & autocomplete guards
+  const multi = "linea 1\nlinea 2";
+  // Was on line 2 -> Textarea moved caret to line 1 -> MUST NOT trigger history
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: multi,
+      prevRange: { start: 12, end: 12 },
+      currRange: { start: 4, end: 4 },
+      browsing: false,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    false,
+  );
+  // Was already on line 1 -> triggers history
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: multi,
+      prevRange: { start: 4, end: 4 },
+      currRange: { start: 0, end: 0 },
+      browsing: false,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    true,
+  );
+  // Blocked when attachments exist
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "",
+      prevRange: { start: 0, end: 0 },
+      currRange: { start: 0, end: 0 },
+      browsing: false,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: true,
+      modifiers: {},
+    }),
+    false,
+  );
+  // Slash menu owns arrows when NOT browsing; history wins when already browsing
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "/com",
+      prevRange: { start: 4, end: 4 },
+      currRange: { start: 4, end: 4 },
+      browsing: false,
+      acOpen: true,
+      acMode: "command",
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    false,
+  );
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "/compact",
+      prevRange: { start: 8, end: 8 },
+      currRange: { start: 8, end: 8 },
+      browsing: true,
+      acOpen: true,
+      acMode: "command",
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    true,
+  );
+  // @ file menu always wins even if browsing
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "hola @foo",
+      prevRange: { start: 9, end: 9 },
+      currRange: { start: 9, end: 9 },
+      browsing: true,
+      acOpen: true,
+      acMode: "file",
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    false,
+  );
 });

@@ -142,6 +142,16 @@ import {
   shouldSubmitSlashOnEnter,
 } from "./composer/autocomplete-model.js";
 import {
+  createPromptHistory,
+  extractUserPromptsFromSessionJsonl,
+  isBrowsingPromptHistory,
+  recallNewerPrompt,
+  recallOlderPrompt,
+  recordPrompt,
+  seedPromptHistoryOnce,
+  shouldTriggerHistoryNavigation,
+} from "./composer/prompt-history-model.js";
+import {
   parseBridgeCompanion,
   parseCommandsCatalogSnapshot,
   parseDesktopSnapshot,
@@ -891,6 +901,10 @@ export default class ThiscloudGentlePanel extends View {
       this.transcribeFastMode = false;
       this.dismissedTranscribeIds = new Set();
       this.composerShellHistory = [];
+      this.composerPromptHistoryBySession = new Map();
+      this.composerHistorySeededFiles = new Set();
+      this.composerLastRange = { start: 0, end: 0 };
+      this.composerSuppressAcOnce = false;
       this.composerFilesRoot = null;
       this.composerFilesList = [];
       this.composerFilesLoading = false;
@@ -910,9 +924,15 @@ export default class ThiscloudGentlePanel extends View {
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
         const next = this.composerInput.value();
+        this.syncComposerCursorRange();
         if (next !== this.composerText) {
           this.composerText = next;
-          this.updateComposerAutocomplete(next, cx);
+          if (this.composerSuppressAcOnce) {
+            this.composerSuppressAcOnce = false;
+            if (this.composerAc?.open) this.closeComposerAutocomplete();
+          } else {
+            this.updateComposerAutocomplete(next, cx);
+          }
           cx.notify();
         }
       });
@@ -921,6 +941,7 @@ export default class ThiscloudGentlePanel extends View {
       });
       this.composerInput.on("focus", (_e, cx) => {
         this.composerFocused = true;
+        this.syncComposerCursorRange();
         cx.notify();
       });
       this.composerInput.on("blur", (_e, cx) => {
@@ -1153,6 +1174,11 @@ export default class ThiscloudGentlePanel extends View {
     const now = Date.now();
     if (snapshot && ctx.terminal) {
       this.lastSnapshotByTerminal?.set(ctx.terminal, { snapshot, at: now });
+      this.ensureComposerHistorySeeded(snapshot, cx);
+      return snapshot;
+    }
+    if (snapshot) {
+      this.ensureComposerHistorySeeded(snapshot, cx);
       return snapshot;
     }
     if (ctx.terminal && this.lastSnapshotByTerminal) {
@@ -3021,6 +3047,103 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  syncComposerCursorRange() {
+    if (!this.composerInput?.selected_range) return;
+    try {
+      const r = this.composerInput.selected_range();
+      if (r && typeof r.start === "number" && typeof r.end === "number") {
+        this.composerLastRange = { start: r.start, end: r.end };
+      }
+    } catch {
+      // Ignore unavailable range.
+    }
+  }
+
+  getComposerHistoryKey(snapshot) {
+    return snapshot?.identity?.sessionId || snapshot?.identity?.sessionFile || "__default__";
+  }
+
+  getComposerPromptHistory(snapshot) {
+    if (!this.composerPromptHistoryBySession) {
+      this.composerPromptHistoryBySession = new Map();
+    }
+    const key = this.getComposerHistoryKey(snapshot);
+    let hist = this.composerPromptHistoryBySession.get(key);
+    if (!hist) {
+      hist = createPromptHistory();
+      this.composerPromptHistoryBySession.set(key, hist);
+    }
+    return hist;
+  }
+
+  ensureComposerHistorySeeded(snapshot, cx) {
+    const sessionFile = snapshot?.identity?.sessionFile;
+    if (!sessionFile || !cx || checking()) return;
+    const key = this.getComposerHistoryKey(snapshot);
+    const seedKey = `${key}::${sessionFile}`;
+    if (this.composerHistorySeededFiles?.has(seedKey)) return;
+    this.composerHistorySeededFiles?.add(seedKey);
+    const hist = this.getComposerPromptHistory(snapshot);
+    if (hist.seeded || hist.entries.length > 0) return;
+    cx.spawn(async () => {
+      const raw = await readTextFile(sessionFile).catch(() => null);
+      if (!raw) return;
+      const prompts = extractUserPromptsFromSessionJsonl(raw);
+      seedPromptHistoryOnce(hist, prompts);
+    });
+  }
+
+  handleComposerHistoryKey(direction, modifiers, cx) {
+    if (!this.composerInput) return false;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const hist = this.getComposerPromptHistory(snapshot);
+    const browsing = isBrowsingPromptHistory(hist);
+    const value = this.composerInput.value() ?? this.composerText ?? "";
+    let currRange = this.composerLastRange;
+    try {
+      const r = this.composerInput.selected_range?.();
+      if (r && typeof r.start === "number" && typeof r.end === "number") {
+        currRange = { start: r.start, end: r.end };
+      }
+    } catch {
+      // Fall back to last known range.
+    }
+    const allowed = shouldTriggerHistoryNavigation({
+      direction,
+      value,
+      prevRange: this.composerLastRange,
+      currRange,
+      browsing,
+      acOpen: Boolean(this.composerAc?.open),
+      acMode: this.composerAc?.trigger?.mode ?? null,
+      hasAttachments: Array.isArray(this.composerAttachments) && this.composerAttachments.length > 0,
+      modifiers,
+    });
+    if (!allowed) {
+      this.composerLastRange = currRange;
+      return false;
+    }
+    const res = direction === "up"
+      ? recallOlderPrompt(hist, value)
+      : recallNewerPrompt(hist);
+    if (!res.handled) {
+      this.composerLastRange = currRange;
+      return false;
+    }
+    if (typeof res.text === "string") {
+      if (this.composerAc?.open) this.closeComposerAutocomplete();
+      this.composerSuppressAcOnce = true;
+      this.composerInput.set_value(res.text);
+      this.composerText = res.text;
+      const end = res.text.length;
+      this.composerInput.set_selected_range?.({ start: end, end });
+      this.composerLastRange = { start: end, end };
+      cx.notify();
+    }
+    return true;
+  }
+
   resolveComposerTerminal(ctx, snapshot) {
     if (ctx?.terminal) return ctx.terminal;
     const snapPid = snapshot?.identity?.pid;
@@ -3097,6 +3220,9 @@ export default class ThiscloudGentlePanel extends View {
 
     const ctx = readFocusedContext();
     const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    if (prompt) {
+      recordPrompt(this.getComposerPromptHistory(snapshot), prompt);
+    }
     const terminal = this.resolveComposerTerminal(ctx, snapshot);
     const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
     const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
@@ -3106,6 +3232,7 @@ export default class ThiscloudGentlePanel extends View {
 
     this.composerInput.set_value("");
     this.composerText = "";
+    this.composerLastRange = { start: 0, end: 0 };
     this.composerAttachments = [];
     this.composerAttachMenuOpen = false;
     this.composerPermissionsMenuOpen = false;
@@ -5833,6 +5960,9 @@ export default class ThiscloudGentlePanel extends View {
         onVoiceToggle: (cx) => this.handleComposerVoiceToggle(cx),
         onVoiceCancel: (cx) => this.handleComposerVoiceCancel(cx),
         onAutocompleteKey: (key, cx) => this.handleComposerAutocompleteKey(key, cx),
+        isBrowsingHistory: isBrowsingPromptHistory(this.getComposerPromptHistory(snapshot)),
+        onHistoryKey: (dir, mod, cx) => this.handleComposerHistoryKey(dir, mod, cx),
+        onSyncCursorRange: () => this.syncComposerCursorRange(),
       });
     }
 

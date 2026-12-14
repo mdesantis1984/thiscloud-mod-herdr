@@ -729,6 +729,9 @@ export function renderComposerBar(
     onVoiceToggle,
     onVoiceCancel,
     onAutocompleteKey,
+    isBrowsingHistory = false,
+    onHistoryKey,
+    onSyncCursorRange,
   },
 ) {
   const doneColor = resolveDoneColor(t);
@@ -785,6 +788,8 @@ export function renderComposerBar(
         .min_w(0)
         .min_h(0)
         .on_mouse_down("left", stopMouseDown)
+        .on_mouse_up("left", (_e, cx) => onSyncCursorRange?.(cx))
+        .on_key_up((_e, cx) => onSyncCursorRange?.(cx))
         .on_key_down((e, cx) => {
           const mod = e?.modifiers ?? {};
           const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
@@ -816,8 +821,15 @@ export function renderComposerBar(
             }
           }
 
+          const acMode = autocomplete?.trigger?.mode ?? null;
           if (acOpen) {
-            if (key === "down" || key === "up" || key === "tab" || key === "escape") {
+            const acOwnsArrows = acMode === "file" || !isBrowsingHistory;
+            if ((key === "down" || key === "up") && acOwnsArrows) {
+              cx.stop_propagation();
+              onAutocompleteKey?.(key, cx);
+              return;
+            }
+            if (key === "tab" || key === "escape") {
               cx.stop_propagation();
               onAutocompleteKey?.(key, cx);
               return;
@@ -825,6 +837,13 @@ export function renderComposerBar(
             if (key === "enter" && !mod.shift && !mod.control) {
               cx.stop_propagation();
               onAutocompleteKey?.("enter", cx);
+              return;
+            }
+          }
+
+          if ((key === "up" || key === "down") && !mod.shift && !mod.control && !mod.alt && !mod.platform) {
+            if (onHistoryKey?.(key, mod, cx)) {
+              cx.stop_propagation();
               return;
             }
           }
