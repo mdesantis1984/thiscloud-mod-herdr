@@ -19,6 +19,7 @@ export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
 export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
 export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
+export const THISCLOUD_EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
 const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
 const GENTLE_PROFILES_SERVICE_CHANNEL = "gentle:desktop:profiles-service";
 const GENTLE_PROFILES_SERVICE_SCHEMA = "gentle-pi.desktop-profiles-service/v1";
@@ -571,6 +572,125 @@ export function removeSessionModelsCatalog(desktopDir, sessionId) {
   if (!desktopDir || !slug) return false;
   try {
     fs.unlinkSync(path.join(desktopDir, "thiscloud-models", `${slug}.json`));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const EXCLUDED_EXTENSION_STATUS_KEYS = new Set([
+  "gentle-fast",
+  "gentle-mode",
+  "gentle-yolo",
+  "gentle-jobs",
+  "gentle:fast",
+  "gentle:mode",
+  "gentle:yolo",
+  "gentle:jobs",
+  "mcp",
+]);
+const MCP_NAMESPACE_STATUS_PATTERN = /\b\d+\s+mcp\s+namespaces?\b/i;
+
+/**
+ * Extracts `[key, cleanText]` extension status tuples from Gentle Shell's `footer`
+ * sidebar part digest (which serializes `[footerStatus.key(), ...]`, where `key()`
+ * embeds `[...footerData.getExtensionStatuses()]`).
+ */
+export function extractExtensionStatusesFromFooterDigest(rawDigest) {
+  if (typeof rawDigest !== "string" || !rawDigest.trim()) return [];
+  try {
+    const outer = JSON.parse(rawDigest);
+    let inner = outer;
+    if (Array.isArray(outer) && typeof outer[0] === "string" && outer[0].trim().startsWith("[")) {
+      try {
+        inner = JSON.parse(outer[0]);
+      } catch {
+        inner = outer;
+      }
+    }
+    if (!Array.isArray(inner)) return [];
+    const extractPairs = (val) => {
+      if (!Array.isArray(val) || val.length === 0) return [];
+      const pairs = [];
+      for (const item of val) {
+        if (Array.isArray(item) && item.length === 2 && typeof item[0] === "string" && typeof item[1] === "string") {
+          pairs.push(item);
+        }
+      }
+      return pairs.length === val.length ? pairs : [];
+    };
+    let rawPairs = extractPairs(inner[12]);
+    if (rawPairs.length === 0) {
+      for (const candidate of inner) {
+        const found = extractPairs(candidate);
+        if (found.length > 0) {
+          rawPairs = found;
+          break;
+        }
+      }
+    }
+    const cleaned = [];
+    for (const [key, rawText] of rawPairs) {
+      const cleanKey = key.trim();
+      const cleanText = stripAnsi(rawText).replace(/\s+/g, " ").trim();
+      if (!cleanKey || !cleanText) continue;
+      cleaned.push([cleanKey, cleanText]);
+    }
+    return cleaned;
+  } catch {
+    return [];
+  }
+}
+
+export function buildSessionStatusesSnapshot(sessionId, entries = []) {
+  const statuses = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const key = Array.isArray(entry) ? String(entry[0] ?? "").trim() : String(entry?.key ?? "").trim();
+    const rawText = Array.isArray(entry) ? String(entry[1] ?? "") : String(entry?.text ?? "");
+    const text = stripAnsi(rawText).replace(/\s+/g, " ").trim();
+    if (!key || !text) continue;
+    const lowerKey = key.toLowerCase();
+    if (EXCLUDED_EXTENSION_STATUS_KEYS.has(lowerKey)) continue;
+    if (MCP_NAMESPACE_STATUS_PATTERN.test(text)) continue;
+    if (seen.has(lowerKey)) continue;
+    seen.add(lowerKey);
+    statuses.push({ key, text });
+  }
+  return {
+    schema: THISCLOUD_EXTENSION_STATUSES_SCHEMA,
+    updatedAt: new Date().toISOString(),
+    sessionId: typeof sessionId === "string" ? sessionId : null,
+    pid: process.pid,
+    statuses,
+  };
+}
+
+/**
+ * Atomically persists `<desktopDir>/thiscloud-statuses/<slug>.json` (`0700` dir, `0600` file).
+ */
+export function writeSessionStatusesSnapshot(desktopDir, sessionId, entries = []) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-statuses");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    const payload = buildSessionStatusesSnapshot(sessionId, entries);
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionStatusesSnapshot(desktopDir, sessionId) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-statuses", `${slug}.json`));
     return true;
   } catch {
     return false;
@@ -1308,11 +1428,30 @@ export function createHerdrSidebarController() {
     currentTui = null;
   };
 
+  const readExtensionStatuses = () => {
+    try {
+      const parts = getState(currentTui)?.parts;
+      if (!parts) return [];
+      for (const key of ["header", "statusbar", "footer"]) {
+        const part = parts.get(key);
+        if (!part) continue;
+        const digestFn = part[WRAPPED_PART_SYM]?.origDigest ?? part.digest;
+        if (typeof digestFn !== "function") continue;
+        const parsed = extractExtensionStatusesFromFooterDigest(digestFn.call(part));
+        if (parsed.length > 0) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  };
+
   return {
     attach,
     setSuppressed,
     isSuppressed: () => suppressed,
     renderBottomBar,
+    readExtensionStatuses,
     dispose,
   };
 }
@@ -1618,7 +1757,18 @@ export default function thiscloudHerdrTuiSync(pi) {
   let activeInboxDir = null;
   let activeOutboxDir = null;
   let lastMtimeMs = -1;
+  let lastStatusesSig = "";
+  let widgetGeneration = 0;
   const inFlightInbox = new Set();
+
+  const syncExtensionStatuses = (force = false) => {
+    if (!activeSessionId) return;
+    const entries = controller.readExtensionStatuses?.() ?? [];
+    const sig = JSON.stringify(entries);
+    if (!force && sig === lastStatusesSig) return;
+    lastStatusesSig = sig;
+    writeSessionStatusesSnapshot(desktopDir, activeSessionId, entries);
+  };
 
   const applyLivePermissionMode = async (mode, persist = true) => {
     const adapter = await discoverGentleYoloAdapter(pi, activeSessionCtx);
@@ -1892,7 +2042,9 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
     if (activeSessionId) {
       removeSessionModelsCatalog(desktopDir, activeSessionId);
+      removeSessionStatusesSnapshot(desktopDir, activeSessionId);
     }
+    lastStatusesSig = "";
     removeEmptyDirSafe(activeInboxDir);
     removeEmptyDirSafe(activeOutboxDir);
     activeSessionId = null;
@@ -1926,6 +2078,7 @@ export default function thiscloudHerdrTuiSync(pi) {
   };
 
   const refreshFromDisk = (force = false) => {
+    syncExtensionStatuses(force);
     try {
       const stat = fs.statSync(statePath);
       if (!force && stat.mtimeMs === lastMtimeMs) return;
@@ -1988,24 +2141,28 @@ export default function thiscloudHerdrTuiSync(pi) {
     if (sid) {
       startComposerInbox(sid);
       writeSessionModelsCatalog(desktopDir, sid, ctx);
+      syncExtensionStatuses(true);
     }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
-    startWatching();
+    const gen = ++widgetGeneration;
     ctx.ui.setWidget(
       WIDGET_KEY,
       (tui) => {
         const widget = {
           render() {
+            syncExtensionStatuses(false);
             return controller.renderBottomBar();
           },
           invalidate() {},
           dispose() {
+            if (gen !== widgetGeneration) return;
             stopWatching();
             stopComposerInbox();
             controller.dispose();
           },
         };
         controller.attach(tui, widget);
+        startWatching();
         refreshFromDisk(true);
         return widget;
       },
@@ -2017,7 +2174,16 @@ export default function thiscloudHerdrTuiSync(pi) {
     if (ctx) activeSessionCtx = ctx;
     if (activeSessionId) {
       writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+      syncExtensionStatuses(false);
     }
+  });
+
+  pi.on("turn_start", () => {
+    syncExtensionStatuses(false);
+  });
+
+  pi.on("agent_end", () => {
+    syncExtensionStatuses(false);
   });
 
   pi.on("session_shutdown", () => {

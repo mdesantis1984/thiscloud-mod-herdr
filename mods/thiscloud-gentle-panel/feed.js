@@ -1,5 +1,6 @@
 export const DESKTOP_FEED_SCHEMA = "gentle-shell.desktop-feed/v1";
 export const BRIDGE_FEED_SCHEMA = "thiscloud.bridge-feed/v1";
+export const EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
 export const MAX_AGENT_ROOTS = 8;
 
 function trimTrailingSlash(p) {
@@ -157,6 +158,36 @@ export function parseBridgeCompanion(rawJson) {
     activity: data.activity && typeof data.activity === "object" ? data.activity : null,
     integrations: Array.isArray(data.integrations) ? data.integrations : null,
     mcpServers: Array.isArray(data.mcpServers) ? data.mcpServers : null,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+  };
+}
+
+/**
+ * Parses a live Pi extension statuses snapshot (`thiscloud.extension-statuses/v1`)
+ * emitted by `thiscloud-herdr-tui-sync.js` for any Gentle Shell home/provider.
+ */
+export function parseExtensionStatusesSnapshot(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let data;
+  try {
+    data = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object") return null;
+  if (data.schema !== EXTENSION_STATUSES_SCHEMA) return null;
+  if (typeof data.sessionId !== "string" || !data.sessionId) return null;
+  const statuses = Array.isArray(data.statuses)
+    ? data.statuses
+        .filter((s) => s && typeof s === "object" && typeof s.key === "string" && typeof s.text === "string")
+        .map((s) => ({ key: s.key.trim(), text: s.text.trim() }))
+        .filter((s) => s.key && s.text)
+    : [];
+  return {
+    schema: data.schema,
+    sessionId: data.sessionId,
+    pid: typeof data.pid === "number" && Number.isInteger(data.pid) ? data.pid : null,
+    statuses,
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
   };
 }
