@@ -359,7 +359,7 @@ export function renderFilesCard({
   return v_flex()
     .id("card-files")
     .w_full()
-    .when(fullHeight, (el) => el.flex_1().h_full().min_h(0))
+    .when(fullHeight, (el) => el.flex_1().min_h(0))
     .when(!fullHeight, (el) => el.rounded(10).border(1).border_color(t.border))
     .bg(t.background)
     .overflow_hidden()

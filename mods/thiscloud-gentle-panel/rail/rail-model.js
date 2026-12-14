@@ -108,17 +108,37 @@ export function resolveRailSectionClick(currentSection, drawerOpen, clickedSecti
 }
 
 /**
- * Computes compact indicator badges for the right Activity Rail from live session state.
+ * Computes compact indicator badges for the right Activity Rail from live
+ * `desktop-feed/v1` snapshot and `thiscloud.bridge-feed/v1` companion payloads.
  */
 export function buildRailBadges(snapshot, companion = null, fallbackMcp = []) {
   const changesCount = Array.isArray(snapshot?.changes?.files) ? snapshot.changes.files.length : 0;
-  const todoItems = Array.isArray(snapshot?.todo?.items) ? snapshot.todo.items : [];
-  const activeTodosCount = todoItems.filter((it) => it && it.status !== "completed" && it.status !== "done").length;
 
-  const runningAgents = Array.isArray(snapshot?.agents?.items)
-    ? snapshot.agents.items.filter((a) => a && (a.status === "running" || a.status === "working")).length
+  // Real desktop-feed/v1 todo items use `state` (`pending` | `in_progress` | `done` | `completed` | `cancelled`).
+  const todoItems = Array.isArray(snapshot?.todo?.items) ? snapshot.todo.items : [];
+  const activeTodosCount = todoItems.filter((it) => {
+    if (!it || typeof it !== "object") return false;
+    const st = String(it.state ?? it.status ?? "").trim().toLowerCase();
+    return st !== "done" && st !== "completed" && st !== "cancelled" && st !== "canceled";
+  }).length;
+
+  // Real desktop-feed/v1 agents use `agents.active` count and `items[].state`;
+  // real bridge-feed/v1 companion uses `companion.state`, `companion.subagents[].state`, and `companion.activity?.active`.
+  const isActiveAgentState = (val) => {
+    const st = String(val ?? "").trim().toLowerCase();
+    return st === "running" || st === "working" || st === "active" || st === "streaming" || st === "thinking";
+  };
+  const gentleActiveCount = typeof snapshot?.agents?.active === "number" && Number.isFinite(snapshot.agents.active)
+    ? Math.max(0, Math.round(snapshot.agents.active))
     : 0;
-  const bridgeActive = Boolean(companion?.streaming || companion?.active);
+  const gentleRunningItems = Array.isArray(snapshot?.agents?.items)
+    ? snapshot.agents.items.filter((a) => a && isActiveAgentState(a.state ?? a.status)).length
+    : 0;
+  const compRunningSubs = Array.isArray(companion?.subagents)
+    ? companion.subagents.filter((s) => s && isActiveAgentState(s.state ?? s.status)).length
+    : 0;
+  const compActive = Boolean(companion?.activity?.active) || isActiveAgentState(companion?.state);
+  const runningAgentsTotal = Math.max(gentleActiveCount, gentleRunningItems) + compRunningSubs + (compActive && compRunningSubs === 0 ? 1 : 0);
 
   const compMcp = Array.isArray(companion?.mcpServers) ? companion.mcpServers : [];
   const activeMcpCount = compMcp.length > 0
@@ -128,7 +148,7 @@ export function buildRailBadges(snapshot, companion = null, fallbackMcp = []) {
   return {
     changes: changesCount > 0 ? { count: changesCount, tone: "warning" } : null,
     todos: activeTodosCount > 0 ? { count: activeTodosCount, tone: "accent" } : null,
-    agents: runningAgents > 0 || bridgeActive ? { count: Math.max(1, runningAgents), tone: "done" } : null,
+    agents: runningAgentsTotal > 0 ? { count: runningAgentsTotal, tone: "done" } : null,
     mcp: activeMcpCount > 0 ? { count: activeMcpCount, tone: "done" } : null,
   };
 }

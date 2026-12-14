@@ -826,10 +826,15 @@ export default class ThiscloudGentlePanel extends View {
       this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
       this.fallbackMcpServers = [];
       this.roots = [];
-      this.watchers = [];
+      this.watchers = new Map();
+      this.pidAlive = new Map();
+      this.pidCheckedAt = 0;
+      this.oddFileCache = new Map();
+      this.historyCache = new Map();
+      this.mcpFallbackCache = new Map();
+      this.lastSnapshotByTerminal = new Map();
       this.lastTerminalKey = "";
-      this.refreshInFlight = false;
-      this.pendingRefresh = false;
+      this.loading = false;
       if (!checking()) {
         this.scheduleRefresh(cx, true);
         cx.timer.every(2000, (innerCx) => {
@@ -1112,10 +1117,10 @@ export default class ThiscloudGentlePanel extends View {
     );
     const now = Date.now();
     if (snapshot && ctx.terminal) {
-      this.lastSnapshotByTerminal.set(ctx.terminal, { snapshot, at: now });
+      this.lastSnapshotByTerminal?.set(ctx.terminal, { snapshot, at: now });
       return snapshot;
     }
-    if (ctx.terminal) {
+    if (ctx.terminal && this.lastSnapshotByTerminal) {
       const cached = this.lastSnapshotByTerminal.get(ctx.terminal);
       if (cached && now - cached.at < 15_000) {
         if (cx && !this.loading) this.scheduleRefresh(cx, true);
@@ -3070,6 +3075,8 @@ export default class ThiscloudGentlePanel extends View {
       this.handleInspectAgent(mascot.agentRef);
       return;
     }
+    saveRailSection("agents");
+    setShared(RAIL_STATE_SHARED_KEY, { section: "agents", open: true, t: Date.now() });
     run("layout.select", { stack: "panel-body", child: "gentle-shell" });
     run("layout.show", { id: "panel" });
     if (snapshot && this.collapsed?.agents) {
@@ -4744,7 +4751,7 @@ export default class ThiscloudGentlePanel extends View {
           },
           liveSnapshots,
         );
-        if (activeSnap && !this.composerMode) {
+        if (activeSnap && !this.composerMode && !this.railMode) {
           await this.resolveOddTaskFileForSnapshot(activeSnap);
           const comp = companions.get(activeSnap.identity.sessionId) ?? null;
           const liveSteps = new Map();
@@ -4772,6 +4779,8 @@ export default class ThiscloudGentlePanel extends View {
           }
           this.agentLiveSteps = liveSteps;
           this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap);
+          this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
+        } else if (activeSnap && this.railMode) {
           this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
         } else {
           this.agentLiveSteps = new Map();

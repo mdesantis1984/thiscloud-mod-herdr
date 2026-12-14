@@ -50,8 +50,6 @@ export function renderActivityRail(
     .gap(5)
     .items_center()
     .bg(t.chrome ?? t.background)
-    .border_l_1()
-    .border_color(t.border)
     // Top drawer collapse/expand button
     .child(
       div()

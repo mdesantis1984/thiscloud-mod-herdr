@@ -112,18 +112,44 @@ test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click tog
   assert.deepEqual(resolveRailSectionClick("files", true, "changes"), { section: "changes", open: true });
   assert.deepEqual(resolveRailSectionClick("files", false, "files"), { section: "files", open: true });
 
+  // Verify real desktop-feed/v1 (`state`, `agents.active`) and bridge-feed/v1 (`activity.active`, `subagents[].state`) schemas
   const badges = buildRailBadges(
     {
       changes: { files: [{ path: "a.js" }, { path: "b.js" }] },
-      todo: { items: [{ status: "in_progress" }, { status: "done" }] },
-      agents: { items: [{ status: "running" }] },
+      todo: {
+        items: [
+          { state: "in_progress" },
+          { state: "done" },
+          { state: "cancelled" },
+        ],
+      },
+      agents: { active: 0, items: [{ state: "running" }, { state: "done" }] },
     },
-    { mcpServers: [{ name: "engram", enabled: true }, { name: "off", enabled: false }] },
+    {
+      state: "idle",
+      activity: { active: false },
+      subagents: [{ state: "running" }, { state: "completed" }],
+      mcpServers: [{ name: "engram", enabled: true }, { name: "off", enabled: false }],
+    },
   );
   assert.deepEqual(badges.changes, { count: 2, tone: "warning" });
   assert.deepEqual(badges.todos, { count: 1, tone: "accent" });
-  assert.deepEqual(badges.agents, { count: 1, tone: "done" });
+  assert.deepEqual(badges.agents, { count: 2, tone: "done" });
   assert.deepEqual(badges.mcp, { count: 1, tone: "done" });
+
+  // Completed/cancelled todos & idle agents yield null badges
+  const idleBadges = buildRailBadges(
+    {
+      changes: { files: [] },
+      todo: { items: [{ state: "done" }, { state: "completed" }, { state: "cancelled" }] },
+      agents: { active: 0, items: [{ state: "done" }] },
+    },
+    { state: "idle", activity: { active: false }, subagents: [], mcpServers: [] },
+  );
+  assert.equal(idleBadges.changes, null);
+  assert.equal(idleBadges.todos, null);
+  assert.equal(idleBadges.agents, null);
+  assert.equal(idleBadges.mcp, null);
 });
 
 test("resolveRoots returns default roots, expands ~/, ignores invalid entries and caps at 8", () => {

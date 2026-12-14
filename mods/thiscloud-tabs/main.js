@@ -126,10 +126,10 @@ export default class ThiscloudTabs extends View {
     const effectivePanel = value === "gentle-shell" || railVisible ? "gentle-shell" : value;
     const composerOn = effectivePanel === "gentle-shell" && isGentleShellPane(activePane);
     run(composerOn ? "layout.show" : "layout.hide", { id: "composer" });
-    this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx);
+    this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx, railVisible);
   }
 
-  publishPanelState(space, activePanel, allPanes, composerActive, cx) {
+  publishPanelState(space, activePanel, allPanes, composerActive, cx, railVisible = false) {
     if (checking()) return;
     const payload = buildHerdrPanelState({
       activeSpaceId: space?.id ?? null,
@@ -138,6 +138,7 @@ export default class ThiscloudTabs extends View {
       panesList: allPanes ?? panes(),
       savedPanelsMap: savedPanels(),
       composerActive: Boolean(composerActive),
+      railVisible: Boolean(railVisible),
     });
     const sig = JSON.stringify({
       activePanel: payload.activePanel,
@@ -241,7 +242,7 @@ export default class ThiscloudTabs extends View {
     if (composerNode && Boolean(composerNode.hidden) === composerOn) {
       run(composerOn ? "layout.show" : "layout.hide", { id: "composer" });
     }
-    this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx);
+    this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx, railVisible);
   }
 
   renderMenu(t) {
