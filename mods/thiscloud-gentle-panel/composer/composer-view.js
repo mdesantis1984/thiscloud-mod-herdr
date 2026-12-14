@@ -732,6 +732,7 @@ export function renderComposerBar(
     onAutocompleteKey,
     isBrowsingHistory = false,
     onHistoryKey,
+    onVerticalKey,
     onSyncCursorRange,
   },
 ) {
@@ -788,9 +789,16 @@ export function renderComposerBar(
         .w_full()
         .min_w(0)
         .min_h(0)
+        .key_context("ThiscloudComposerInput")
+        .on_action("thiscloud_composer_up", (_e, cx) => onVerticalKey?.("up", cx))
+        .on_action("thiscloud_composer_down", (_e, cx) => onVerticalKey?.("down", cx))
         .on_mouse_down("left", stopMouseDown)
-        .on_mouse_up("left", (_e, cx) => onSyncCursorRange?.(cx))
-        .on_key_up((_e, cx) => onSyncCursorRange?.(cx))
+        .on_mouse_up("left", (_e, cx) => onSyncCursorRange?.(cx, { userNavigated: true }))
+        .on_key_up((e, cx) => {
+          const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+          const userNavigated = key !== "up" && key !== "down";
+          onSyncCursorRange?.(cx, { userNavigated });
+        })
         .on_key_down((e, cx) => {
           const mod = e?.modifiers ?? {};
           const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";

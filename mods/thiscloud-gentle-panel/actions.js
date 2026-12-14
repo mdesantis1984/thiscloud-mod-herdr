@@ -269,6 +269,14 @@ export function buildThiscloudCommandsCatalogPath(agentDir, sessionId) {
   return `${cleanDir}/desktop/thiscloud-commands/${slug}.json`;
 }
 
+export function buildThiscloudPromptHistoryPath(agentDir, sessionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-history/${slug}.json`;
+}
+
 export function buildSubmitCommandAction(
   sessionId,
   text,

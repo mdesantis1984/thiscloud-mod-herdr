@@ -21,7 +21,13 @@ export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 export const THISCLOUD_EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
 export const THISCLOUD_COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
+export const THISCLOUD_PROMPT_HISTORY_SCHEMA = "thiscloud.prompt-history/v1";
 export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
+const MAX_PROMPT_HISTORY_ITEMS = 200;
+const PROMPT_ATTACHMENTS_BLOCK_RE = /^(?:>\s*)?Adjuntos referenciados por ID[^\n]*\n(?:- \[[^\n]*\n)+(?:Nota para audio\/video:[^\n]*\n)?\s*/i;
+const PROMPT_GPUI_ATTACHED_FILES_RE = /^Attached files:\n(?:- [^\n]*\n)+\s*/i;
+const PROMPT_HC_WRAPPER_RE = /^<hc\b[^>]*>[\s\S]*?<\/hc>\s*/i;
+const PROMPT_HC_CONTROL_LINE_RE = /^<hc\b[^>]*>\s*\/[a-z0-9:_-]+[^\n]*\s*/i;
 const HIDDEN_INTERNAL_COMMANDS = new Set(["gentle:desktop", "gentle-ui:event", "gentle:guide", "gentle:panel"]);
 const MAX_COMMANDS_CATALOG_ITEMS = 2000;
 const SUBMIT_COMMAND_CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f]/;
@@ -985,6 +991,94 @@ export function removeSessionCommandsCatalog(desktopDir, sessionId) {
   if (!slug) return;
   try {
     fs.unlinkSync(path.join(desktopDir, "thiscloud-commands", `${slug}.json`));
+  } catch {
+    // Ignore missing file.
+  }
+}
+
+function stripPromptHistoryHeaders(raw) {
+  if (typeof raw !== "string") return "";
+  let text = raw.replace(/\r\n/g, "\n").trim();
+  let prev = null;
+  while (text && text !== prev) {
+    prev = text;
+    text = text
+      .replace(PROMPT_HC_WRAPPER_RE, "")
+      .replace(PROMPT_HC_CONTROL_LINE_RE, "")
+      .replace(PROMPT_ATTACHMENTS_BLOCK_RE, "")
+      .replace(PROMPT_GPUI_ATTACHED_FILES_RE, "")
+      .trim();
+  }
+  return text;
+}
+
+export function buildSessionPromptHistory(sessionId, entries, limit = MAX_PROMPT_HISTORY_ITEMS) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const list = Array.isArray(entries) ? entries : [];
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : MAX_PROMPT_HISTORY_ITEMS;
+  const prompts = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.type !== "message" || entry.message?.role !== "user") continue;
+    const content = entry.message.content;
+    let rawText = "";
+    if (typeof content === "string") {
+      rawText = content;
+    } else if (Array.isArray(content)) {
+      rawText = content
+        .filter((part) => part && part.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("\n");
+    }
+    const clean = stripPromptHistoryHeaders(rawText);
+    if (!clean) continue;
+    if (prompts.length > 0 && prompts[prompts.length - 1] === clean) continue;
+    prompts.push(clean);
+  }
+  const sliced = prompts.length > cap ? prompts.slice(prompts.length - cap) : prompts;
+  return {
+    schema: THISCLOUD_PROMPT_HISTORY_SCHEMA,
+    sessionId: sessionId.trim(),
+    updatedAt: new Date().toISOString(),
+    prompts: sliced,
+  };
+}
+
+export function writeSessionPromptHistory(desktopDir, sessionId, ctx) {
+  if (!desktopDir || !sessionId || !ctx?.sessionManager) return false;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return false;
+  let entries = [];
+  try {
+    if (typeof ctx.sessionManager.getBranch === "function") {
+      entries = ctx.sessionManager.getBranch();
+    } else if (typeof ctx.sessionManager.getEntries === "function") {
+      entries = ctx.sessionManager.getEntries();
+    }
+  } catch {
+    return false;
+  }
+  const payload = buildSessionPromptHistory(sessionId, entries);
+  if (!payload) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-history");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionPromptHistory(desktopDir, sessionId) {
+  if (!desktopDir || !sessionId) return;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-history", `${slug}.json`));
   } catch {
     // Ignore missing file.
   }
@@ -2253,6 +2347,7 @@ export default function thiscloudHerdrTuiSync(pi) {
       removeSessionModelsCatalog(desktopDir, activeSessionId);
       removeSessionStatusesSnapshot(desktopDir, activeSessionId);
       removeSessionCommandsCatalog(desktopDir, activeSessionId);
+      removeSessionPromptHistory(desktopDir, activeSessionId);
     }
     lastStatusesSig = "";
     removeEmptyDirSafe(activeInboxDir);
@@ -2352,6 +2447,7 @@ export default function thiscloudHerdrTuiSync(pi) {
       startComposerInbox(sid);
       writeSessionModelsCatalog(desktopDir, sid, ctx);
       writeSessionCommandsCatalog(desktopDir, sid, pi);
+      writeSessionPromptHistory(desktopDir, sid, ctx);
       syncExtensionStatuses(true);
     }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
@@ -2396,10 +2492,16 @@ export default function thiscloudHerdrTuiSync(pi) {
   });
 
   pi.on("turn_start", () => {
+    if (activeSessionId && activeSessionCtx) {
+      writeSessionPromptHistory(desktopDir, activeSessionId, activeSessionCtx);
+    }
     syncExtensionStatuses(false);
   });
 
   pi.on("agent_end", () => {
+    if (activeSessionId && activeSessionCtx) {
+      writeSessionPromptHistory(desktopDir, activeSessionId, activeSessionCtx);
+    }
     syncExtensionStatuses(false);
   });
 

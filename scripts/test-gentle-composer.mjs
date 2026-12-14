@@ -35,6 +35,7 @@ import {
   buildThiscloudClearProfileAction,
   buildThiscloudCommandsCatalogPath,
   buildThiscloudModelsCatalogPath,
+  buildThiscloudPromptHistoryPath,
   buildThiscloudReloadCredentialsAction,
   buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
@@ -60,10 +61,13 @@ import {
 } from "../mods/thiscloud-gentle-panel/feed.js";
 import {
   PROMPT_HISTORY_LIMIT,
+  THISCLOUD_PROMPT_HISTORY_SCHEMA,
   createPromptHistory,
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
   leavePromptHistory,
+  moveCaretByLine,
+  parseSessionPromptHistoryPayload,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
@@ -1898,4 +1902,90 @@ test("S2 regression: stripSyntheticPromptHeaders strips real buildPromptWithAtta
   );
   assert.match(mainSrc, /\bleavePromptHistory\(/);
   assert.doesNotMatch(mainSrc, /\bcomposerSuppressAcOnce\b/);
+});
+
+test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionPromptHistoryPayload, GPUI action interception and >1MiB tail seeding", () => {
+  // Logical multiline vertical caret movement preserves column and clamps to shorter lines
+  const text = "hola mundo\nab\n1234567890";
+  // Line 3 col 7 (offset 14 + 7 = 21) -> Up goes to line 2 end (offset 11 + 2 = 13)
+  assert.deepEqual(moveCaretByLine(text, { start: 21, end: 21 }, "up"), {
+    moved: true,
+    range: { start: 13, end: 13 },
+  });
+  // Line 2 col 2 (offset 13) -> Up goes to line 1 col 2 (offset 2)
+  assert.deepEqual(moveCaretByLine(text, { start: 13, end: 13 }, "up"), {
+    moved: true,
+    range: { start: 2, end: 2 },
+  });
+  // Already on line 1 -> Up reports moved: false
+  assert.deepEqual(moveCaretByLine(text, { start: 2, end: 2 }, "up"), {
+    moved: false,
+    range: { start: 2, end: 2 },
+  });
+  // Line 1 col 5 (offset 5) -> Down goes to line 2 end (offset 13)
+  assert.deepEqual(moveCaretByLine(text, { start: 5, end: 5 }, "down"), {
+    moved: true,
+    range: { start: 13, end: 13 },
+  });
+  // Already on last line -> Down reports moved: false
+  assert.deepEqual(moveCaretByLine(text, { start: 16, end: 16 }, "down"), {
+    moved: false,
+    range: { start: 16, end: 16 },
+  });
+
+  // While browsing a recalled multiline prompt with untouched caret at end, Up/Down step history directly
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "linea 1\nlinea 2\nlinea 3",
+      prevRange: { start: 23, end: 23 },
+      currRange: { start: 23, end: 23 },
+      browsing: true,
+      caretUntouchedInHistory: true,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    true,
+  );
+
+  // Parsing exported thiscloud-history payload
+  const parsed = parseSessionPromptHistoryPayload(
+    JSON.stringify({
+      schema: THISCLOUD_PROMPT_HISTORY_SCHEMA,
+      sessionId: "sess-1",
+      prompts: [
+        "  primer prompt  ",
+        "<hc>/reload",
+        "primer prompt",
+        "segundo prompt",
+      ],
+    }),
+  );
+  assert.deepEqual(parsed, ["primer prompt", "segundo prompt"]);
+  assert.deepEqual(parseSessionPromptHistoryPayload("{bad json"), []);
+
+  // Source wiring: GPUI bind_keys + key_context + on_action + tail -c fallback for >1MiB sessions
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.equal(
+    buildThiscloudPromptHistoryPath("/var/lib/thiscloud-test/agent", "sess-42"),
+    "/var/lib/thiscloud-test/agent/desktop/thiscloud-history/sess-42.json",
+  );
+  assert.match(mainSrc, /bind_keys\(/);
+  assert.match(mainSrc, /ThiscloudComposerInput && Input/);
+  assert.match(mainSrc, /thiscloud_composer_up/);
+  assert.match(mainSrc, /thiscloud_composer_down/);
+  assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
+  assert.match(mainSrc, /exec\("tail",\s*\["-c"/);
+  assert.match(viewSrc, /\.key_context\("ThiscloudComposerInput"\)/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_up"/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_down"/);
 });

@@ -28,6 +28,7 @@ import {
 } from "herdr";
 import {
   buildThiscloudModelsCatalogPath,
+  buildThiscloudPromptHistoryPath,
   dispatchApplyProfile,
   dispatchCancelSubagent,
   dispatchRefreshUsage,
@@ -153,6 +154,8 @@ import {
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
   leavePromptHistory,
+  moveCaretByLine,
+  parseSessionPromptHistoryPayload,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
@@ -394,6 +397,7 @@ const SHARED_FEED_CACHE = {
 // Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
 // a pasted/picked thumbnail NEVER triggers Herdr's mod directory hot-reload!
 const COMPOSER_ATTACHMENTS_REL_DIR = "data/thiscloud-composer-attachments";
+let COMPOSER_ACTION_KEYS_BOUND = false;
 
 function makeAttachmentUid() {
   return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -926,7 +930,20 @@ export default class ThiscloudGentlePanel extends View {
       this.composerShellHistory = [];
       this.composerPromptHistoryBySession = new Map();
       this.composerHistorySeededFiles = new Set();
+      this.composerHistorySeedingKeys = new Set();
+      this.composerHistoryCaretUntouched = false;
       this.composerLastRange = { start: 0, end: 0 };
+      if (!checking() && !COMPOSER_ACTION_KEYS_BOUND && typeof cx?.bind_keys === "function") {
+        try {
+          cx.bind_keys([
+            { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput && Input" },
+            { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput && Input" },
+          ]);
+          COMPOSER_ACTION_KEYS_BOUND = true;
+        } catch {
+          // Keep bubble-phase keydown fallback if keymap binding is unavailable.
+        }
+      }
       this.composerFilesRoot = null;
       this.composerFilesList = [];
       this.composerFilesLoading = false;
@@ -949,6 +966,7 @@ export default class ThiscloudGentlePanel extends View {
         this.syncComposerCursorRange();
         if (next !== this.composerText) {
           this.composerText = next;
+          this.composerHistoryCaretUntouched = false;
           const snap = this.resolveComposerSnapshot(readFocusedContext(), cx);
           leavePromptHistory(this.getComposerPromptHistory(snap));
           this.updateComposerAutocomplete(next, cx);
@@ -3082,7 +3100,10 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  syncComposerCursorRange() {
+  syncComposerCursorRange(options = {}) {
+    if (options?.userNavigated) {
+      this.composerHistoryCaretUntouched = false;
+    }
     if (!this.composerInput?.selected_range) return;
     try {
       const r = this.composerInput.selected_range();
@@ -3112,26 +3133,95 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   ensureComposerHistorySeeded(snapshot, cx) {
-    const sessionFile = snapshot?.identity?.sessionFile;
-    if (!sessionFile || !cx || checking()) return;
+    const sessionFile = snapshot?.identity?.sessionFile ?? null;
+    const sessionId = snapshot?.identity?.sessionId ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? null;
+    if ((!sessionFile && !sessionId) || !cx || checking()) return;
     const key = this.getComposerHistoryKey(snapshot);
-    const seedKey = `${key}::${sessionFile}`;
+    const seedKey = `${key}::${sessionFile ?? ""}`;
     if (this.composerHistorySeededFiles?.has(seedKey)) return;
-    this.composerHistorySeededFiles?.add(seedKey);
+    if (this.composerHistorySeedingKeys?.has(seedKey)) return;
     const hist = this.getComposerPromptHistory(snapshot);
-    if (hist.seeded || hist.entries.length > 0) return;
+    if (hist.seeded || hist.entries.length > 0) {
+      this.composerHistorySeededFiles?.add(seedKey);
+      return;
+    }
+    this.composerHistorySeedingKeys?.add(seedKey);
+    const historyPath = agentDir && sessionId
+      ? buildThiscloudPromptHistoryPath(agentDir, sessionId)
+      : null;
     cx.spawn(async () => {
-      const raw = await readTextFile(sessionFile).catch(() => null);
-      if (!raw) return;
-      const prompts = extractUserPromptsFromSessionJsonl(raw);
-      seedPromptHistoryOnce(hist, prompts);
+      try {
+        let prompts = [];
+        if (historyPath) {
+          const histRaw = await readTextFile(historyPath).catch(() => null);
+          if (histRaw) {
+            prompts = parseSessionPromptHistoryPayload(histRaw);
+          }
+        }
+        if (prompts.length === 0 && sessionFile) {
+          let raw = await readTextFile(sessionFile).catch(() => null);
+          if (!raw) {
+            // Herdr caps readTextFile at 1 MiB while active Pi .jsonl sessions routinely
+            // grow to tens of megabytes; read the last 768 KiB tail safely.
+            const tailRes = await exec("tail", ["-c", "786432", sessionFile], { timeout: 2500 }).catch(() => null);
+            if (tailRes && tailRes.code === 0 && typeof tailRes.stdout === "string" && tailRes.stdout.length > 0) {
+              raw = tailRes.stdout;
+            }
+          }
+          if (raw) {
+            prompts = extractUserPromptsFromSessionJsonl(raw);
+          }
+        }
+        if (prompts.length > 0) {
+          seedPromptHistoryOnce(hist, prompts);
+          this.composerHistorySeededFiles?.add(seedKey);
+        }
+      } finally {
+        this.composerHistorySeedingKeys?.delete(seedKey);
+      }
     });
+  }
+
+  handleComposerVerticalKey(direction, cx) {
+    if (!this.composerInput) return;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const hist = this.getComposerPromptHistory(snapshot);
+    const acOpen = Boolean(this.composerAc?.open && Array.isArray(this.composerAc.items) && this.composerAc.items.length > 0);
+    const acMode = this.composerAc?.trigger?.mode ?? null;
+    const acOwnsArrows = acMode === "file" || !isBrowsingPromptHistory(hist);
+    if (acOpen && acOwnsArrows) {
+      this.handleComposerAutocompleteKey(direction, cx);
+      return;
+    }
+    if (this.handleComposerHistoryKey(direction, {}, cx)) {
+      return;
+    }
+    const value = this.composerInput.value() ?? this.composerText ?? "";
+    let currRange = this.composerLastRange;
+    try {
+      const r = this.composerInput.selected_range?.();
+      if (r && typeof r.start === "number" && typeof r.end === "number") {
+        currRange = { start: r.start, end: r.end };
+      }
+    } catch {
+      // Fall back to last known range.
+    }
+    const moved = moveCaretByLine(value, currRange, direction);
+    if (moved.moved) {
+      this.composerHistoryCaretUntouched = false;
+      this.composerInput.set_selected_range?.(moved.range);
+      this.composerLastRange = moved.range;
+      cx.notify();
+    }
   }
 
   handleComposerHistoryKey(direction, modifiers, cx) {
     if (!this.composerInput) return false;
     const ctx = readFocusedContext();
     const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    this.ensureComposerHistorySeeded(snapshot, cx);
     const hist = this.getComposerPromptHistory(snapshot);
     const browsing = isBrowsingPromptHistory(hist);
     const value = this.composerInput.value() ?? this.composerText ?? "";
@@ -3150,6 +3240,7 @@ export default class ThiscloudGentlePanel extends View {
       prevRange: this.composerLastRange,
       currRange,
       browsing,
+      caretUntouchedInHistory: Boolean(this.composerHistoryCaretUntouched),
       acOpen: Boolean(this.composerAc?.open),
       acMode: this.composerAc?.trigger?.mode ?? null,
       hasAttachments: Array.isArray(this.composerAttachments) && this.composerAttachments.length > 0,
@@ -3176,6 +3267,7 @@ export default class ThiscloudGentlePanel extends View {
       const end = res.text.length;
       this.composerInput.set_selected_range?.({ start: end, end });
       this.composerLastRange = { start: end, end };
+      this.composerHistoryCaretUntouched = isBrowsingPromptHistory(hist);
       cx.notify();
     }
     return true;
@@ -6065,7 +6157,8 @@ export default class ThiscloudGentlePanel extends View {
         onAutocompleteKey: (key, cx) => this.handleComposerAutocompleteKey(key, cx),
         isBrowsingHistory: isBrowsingPromptHistory(this.getComposerPromptHistory(snapshot)),
         onHistoryKey: (dir, mod, cx) => this.handleComposerHistoryKey(dir, mod, cx),
-        onSyncCursorRange: () => this.syncComposerCursorRange(),
+        onVerticalKey: (dir, cx) => this.handleComposerVerticalKey(dir, cx),
+        onSyncCursorRange: (_cx, opts) => this.syncComposerCursorRange(opts),
       });
     }
 

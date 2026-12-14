@@ -1,4 +1,5 @@
 export const PROMPT_HISTORY_LIMIT = 200;
+export const THISCLOUD_PROMPT_HISTORY_SCHEMA = "thiscloud.prompt-history/v1";
 
 const ATTACHMENTS_BLOCK_RE = /^(?:>\s*)?Adjuntos referenciados por ID[^\n]*\n(?:- \[[^\n]*\n)+(?:Nota para audio\/video:[^\n]*\n)?\s*/i;
 const GPUI_ATTACHED_FILES_RE = /^Attached files:\n(?:- [^\n]*\n)+\s*/i;
@@ -63,6 +64,79 @@ export function extractUserPromptsFromSessionJsonl(jsonlRaw, limit = PROMPT_HIST
     out.push(text);
   }
   return out.length > cap ? out.slice(out.length - cap) : out;
+}
+
+/**
+ * Parses a compact `<desktopDir>/thiscloud-history/<slug>.json` payload exported by
+ * `thiscloud-herdr-tui-sync.js`, sanitizing and deduplicating consecutive prompts.
+ */
+export function parseSessionPromptHistoryPayload(raw, limit = PROMPT_HISTORY_LIMIT) {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object") return [];
+  if (parsed.schema && parsed.schema !== THISCLOUD_PROMPT_HISTORY_SCHEMA) return [];
+  if (!Array.isArray(parsed.prompts)) return [];
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : PROMPT_HISTORY_LIMIT;
+  const out = [];
+  for (const item of parsed.prompts) {
+    const clean = stripSyntheticPromptHeaders(item);
+    if (!clean) continue;
+    if (out.length > 0 && out[out.length - 1] === clean) continue;
+    out.push(clean);
+  }
+  return out.length > cap ? out.slice(out.length - cap) : out;
+}
+
+/**
+ * Moves a plain cursor vertically by one logical `\n`-delimited line while preserving
+ * the column offset (clamped to the target line length). Used when GPUI `up`/`down`
+ * actions are intercepted for composer history/autocomplete and the user is navigating
+ * inside a multiline message.
+ */
+export function moveCaretByLine(value, range, direction) {
+  const text = typeof value === "string" ? value : "";
+  const fallback = { start: text.length, end: text.length };
+  const curr = range && typeof range.start === "number" && typeof range.end === "number"
+    ? {
+        start: Math.max(0, Math.min(text.length, range.start)),
+        end: Math.max(0, Math.min(text.length, range.end)),
+      }
+    : fallback;
+  if (direction !== "up" && direction !== "down") {
+    return { moved: false, range: curr };
+  }
+  const offset = direction === "up" ? curr.start : curr.end;
+  const lines = text.split("\n");
+  if (lines.length <= 1) {
+    return { moved: false, range: curr };
+  }
+  const starts = [];
+  let pos = 0;
+  for (const line of lines) {
+    starts.push(pos);
+    pos += line.length + 1;
+  }
+  let lineIdx = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineStart = starts[i];
+    const lineEnd = lineStart + lines[i].length;
+    if (offset >= lineStart && offset <= lineEnd) {
+      lineIdx = i;
+      break;
+    }
+  }
+  const targetIdx = direction === "up" ? lineIdx - 1 : lineIdx + 1;
+  if (targetIdx < 0 || targetIdx >= lines.length) {
+    return { moved: false, range: curr };
+  }
+  const col = offset - starts[lineIdx];
+  const nextOffset = starts[targetIdx] + Math.min(col, lines[targetIdx].length);
+  return { moved: true, range: { start: nextOffset, end: nextOffset } };
 }
 
 export function createPromptHistory(initialEntries = []) {
@@ -173,6 +247,7 @@ export function shouldTriggerHistoryNavigation({
   prevRange = null,
   currRange = null,
   browsing = false,
+  caretUntouchedInHistory = false,
   acOpen = false,
   acMode = null,
   hasAttachments = false,
@@ -184,6 +259,7 @@ export function shouldTriggerHistoryNavigation({
   if (acOpen && acMode === "file") return false;
   if (acOpen && !browsing) return false;
   if (direction === "down" && !browsing) return false;
+  if (browsing && caretUntouchedInHistory) return true;
 
   const text = typeof value === "string" ? value : "";
   const curr = currRange && typeof currRange.start === "number" && typeof currRange.end === "number"
