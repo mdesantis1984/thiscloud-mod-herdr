@@ -68,87 +68,146 @@ function resolveMascotColor(accentRole, t, doneColor, warnColor) {
 }
 
 /**
- * Renders the full-height 3D chibi AI Mascot avatar anchored cleanly beside the composer card.
- * While active/thinking, a GPU-accelerated glowing light beam orbits the entire rounded border
- * and changes color automatically when a subagent takes over. Zero CPU/GPU cost when idle.
+ * Builds a theme-tinted crackling electric arc PathBuilder between the two extended
+ * mascot antenna tips (`x1..x2`, `y`) for live GPUI overlay rendering.
+ */
+function buildAntennaElectricPath(frameIndex, strokeWidth, { x1 = 24, x2 = 84, baseY = 17, amp = 7.5, offset = 0 } = {}) {
+  if (typeof PathBuilder?.stroke !== "function") return null;
+  const pb = PathBuilder.stroke(strokeWidth);
+  const segments = 7;
+  const seed = (Number(frameIndex) || 0) * 1.7 + offset;
+  pb.move_to(x1, baseY);
+  for (let i = 1; i < segments; i += 1) {
+    const t = i / segments;
+    const env = Math.sin(t * Math.PI);
+    const wave = Math.sin(seed * 2.3 + i * 2.9) * 0.65 + Math.cos(seed * 3.1 - i * 3.7) * 0.35;
+    const px = x1 + (x2 - x1) * t;
+    const py = baseY - 2.5 * env + wave * amp * env;
+    pb.line_to(px, py);
+  }
+  pb.line_to(x2, baseY);
+  return pb.build();
+}
+
+function withAlphaHex(color, alphaHex) {
+  if (typeof color !== "string") return `#f29bb2${alphaHex}`;
+  const clean = color.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) return `${clean}${alphaHex}`;
+  if (/^#[0-9a-fA-F]{8}$/.test(clean)) return `${clean.slice(0, 7)}${alphaHex}`;
+  return clean;
+}
+
+/**
+ * Renders the borderless 3D-shaded chibi AI Mascot avatar floating cleanly beside the
+ * composer card — zero outer box, zero border beam. While thinking/working, a fluid
+ * 12-frame RGBA PNG sequence animates extended antennas + articulated arms alongside
+ * a live theme-colored GPUI electric arc crackling between both antenna tips.
  */
 function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
   const active = Boolean(mascot?.active);
   const roleColor = resolveMascotColor(mascot?.accentRole, t, doneColor, warnColor);
   const iconPath = mascot?.icon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-orchestrator-idle.png";
-  const beamPath = mascot?.beamIcon ?? "mods/thiscloud-gentle-panel/icons/mascots/avatar-border-beam.svg";
   const badgeCount = typeof mascot?.count === "number" && mascot.count > 1 ? mascot.count : 0;
+  const frameIdx = typeof mascot?.frameIndex === "number" ? mascot.frameIndex : 0;
+  const canPaintPath = typeof globalThis.window?.paint_path === "function";
+
+  const electricHalo = active && canPaintPath
+    ? buildAntennaElectricPath(frameIdx, 5.2, { amp: 7.5, offset: 0.4 })
+    : null;
+  const electricCore = active && canPaintPath
+    ? buildAntennaElectricPath(frameIdx, 1.8, { amp: 7.5, offset: 0.4 })
+    : null;
+  const electricFork = active && canPaintPath
+    ? buildAntennaElectricPath(frameIdx, 1.1, { amp: 5.2, offset: 4.1 })
+    : null;
+
+  const spriteLayer = div()
+    .id("composer-mascot-sprite")
+    .relative()
+    .w(108)
+    .h(108)
+    .flex()
+    .items_center()
+    .justify_center()
+    .when(active, (el) =>
+      el.loop("top", { from: 0, to: -3.5, period: 1100, easing: "ease_in_out" }),
+    )
+    .child(
+      mascot?.isImage !== false
+        ? image(iconPath).size(108)
+        : svg(iconPath).size(44).text_color(active ? roleColor : t.muted),
+    )
+    .when(Boolean(electricHalo), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(electricHalo, withAlphaHex(roleColor, "55"))
+          .absolute()
+          .top(0)
+          .left(0)
+          .size_full(),
+      ),
+    )
+    .when(Boolean(electricCore), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(electricCore, withAlphaHex(roleColor, "dd"))
+          .absolute()
+          .top(0)
+          .left(0)
+          .size_full(),
+      ),
+    )
+    .when(Boolean(electricFork), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(electricFork, "#ffffffcc")
+          .absolute()
+          .top(0)
+          .left(0)
+          .size_full(),
+      ),
+    );
 
   return div()
     .id("composer-mascot-avatar")
     .relative()
-    .w(104)
+    .w(108)
     .h_full()
     .flex_none()
-    .rounded(18)
-    .overflow_hidden()
-    .p(active ? 2.5 : 1)
-    .bg(active ? (t.raised ?? t.border) : t.border)
+    .flex()
+    .items_center()
+    .justify_center()
     .cursor_pointer()
-    .hover((s) => s.opacity(0.96))
+    .hover((s) => s.opacity(0.95))
     .tooltip(mascot?.tooltip ?? "Agente en reposo")
     .on_mouse_down("left", stopMouseDown)
     .on_click((_e, cx) => onMascotClick?.(mascot, cx))
-    // GPU-accelerated traveling light beam orbiting the avatar frame while thinking/working
-    .when(active, (el) =>
+    .child(spriteLayer)
+    .when(active && Boolean(mascot?.roleTitle), (el) =>
       el.child(
         div()
-          .id("composer-mascot-border-beam")
           .absolute()
-          .top(0)
-          .left(0)
-          .size_full()
+          .bottom(2)
+          .left(4)
+          .right(4)
+          .px(6)
+          .py(1.5)
+          .rounded(8)
+          .bg(withAlphaHex(t.background ?? "#140b13", "d8"))
+          .border(1)
+          .border_color(withAlphaHex(roleColor, "55"))
           .flex()
           .items_center()
           .justify_center()
-          .child(svg(beamPath).size(172).text_color(roleColor).spin(1800)),
-      ),
-    )
-    // Inner clipped avatar container masking the beam center so only the glowing perimeter shows
-    .child(
-      div()
-        .relative()
-        .size_full()
-        .rounded(active ? 15.5 : 17)
-        .overflow_hidden()
-        .bg("#201420")
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-          mascot?.isImage !== false
-            ? image(iconPath).size_full().rounded(active ? 15.5 : 17)
-            : svg(iconPath).size(42).text_color(active ? roleColor : t.muted),
-        )
-        .when(active && Boolean(mascot?.roleTitle), (el) =>
-          el.child(
+          .child(
             div()
-              .absolute()
-              .bottom(4)
-              .left(5)
-              .right(5)
-              .px(5)
-              .py(1)
-              .rounded(7)
-              .bg("#1a101ae0")
-              .flex()
-              .items_center()
-              .justify_center()
-              .child(
-                div()
-                  .truncate()
-                  .text_size(9.5)
-                  .font_semibold()
-                  .text_color(roleColor)
-                  .child(badgeCount > 0 ? `${mascot.roleTitle} +${badgeCount - 1}` : mascot.roleTitle),
-              ),
+              .truncate()
+              .text_size(9.5)
+              .font_semibold()
+              .text_color(roleColor)
+              .child(badgeCount > 0 ? `${mascot.roleTitle} +${badgeCount - 1}` : mascot.roleTitle),
           ),
-        ),
+      ),
     );
 }
 

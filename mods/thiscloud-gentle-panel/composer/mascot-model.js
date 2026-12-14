@@ -1,5 +1,18 @@
 const MASCOT_ICON_BASE = "mods/thiscloud-gentle-panel/icons/mascots";
 export const MASCOT_BORDER_BEAM_ICON = `${MASCOT_ICON_BASE}/avatar-border-beam.svg`;
+export const MASCOT_ACTIVE_FRAME_INTERVAL_MS = 95;
+
+function numberedFrames(prefix, count, firstOverride = null) {
+  const out = [];
+  for (let i = 1; i <= count; i += 1) {
+    if (i === 1 && firstOverride) {
+      out.push(`${MASCOT_ICON_BASE}/${firstOverride}`);
+    } else {
+      out.push(`${MASCOT_ICON_BASE}/${prefix}-${String(i).padStart(2, "0")}.png`);
+    }
+  }
+  return out;
+}
 
 const MASCOT_DEFS = {
   orchestrator: {
@@ -7,54 +20,45 @@ const MASCOT_DEFS = {
     accentRole: "accent",
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-orchestrator-idle.png`,
-    frames: [
-      `${MASCOT_ICON_BASE}/mascot-orchestrator-think.png`,
-      `${MASCOT_ICON_BASE}/mascot-orchestrator-code.png`,
-      `${MASCOT_ICON_BASE}/mascot-orchestrator-scan.png`,
-      `${MASCOT_ICON_BASE}/mascot-orchestrator-work.png`,
-      `${MASCOT_ICON_BASE}/mascot-orchestrator-idea.png`,
-    ],
+    idleFrames: numberedFrames("mascot-orchestrator-idle", 6, "mascot-orchestrator-idle.png"),
+    frames: numberedFrames("mascot-orchestrator-think", 12),
   },
   explorer: {
     title: "Explorer",
     accentRole: "info",
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-explorer.png`,
-    frames: [
-      `${MASCOT_ICON_BASE}/mascot-explorer.png`,
-    ],
+    frames: numberedFrames("mascot-explorer", 6, "mascot-explorer.png"),
   },
   worker: {
     title: "Worker",
     accentRole: "warning",
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-worker.png`,
-    frames: [
-      `${MASCOT_ICON_BASE}/mascot-worker.png`,
-    ],
+    frames: numberedFrames("mascot-worker", 6, "mascot-worker.png"),
   },
   verifier: {
     title: "Verifier",
     accentRole: "done",
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-verifier.png`,
-    frames: [
-      `${MASCOT_ICON_BASE}/mascot-verifier.png`,
-    ],
+    frames: numberedFrames("mascot-verifier", 6, "mascot-verifier.png"),
   },
   tools: {
     title: "Herramientas",
     accentRole: "tools",
     isImage: true,
     idleIcon: `${MASCOT_ICON_BASE}/mascot-tools.png`,
-    frames: [
-      `${MASCOT_ICON_BASE}/mascot-tools.png`,
-    ],
+    frames: numberedFrames("mascot-tools", 6, "mascot-tools.png"),
   },
 };
 
 export function getOrchestratorWorkFrameCount() {
   return MASCOT_DEFS.orchestrator.frames.length;
+}
+
+export function getMascotRoleFrameCount(role = "orchestrator") {
+  return MASCOT_DEFS[role]?.frames?.length ?? 0;
 }
 
 function cleanText(value) {
@@ -168,6 +172,9 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
     const detailText = current.detail ? ` — ${current.detail.slice(0, 72)}` : "";
     return {
       active: true,
+      borderless: true,
+      electricArc: true,
+      frameIndex,
       kind: current.kind,
       isImage: Boolean(def.isImage),
       icon: pickMascotFrame(def, frameIndex),
@@ -189,6 +196,9 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
     const toolLabel = cleanText(tool.label) || cleanText(tool.name) || cleanText(tool.tool) || "Herramienta";
     return {
       active: true,
+      borderless: true,
+      electricArc: true,
+      frameIndex,
       kind: "tools",
       isImage: Boolean(def.isImage),
       icon: pickMascotFrame(def, frameIndex),
@@ -216,6 +226,9 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
     const statusLabel = cleanText(activity.phaseLabel) || cleanText(activity.label) || "Trabajando…";
     return {
       active: true,
+      borderless: true,
+      electricArc: true,
+      frameIndex,
       kind: "orchestrator",
       isImage: Boolean(def.isImage),
       icon: pickMascotFrame(def, frameIndex),
@@ -233,6 +246,9 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
   const def = MASCOT_DEFS.orchestrator;
   return {
     active: false,
+    borderless: true,
+    electricArc: false,
+    frameIndex: 0,
     kind: "orchestrator",
     isImage: Boolean(def.isImage),
     icon: def.idleIcon,
