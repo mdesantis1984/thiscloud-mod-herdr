@@ -29,7 +29,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-const VOICE_STATUS_PREVIEW_RE = /^(?:Preparando|Escuchando|Finalizando|Transcribiendo|Grabando\b)/i;
+const VOICE_STATUS_PREVIEW_RE = /^(?:Preparando|Escuchando|Finalizando|Transcribiendo|Grabando|Cambiando|Cargando|Iniciando)\b/i;
 
 export function isStatusVoicePreview(text) {
   if (typeof text !== "string") return true;
@@ -207,7 +207,7 @@ async function main() {
       if (nextState === "idle" && (stopSent || cancelSent)) {
         setTimeout(() => {
           if (!settled) void finish(!cancelSent, finalText, finalError);
-        }, 120);
+        }, 260);
       }
     },
     level: (lvl) => {

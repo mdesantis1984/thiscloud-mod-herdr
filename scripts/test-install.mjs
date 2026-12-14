@@ -159,3 +159,40 @@ test("install.mjs --uninstall ignores relative/repo-root manifest agentDirs and 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("install.mjs merges layout:thiscloud-herdr F8 voice binding into keys.json preserving user keys and cleanly removes only managed binding on --uninstall", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-keys-"));
+  try {
+    const keysPath = path.join(tmp, "keys.json");
+    fs.writeFileSync(
+      keysPath,
+      JSON.stringify(
+        {
+          global: { f2: "tab.rename", "ctrl-shift-p": "app.palette" },
+          terminal: { "ctrl-v": "terminal.paste_image" },
+          "layout:thiscloud-herdr": { "alt-x": "custom.action" },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+
+    runInstall(["--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
+    const installed = JSON.parse(fs.readFileSync(keysPath, "utf8"));
+    assert.equal(installed["layout:thiscloud-herdr"].f8, "thiscloud-gentle-panel.voice-toggle");
+    assert.equal(installed["layout:thiscloud-herdr"]["alt-x"], "custom.action");
+    assert.equal(installed.global.f2, "tab.rename");
+    assert.equal(installed.terminal["ctrl-v"], "terminal.paste_image");
+
+    const status = runInstall(["--status", "--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
+    assert.match(status, /keys\.json.*f8.*ok/i);
+
+    runInstall(["--uninstall", "--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
+    const afterUninstall = JSON.parse(fs.readFileSync(keysPath, "utf8"));
+    assert.equal(afterUninstall["layout:thiscloud-herdr"]?.f8, undefined);
+    assert.equal(afterUninstall["layout:thiscloud-herdr"]["alt-x"], "custom.action");
+    assert.equal(afterUninstall.global.f2, "tab.rename");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

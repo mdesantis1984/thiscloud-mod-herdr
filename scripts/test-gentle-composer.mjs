@@ -197,6 +197,8 @@ import {
   mergeVoiceTranscript,
   parseVoiceBridgeResult,
   sanitizeVoiceUnitId,
+  shouldConsumeEnterForVoice,
+  shouldIgnoreDuplicateVoiceToggle,
 } from "../mods/thiscloud-gentle-panel/composer/voice-isolation.js";
 
 test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
@@ -2094,4 +2096,39 @@ test("TMH-19 T3 (S3, S4): cursor moves to end on voice dictation/focus return an
     viewSrc,
     /composer-att-remove-\$\{item\.uid\}[\s\S]*?\.on_click\(\(_e,\s*cx\)\s*=>\s*\{\s*cx\.stop_propagation\(\);\s*onRemoveAttachment\?\.\(item\.uid,\s*cx\);\s*\}\)/,
   );
+});
+
+test("TMH-19 T4 (S5): exclusive Herdr voice dictation lifecycle (F8/Enter stop -> show in input -> 2nd Enter submit) and global nextCommand() wiring", () => {
+  // Recording/starting -> Enter stops recording instead of submitting
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "starting", stopping: false, justCompletedAt: 0, now: 1000 }), "stop");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "recording", stopping: false, justCompletedAt: 0, now: 1000 }), "stop");
+  // Already stopping/transcribing -> Enter is swallowed (never submits, never cancels)
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "recording", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "stopping", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "transcribing", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  // Right after transcript lands (<350ms) -> swallow stray closing Enter so text stays visible in input
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 900, now: 1050 }), "swallow");
+  // After cooldown -> second Enter submits normally
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 500, now: 1050 }), "pass");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 0, now: 1050 }), "pass");
+
+  // Debounce prevents F8 double-toggle when both keys.json nextCommand and local keydown fire
+  assert.equal(shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: 1000, now: 1120 }), true);
+  assert.equal(shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: 1000, now: 1300 }), false);
+
+  // Voice bridge status preview filter ignores transient engine switch notices
+  assert.equal(isStatusVoicePreview("Cambiando a Whisper…"), true);
+  assert.equal(isStatusVoicePreview("Cargando modelo…"), true);
+  assert.equal(isStatusVoicePreview("hola mundo desde voz"), false);
+
+  // Global nextCommand() loop wired ONLY inside composerMode with voice-toggle/voice-cancel
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bnextCommand\b/);
+  assert.match(mainSrc, /cmd === "voice-toggle"/);
+  assert.match(mainSrc, /shouldConsumeEnterForVoice\(/);
+  assert.match(mainSrc, /shouldIgnoreDuplicateVoiceToggle\(/);
+  assert.match(mainSrc, /justCompletedAt = Date\.now\(\)/);
 });

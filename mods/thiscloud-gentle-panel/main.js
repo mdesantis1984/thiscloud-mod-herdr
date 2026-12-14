@@ -11,6 +11,7 @@ import {
   hc,
   home,
   layout,
+  nextCommand,
   openOverlay,
   panes,
   pickFiles,
@@ -70,6 +71,8 @@ import {
   buildIsolatedVoiceLaunch,
   mergeVoiceTranscript,
   parseVoiceBridgeResult,
+  shouldConsumeEnterForVoice,
+  shouldIgnoreDuplicateVoiceToggle,
 } from "./composer/voice-isolation.js";
 import {
   CONTEXT_POPOVER_DIMENSIONS,
@@ -959,7 +962,21 @@ export default class ThiscloudGentlePanel extends View {
         cancelFile: null,
         stateFile: null,
         pollTimer: null,
+        lastToggleAt: 0,
+        justCompletedAt: 0,
       };
+      if (!checking() && typeof nextCommand === "function") {
+        cx.spawn(async (innerCx) => {
+          for (;;) {
+            const cmd = String(await nextCommand());
+            if (cmd === "voice-toggle") {
+              this.handleComposerVoiceToggle(innerCx);
+            } else if (cmd === "voice-cancel") {
+              this.handleComposerVoiceCancel(innerCx);
+            }
+          }
+        });
+      }
       this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 4 });
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
@@ -1015,8 +1032,17 @@ export default class ThiscloudGentlePanel extends View {
       });
       this.composerInput.on("submit", (e, cx) => {
         if (e?.shift) return;
-        if (this.voice && this.voice.state !== "idle" && this.voice.state !== "error") {
+        const voiceEnter = shouldConsumeEnterForVoice({
+          voiceState: this.voice?.state,
+          stopping: Boolean(this.voice?.stopping),
+          justCompletedAt: this.voice?.justCompletedAt ?? 0,
+          now: Date.now(),
+        });
+        if (voiceEnter === "stop") {
           this.handleComposerVoiceToggle(cx);
+          return;
+        }
+        if (voiceEnter === "swallow") {
           return;
         }
         if (this.composerAc?.open && !e?.secondary) {
@@ -3029,8 +3055,10 @@ export default class ThiscloudGentlePanel extends View {
     const cancelFile = v.cancelFile;
     this.stopVoiceStatePolling();
     v.state = "idle";
+    v.stopping = false;
     v.preview = "";
     v.level = 0;
+    this.focusComposerInputAtEnd(cx);
     cx.notify();
     if (cancelFile) {
       cx.spawn(async () => {
@@ -3042,8 +3070,14 @@ export default class ThiscloudGentlePanel extends View {
   handleComposerVoiceToggle(cx) {
     const v = this.voice;
     if (!v) return;
+    const now = Date.now();
+    if (shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: v.lastToggleAt ?? 0, now })) {
+      return;
+    }
+    v.lastToggleAt = now;
     // Second press while active -> stop recording and transcribe (guard duplicate clicks while stopping).
     if (v.state !== "idle" && v.state !== "error") {
+      this.focusComposerInputAtEnd(cx);
       if (v.stopping) return;
       v.stopping = true;
       v.preview = "Transcribiendo…";
@@ -3070,6 +3104,7 @@ export default class ThiscloudGentlePanel extends View {
 
     v.state = "starting";
     v.stopping = false;
+    v.justCompletedAt = 0;
     v.level = 0;
     v.preview = "Preparando micrófono…";
     v.error = null;
@@ -3146,6 +3181,7 @@ export default class ThiscloudGentlePanel extends View {
           this.composerText = nextValue;
           this.composerInput.set_value(nextValue);
           v.error = null;
+          v.justCompletedAt = Date.now();
           this.focusComposerInputAtEnd(innerCx);
           innerCx.notify();
         } else if (parsed.error) {
@@ -3403,6 +3439,19 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerSubmit(cx) {
     if (!this.composerMode || !this.composerInput || this.composerSending) return;
+    const voiceEnter = shouldConsumeEnterForVoice({
+      voiceState: this.voice?.state,
+      stopping: Boolean(this.voice?.stopping),
+      justCompletedAt: this.voice?.justCompletedAt ?? 0,
+      now: Date.now(),
+    });
+    if (voiceEnter === "stop") {
+      this.handleComposerVoiceToggle(cx);
+      return;
+    }
+    if (voiceEnter === "swallow") {
+      return;
+    }
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const rawText = this.composerInput.value() || this.composerText || "";
     const prompt = normalizeComposerPrompt(rawText);

@@ -12,6 +12,60 @@ const THEMES = ["rosefall-pink.json"];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
+export const HERDR_LAYOUT_KEY_SECTION = "layout:thiscloud-herdr";
+export const HERDR_VOICE_KEY = "f8";
+export const HERDR_VOICE_ACTION = "thiscloud-gentle-panel.voice-toggle";
+
+export function mergeHerdrKeysConfig(existingRaw, { remove = false } = {}) {
+  let doc = {};
+  if (typeof existingRaw === "string" && existingRaw.trim()) {
+    const parsed = JSON.parse(existingRaw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("keys.json must be a JSON object");
+    }
+    doc = parsed;
+  }
+  const existingSection = doc[HERDR_LAYOUT_KEY_SECTION];
+  const section =
+    existingSection && typeof existingSection === "object" && !Array.isArray(existingSection)
+      ? { ...existingSection }
+      : {};
+  let changed = false;
+
+  if (remove) {
+    if (section[HERDR_VOICE_KEY] === HERDR_VOICE_ACTION) {
+      delete section[HERDR_VOICE_KEY];
+      changed = true;
+    }
+    if (Object.keys(section).length > 0) {
+      doc[HERDR_LAYOUT_KEY_SECTION] = section;
+    } else if (HERDR_LAYOUT_KEY_SECTION in doc) {
+      delete doc[HERDR_LAYOUT_KEY_SECTION];
+      changed = true;
+    }
+  } else if (section[HERDR_VOICE_KEY] !== HERDR_VOICE_ACTION) {
+    section[HERDR_VOICE_KEY] = HERDR_VOICE_ACTION;
+    doc[HERDR_LAYOUT_KEY_SECTION] = section;
+    changed = true;
+  }
+
+  return {
+    changed,
+    content: `${JSON.stringify(doc, null, 2)}\n`,
+    doc,
+  };
+}
+
+function hasManagedVoiceKeybinding(target) {
+  try {
+    const keysPath = path.join(target, "keys.json");
+    if (!fs.existsSync(keysPath)) return false;
+    const parsed = JSON.parse(fs.readFileSync(keysPath, "utf8"));
+    return parsed?.[HERDR_LAYOUT_KEY_SECTION]?.[HERDR_VOICE_KEY] === HERDR_VOICE_ACTION;
+  } catch {
+    return false;
+  }
+}
 
 function expandPath(candidate, homeDir) {
   if (typeof candidate !== "string") return null;
@@ -206,6 +260,9 @@ function showStatus(target, agentDirs) {
   for (const m of MODS) {
     console.log(`  mod mods/${m}: ${fs.existsSync(path.join(target, "mods", m, "main.js")) ? "ok" : "missing"}`);
   }
+  console.log(
+    `  keys.json ${HERDR_LAYOUT_KEY_SECTION}.${HERDR_VOICE_KEY}: ${hasManagedVoiceKeybinding(target) ? "ok" : "missing"}`,
+  );
   for (const agentDir of agentDirs) {
     for (const ext of PI_EXTENSIONS) {
       console.log(`  pi extension ${path.join(agentDir, "extensions", ext)}: ${fs.existsSync(path.join(agentDir, "extensions", ext)) ? "ok" : "missing"}`);
@@ -248,6 +305,23 @@ function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
     } else {
       fs.rmSync(p, { recursive: true, force: true });
       console.log(`removed ${p}`);
+    }
+  }
+  const keysPath = path.join(target, "keys.json");
+  if (fs.existsSync(keysPath)) {
+    try {
+      const existing = fs.readFileSync(keysPath, "utf8");
+      const merged = mergeHerdrKeysConfig(existing, { remove: true });
+      if (merged.changed) {
+        if (dryRun) {
+          console.log(`[dry-run] remove ${HERDR_LAYOUT_KEY_SECTION}.${HERDR_VOICE_KEY} from ${keysPath}`);
+        } else {
+          fs.writeFileSync(keysPath, merged.content, "utf8");
+          console.log(`updated ${keysPath}`);
+        }
+      }
+    } catch {
+      // Never corrupt user-owned keys.json if malformed.
     }
   }
 }
@@ -308,6 +382,19 @@ function install(target, agentDirs, dryRun) {
       copyDirClean(step.src, step.dest);
     }
     console.log(`installed ${step.dest}`);
+  }
+
+  const keysPath = path.join(target, "keys.json");
+  const existingKeys = fs.existsSync(keysPath) ? fs.readFileSync(keysPath, "utf8") : "";
+  const mergedKeys = mergeHerdrKeysConfig(existingKeys, { remove: false });
+  if (dryRun) {
+    console.log(`[dry-run] merge ${HERDR_LAYOUT_KEY_SECTION}.${HERDR_VOICE_KEY} -> ${keysPath}`);
+  } else {
+    fs.mkdirSync(path.dirname(keysPath), { recursive: true });
+    if (!fs.existsSync(keysPath) || mergedKeys.changed) {
+      fs.writeFileSync(keysPath, mergedKeys.content, "utf8");
+      console.log(`updated ${keysPath}`);
+    }
   }
 
   if (!dryRun) {
