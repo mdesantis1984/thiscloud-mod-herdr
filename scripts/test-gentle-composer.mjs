@@ -39,6 +39,7 @@ import {
   buildThiscloudReloadCredentialsAction,
   buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
+  createHerdrSleep,
   dispatchApplyProfile,
   dispatchSubmitCommand,
   dispatchThiscloudClearProfile,
@@ -2131,4 +2132,75 @@ test("TMH-19 T4 (S5): exclusive Herdr voice dictation lifecycle (F8/Enter stop -
   assert.match(mainSrc, /shouldConsumeEnterForVoice\(/);
   assert.match(mainSrc, /shouldIgnoreDuplicateVoiceToggle\(/);
   assert.match(mainSrc, /justCompletedAt = Date\.now\(\)/);
+});
+
+test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidden setTimeout) and handleComposerSubmit falls back safely on synthetic question_open", async () => {
+  // Simulate Herdr QuickJS where setTimeout throws synchronously
+  const realSetTimeout = globalThis.setTimeout;
+  let timerCalls = 0;
+  const fakeCx = {
+    timer: {
+      after(_ms, cb) {
+        timerCalls += 1;
+        queueMicrotask(cb);
+      },
+    },
+  };
+  let attempts = 0;
+  try {
+    globalThis.setTimeout = () => {
+      throw new Error("`setTimeout` is not available in the shell: use cx.timer.after(ms, callback)");
+    };
+    const receipt = await waitForActionResult(
+      "/var/lib/thiscloud-test/outbox/act_1.json",
+      async () => {
+        attempts += 1;
+        if (attempts < 3) return null;
+        return JSON.stringify({ ok: true, result: { queued: false } });
+      },
+      { timeoutMs: 500, intervalMs: 20, cx: fakeCx },
+    );
+    assert.equal(receipt.ok, true);
+    assert.equal(attempts, 3);
+    assert.ok(timerCalls >= 2, `expected cx.timer.after to be used, got ${timerCalls}`);
+
+    // Direct createHerdrSleep(fakeCx) must also avoid setTimeout
+    const sleep = createHerdrSleep(fakeCx);
+    await sleep(10);
+    assert.ok(timerCalls >= 3);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  // Zero bare setTimeout/setInterval in Herdr QuickJS main.js
+  assert.doesNotMatch(mainSrc, /\bsetTimeout\s*\(/);
+  assert.doesNotMatch(mainSrc, /\bsetInterval\s*\(/);
+
+  // Every waitForActionResult(...) call in main.js must pass cx or sleepFn
+  const waitCalls = [...mainSrc.matchAll(/waitForActionResult\(([\s\S]*?)\);/g)];
+  assert.ok(waitCalls.length >= 10, `expected >= 10 waitForActionResult calls, found ${waitCalls.length}`);
+  for (const match of waitCalls) {
+    assert.match(
+      match[1],
+      /\b(?:cx|sleepFn)\b/,
+      `waitForActionResult call missing cx/sleepFn: ${match[0].slice(0, 140)}`,
+    );
+  }
+
+  // handleComposerSubmit must catch unexpected errors (never drop user text) and fall back through
+  // dispatchSubmitCommand + dispatchMultimodalPrompt when send_prompt rejects synthetic question_open
+  const submitMatch = mainSrc.match(/handleComposerSubmit\(cx\)\s*\{[\s\S]*?\n  \}\n\n  handleComposerStop/);
+  assert.ok(submitMatch, "handleComposerSubmit block not found");
+  const submitSrc = submitMatch[0];
+  assert.match(submitSrc, /\}\s*catch\s*\{/);
+  assert.match(submitSrc, /dispatchSubmitCommand\(snapshot,\s*finalPrompt,\s*writeTextFile\)/);
+  // Plain text fallback via dispatchSubmitCommand must not be gated exclusively on isSlashOrBang
+  assert.doesNotMatch(
+    submitSrc,
+    /if\s*\(!delivered\s*&&\s*isSlashOrBang\s*&&\s*!hasPendingQuestion\s*&&\s*snapshot\s*&&\s*finalPrompt\)\s*\{\s*const cmdRes = await dispatchSubmitCommand/,
+  );
 });

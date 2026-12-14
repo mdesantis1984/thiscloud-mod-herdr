@@ -57,14 +57,41 @@ export function buildOutboxActionPath(agentDir, sessionId, actionId) {
   return `${cleanDir}/desktop/outbox/${slug}/${actionId.trim()}.json`;
 }
 
+/**
+ * Returns a Herdr QuickJS-compatible async sleep helper (`cx.timer.after`), falling back
+ * to `globalThis.setTimeout` in Node.js test environments without ever throwing when
+ * `setTimeout` is unavailable in the Herdr shell.
+ */
+export function createHerdrSleep(cx) {
+  if (typeof cx?.timer?.after === "function") {
+    return (ms) =>
+      new Promise((resolve) => {
+        cx.timer.after(Math.max(0, Number(ms) || 0), () => resolve());
+      });
+  }
+  return (ms) =>
+    new Promise((resolve) => {
+      if (typeof globalThis.setTimeout === "function") {
+        try {
+          globalThis.setTimeout(resolve, Math.max(0, Number(ms) || 0));
+          return;
+        } catch {
+          // Herdr QuickJS throws if setTimeout is called without cx.timer.after.
+        }
+      }
+      resolve();
+    });
+}
+
 export async function waitForActionResult(
   outboxPath,
   readTextFile,
-  { timeoutMs = 650, intervalMs = 80, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+  { timeoutMs = 650, intervalMs = 80, sleepFn, cx } = {},
 ) {
   if (!outboxPath || typeof readTextFile !== "function") {
     return { ok: false, error: null, timedOut: true };
   }
+  const sleep = typeof sleepFn === "function" ? sleepFn : createHerdrSleep(cx);
   const deadline = Date.now() + Math.max(0, timeoutMs);
   while (Date.now() <= deadline) {
     try {
@@ -84,7 +111,7 @@ export async function waitForActionResult(
       // File may not exist yet or still be written.
     }
     if (Date.now() >= deadline) break;
-    await sleepFn(intervalMs);
+    await sleep(intervalMs);
   }
   return { ok: false, error: null, timedOut: true };
 }

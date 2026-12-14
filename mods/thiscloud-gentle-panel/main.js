@@ -30,6 +30,7 @@ import {
 import {
   buildThiscloudModelsCatalogPath,
   buildThiscloudPromptHistoryPath,
+  createHerdrSleep,
   dispatchApplyProfile,
   dispatchCancelSubagent,
   dispatchRefreshUsage,
@@ -980,7 +981,7 @@ export default class ThiscloudGentlePanel extends View {
       this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 4 });
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
-        const next = this.composerInput.value();
+        const next = this.composerInput.value() ?? "";
         if (
           this.composerPreservedRemoval
           && shouldRestoreClearedComposerText({
@@ -1207,13 +1208,14 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     const targetTerminal = cp.terminal;
     const snap = cp.snapshot;
-    cx.spawn(async () => {
+    cx.spawn(async (innerCx) => {
       if (snap) {
         const res = await dispatchSubmitCommand(snap, "/compact", writeTextFile);
         if (res.ok && res.outboxPath) {
           const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
             timeoutMs: 1200,
             intervalMs: 60,
+            cx: innerCx,
           });
           if (receipt?.ok) return;
         }
@@ -1801,6 +1803,7 @@ export default class ThiscloudGentlePanel extends View {
           const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
             timeoutMs: 1800,
             intervalMs: 60,
+            cx: innerCx,
           });
           if (receipt?.ok && receipt.result?.provider && receipt.result?.modelId && sid) {
             SHARED_FEED_CACHE.optimisticModel.set(sid, {
@@ -1890,10 +1893,14 @@ export default class ThiscloudGentlePanel extends View {
     const pv = this.providersModal;
     if (!pv) return;
     if (pv.snapshot) {
-      cx.spawn(async () => {
+      cx.spawn(async (innerCx) => {
         const dispatch = await dispatchThiscloudReloadCredentials(pv.snapshot, writeTextFile).catch(() => null);
         if (dispatch?.ok && dispatch.outboxPath) {
-          await waitForActionResult(dispatch.outboxPath, readTextFile, { timeoutMs: 2000, intervalMs: 70 }).catch(() => null);
+          await waitForActionResult(dispatch.outboxPath, readTextFile, {
+            timeoutMs: 2000,
+            intervalMs: 70,
+            cx: innerCx,
+          }).catch(() => null);
         }
         setShared(COMPOSER_POPUP_ACTION_KEY, {
           t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -2066,10 +2073,10 @@ export default class ThiscloudGentlePanel extends View {
       const cancelPath = flow.cancelPath;
       const responsePath = flow.responsePath;
       const runDir = flow.runDir;
-      cx.spawn(async () => {
+      cx.spawn(async (innerCx) => {
         await exec("rm", ["-f", "--", responsePath]).catch(() => {});
         await writeTextFile(cancelPath, "cancel\n", null).catch(() => {});
-        await new Promise((r) => setTimeout(r, 350));
+        await createHerdrSleep(innerCx)(350);
         await exec("rm", ["-rf", "--", runDir]).catch(() => {});
       });
     }
@@ -2332,6 +2339,7 @@ export default class ThiscloudGentlePanel extends View {
         const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
           timeoutMs: 3000,
           intervalMs: 80,
+          cx: innerCx,
         });
         if (!this.profilesModal) return;
         const resultStatus = receipt?.result?.status ?? null;
@@ -2402,6 +2410,7 @@ export default class ThiscloudGentlePanel extends View {
         const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
           timeoutMs: 2000,
           intervalMs: 70,
+          cx: innerCx,
         });
         if (!this.profilesModal) return;
         if (receipt?.ok) {
@@ -2484,6 +2493,7 @@ export default class ThiscloudGentlePanel extends View {
           const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
             timeoutMs: 1200,
             intervalMs: 50,
+            cx: innerCx,
           });
           if (receipt?.ok && typeof receipt.result?.level === "string" && sid) {
             SHARED_FEED_CACHE.optimisticEffort.set(sid, {
@@ -2598,6 +2608,7 @@ export default class ThiscloudGentlePanel extends View {
             const receipt = await waitForActionResult(directRes.outboxPath, readTextFile, {
               timeoutMs: 1200,
               intervalMs: 50,
+              cx: innerCx,
             });
             if (receipt?.ok) {
               appliedLive = true;
@@ -2624,6 +2635,7 @@ export default class ThiscloudGentlePanel extends View {
               const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
                 timeoutMs: 2000,
                 intervalMs: 80,
+                cx: innerCx,
               });
               if (receipt?.ok) {
                 appliedLive = true;
@@ -3496,7 +3508,7 @@ export default class ThiscloudGentlePanel extends View {
     this.composerSending = true;
     cx.notify();
 
-    cx.spawn(async (cx) => {
+    cx.spawn(async (innerCx) => {
       let delivered = false;
       try {
         if (payload.hasAttachments && !hasPendingQuestion && snapshot) {
@@ -3509,6 +3521,7 @@ export default class ThiscloudGentlePanel extends View {
             const receipt = await waitForActionResult(multiRes.outboxPath, readTextFile, {
               timeoutMs: 1200,
               intervalMs: 60,
+              cx: innerCx,
             });
             if (receipt.ok) {
               delivered = true;
@@ -3524,24 +3537,51 @@ export default class ThiscloudGentlePanel extends View {
         ) {
           const res = await dispatchSendPrompt(snapshot, finalPrompt, writeTextFile);
           if (res.ok && res.outboxPath) {
-            const receipt = await waitForActionResult(res.outboxPath, readTextFile);
+            const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+              timeoutMs: 900,
+              intervalMs: 50,
+              cx: innerCx,
+            });
             if (receipt.ok) {
               delivered = true;
             }
           }
         }
         let blockedByOpenDialog = false;
-        if (!delivered && isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+        if (!delivered && !hasPendingQuestion && snapshot && finalPrompt) {
+          // Handles both slash/bang commands AND plain/voice prompts when gentle-pi's
+          // `send_prompt` rejects a brand-new session's synthetic empty `pendingQuestion`
+          // with `question_open`, while still refusing if a real modal occupies the editor.
           const cmdRes = await dispatchSubmitCommand(snapshot, finalPrompt, writeTextFile);
           if (cmdRes.ok && cmdRes.outboxPath) {
             const receipt = await waitForActionResult(cmdRes.outboxPath, readTextFile, {
               timeoutMs: 1200,
               intervalMs: 60,
+              cx: innerCx,
             });
             if (receipt.ok) {
               delivered = true;
             } else if (receipt.error?.code === "editor_not_active") {
               blockedByOpenDialog = true;
+            }
+          }
+        }
+        if (!delivered && !blockedByOpenDialog && !isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+          // Direct Pi `sendUserMessage` fallback via `thiscloud-inbox` if editorContainer
+          // was not yet hooked on a brand-new session.
+          const directRes = await dispatchMultimodalPrompt(
+            snapshot,
+            { text: finalPrompt, images: [] },
+            writeTextFile,
+          );
+          if (directRes.ok && directRes.outboxPath) {
+            const receipt = await waitForActionResult(directRes.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 60,
+              cx: innerCx,
+            });
+            if (receipt.ok) {
+              delivered = true;
             }
           }
         }
@@ -3561,15 +3601,17 @@ export default class ThiscloudGentlePanel extends View {
             delivered = true;
           }
         }
+      } catch {
+        delivered = false;
+      } finally {
         if (!delivered && this.composerInput) {
           this.composerText = prompt;
           this.composerInput.set_value(prompt);
           this.composerAttachments = pendingAttachments;
-          this.focusComposerInputAtEnd(cx);
+          this.focusComposerInputAtEnd(innerCx);
         }
-      } finally {
         this.composerSending = false;
-        cx.notify();
+        innerCx.notify();
       }
     });
   }
