@@ -156,6 +156,7 @@ import {
   classifyAttachmentPath,
   isSupportedAttachmentForKind,
   removeComposerAttachment,
+  shouldRestoreClearedComposerText,
 } from "../mods/thiscloud-gentle-panel/composer/attachments-model.js";
 import {
   TRANSCRIBE_JOB_SCHEMA,
@@ -2032,5 +2033,65 @@ test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multili
   assert.match(
     viewSrc,
     /Textarea\.new\(textareaState\)[\s\S]*?\.h_full\(\)[\s\S]*?\.overflow_hidden\(\)/,
+  );
+});
+
+test("TMH-19 T3 (S3, S4): cursor moves to end on voice dictation/focus return and attachment removal preserves composer text", () => {
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 40,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "otra cosa",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 40,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 500,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "",
+      elapsedMs: 10,
+    }),
+    false,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bmoveComposerCursorToEnd\(\)/);
+  assert.match(mainSrc, /\bfocusComposerInputAtEnd\(/);
+  // Focus event moves cursor to end when returning focus
+  assert.match(mainSrc, /composerInput\.on\("focus",[\s\S]*?moveComposerCursorToEnd\(\)/);
+  // Voice dictation start and completion both place cursor at end
+  assert.match(mainSrc, /mergeVoiceTranscript\(existing,\s*parsed\.text\);[\s\S]*?focusComposerInputAtEnd\(/);
+  // Attachment removal snapshots/preserves text and refocuses at end
+  assert.match(
+    mainSrc,
+    /handleComposerRemoveAttachment\(uid,\s*cx\)\s*\{[\s\S]*?preservedText[\s\S]*?removeComposerAttachment[\s\S]*?focusComposerInputAtEnd\(/,
+  );
+  // removeBtn stops click propagation cleanly
+  assert.match(
+    viewSrc,
+    /composer-att-remove-\$\{item\.uid\}[\s\S]*?\.on_click\(\(_e,\s*cx\)\s*=>\s*\{\s*cx\.stop_propagation\(\);\s*onRemoveAttachment\?\.\(item\.uid,\s*cx\);\s*\}\)/,
   );
 });

@@ -199,7 +199,10 @@ function renderAttachmentPreviewStrip(
           .hover((s) => s.bg(t.blocked ?? "#e06c75").text_color(t.background))
           .tooltip(`Quitar ${item.label}`)
           .on_mouse_down("left", stopMouseDown)
-          .on_click((_e, cx) => onRemoveAttachment?.(item.uid, cx))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            onRemoveAttachment?.(item.uid, cx);
+          })
           .child("×");
 
         const isImage = item.kind === "image" && Boolean(item.previewRelPath);

@@ -52,6 +52,7 @@ import {
   classifyAttachmentPath,
   isSupportedAttachmentForKind,
   removeComposerAttachment,
+  shouldRestoreClearedComposerText,
 } from "./composer/attachments-model.js";
 import {
   buildTranscriptionBannerModel,
@@ -932,6 +933,7 @@ export default class ThiscloudGentlePanel extends View {
       this.composerHistorySeededFiles = new Set();
       this.composerHistorySeedingKeys = new Set();
       this.composerHistoryCaretUntouched = false;
+      this.composerPreservedRemoval = null;
       this.composerLastRange = { start: 0, end: 0 };
       if (!checking() && !COMPOSER_ACTION_KEYS_BOUND && typeof cx?.bind_keys === "function") {
         try {
@@ -962,6 +964,25 @@ export default class ThiscloudGentlePanel extends View {
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
         const next = this.composerInput.value();
+        if (
+          this.composerPreservedRemoval
+          && shouldRestoreClearedComposerText({
+            nextText: next,
+            preservedText: this.composerPreservedRemoval.text,
+            elapsedMs: Date.now() - this.composerPreservedRemoval.at,
+          })
+        ) {
+          const restored = this.composerPreservedRemoval.text;
+          this.composerPreservedRemoval = null;
+          this.composerText = restored;
+          this.composerInput.set_value(restored);
+          this.moveComposerCursorToEnd();
+          cx.notify();
+          return;
+        }
+        if (next.length > 0) {
+          this.composerPreservedRemoval = null;
+        }
         this.syncComposerCursorRange();
         if (next !== this.composerText) {
           this.composerText = next;
@@ -976,8 +997,16 @@ export default class ThiscloudGentlePanel extends View {
         this.handleComposerPasteImage(cx);
       });
       this.composerInput.on("focus", (_e, cx) => {
+        const wasFocused = this.composerFocused;
         this.composerFocused = true;
-        this.syncComposerCursorRange();
+        if (!wasFocused) {
+          this.moveComposerCursorToEnd();
+          cx?.timer?.after?.(15, () => {
+            if (this.composerFocused) this.moveComposerCursorToEnd();
+          });
+        } else {
+          this.syncComposerCursorRange();
+        }
         cx.notify();
       });
       this.composerInput.on("blur", (_e, cx) => {
@@ -1344,7 +1373,7 @@ export default class ThiscloudGentlePanel extends View {
       }
       if (ready.length > 0) {
         this.composerAttachments = appendComposerAttachments(this.composerAttachments, ready);
-        this.composerInput?.focus?.();
+        this.focusComposerInputAtEnd(innerCx);
         innerCx.notify();
       }
     });
@@ -2614,7 +2643,7 @@ export default class ThiscloudGentlePanel extends View {
         this.scheduleRefresh(innerCx, true);
         innerCx.timer.after(450, (tCx) => this.scheduleRefresh(tCx, true));
       } finally {
-        this.composerInput?.focus?.();
+        this.focusComposerInputAtEnd(innerCx);
         innerCx.notify();
       }
     });
@@ -2668,7 +2697,7 @@ export default class ThiscloudGentlePanel extends View {
       } catch {
         // Ignore picker cancellation / errors.
       } finally {
-        this.composerInput?.focus?.();
+        this.focusComposerInputAtEnd(innerCx);
         innerCx.notify();
       }
     });
@@ -2836,13 +2865,59 @@ export default class ThiscloudGentlePanel extends View {
           fromClipboard: true,
         },
       ]);
-      this.composerInput?.focus?.();
+      this.focusComposerInputAtEnd(innerCx);
       innerCx.notify();
     });
   }
 
+  moveComposerCursorToEnd() {
+    if (!this.composerInput) return;
+    const text = this.composerInput.value?.() ?? this.composerText ?? "";
+    const end = text.length;
+    try {
+      this.composerInput.set_selected_range?.({ start: end, end });
+    } catch {
+      // Ignore unavailable textarea range.
+    }
+    this.composerLastRange = { start: end, end };
+  }
+
+  focusComposerInputAtEnd(cx = null) {
+    if (!this.composerInput) return;
+    this.composerInput.focus?.();
+    this.moveComposerCursorToEnd();
+    cx?.timer?.after?.(15, () => {
+      if (this.composerFocused) this.moveComposerCursorToEnd();
+    });
+  }
+
   handleComposerRemoveAttachment(uid, cx) {
+    const preservedText = this.composerInput?.value?.() || this.composerText || "";
+    this.composerPreservedRemoval = preservedText
+      ? { text: preservedText, at: Date.now() }
+      : null;
     this.composerAttachments = removeComposerAttachment(this.composerAttachments, uid);
+    if (preservedText) {
+      this.composerText = preservedText;
+      if (this.composerInput && (this.composerInput.value?.() ?? "") !== preservedText) {
+        this.composerInput.set_value(preservedText);
+      }
+    }
+    this.focusComposerInputAtEnd(cx);
+    if (preservedText) {
+      cx?.timer?.after?.(30, (tCx) => {
+        if (
+          this.composerInput
+          && this.composerPreservedRemoval?.text === preservedText
+          && (this.composerInput.value?.() ?? "") === ""
+        ) {
+          this.composerText = preservedText;
+          this.composerInput.set_value(preservedText);
+          this.moveComposerCursorToEnd();
+          tCx.notify();
+        }
+      });
+    }
     cx.notify();
   }
 
@@ -2896,10 +2971,9 @@ export default class ThiscloudGentlePanel extends View {
     }
     const nextText = applyAutocompleteSuggestion(this.composerInput.value(), this.composerAc.trigger, item);
     this.closeComposerAutocomplete();
-    this.composerInput.set_value(nextText);
-    this.composerInput.set_selected_range?.({ start: nextText.length, end: nextText.length });
     this.composerText = nextText;
-    this.composerInput.focus?.();
+    this.composerInput.set_value(nextText);
+    this.focusComposerInputAtEnd(cx);
     cx?.notify?.();
   }
 
@@ -3006,7 +3080,7 @@ export default class ThiscloudGentlePanel extends View {
     v.stopFile = stopFile;
     v.cancelFile = cancelFile;
     v.resultFile = resultFile;
-    this.composerInput?.focus?.();
+    this.focusComposerInputAtEnd(cx);
     cx.notify();
 
     this.stopVoiceStatePolling();
@@ -3069,10 +3143,10 @@ export default class ThiscloudGentlePanel extends View {
         if (parsed.ok && parsed.text && this.composerInput) {
           const existing = this.composerInput.value() || this.composerText || "";
           const nextValue = mergeVoiceTranscript(existing, parsed.text);
-          this.composerInput.set_value(nextValue);
           this.composerText = nextValue;
+          this.composerInput.set_value(nextValue);
           v.error = null;
-          this.composerInput.focus?.();
+          this.focusComposerInputAtEnd(innerCx);
           innerCx.notify();
         } else if (parsed.error) {
           showVoiceError(parsed.error, innerCx);
@@ -3439,9 +3513,10 @@ export default class ThiscloudGentlePanel extends View {
           }
         }
         if (!delivered && this.composerInput) {
-          this.composerInput.set_value(prompt);
           this.composerText = prompt;
+          this.composerInput.set_value(prompt);
           this.composerAttachments = pendingAttachments;
+          this.focusComposerInputAtEnd(cx);
         }
       } finally {
         this.composerSending = false;
@@ -6127,14 +6202,14 @@ export default class ThiscloudGentlePanel extends View {
           if (this.composerInput) {
             if (this.composerAc?.open && this.composerText.trim() === "/") {
               this.closeComposerAutocomplete();
-              this.composerInput.set_value("");
               this.composerText = "";
+              this.composerInput.set_value("");
             } else {
-              this.composerInput.set_value("/");
               this.composerText = "/";
+              this.composerInput.set_value("/");
               this.updateComposerAutocomplete("/", cx);
             }
-            this.composerInput.focus?.();
+            this.focusComposerInputAtEnd(cx);
             cx.notify();
           }
         },
