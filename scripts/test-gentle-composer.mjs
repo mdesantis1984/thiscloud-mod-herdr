@@ -18,16 +18,19 @@ import {
   DESKTOP_ACTION_SCHEMA,
   THISCLOUD_CLEAR_PROFILE_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+  THISCLOUD_RELOAD_CREDENTIALS_SCHEMA,
   THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
   buildApplyProfileAction,
   buildThiscloudClearProfileAction,
   buildThiscloudModelsCatalogPath,
+  buildThiscloudReloadCredentialsAction,
   buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
   dispatchApplyProfile,
   dispatchThiscloudClearProfile,
+  dispatchThiscloudReloadCredentials,
   dispatchThiscloudSetModel,
   dispatchThiscloudSetThinkingLevel,
   buildOutboxActionPath,
@@ -55,13 +58,20 @@ import {
   duplicateProfileInDoc,
   isProfilesDocDirty,
   isValidProfileName,
+  listProfileNames,
   parseProfilesDocument,
+  renameProfileInDoc,
   resolveProfilesJsonPath,
   serializeProfilesDocument,
   setDefaultProfileInDoc,
   suggestDuplicateName,
   updateProfileRoleInDoc,
 } from "../mods/thiscloud-gentle-panel/composer/profiles-modal-model.js";
+import {
+  buildProviderGroups,
+  parseProvidersListOutput,
+  providerInitial,
+} from "../mods/thiscloud-gentle-panel/composer/providers-modal-model.js";
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_SCHEMA,
@@ -1320,4 +1330,92 @@ test("model switching and profile apply/clear actions build valid payloads, reje
   assert.match(r2.path, /desktop\/inbox\/sess-1\//);
   assert.match(r3.path, /thiscloud-inbox\/sess-1\//);
   assert.equal(JSON.parse(writes[1].content).kind, "apply_profile");
+});
+
+test("renameProfileInDoc preserves key order, workflow metadata, and default active pointer while rejecting conflicts", () => {
+  const parsed = parseProfilesDocument(
+    JSON.stringify({
+      kind: "gentle-pi.agent_model_profiles",
+      version: 1,
+      profiles: {
+        "OpenAI-Plata": { orchestrator: { model: "openai/gpt-6-astra", thinking: "high" } },
+        "Gemini-Plata": { orchestrator: { model: "agy-cli/gemini-4-neon", thinking: "high", customTag: "keep" } },
+        "Claude-Plata": { orchestrator: { model: "claude-bridge/claude-opus-5-5", thinking: "high" } },
+      },
+      active: "Gemini-Plata",
+      workflow: {
+        "Gemini-Plata": { orchestratorMode: "organic", controlledEngineering: true },
+      },
+    }),
+  );
+  assert.equal(parsed.ok, true);
+
+  // Reject duplicate or unsafe names
+  assert.equal(renameProfileInDoc(parsed.doc, "Gemini-Plata", "OpenAI-Plata").ok, false);
+  assert.equal(renameProfileInDoc(parsed.doc, "Gemini-Plata", "__proto__").ok, false);
+  assert.equal(renameProfileInDoc(parsed.doc, "Gemini-Plata", "bad/name").ok, false);
+
+  // Rename preserves position, active pointer, workflow entry, and custom role keys
+  const renamed = renameProfileInDoc(parsed.doc, "Gemini-Plata", "Gemini-Pro");
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.unchanged, false);
+  assert.deepEqual(listProfileNames(renamed.doc), ["OpenAI-Plata", "Gemini-Pro", "Claude-Plata"]);
+  assert.equal(renamed.doc.active, "Gemini-Pro");
+  assert.equal(renamed.doc.profiles["Gemini-Pro"].orchestrator.customTag, "keep");
+  assert.deepEqual(renamed.doc.workflow["Gemini-Pro"], { orchestratorMode: "organic", controlledEngineering: true });
+  assert.equal(Boolean(renamed.doc.workflow["Gemini-Plata"]), false);
+
+  // Unchanged name succeeds as no-op
+  const same = renameProfileInDoc(renamed.doc, "Gemini-Pro", "Gemini-Pro");
+  assert.equal(same.ok, true);
+  assert.equal(same.unchanged, true);
+});
+
+test("providers-modal-model groups signed-in, subscriptions, and API keys cleanly and reload-credentials IPC validates payloads", async () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/key.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/log-in.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/icons/log-out.svg")), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/composer/providers-helper.mjs")), true);
+
+  assert.equal(providerInitial("Anthropic"), "A");
+  assert.equal(providerInitial("xAI"), "X");
+
+  const sample = [
+    { id: "anthropic", name: "Anthropic", configured: true, source: "stored", oauth: { label: "Anthropic (Claude Pro/Max)", subscription: true }, apiKey: { interactive: true } },
+    { id: "openai", name: "OpenAI", configured: true, source: "environment", oauth: { label: "Sign in with ChatGPT", subscription: true }, apiKey: { interactive: true } },
+    { id: "openrouter", name: "OpenRouter", configured: false, source: null, oauth: { label: "Sign in with OpenRouter", subscription: false }, apiKey: { interactive: true } },
+    { id: "github-copilot", name: "GitHub Copilot", configured: false, source: null, oauth: { label: "GitHub Copilot", subscription: true }, apiKey: { interactive: true } },
+    { id: "mistral", name: "Mistral", configured: false, source: null, oauth: null, apiKey: { interactive: false } },
+  ];
+
+  const { groups, totalMatching } = buildProviderGroups(sample, "");
+  assert.equal(totalMatching, 5);
+  assert.deepEqual(groups.map((g) => g.title), ["CON SESIÓN INICIADA", "SUSCRIPCIONES", "CLAVES DE API"]);
+  assert.equal(groups[0].items[0].canLogout, true);
+  assert.equal(groups[0].items[0].statusLabel, "con sesión");
+  assert.equal(groups[0].items[1].canLogout, false);
+  assert.equal(groups[0].items[1].statusLabel, "entorno");
+  // Subscription=true sorted before subscription=false
+  assert.equal(groups[1].items[0].id, "github-copilot");
+  assert.equal(groups[1].items[1].id, "openrouter");
+
+  const filtered = buildProviderGroups(sample, "copilot");
+  assert.equal(filtered.totalMatching, 1);
+  assert.equal(filtered.groups[0].items[0].id, "github-copilot");
+
+  const parsedOut = parseProvidersListOutput('noise\n{"ok":true,"providers":[{"id":"anthropic"}]}\n');
+  assert.equal(parsedOut.ok, true);
+  assert.equal(parsedOut.providers.length, 1);
+
+  const relAct = buildThiscloudReloadCredentialsAction("sess-1");
+  assert.equal(relAct.schema, THISCLOUD_RELOAD_CREDENTIALS_SCHEMA);
+  const writes = [];
+  const res = await dispatchThiscloudReloadCredentials(
+    { identity: { sessionId: "sess-1", agentDir: "/mock/agent" } },
+    async (target, content) => writes.push({ target, content }),
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.path, /thiscloud-inbox\/sess-1\//);
+  assert.equal(JSON.parse(writes[0].content).schema, THISCLOUD_RELOAD_CREDENTIALS_SCHEMA);
 });

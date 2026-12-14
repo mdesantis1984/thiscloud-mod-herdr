@@ -6,6 +6,7 @@ export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1
 export const THISCLOUD_SET_THINKING_SCHEMA = "thiscloud.set-thinking-level/v1";
 export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
 export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
+export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -639,6 +640,48 @@ export async function dispatchThiscloudClearProfile(snapshot, writeTextFile) {
     return { ok: false, reason: "missing_session_context" };
   }
   const action = buildThiscloudClearProfileAction(sessionId);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildThiscloudInboxPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildThiscloudOutboxPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
+export function buildThiscloudReloadCredentialsAction(
+  sessionId,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_RELOAD_CREDENTIALS_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchThiscloudReloadCredentials(snapshot, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildThiscloudReloadCredentialsAction(sessionId);
   if (!action) {
     return { ok: false, reason: "invalid_action" };
   }

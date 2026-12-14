@@ -66,6 +66,7 @@ export function renderProfilesModal(
     onSelectProfile,
     onStartNew,
     onStartDuplicate,
+    onStartRename,
     onConfirmNameForm,
     onCancelNameForm,
     onRequestDelete,
@@ -325,7 +326,13 @@ export function renderProfilesModal(
               .text_size(10.5)
               .font_semibold()
               .text_color(accent)
-              .child(sidebarMode === "duplicate" ? `Duplicar "${activeProfile}"` : "Nuevo perfil"),
+              .child(
+                sidebarMode === "rename"
+                  ? `Renombrar "${activeProfile}"`
+                  : sidebarMode === "duplicate"
+                    ? `Duplicar "${activeProfile}"`
+                    : "Nuevo perfil",
+              ),
           )
           .child(
             div()
@@ -377,7 +384,13 @@ export function renderProfilesModal(
                   .hover((s) => s.opacity(0.9))
                   .on_mouse_down("left", stopMouseDown)
                   .on_click((_e, cx) => onConfirmNameForm?.(cx))
-                  .child(sidebarMode === "duplicate" ? "Duplicar" : "Crear"),
+                  .child(
+                    sidebarMode === "rename"
+                      ? "Renombrar"
+                      : sidebarMode === "duplicate"
+                        ? "Duplicar"
+                        : "Crear",
+                  ),
               ),
           ),
       ),
@@ -448,11 +461,33 @@ export function renderProfilesModal(
             .border_color(t.border)
             .child(
               h_flex()
+                .id("profiles-btn-rename")
+                .flex_1()
+                .px(6)
+                .py(5)
+                .gap(4)
+                .items_center()
+                .justify_center()
+                .rounded(7)
+                .bg(raisedBg)
+                .when(Boolean(activeProfile), (el) =>
+                  el
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .on_mouse_down("left", stopMouseDown)
+                    .on_click((_e, cx) => onStartRename?.(activeProfile, cx)),
+                )
+                .tooltip("Renombrar perfil seleccionado")
+                .child(div().text_color(t.muted).child(svg("mods/thiscloud-gentle-panel/icons/edit.svg").size(12)))
+                .child(div().text_size(10.5).text_color(activeProfile ? t.foreground : t.dim).child("Renombrar")),
+            )
+            .child(
+              h_flex()
                 .id("profiles-btn-duplicate")
                 .flex_1()
-                .px(8)
+                .px(6)
                 .py(5)
-                .gap(5)
+                .gap(4)
                 .items_center()
                 .justify_center()
                 .rounded(7)
@@ -464,16 +499,15 @@ export function renderProfilesModal(
                     .on_mouse_down("left", stopMouseDown)
                     .on_click((_e, cx) => onStartDuplicate?.(activeProfile, cx)),
                 )
+                .tooltip("Duplicar perfil seleccionado")
                 .child(div().text_color(t.muted).child(svg("mods/thiscloud-gentle-panel/icons/copy-content.svg").size(12)))
-                .child(div().text_size(11).text_color(activeProfile ? t.foreground : t.dim).child("Duplicar")),
+                .child(div().text_size(10.5).text_color(activeProfile ? t.foreground : t.dim).child("Duplicar")),
             )
             .child(
               h_flex()
                 .id("profiles-btn-delete")
-                .flex_1()
-                .px(8)
-                .py(5)
-                .gap(5)
+                .size(28)
+                .flex_none()
                 .items_center()
                 .justify_center()
                 .rounded(7)
@@ -485,16 +519,11 @@ export function renderProfilesModal(
                     .on_mouse_down("left", stopMouseDown)
                     .on_click((_e, cx) => onRequestDelete?.(activeProfile, cx)),
                 )
+                .tooltip("Eliminar perfil seleccionado")
                 .child(
                   div()
                     .text_color(activeProfile && profileNames.length > 1 ? dangerColor : t.dim)
                     .child(svg("mods/thiscloud-gentle-panel/icons/trash.svg").size(12)),
-                )
-                .child(
-                  div()
-                    .text_size(11)
-                    .text_color(activeProfile && profileNames.length > 1 ? dangerColor : t.dim)
-                    .child("Eliminar"),
                 ),
             ),
     );
@@ -804,6 +833,25 @@ export function renderProfilesModal(
             .font_semibold()
             .text_color(t.foreground)
             .child(activeProfile || "Sin perfil seleccionado"),
+        )
+        .when(Boolean(activeProfile), (el) =>
+          el.child(
+            div()
+              .id("profiles-header-rename-btn")
+              .size(24)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(6)
+              .cursor_pointer()
+              .text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .tooltip(`Renombrar "${activeProfile}"`)
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onStartRename?.(activeProfile, cx))
+              .child(svg("mods/thiscloud-gentle-panel/icons/edit.svg").size(13)),
+          ),
         )
         .when(Boolean(activeProfile && activeProfile === defaultProfileName), (el) =>
           el.child(

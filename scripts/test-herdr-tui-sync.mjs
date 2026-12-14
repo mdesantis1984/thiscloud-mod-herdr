@@ -13,6 +13,7 @@ import {
   THISCLOUD_CLEAR_PROFILE_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   THISCLOUD_MODELS_CATALOG_SCHEMA,
+  THISCLOUD_RELOAD_CREDENTIALS_SCHEMA,
   THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
@@ -31,6 +32,7 @@ import {
   processClearProfileActionFile,
   processComposerSubmitFile,
   processPermissionModeActionFile,
+  processReloadCredentialsActionFile,
   processSetModelActionFile,
   processThinkingLevelActionFile,
   removeEmptyDirSafe,
@@ -929,6 +931,44 @@ test("discoverGentleProfilesService and processClearProfileActionFile clear sess
     assert.equal(badRes.ok, false);
     assert.equal(badRes.error, "session_mismatch");
     assert.equal(cleared, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("processReloadCredentialsActionFile refreshes credentials with strict session scoping and fail-closed unlink", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-reload-cred-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    let reloaded = 0;
+    const okFile = path.join(tmp, "act_rel_1.json");
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({ schema: THISCLOUD_RELOAD_CREDENTIALS_SCHEMA, id: "act_rel_1", sessionId: "sess-r1" }),
+    );
+    const okRes = await processReloadCredentialsActionFile(okFile, outboxDir, "sess-r1", async () => {
+      reloaded += 1;
+      return { ok: true, availableCount: 86 };
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(reloaded, 1);
+    assert.equal(fs.existsSync(okFile), false);
+    const receiptPath = path.join(outboxDir, "act_rel_1.json");
+    assert.equal(fs.statSync(receiptPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).result.availableCount, 86);
+
+    const noSidFile = path.join(tmp, "act_rel_nosid.json");
+    fs.writeFileSync(
+      noSidFile,
+      JSON.stringify({ schema: THISCLOUD_RELOAD_CREDENTIALS_SCHEMA, id: "act_rel_nosid" }),
+    );
+    const noSidRes = await processReloadCredentialsActionFile(noSidFile, outboxDir, "sess-r1", async () => {
+      reloaded += 1;
+      return { ok: true };
+    });
+    assert.equal(noSidRes.ok, false);
+    assert.equal(noSidRes.error, "session_mismatch");
+    assert.equal(reloaded, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

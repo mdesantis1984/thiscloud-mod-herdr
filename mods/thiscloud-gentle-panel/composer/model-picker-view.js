@@ -305,6 +305,12 @@ export function renderModelPickerPopover(
             .on_click((_e, cx) => onLoginProvider?.(cx))
             .child(
               div()
+                .flex_none()
+                .text_color(t.muted)
+                .child(svg("mods/thiscloud-gentle-panel/icons/log-in.svg").size(14)),
+            )
+            .child(
+              div()
                 .flex_1()
                 .text_size(12)
                 .text_color(t.muted)

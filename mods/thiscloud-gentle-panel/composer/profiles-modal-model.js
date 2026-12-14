@@ -261,6 +261,37 @@ export function duplicateProfileInDoc(doc, sourceName, newName) {
   return { ok: true, doc: next, name: cleanNew };
 }
 
+export function renameProfileInDoc(doc, oldName, newName) {
+  const cleanNew = typeof newName === "string" ? newName.trim() : "";
+  if (!isValidProfileName(cleanNew)) return { ok: false, error: "Nombre de perfil inválido" };
+  if (!doc?.profiles || !Object.prototype.hasOwnProperty.call(doc.profiles, oldName)) {
+    return { ok: false, error: "Perfil no encontrado" };
+  }
+  if (cleanNew === oldName) {
+    return { ok: true, doc, name: oldName, unchanged: true };
+  }
+  if (Object.prototype.hasOwnProperty.call(doc.profiles, cleanNew)) {
+    return { ok: false, error: `Ya existe un perfil llamado "${cleanNew}"` };
+  }
+  const next = cloneJson(doc);
+  const reordered = {};
+  for (const [key, val] of Object.entries(next.profiles)) {
+    reordered[key === oldName ? cleanNew : key] = val;
+  }
+  next.profiles = reordered;
+  if (next.workflow && Object.prototype.hasOwnProperty.call(next.workflow, oldName)) {
+    const nextWf = {};
+    for (const [key, val] of Object.entries(next.workflow)) {
+      nextWf[key === oldName ? cleanNew : key] = val;
+    }
+    next.workflow = nextWf;
+  }
+  if (next.active === oldName) {
+    next.active = cleanNew;
+  }
+  return { ok: true, doc: next, name: cleanNew, unchanged: false };
+}
+
 export function deleteProfileInDoc(doc, profileName) {
   if (!doc?.profiles || !Object.prototype.hasOwnProperty.call(doc.profiles, profileName)) {
     return { ok: false, error: "Perfil no encontrado" };

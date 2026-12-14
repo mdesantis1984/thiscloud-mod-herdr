@@ -33,6 +33,7 @@ import {
   dispatchMultimodalPrompt,
   dispatchSetPermissionMode,
   dispatchThiscloudClearProfile,
+  dispatchThiscloudReloadCredentials,
   dispatchThiscloudSetModel,
   dispatchThiscloudSetPermissionMode,
   dispatchThiscloudSetThinkingLevel,
@@ -106,6 +107,7 @@ import {
   isProfilesDocDirty,
   listProfileNames,
   parseProfilesDocument,
+  renameProfileInDoc,
   resolveProfilesJsonPath,
   serializeProfilesDocument,
   setDefaultProfileInDoc,
@@ -113,6 +115,8 @@ import {
   updateProfileRoleInDoc,
 } from "./composer/profiles-modal-model.js";
 import { renderProfilesModal } from "./composer/profiles-modal-view.js";
+import { parseProvidersListOutput } from "./composer/providers-modal-model.js";
+import { renderProvidersModal } from "./composer/providers-modal-view.js";
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
@@ -548,6 +552,51 @@ export default class ThiscloudGentlePanel extends View {
       nameInput.on("submit", (_e, innerCx) => this.confirmProfilesNameForm(innerCx));
       if (!checking()) {
         this.loadProfilesModalData(cx);
+      }
+      return;
+    }
+
+    const providersModal = props()?.providersModal ?? null;
+    if (providersModal) {
+      const snap = providersModal.snapshot ?? null;
+      const agentDir = providersModal.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const searchInput = InputState.new({ placeholder: "Buscar proveedores" });
+      const answerInput = InputState.new({ placeholder: "" });
+      this.providersModal = {
+        snapshot: snap,
+        agentDir,
+        originId: providersModal.originId ?? null,
+        providers: [],
+        query: "",
+        loading: true,
+        busyProvider: null,
+        errorMessage: null,
+        statusMessage: null,
+        statusTone: "muted",
+        confirmLogoutProvider: null,
+        flow: null,
+        openedAuthUrl: null,
+        lastPromptId: null,
+        pollTimer: null,
+        searchInput,
+        answerInput,
+        scroll: ScrollHandle.new(),
+      };
+      searchInput.on("change", (_e, innerCx) => {
+        if (!this.providersModal) return;
+        const next = searchInput.value();
+        if (next !== this.providersModal.query) {
+          this.providersModal.query = next;
+          innerCx.notify();
+        }
+      });
+      answerInput.on("submit", (_e, innerCx) => {
+        const promptId = this.providersModal?.flow?.prompt?.id;
+        if (promptId) this.submitProvidersModalAnswer(promptId, innerCx);
+      });
+      searchInput.focus();
+      if (!checking()) {
+        this.loadProvidersModalList(cx);
       }
       return;
     }
@@ -1543,6 +1592,269 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  handleComposerOpenProvidersModal(snapshot) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      frame: "none",
+      width: 760,
+      height: 640,
+      props: {
+        providersModal: {
+          snapshot: activeSnap ?? null,
+          agentDir,
+          originId: this.composerOriginId,
+        },
+      },
+    });
+  }
+
+  resolveProvidersHelperPath() {
+    return `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/providers-helper.mjs`;
+  }
+
+  loadProvidersModalList(cx) {
+    const pv = this.providersModal;
+    if (!pv) return;
+    pv.loading = true;
+    pv.errorMessage = null;
+    cx.notify();
+    const helper = this.resolveProvidersHelperPath();
+    const agentDir = pv.agentDir;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec("node", [helper, "list", agentDir]).catch((err) => ({
+          code: 1,
+          stdout: "",
+          stderr: String(err?.message ?? err),
+        }));
+        if (!this.providersModal) return;
+        const parsed = parseProvidersListOutput(res?.stdout ?? "");
+        if (parsed.ok) {
+          this.providersModal.providers = parsed.providers;
+          this.providersModal.errorMessage = null;
+        } else {
+          this.providersModal.errorMessage = parsed.error || (res?.stderr || "Error al consultar proveedores");
+        }
+      } finally {
+        if (this.providersModal) this.providersModal.loading = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  reloadSessionCredentialsAfterAuthChange(cx) {
+    const pv = this.providersModal;
+    if (!pv) return;
+    if (pv.snapshot) {
+      cx.spawn(async () => {
+        const dispatch = await dispatchThiscloudReloadCredentials(pv.snapshot, writeTextFile).catch(() => null);
+        if (dispatch?.ok && dispatch.outboxPath) {
+          await waitForActionResult(dispatch.outboxPath, readTextFile, { timeoutMs: 2000, intervalMs: 70 }).catch(() => null);
+        }
+        setShared(COMPOSER_POPUP_ACTION_KEY, {
+          t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          originId: pv.originId ?? null,
+          type: "credentials-reloaded",
+        });
+      });
+    }
+  }
+
+  stopProvidersModalPolling() {
+    if (this.providersModal?.pollTimer) {
+      this.providersModal.pollTimer.cancel?.();
+      this.providersModal.pollTimer = null;
+    }
+  }
+
+  startProvidersModalLogin(provider, authType, cx) {
+    const pv = this.providersModal;
+    if (!pv || !provider?.id || pv.flow) return;
+    const runId = `prov_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const cleanAgent = pv.agentDir.replace(/\/+$/, "");
+    const runDir = `${cleanAgent}/desktop/thiscloud-providers/${runId}`;
+    const helper = this.resolveProvidersHelperPath();
+    pv.confirmLogoutProvider = null;
+    pv.statusMessage = null;
+    pv.openedAuthUrl = null;
+    pv.lastPromptId = null;
+    pv.answerInput.set_value("");
+    pv.answerInput.set_masked(authType === "api_key");
+    pv.flow = {
+      runId,
+      runDir,
+      statePath: `${runDir}/state.json`,
+      responsePath: `${runDir}/response.json`,
+      cancelPath: `${runDir}/cancel.flag`,
+      provider: provider.id,
+      providerName: provider.name || provider.id,
+      authType,
+      status: "starting",
+      log: [],
+      authUrl: null,
+      device: null,
+      prompt: null,
+      finished: false,
+      ok: false,
+      error: null,
+    };
+    cx.notify();
+
+    cx.spawn(async (innerCx) => {
+      try {
+        await exec("sh", [
+          "-c",
+          'nohup node "$1" login "$2" "$3" "$4" "$5" >/dev/null 2>&1 &',
+          "--",
+          helper,
+          pv.agentDir,
+          runId,
+          provider.id,
+          authType,
+        ]);
+      } catch (err) {
+        if (this.providersModal?.flow?.runId === runId) {
+          this.providersModal.flow.finished = true;
+          this.providersModal.flow.ok = false;
+          this.providersModal.flow.error = String(err?.message ?? err ?? "No se pudo iniciar el helper de login");
+          innerCx.notify();
+        }
+        return;
+      }
+      if (!this.providersModal || this.providersModal.flow?.runId !== runId) return;
+      this.stopProvidersModalPolling();
+      this.providersModal.pollTimer = innerCx.timer.every(250, (tCx) => this.pollProvidersModalFlow(tCx));
+    });
+  }
+
+  pollProvidersModalFlow(cx) {
+    const pv = this.providersModal;
+    const flow = pv?.flow;
+    if (!pv || !flow) {
+      this.stopProvidersModalPolling();
+      return;
+    }
+    const statePath = flow.statePath;
+    const runId = flow.runId;
+    cx.spawn(async (innerCx) => {
+      const raw = await readTextFile(statePath).catch(() => null);
+      if (!raw || !this.providersModal?.flow || this.providersModal.flow.runId !== runId) return;
+      let next;
+      try {
+        next = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      const cur = this.providersModal.flow;
+      cur.status = next.status ?? cur.status;
+      cur.log = Array.isArray(next.log) ? next.log : cur.log;
+      cur.authUrl = next.authUrl ?? null;
+      cur.device = next.device ?? null;
+      cur.prompt = next.prompt ?? null;
+      cur.finished = Boolean(next.finished);
+      cur.ok = Boolean(next.ok);
+      cur.error = next.error ?? null;
+
+      if (cur.authUrl?.url && cur.authUrl.url !== this.providersModal.openedAuthUrl) {
+        if (/^https?:\/\//i.test(cur.authUrl.url)) {
+          this.providersModal.openedAuthUrl = cur.authUrl.url;
+          innerCx.open_url(cur.authUrl.url);
+        }
+      }
+      if (cur.prompt && cur.prompt.id !== this.providersModal.lastPromptId) {
+        this.providersModal.lastPromptId = cur.prompt.id;
+        if (cur.prompt.type !== "select") {
+          this.providersModal.answerInput.set_value("");
+          this.providersModal.answerInput.set_masked(cur.prompt.type === "secret");
+          this.providersModal.answerInput.focus();
+        }
+      }
+      if (cur.finished) {
+        this.stopProvidersModalPolling();
+        if (cur.ok) {
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          this.loadProvidersModalList(innerCx);
+        }
+      }
+      innerCx.notify();
+    });
+  }
+
+  submitProvidersModalAnswer(promptId, cx, explicitValue = null) {
+    const pv = this.providersModal;
+    const flow = pv?.flow;
+    if (!pv || !flow || !promptId) return;
+    const value = explicitValue !== null ? String(explicitValue) : (pv.answerInput?.value?.() ?? "");
+    const responsePath = flow.responsePath;
+    pv.answerInput?.set_value?.("");
+    flow.prompt = null;
+    cx.notify();
+    cx.spawn(async () => {
+      try {
+        await writeTextFile(responsePath, `${JSON.stringify({ id: promptId, value })}\n`, null);
+        await exec("chmod", ["600", "--", responsePath]).catch(() => {});
+      } catch {
+        // Flow polling will surface timeout/error if unreachable.
+      }
+    });
+  }
+
+  cancelProvidersModalFlow(cx) {
+    const pv = this.providersModal;
+    const flow = pv?.flow;
+    this.stopProvidersModalPolling();
+    if (!pv) return;
+    if (flow?.cancelPath) {
+      const cancelPath = flow.cancelPath;
+      cx.spawn(async () => {
+        await writeTextFile(cancelPath, "cancel\n", null).catch(() => {});
+      });
+    }
+    pv.flow = null;
+    pv.openedAuthUrl = null;
+    pv.lastPromptId = null;
+    pv.searchInput?.focus?.();
+    cx.notify();
+  }
+
+  logoutProvidersModalProvider(provider, cx) {
+    const pv = this.providersModal;
+    if (!pv || !provider?.id || pv.busyProvider) return;
+    pv.confirmLogoutProvider = null;
+    pv.busyProvider = provider.id;
+    pv.statusMessage = `Cerrando sesión en ${provider.name}…`;
+    pv.statusTone = "muted";
+    cx.notify();
+    const helper = this.resolveProvidersHelperPath();
+    const agentDir = pv.agentDir;
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec("node", [helper, "logout", agentDir, provider.id]).catch((err) => ({
+          code: 1,
+          stdout: "",
+          stderr: String(err?.message ?? err),
+        }));
+        if (!this.providersModal) return;
+        const parsed = parseProvidersListOutput(res?.stdout ?? "");
+        if (parsed.ok) {
+          this.providersModal.statusMessage = `Sesión cerrada en ${provider.name}.`;
+          this.providersModal.statusTone = "success";
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          this.loadProvidersModalList(innerCx);
+        } else {
+          this.providersModal.statusMessage = parsed.error || "No se pudo cerrar la sesión.";
+          this.providersModal.statusTone = "error";
+        }
+      } finally {
+        if (this.providersModal) this.providersModal.busyProvider = null;
+        innerCx.notify();
+      }
+    });
+  }
+
   handleComposerOpenProfilesModal(snapshot) {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
@@ -1619,9 +1931,13 @@ export default class ThiscloudGentlePanel extends View {
     const pm = this.profilesModal;
     if (!pm || !pm.doc || !pm.sidebarMode) return;
     const rawName = pm.nameInput?.value?.() ?? "";
+    const mode = pm.sidebarMode;
+    const prevSelected = pm.selectedProfile;
     let result;
-    if (pm.sidebarMode === "duplicate" && pm.selectedProfile) {
-      result = duplicateProfileInDoc(pm.doc, pm.selectedProfile, rawName);
+    if (mode === "rename" && prevSelected) {
+      result = renameProfileInDoc(pm.doc, prevSelected, rawName);
+    } else if (mode === "duplicate" && prevSelected) {
+      result = duplicateProfileInDoc(pm.doc, prevSelected, rawName);
     } else {
       const seedModel = pm.snapshot?.model?.provider && pm.snapshot?.model?.id
         ? `${pm.snapshot.model.provider}/${pm.snapshot.model.id}`
@@ -1636,10 +1952,17 @@ export default class ThiscloudGentlePanel extends View {
     }
     pm.doc = result.doc;
     pm.selectedProfile = result.name;
+    if (mode === "rename" && pm.sessionProfileName === prevSelected) {
+      pm.sessionProfileName = result.name;
+    }
     pm.sidebarMode = null;
     pm.editingCell = null;
-    pm.statusMessage = `Perfil "${result.name}" creado (recordá Guardar).`;
-    pm.statusTone = "success";
+    pm.statusMessage = mode === "rename"
+      ? (result.unchanged
+          ? "El nombre no cambió."
+          : `Perfil renombrado a "${result.name}" (recordá Guardar).`)
+      : `Perfil "${result.name}" creado (recordá Guardar).`;
+    pm.statusTone = result.unchanged ? "muted" : "success";
     cx.notify();
   }
 
@@ -4633,6 +4956,15 @@ export default class ThiscloudGentlePanel extends View {
             pm.nameInput.focus();
             innerCx.notify();
           },
+          onStartRename: (sourceName, innerCx) => {
+            if (!pm.doc || !sourceName) return;
+            pm.sidebarMode = "rename";
+            pm.confirmDeleteName = null;
+            pm.editingCell = null;
+            pm.nameInput.set_value(sourceName);
+            pm.nameInput.focus();
+            innerCx.notify();
+          },
           onConfirmNameForm: (innerCx) => this.confirmProfilesNameForm(innerCx),
           onCancelNameForm: (innerCx) => {
             pm.sidebarMode = null;
@@ -4741,6 +5073,79 @@ export default class ThiscloudGentlePanel extends View {
             }
           },
           onClose: () => closeOverlay(props().overlay),
+        },
+      );
+    }
+
+    if (this.providersModal) {
+      const pv = this.providersModal;
+      return renderProvidersModal(
+        {
+          providers: pv.providers,
+          query: pv.query,
+          loading: Boolean(pv.loading),
+          busyProvider: pv.busyProvider,
+          errorMessage: pv.errorMessage,
+          statusMessage: pv.statusMessage,
+          statusTone: pv.statusTone,
+          confirmLogoutProvider: pv.confirmLogoutProvider,
+          flow: pv.flow,
+          searchInputState: pv.searchInput,
+          answerInputState: pv.answerInput,
+          scrollHandle: pv.scroll,
+        },
+        t,
+        {
+          onStartLogin: (provider, authType, innerCx) => this.startProvidersModalLogin(provider, authType, innerCx),
+          onRequestLogout: (provider, innerCx) => {
+            pv.confirmLogoutProvider = provider;
+            innerCx.notify();
+          },
+          onConfirmLogout: (provider, innerCx) => this.logoutProvidersModalProvider(provider, innerCx),
+          onCancelLogout: (innerCx) => {
+            pv.confirmLogoutProvider = null;
+            innerCx.notify();
+          },
+          onSubmitAnswer: (promptId, innerCx) => this.submitProvidersModalAnswer(promptId, innerCx),
+          onSelectOption: (promptId, optId, innerCx) => this.submitProvidersModalAnswer(promptId, innerCx, optId),
+          onOpenUrl: (url, innerCx) => {
+            if (typeof url === "string" && /^https?:\/\//i.test(url)) innerCx.open_url(url);
+          },
+          onCopyCode: (code, innerCx) => {
+            if (typeof code === "string" && code) {
+              innerCx.write_to_clipboard(code);
+              pv.statusMessage = "Código copiado al portapapeles.";
+              pv.statusTone = "success";
+              innerCx.notify();
+            }
+          },
+          onCancelFlow: (innerCx) => this.cancelProvidersModalFlow(innerCx),
+          onBackToList: (innerCx) => {
+            this.stopProvidersModalPolling();
+            pv.flow = null;
+            pv.openedAuthUrl = null;
+            pv.lastPromptId = null;
+            pv.searchInput?.focus?.();
+            innerCx.notify();
+          },
+          onRefresh: (innerCx) => this.loadProvidersModalList(innerCx),
+          onKeyDown: (e, innerCx) => {
+            const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+            if (key !== "escape") return;
+            if (pv.flow) {
+              innerCx.stop_propagation();
+              this.cancelProvidersModalFlow(innerCx);
+            } else if (pv.confirmLogoutProvider) {
+              innerCx.stop_propagation();
+              pv.confirmLogoutProvider = null;
+              innerCx.notify();
+            }
+          },
+          onClose: (innerCx) => {
+            if (pv.flow && !pv.flow.finished) this.cancelProvidersModalFlow(innerCx);
+            else this.stopProvidersModalPolling();
+            closeOverlay(props().overlay);
+          },
         },
       );
     }
@@ -4875,7 +5280,10 @@ export default class ThiscloudGentlePanel extends View {
           const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
           this.handleComposerOpenProfilesModal(snapNow);
         } else if (popupAction.type === "login-provider") {
-          this.handleComposerLoginProvider(cx);
+          const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          this.handleComposerOpenProvidersModal(snapNow);
+        } else if (popupAction.type === "credentials-reloaded") {
+          this.scheduleRefresh(cx, true);
         } else if (popupAction.type === "profile-applied" && popupAction.profileName) {
           const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
           const sidNow = snapNow?.identity?.sessionId ?? null;

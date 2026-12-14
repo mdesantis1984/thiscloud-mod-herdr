@@ -17,6 +17,7 @@ export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1
 export const THISCLOUD_SET_THINKING_SCHEMA = "thiscloud.set-thinking-level/v1";
 export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
 export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
+export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
 const GENTLE_PROFILES_SERVICE_CHANNEL = "gentle:desktop:profiles-service";
@@ -724,6 +725,72 @@ export async function processClearProfileActionFile(
       error: { code: "clear_exception", message: String(err?.message ?? err ?? "error") },
     });
     return { ok: false, error: "clear_exception" };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.reload-credentials/v1` inbox file, refreshes the session's
+ * in-memory `modelRegistry` (`allowNetwork: false`) and re-exports the live models
+ * catalog so newly signed-in or signed-out providers take effect without `/reload`.
+ */
+export async function processReloadCredentialsActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  reloadCredentials,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_RELOAD_CREDENTIALS_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (!expectedSessionId || typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  try {
+    const result = await reloadCredentials();
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "reload_failed", message: result?.error || "No se pudieron recargar las credenciales" },
+      });
+      return { ok: false, error: result?.code || "reload_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "reload_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "reload_exception" };
   }
 }
 
@@ -1626,6 +1693,34 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
   };
 
+  const applyReloadCredentials = async () => {
+    const registry = activeSessionCtx?.modelRegistry;
+    if (typeof registry?.refresh === "function") {
+      try {
+        await registry.refresh({ allowNetwork: false });
+      } catch {
+        // Still rewrite catalog from current registry state.
+      }
+    }
+    if (activeSessionId) {
+      writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+    }
+    try {
+      activeSessionCtx?.ui?.requestRender?.();
+    } catch {
+      // Best-effort UI refresh.
+    }
+    const availableCount = (() => {
+      try {
+        const list = registry?.getAvailable?.();
+        return Array.isArray(list) ? list.length : 0;
+      } catch {
+        return 0;
+      }
+    })();
+    return { ok: true, availableCount };
+  };
+
   let permissionActionQueue = Promise.resolve();
 
   const drainComposerInbox = () => {
@@ -1715,6 +1810,25 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               applyClearSessionProfile,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (schema === THISCLOUD_RELOAD_CREDENTIALS_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processReloadCredentialsActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyReloadCredentials,
             ),
           )
           .catch(() => null)
