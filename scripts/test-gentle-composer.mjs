@@ -2203,4 +2203,9 @@ test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidde
     submitSrc,
     /if\s*\(!delivered\s*&&\s*isSlashOrBang\s*&&\s*!hasPendingQuestion\s*&&\s*snapshot\s*&&\s*finalPrompt\)\s*\{\s*const cmdRes = await dispatchSubmitCommand/,
   );
+
+  // Same-repo multi-instance isolation: handleComposerSubmit refreshes fetchTerminalMeta when match
+  // is not yet PID/pane-exact, and resolveComposerSnapshot excludes other terminals' PIDs.
+  assert.match(mainSrc, /\bcollectOtherTerminalPids\(/);
+  assert.match(submitSrc, /await this\.fetchTerminalMeta\(ctx\.terminal\)/);
 });

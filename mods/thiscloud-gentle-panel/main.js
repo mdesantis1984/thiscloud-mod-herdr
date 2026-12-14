@@ -1267,9 +1267,20 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
   }
 
-  resolveComposerSnapshot(ctx, cx) {
+  collectOtherTerminalPids(activeTerminal) {
+    const other = new Set();
+    if (!this.terminalMeta) return other;
+    for (const [termId, meta] of this.terminalMeta.entries()) {
+      if (termId === activeTerminal || !meta) continue;
+      if (Number.isInteger(meta.terminalPid) && meta.terminalPid > 0) other.add(meta.terminalPid);
+      if (Number.isInteger(meta.foregroundPid) && meta.foregroundPid > 0) other.add(meta.foregroundPid);
+    }
+    return other;
+  }
+
+  resolveComposerMatch(ctx) {
     const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    const { snapshot } = matchSessionSnapshot(
+    return matchSessionSnapshot(
       {
         pane: ctx.pane,
         terminal: ctx.terminal,
@@ -1277,9 +1288,14 @@ export default class ThiscloudGentlePanel extends View {
         foregroundPid: meta?.foregroundPid ?? null,
         cwd: meta?.cwd ?? ctx.cwd,
         realCwd: ctx.cwd,
+        excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
       },
       this.snapshots,
     );
+  }
+
+  resolveComposerSnapshot(ctx, cx) {
+    const { snapshot } = this.resolveComposerMatch(ctx);
     const now = Date.now();
     if (snapshot && ctx.terminal) {
       this.lastSnapshotByTerminal?.set(ctx.terminal, { snapshot, at: now });
@@ -3482,14 +3498,16 @@ export default class ThiscloudGentlePanel extends View {
     if (!finalPrompt && payload.images.length === 0) return;
 
     const ctx = readFocusedContext();
-    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const initialMatch = this.resolveComposerMatch(ctx);
+    let snapshot = initialMatch.snapshot ?? this.resolveComposerSnapshot(ctx, cx);
+    let matchBy = initialMatch.matchBy;
     if (prompt) {
       recordPrompt(this.getComposerPromptHistory(snapshot), prompt);
     }
     const terminal = this.resolveComposerTerminal(ctx, snapshot);
     const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
-    const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
-    const commandRoute = isSlashOrBang && !hasPendingQuestion
+    const initialHasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
+    const initialCommandRoute = isSlashOrBang && !initialHasPendingQuestion
       ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
       : null;
 
@@ -3500,7 +3518,7 @@ export default class ThiscloudGentlePanel extends View {
     this.composerAttachMenuOpen = false;
     this.composerPermissionsMenuOpen = false;
 
-    if (commandRoute?.route === "native_screen" && this.executeNativeSlashScreen(commandRoute, snapshot, cx)) {
+    if (initialCommandRoute?.route === "native_screen" && this.executeNativeSlashScreen(initialCommandRoute, snapshot, cx)) {
       cx.notify();
       return;
     }
@@ -3511,6 +3529,21 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       let delivered = false;
       try {
+        // When two instances share the same repository cwd (or a new terminal just started
+        // gentle-shell), refresh terminal PID metadata before dispatching so we bind to the
+        // exact focused terminal's session instead of falling back to a sibling instance.
+        if (ctx.terminal && !ctx.machine && (!snapshot || matchBy === "cwd")) {
+          await this.fetchTerminalMeta(ctx.terminal);
+          const refreshed = this.resolveComposerMatch(ctx);
+          if (refreshed.snapshot) {
+            snapshot = refreshed.snapshot;
+            matchBy = refreshed.matchBy;
+          }
+        }
+        const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
+        const commandRoute = isSlashOrBang && !hasPendingQuestion
+          ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
+          : null;
         if (payload.hasAttachments && !hasPendingQuestion && snapshot) {
           const multiRes = await dispatchMultimodalPrompt(
             snapshot,
@@ -5429,7 +5462,22 @@ export default class ThiscloudGentlePanel extends View {
         }
 
         const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-        if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > 5000)) {
+        const preMatch = ctx.terminal
+          ? matchSessionSnapshot(
+              {
+                pane: ctx.pane,
+                terminal: ctx.terminal,
+                terminalPid: existingMeta?.terminalPid ?? null,
+                foregroundPid: existingMeta?.foregroundPid ?? null,
+                cwd: existingMeta?.cwd ?? ctx.cwd,
+                realCwd: ctx.cwd,
+                excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
+              },
+              liveSnapshots,
+            )
+          : { snapshot: null, matchBy: null };
+        const metaTtlMs = !preMatch.snapshot || preMatch.matchBy === "cwd" ? 1200 : 5000;
+        if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > metaTtlMs)) {
           await this.fetchTerminalMeta(ctx.terminal);
         }
 
@@ -5442,6 +5490,7 @@ export default class ThiscloudGentlePanel extends View {
             foregroundPid: meta?.foregroundPid ?? null,
             cwd: meta?.cwd ?? ctx.cwd,
             realCwd: ctx.cwd,
+            excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
           },
           liveSnapshots,
         );

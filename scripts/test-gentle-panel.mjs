@@ -334,6 +334,21 @@ test("matchSessionSnapshot matches deterministically by paneId, foregroundPid, t
   const noPrefixMatch = matchSessionSnapshot({ pane: "p-4", terminalPid: 7777, foregroundPid: 7778, cwd: "/repo/HakunaMatata-v2" }, [s1, s2]);
   assert.equal(noPrefixMatch.snapshot, null);
   assert.equal(noPrefixMatch.matchBy, null);
+
+  // Two instances in the same repository: when another terminal owns s2's PIDs (excludeTerminalPids),
+  // a brand-new sibling terminal in the same cwd MUST NOT hijack s2 via cwd fallback.
+  const noHijack = matchSessionSnapshot(
+    {
+      pane: "p-sibling",
+      terminalPid: 1204640,
+      foregroundPid: 1207890,
+      cwd: "/repo/HakunaMatata",
+      excludeTerminalPids: [1000, 1001, 25392, 2295348],
+    },
+    [s1, s2],
+  );
+  assert.equal(noHijack.snapshot, null);
+  assert.equal(noHijack.matchBy, null);
 });
 
 test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy payloads and green completed state", () => {
