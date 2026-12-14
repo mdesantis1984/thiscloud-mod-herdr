@@ -8,6 +8,8 @@ export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
 export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
 export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
+export const THISCLOUD_COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
+export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 const SAFE_ACTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -257,6 +259,60 @@ export function buildThiscloudModelsCatalogPath(agentDir, sessionId) {
   if (!slug) return null;
   const cleanDir = agentDir.replace(/\/+$/, "");
   return `${cleanDir}/desktop/thiscloud-models/${slug}.json`;
+}
+
+export function buildThiscloudCommandsCatalogPath(agentDir, sessionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-commands/${slug}.json`;
+}
+
+export function buildSubmitCommandAction(
+  sessionId,
+  text,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const cleanText = typeof text === "string" ? text.trim() : "";
+  if (!cleanText || cleanText.length > 8000 || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(cleanText)) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_SUBMIT_COMMAND_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    text: cleanText,
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchSubmitCommand(snapshot, text, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildSubmitCommandAction(sessionId, text);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildThiscloudInboxPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildThiscloudOutboxPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
 }
 
 export function buildMultimodalSubmitAction(

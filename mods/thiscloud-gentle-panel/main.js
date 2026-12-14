@@ -32,6 +32,7 @@ import {
   dispatchCancelSubagent,
   dispatchRefreshUsage,
   dispatchSendPrompt,
+  dispatchSubmitCommand,
   dispatchMultimodalPrompt,
   dispatchSetPermissionMode,
   dispatchThiscloudClearProfile,
@@ -135,10 +136,18 @@ import { renderActivityRail } from "./rail/rail-view.js";
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
+  classifySlashCommandRoute,
   detectAutocompleteTrigger,
   extractSnapshotCommands,
+  shouldSubmitSlashOnEnter,
 } from "./composer/autocomplete-model.js";
-import { parseBridgeCompanion, parseDesktopSnapshot, parseExtensionStatusesSnapshot, resolveRoots } from "./feed.js";
+import {
+  parseBridgeCompanion,
+  parseCommandsCatalogSnapshot,
+  parseDesktopSnapshot,
+  parseExtensionStatusesSnapshot,
+  resolveRoots,
+} from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
@@ -355,6 +364,7 @@ const SHARED_FEED_CACHE = {
   snapshots: [],
   companions: new Map(),
   extensionStatuses: new Map(),
+  commandsCatalogs: new Map(),
   terminalMeta: new Map(),
   optimisticPermission: new Map(),
   optimisticEffort: new Map(),
@@ -866,6 +876,7 @@ export default class ThiscloudGentlePanel extends View {
       this.mascotTimer = null;
       this.lastSnapshotByTerminal = new Map();
       this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
+      this.composerAcScroll = ScrollHandle.new();
       this.composerAttachments = [];
       this.composerAttachMenuOpen = false;
       this.composerPermissionsMenuOpen = false;
@@ -937,6 +948,7 @@ export default class ThiscloudGentlePanel extends View {
     this.snapshots = SHARED_FEED_CACHE.snapshots;
     this.companions = SHARED_FEED_CACHE.companions;
     this.extensionStatuses = SHARED_FEED_CACHE.extensionStatuses;
+    this.commandsCatalogs = SHARED_FEED_CACHE.commandsCatalogs;
     this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
     this.oddFileCache = new Map();
     this.agentLiveSteps = new Map();
@@ -1066,7 +1078,19 @@ export default class ThiscloudGentlePanel extends View {
     });
     cx.notify();
     const targetTerminal = cp.terminal;
+    const snap = cp.snapshot;
     cx.spawn(async () => {
+      if (snap) {
+        const res = await dispatchSubmitCommand(snap, "/compact", writeTextFile);
+        if (res.ok && res.outboxPath) {
+          const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+            timeoutMs: 1200,
+            intervalMs: 60,
+          });
+          if (receipt?.ok) return;
+        }
+      }
+      if (!targetTerminal) return;
       const r = await hc(["keys", targetTerminal, "/", "c", "o", "m", "p", "a", "c", "t", "enter"]).catch(() => null);
       if (!r || r.code !== 0) {
         await hc(["send", targetTerminal, "/compact"]).catch(() => {});
@@ -1517,7 +1541,7 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerOpenUsageModal(snapshot) {
+  handleComposerOpenUsageModal(snapshot, tab = "subscription") {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
@@ -1528,7 +1552,7 @@ export default class ThiscloudGentlePanel extends View {
       height: 640,
       props: {
         usageModal: {
-          tab: "subscription",
+          tab: tab === "stats" ? "stats" : "subscription",
           activeSnapshot: activeSnap ?? null,
           snapshots: this.snapshots,
           agentDir,
@@ -2767,7 +2791,7 @@ export default class ThiscloudGentlePanel extends View {
       commands: extractSnapshotCommands(snapshot),
       files: this.composerFilesRoot === root ? this.composerFilesList : [],
       shellHistory: this.composerShellHistory,
-      limit: 8,
+      limit: trigger.mode === "command" ? 60 : 8,
     });
     if (!items.length) {
       if (this.composerAc?.open) {
@@ -2783,11 +2807,19 @@ export default class ThiscloudGentlePanel extends View {
     cx?.notify?.();
   }
 
-  acceptComposerAutocomplete(item, cx) {
+  acceptComposerAutocomplete(item, cx, { forceInsert = false } = {}) {
     if (!item || !this.composerInput || !this.composerAc?.trigger) return;
+    if (!forceInsert && item.kind === "command" && item.instantExecute) {
+      this.closeComposerAutocomplete();
+      this.composerInput.set_value(item.label);
+      this.composerText = item.label;
+      this.handleComposerSubmit(cx);
+      return;
+    }
     const nextText = applyAutocompleteSuggestion(this.composerInput.value(), this.composerAc.trigger, item);
     this.closeComposerAutocomplete();
     this.composerInput.set_value(nextText);
+    this.composerInput.set_selected_range?.({ start: nextText.length, end: nextText.length });
     this.composerText = nextText;
     this.composerInput.focus?.();
     cx?.notify?.();
@@ -2804,12 +2836,31 @@ export default class ThiscloudGentlePanel extends View {
     if (key === "down" || key === "up") {
       const len = ac.items.length;
       ac.selectedIndex = (ac.selectedIndex + (key === "down" ? 1 : len - 1)) % len;
+      this.composerAcScroll?.scroll_to_item?.(ac.selectedIndex);
       cx.notify();
       return;
     }
-    if (key === "tab" || key === "enter") {
-      const picked = ac.items[ac.selectedIndex] ?? ac.items[0];
-      if (picked) this.acceptComposerAutocomplete(picked, cx);
+    const picked = ac.items[ac.selectedIndex] ?? ac.items[0];
+    if (!picked) return;
+    if (key === "tab") {
+      this.acceptComposerAutocomplete(picked, cx, { forceInsert: true });
+      return;
+    }
+    if (key === "enter") {
+      const raw = this.composerInput?.value?.() ?? this.composerText ?? "";
+      if (ac.trigger?.mode === "command" && shouldSubmitSlashOnEnter(raw, picked)) {
+        this.closeComposerAutocomplete();
+        this.composerInput?.set_value?.(picked.label);
+        this.composerText = picked.label;
+        this.handleComposerSubmit(cx);
+        return;
+      }
+      if (ac.trigger?.mode === "shell" && raw.trim() === picked.label) {
+        this.closeComposerAutocomplete();
+        this.handleComposerSubmit(cx);
+        return;
+      }
+      this.acceptComposerAutocomplete(picked, cx, { forceInsert: true });
     }
   }
 
@@ -2970,6 +3021,61 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  resolveComposerTerminal(ctx, snapshot) {
+    if (ctx?.terminal) return ctx.terminal;
+    const snapPid = snapshot?.identity?.pid;
+    const snapCwd = normalizePath(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? "");
+    for (const [termId, meta] of this.terminalMeta.entries()) {
+      if (Number.isInteger(snapPid) && (meta?.foregroundPid === snapPid || meta?.terminalPid === snapPid)) {
+        return termId;
+      }
+    }
+    if (snapCwd) {
+      for (const [termId, meta] of this.terminalMeta.entries()) {
+        if (normalizePath(meta?.cwd ?? "") === snapCwd) return termId;
+      }
+    }
+    return null;
+  }
+
+  executeNativeSlashScreen(routeInfo, snapshot, cx) {
+    if (!routeInfo || routeInfo.route !== "native_screen") return false;
+    switch (routeInfo.screen) {
+      case "model_picker":
+        this.handleComposerModelClick(snapshot, null);
+        return true;
+      case "effort":
+        this.handleComposerEffortClick(snapshot, null);
+        return true;
+      case "usage":
+        this.handleComposerOpenUsageModal(snapshot, routeInfo.command === "gentle:stats" ? "stats" : "subscription");
+        return true;
+      case "profiles":
+        this.handleComposerOpenProfilesModal(snapshot);
+        return true;
+      case "providers":
+        this.handleComposerOpenProvidersModal(snapshot);
+        return true;
+      case "permission_mode":
+        if (routeInfo.mode) {
+          this.handleComposerPickPermissionMode(routeInfo.mode, cx);
+        } else {
+          this.handleComposerPermissionsClick(snapshot, null);
+        }
+        return true;
+      case "sessions":
+      case "changes":
+      case "agents":
+        saveRailSection(routeInfo.screen);
+        setShared(RAIL_STATE_SHARED_KEY, { section: routeInfo.screen, open: true, t: Date.now() });
+        run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+        run("layout.show", { id: "panel" });
+        return true;
+      default:
+        return false;
+    }
+  }
+
   handleComposerSubmit(cx) {
     if (!this.composerMode || !this.composerInput || this.composerSending) return;
     if (this.composerAc?.open) this.closeComposerAutocomplete();
@@ -2991,18 +3097,27 @@ export default class ThiscloudGentlePanel extends View {
 
     const ctx = readFocusedContext();
     const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const terminal = this.resolveComposerTerminal(ctx, snapshot);
+    const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
+    const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
+    const commandRoute = isSlashOrBang && !hasPendingQuestion
+      ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
+      : null;
 
-    const terminal = ctx.terminal;
     this.composerInput.set_value("");
     this.composerText = "";
     this.composerAttachments = [];
     this.composerAttachMenuOpen = false;
     this.composerPermissionsMenuOpen = false;
+
+    if (commandRoute?.route === "native_screen" && this.executeNativeSlashScreen(commandRoute, snapshot, cx)) {
+      cx.notify();
+      return;
+    }
+
     this.composerSending = true;
     cx.notify();
 
-    const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
-    const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
     cx.spawn(async (cx) => {
       let delivered = false;
       try {
@@ -3022,13 +3137,38 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
         }
-        if (!delivered && !isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+        if (
+          !delivered
+          && !hasPendingQuestion
+          && snapshot
+          && finalPrompt
+          && (!isSlashOrBang || commandRoute?.route === "prompt_template")
+        ) {
           const res = await dispatchSendPrompt(snapshot, finalPrompt, writeTextFile);
           if (res.ok && res.outboxPath) {
             const receipt = await waitForActionResult(res.outboxPath, readTextFile);
             if (receipt.ok) {
               delivered = true;
             }
+          }
+        }
+        if (!delivered && isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+          const cmdRes = await dispatchSubmitCommand(snapshot, finalPrompt, writeTextFile);
+          if (cmdRes.ok && cmdRes.outboxPath) {
+            const receipt = await waitForActionResult(cmdRes.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 60,
+            });
+            if (receipt.ok) {
+              delivered = true;
+            }
+          }
+        }
+        if (!delivered && isSlashOrBang && terminal && finalPrompt && /^[\x20-\x7e]{1,120}$/.test(finalPrompt)) {
+          const keyTokens = Array.from(finalPrompt).map((ch) => (ch === " " ? "space" : ch));
+          const rk = await hc(["keys", terminal, ...keyTokens, "enter"]).catch(() => null);
+          if (rk && rk.code === 0) {
+            delivered = true;
           }
         }
         if (!delivered && terminal && finalPrompt) {
@@ -4728,6 +4868,7 @@ export default class ThiscloudGentlePanel extends View {
         const loaded = [];
         const companions = new Map();
         const extensionStatuses = new Map();
+        const commandsCatalogs = new Map();
 
         for (const root of roots) {
           const sessionsDir = `${root}/desktop/sessions`;
@@ -4772,12 +4913,26 @@ export default class ThiscloudGentlePanel extends View {
             const parsed = parseExtensionStatusesSnapshot(raw);
             if (parsed) extensionStatuses.set(parsed.sessionId, parsed);
           }
+
+          const commandsDir = `${root}/desktop/thiscloud-commands`;
+          let commandFiles = [];
+          try {
+            commandFiles = (await readdir(commandsDir)).filter((name) => name.endsWith(".json"));
+          } catch {
+            commandFiles = [];
+          }
+          for (const name of commandFiles) {
+            const raw = await readTextFile(`${commandsDir}/${name}`).catch(() => null);
+            const parsed = parseCommandsCatalogSnapshot(raw);
+            if (parsed) commandsCatalogs.set(parsed.sessionId, parsed);
+          }
         }
 
         const pidMap = await this.resolveAlivePids([
           ...loaded.map((s) => s.identity?.pid),
           ...[...companions.values()].map((c) => c.pid),
           ...[...extensionStatuses.values()].map((e) => e.pid),
+          ...[...commandsCatalogs.values()].map((c) => c.pid),
         ]);
         const liveSnapshots = pidMap
           ? loaded.filter((s) => !Number.isInteger(s.identity?.pid) || pidMap.get(s.identity.pid) !== false)
@@ -4792,6 +4947,18 @@ export default class ThiscloudGentlePanel extends View {
             if (Number.isInteger(entry.pid) && pidMap.get(entry.pid) === false) {
               extensionStatuses.delete(sid);
             }
+          }
+          for (const [sid, entry] of commandsCatalogs) {
+            if (Number.isInteger(entry.pid) && pidMap.get(entry.pid) === false) {
+              commandsCatalogs.delete(sid);
+            }
+          }
+        }
+        for (const snap of liveSnapshots) {
+          const sid = snap?.identity?.sessionId;
+          const cat = sid ? commandsCatalogs.get(sid) : null;
+          if (cat && Array.isArray(cat.commands)) {
+            snap.thiscloudCommands = cat.commands;
           }
         }
 
@@ -4852,9 +5019,11 @@ export default class ThiscloudGentlePanel extends View {
         this.snapshots = liveSnapshots;
         this.companions = companions;
         this.extensionStatuses = extensionStatuses;
+        this.commandsCatalogs = commandsCatalogs;
         SHARED_FEED_CACHE.snapshots = liveSnapshots;
         SHARED_FEED_CACHE.companions = companions;
         SHARED_FEED_CACHE.extensionStatuses = extensionStatuses;
+        SHARED_FEED_CACHE.commandsCatalogs = commandsCatalogs;
         SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
         cx.timer.after(1, (cx) => {
           this.ensureWatchers(roots, cx);
@@ -5603,6 +5772,7 @@ export default class ThiscloudGentlePanel extends View {
         mascot,
         voice: this.voice,
         autocomplete: this.composerAc,
+        autocompleteScroll: this.composerAcScroll,
         attachments: this.composerAttachments,
         attachMenuOpen: this.composerAttachMenuOpen,
         permissionsModel,

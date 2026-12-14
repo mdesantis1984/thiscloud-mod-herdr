@@ -1,6 +1,7 @@
 export const DESKTOP_FEED_SCHEMA = "gentle-shell.desktop-feed/v1";
 export const BRIDGE_FEED_SCHEMA = "thiscloud.bridge-feed/v1";
 export const EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
+export const COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
 export const MAX_AGENT_ROOTS = 8;
 
 function trimTrailingSlash(p) {
@@ -188,6 +189,40 @@ export function parseExtensionStatusesSnapshot(rawJson) {
     sessionId: data.sessionId,
     pid: typeof data.pid === "number" && Number.isInteger(data.pid) ? data.pid : null,
     statuses,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+  };
+}
+
+/**
+ * Parses an uncapped live Pi commands catalog (`thiscloud.commands-catalog/v1`)
+ * emitted by `thiscloud-herdr-tui-sync.js`.
+ */
+export function parseCommandsCatalogSnapshot(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let data;
+  try {
+    data = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object") return null;
+  if (data.schema !== COMMANDS_CATALOG_SCHEMA) return null;
+  if (typeof data.sessionId !== "string" || !data.sessionId) return null;
+  const commands = Array.isArray(data.commands)
+    ? data.commands
+        .filter((c) => c && typeof c === "object" && typeof c.name === "string" && c.name.trim())
+        .map((c) => ({
+          name: c.name.trim().replace(/^\/+/, ""),
+          description: typeof c.description === "string" ? c.description.trim() : "",
+          source: typeof c.source === "string" && c.source.trim() ? c.source.trim() : "command",
+        }))
+        .filter((c) => c.name)
+    : [];
+  return {
+    schema: data.schema,
+    sessionId: data.sessionId,
+    pid: typeof data.pid === "number" && Number.isInteger(data.pid) ? data.pid : null,
+    commands,
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
   };
 }

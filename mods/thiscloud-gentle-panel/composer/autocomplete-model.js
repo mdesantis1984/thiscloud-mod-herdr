@@ -1,5 +1,58 @@
 import { resolveFileIcon } from "../cards/file-icons.js";
 
+export const HIDDEN_INTERNAL_COMMANDS = new Set([
+  "gentle:desktop",
+  "gentle-ui:event",
+  "gentle:guide",
+  "gentle:panel",
+]);
+
+const INSTANT_NATIVE_SCREEN_COMMANDS = new Set([
+  "model",
+  "thinking",
+  "resume",
+  "session",
+  "login",
+  "gentle:usage",
+  "gentle:stats",
+  "gentle:profiles",
+  "gentle:changes",
+  "gentle:agents",
+  "gentle:yolo",
+]);
+
+const CANONICAL_FALLBACK_COMMANDS = [
+  { name: "model", description: "Elegir modelo para esta sesión", source: "builtin" },
+  { name: "thinking", description: "Cambiar nivel de esfuerzo de razonamiento", source: "builtin" },
+  { name: "compact", description: "Compactar conversación para liberar contexto", source: "builtin" },
+  { name: "resume", description: "Retomar otra sesión", source: "builtin" },
+  { name: "session", description: "Ver sesiones de este proyecto", source: "builtin" },
+  { name: "new", description: "Iniciar una nueva sesión", source: "builtin" },
+  { name: "fork", description: "Bifurcar desde un mensaje anterior", source: "builtin" },
+  { name: "tree", description: "Navegar el árbol de la sesión", source: "builtin" },
+  { name: "name", description: "Renombrar la sesión actual", source: "builtin" },
+  { name: "copy", description: "Copiar última respuesta del asistente", source: "builtin" },
+  { name: "export", description: "Exportar sesión a HTML", source: "builtin" },
+  { name: "reload", description: "Recargar extensiones, skills, prompts y temas", source: "builtin" },
+  { name: "login", description: "Conectar o gestionar proveedores", source: "builtin" },
+  { name: "logout", description: "Cerrar sesión de un proveedor", source: "builtin" },
+  { name: "settings", description: "Abrir configuración de Pi", source: "builtin" },
+  { name: "mcp", description: "Gestionar servidores MCP", source: "extension" },
+  { name: "hotkeys", description: "Mostrar atajos de teclado", source: "builtin" },
+  { name: "changelog", description: "Ver historial de cambios", source: "builtin" },
+  { name: "clear", description: "Limpiar vista de conversación", source: "builtin" },
+  { name: "quit", description: "Salir de la sesión", source: "builtin" },
+  { name: "exit", description: "Salir de la sesión", source: "builtin" },
+  { name: "gentle:mode", description: "Cambiar modo de permisos (normal, auto, yolo, super-yolo)", source: "extension" },
+  { name: "gentle:yolo", description: "Activar modo automático de permisos", source: "extension" },
+  { name: "gentle:usage", description: "Ver uso y límites de suscripción", source: "extension" },
+  { name: "gentle:stats", description: "Ver estadísticas de sesiones", source: "extension" },
+  { name: "gentle:profiles", description: "Gestionar perfiles de modelos", source: "extension" },
+  { name: "gentle:changes", description: "Ver cambios git capturados", source: "extension" },
+  { name: "gentle:agents", description: "Ver subagentes activos", source: "extension" },
+  { name: "gentle:status", description: "Ver estado de Gentle Shell", source: "extension" },
+];
+
 const DEFAULT_SHELL_SUGGESTIONS = [
   { cmd: "git status", description: "Estado actual del repositorio" },
   { cmd: "git diff --stat", description: "Resumen de archivos modificados" },
@@ -81,27 +134,109 @@ function scoreTextMatch(candidate, query) {
 }
 
 /**
- * Normalizes `snapshot.commands` (either `{ items: [...] }` or an array) into a flat command list.
+ * Merges uncapped live `snapshot.thiscloudCommands`, `snapshot.commands`, and
+ * canonical Pi/Gentle-Shell built-ins fallback, deduplicated by lowercase name
+ * while hiding internal-only plumbing commands matching `gentle-shell-gpui`.
  */
 export function extractSnapshotCommands(snapshot) {
+  const live = Array.isArray(snapshot?.thiscloudCommands) ? snapshot.thiscloudCommands : [];
   const raw = snapshot?.commands;
-  const items = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
+  const feedItems = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
   const seen = new Set();
   const out = [];
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    const name = cleanText(item.name).replace(/^\/+/, "");
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    out.push({
-      name,
-      description: cleanText(item.description),
-      source: cleanText(item.source) || "command",
-      args: cleanText(item.args) || null,
-      terminal: Boolean(item.terminal),
-    });
-  }
+  const pushList = (list) => {
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const name = cleanText(item.name).replace(/^\/+/, "");
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (HIDDEN_INTERNAL_COMMANDS.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        name,
+        description: cleanText(item.description),
+        source: cleanText(item.source) || "command",
+        args: cleanText(item.args) || null,
+        terminal: Boolean(item.terminal),
+      });
+    }
+  };
+  pushList(live);
+  pushList(feedItems);
+  pushList(CANONICAL_FALLBACK_COMMANDS);
   return out;
+}
+
+const PERMISSION_MODE_ALIASES = new Map([
+  ["normal", "normal"],
+  ["plan", "plan"],
+  ["auto", "auto"],
+  ["yolo", "yolo"],
+  ["super-yolo", "super-yolo"],
+  ["super_yolo", "super-yolo"],
+]);
+
+/**
+ * Classifies how a submitted slash or `!` command should be dispatched:
+ * - `native_screen`: opens a native Herdr UI screen/modal/popover directly
+ * - `prompt_template`: prompt template or `skill:*` command routed through Pi prompt expansion
+ * - `editor_command`: all other Pi built-ins, extension commands, and `!` shell commands
+ */
+export function classifySlashCommandRoute(rawText, commands = []) {
+  const trimmed = cleanText(rawText);
+  if (!trimmed) return { route: "editor_command", command: "", args: "" };
+  if (trimmed.startsWith("!")) {
+    return { route: "editor_command", command: "!", args: trimmed.slice(1).trim() };
+  }
+  if (!trimmed.startsWith("/")) {
+    return { route: "prompt", command: "", args: trimmed };
+  }
+  const spaceIdx = trimmed.search(/\s/);
+  const command = (spaceIdx === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIdx)).toLowerCase();
+  const args = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
+
+  if (!args) {
+    if (command === "model") return { route: "native_screen", screen: "model_picker", command, args };
+    if (command === "thinking") return { route: "native_screen", screen: "effort", command, args };
+    if (command === "resume" || command === "session") return { route: "native_screen", screen: "sessions", command, args };
+    if (command === "gentle:usage" || command === "gentle:stats") return { route: "native_screen", screen: "usage", command, args };
+    if (command === "gentle:profiles") return { route: "native_screen", screen: "profiles", command, args };
+    if (command === "gentle:changes") return { route: "native_screen", screen: "changes", command, args };
+    if (command === "gentle:agents") return { route: "native_screen", screen: "agents", command, args };
+    if (command === "login") return { route: "native_screen", screen: "providers", command, args };
+    if (command === "gentle:yolo") {
+      return { route: "native_screen", screen: "permission_mode", command, args, mode: "auto" };
+    }
+    if (command === "gentle:mode") {
+      return { route: "native_screen", screen: "permission_mode", command, args, mode: null };
+    }
+  } else if (command === "gentle:mode") {
+    const mode = PERMISSION_MODE_ALIASES.get(args.toLowerCase()) ?? null;
+    if (mode) {
+      return { route: "native_screen", screen: "permission_mode", command, args, mode };
+    }
+  }
+
+  const matched = Array.isArray(commands)
+    ? commands.find((c) => typeof c?.name === "string" && c.name.toLowerCase() === command)
+    : null;
+  if (command.startsWith("skill:") || matched?.source === "prompt" || matched?.source === "skill") {
+    return { route: "prompt_template", command, args };
+  }
+  return { route: "editor_command", command, args };
+}
+
+/**
+ * Matches `gentle-shell-gpui` slash menu Enter rules:
+ * executes immediately when the user already typed the exact command or picks an
+ * instant no-arg native screen command; otherwise completes `"/{name} "`.
+ */
+export function shouldSubmitSlashOnEnter(rawText, selectedItem) {
+  if (!selectedItem || selectedItem.kind !== "command") return false;
+  const typed = cleanText(rawText).toLowerCase();
+  const label = cleanText(selectedItem.label).toLowerCase();
+  if (typed && label && typed === label) return true;
+  return Boolean(selectedItem.instantExecute);
 }
 
 /**
@@ -109,18 +244,27 @@ export function extractSnapshotCommands(snapshot) {
  */
 export function buildAutocompleteSuggestions(
   trigger,
-  { commands = [], files = [], shellHistory = [], limit = 8 } = {},
+  { commands = [], files = [], shellHistory = [], limit } = {},
 ) {
   if (!trigger || !trigger.mode) return [];
   const query = cleanText(trigger.query);
+  const resolvedLimit = typeof limit === "number" && limit > 0
+    ? limit
+    : trigger.mode === "command"
+      ? 60
+      : 8;
 
   if (trigger.mode === "command") {
     const ranked = [];
     for (const cmd of commands) {
       const nameScore = scoreTextMatch(cmd.name, query);
-      const descScore = query && cmd.description ? scoreTextMatch(cmd.description, query) * 0.4 : -1;
+      const descLower = cmd.description ? cmd.description.toLowerCase() : "";
+      const queryLower = query.toLowerCase();
+      const descIdx = queryLower && descLower ? descLower.indexOf(queryLower) : -1;
+      const descScore = descIdx >= 0 ? Math.max(20, 120 - descIdx * 0.5) : -1;
       const best = Math.max(nameScore, descScore);
       if (best < 0) continue;
+      const lowerName = cmd.name.toLowerCase();
       ranked.push({
         score: best,
         item: {
@@ -130,11 +274,12 @@ export function buildAutocompleteSuggestions(
           insertText: `/${cmd.name} `,
           description: cmd.description || (cmd.terminal ? "Comando de terminal" : "Comando"),
           badge: cmd.source,
+          instantExecute: INSTANT_NATIVE_SCREEN_COMMANDS.has(lowerName),
         },
       });
     }
     ranked.sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label));
-    return ranked.slice(0, limit).map((r) => r.item);
+    return ranked.slice(0, resolvedLimit).map((r) => r.item);
   }
 
   if (trigger.mode === "file") {
@@ -162,7 +307,7 @@ export function buildAutocompleteSuggestions(
       });
     }
     ranked.sort((a, b) => b.score - a.score || a.item.label.length - b.item.label.length || a.item.insertText.localeCompare(b.item.insertText));
-    return ranked.slice(0, limit).map((r) => r.item);
+    return ranked.slice(0, resolvedLimit).map((r) => r.item);
   }
 
   if (trigger.mode === "shell") {
@@ -196,7 +341,7 @@ export function buildAutocompleteSuggestions(
       });
     }
     ranked.sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label));
-    return ranked.slice(0, limit).map((r) => r.item);
+    return ranked.slice(0, resolvedLimit).map((r) => r.item);
   }
 
   return [];

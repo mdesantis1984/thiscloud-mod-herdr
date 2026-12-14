@@ -17,8 +17,11 @@ import {
   THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
+  THISCLOUD_COMMANDS_CATALOG_SCHEMA,
   THISCLOUD_EXTENSION_STATUSES_SCHEMA,
+  THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   buildMultimodalUserContent,
+  buildSessionCommandsCatalog,
   buildSessionModelsCatalog,
   buildSessionStatusesSnapshot,
   buildTranscriptionCompletionMessage,
@@ -26,7 +29,11 @@ import {
   createTranscriptionTools,
   discoverGentleProfilesService,
   extractExtensionStatusesFromFooterDigest,
+  processSubmitCommandActionFile,
+  removeSessionCommandsCatalog,
   removeSessionStatusesSnapshot,
+  submitTextViaPiEditor,
+  writeSessionCommandsCatalog,
   writeSessionStatusesSnapshot,
   discoverGentleYoloAdapter,
   filterYoloBannerLines,
@@ -1055,6 +1062,112 @@ test("extractExtensionStatusesFromFooterDigest and writeSessionStatusesSnapshot 
 
     removeSessionStatusesSnapshot(tmp, "sess-work-1");
     assert.equal(fs.existsSync(outFile), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("exporta todos los comandos de pi.getCommands() sin recorte de 200 y filtra comandos internos", () => {
+  const fakeCommands = [];
+  for (let i = 0; i < 245; i += 1) {
+    fakeCommands.push({
+      name: i === 0 ? "/engram" : `skill:tool-${i}`,
+      description: `Skill ${i}`,
+      source: i === 0 ? "extension" : "skill",
+    });
+  }
+  fakeCommands.push(
+    { name: "gentle:desktop", description: "internal", source: "extension" },
+    { name: "gentle-ui:event", description: "internal", source: "extension" },
+    { name: "gentle:guide", description: "internal", source: "extension" },
+    { name: "gentle:panel", description: "internal", source: "extension" },
+  );
+
+  const catalog = buildSessionCommandsCatalog("sess-cmd-1", fakeCommands);
+  assert.equal(catalog.schema, THISCLOUD_COMMANDS_CATALOG_SCHEMA);
+  assert.equal(catalog.sessionId, "sess-cmd-1");
+  assert.equal(catalog.commands.length, 245);
+  assert.equal(catalog.commands[0].name, "engram");
+  assert.equal(catalog.commands.some((c) => c.name === "gentle:desktop"), false);
+  assert.equal(catalog.commands.some((c) => c.name === "gentle-ui:event"), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-cmds-"));
+  try {
+    const ok = writeSessionCommandsCatalog(tmp, "sess-cmd-1", { getCommands: () => fakeCommands });
+    assert.equal(ok, true);
+    const outFile = path.join(tmp, "thiscloud-commands", "sess-cmd-1.json");
+    assert.equal(fs.existsSync(outFile), true);
+    assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
+    const persisted = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.equal(persisted.commands.length, 245);
+
+    removeSessionCommandsCatalog(tmp, "sess-cmd-1");
+    assert.equal(fs.existsSync(outFile), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("submitTextViaPiEditor y processSubmitCommandActionFile ejecutan comandos via editor.onSubmit y bloquean si hay dialogo abierto", async () => {
+  const submitted = [];
+  const plainEditorChild = {
+    getText: () => "",
+    setText: () => {},
+    onSubmit: (txt) => submitted.push(txt),
+  };
+  const plainContainer = { children: [plainEditorChild] };
+  const okRes = submitTextViaPiEditor(plainContainer, "/reload");
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(submitted, ["/reload"]);
+
+  const dialogContainer = { children: [{ render: () => ["dialog"] }] };
+  const blockedRes = submitTextViaPiEditor(dialogContainer, "/reload");
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.code, "editor_not_active");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-submit-cmd-"));
+  try {
+    const inboxFile = path.join(tmp, "act_cmd_1.json");
+    const outboxDir = path.join(tmp, "outbox");
+    fs.writeFileSync(
+      inboxFile,
+      JSON.stringify({
+        schema: THISCLOUD_SUBMIT_COMMAND_SCHEMA,
+        id: "act_cmd_1",
+        sessionId: "sess-abc",
+        text: "/compact mantener decisiones",
+        createdAt: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+    const received = [];
+    const res = await processSubmitCommandActionFile(inboxFile, outboxDir, "sess-abc", (txt) => {
+      received.push(txt);
+      return { ok: true, method: "editor_onSubmit" };
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(received, ["/compact mantener decisiones"]);
+    assert.equal(fs.existsSync(inboxFile), false);
+    const receiptPath = path.join(outboxDir, "act_cmd_1.json");
+    assert.equal(fs.existsSync(receiptPath), true);
+    assert.equal(fs.statSync(receiptPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).ok, true);
+
+    // Reject session mismatch
+    const mismatchFile = path.join(tmp, "act_cmd_2.json");
+    fs.writeFileSync(
+      mismatchFile,
+      JSON.stringify({
+        schema: THISCLOUD_SUBMIT_COMMAND_SCHEMA,
+        id: "act_cmd_2",
+        sessionId: "other-session",
+        text: "/reload",
+      }),
+      { mode: 0o600 },
+    );
+    const mismatchRes = await processSubmitCommandActionFile(mismatchFile, outboxDir, "sess-abc", () => ({ ok: true }));
+    assert.equal(mismatchRes.ok, false);
+    assert.equal(mismatchRes.error, "session_mismatch");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
