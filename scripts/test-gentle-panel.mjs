@@ -180,6 +180,43 @@ test("resolveRoots returns default roots, expands ~/, ignores invalid entries an
   assert.equal(roots.length, 8);
 });
 
+test("resolveRoots discovers provisioned homes and path-based home from gentle-shell launcher config.json", () => {
+  const launcherConfig = JSON.stringify({
+    home: "~/custom-default/agent/",
+    provisioned: {
+      "/home/user/.gentle-shell/agent": { at: "2026-12-09T02:00:00.000Z" },
+      "/home/user/.gentle-shell/profiles/older": { at: "2026-11-10T21:00:00.000Z" },
+      "/home/user/.gentle-shell-work/agent": { at: "2026-12-09T04:00:00.000Z" },
+      "relative/ignored": { at: "2026-12-10T00:00:00.000Z" },
+    },
+  });
+  const roots = resolveRoots("/home/user", JSON.stringify(["/opt/override/agent"]), launcherConfig);
+  assert.deepEqual(roots, [
+    "/home/user/.gentle-shell/agent",
+    "/home/user/.pi/agent",
+    "/opt/override/agent",
+    "/home/user/custom-default/agent",
+    "/home/user/.gentle-shell-work/agent",
+    "/home/user/.gentle-shell/profiles/older",
+  ]);
+
+  // Mode keywords like "isolated" or "link" and malformed JSON are ignored safely.
+  const keywordRoots = resolveRoots(
+    "/home/user",
+    null,
+    JSON.stringify({ home: "isolated", provisioned: { "/srv/work/agent": { at: "2026-12-09T00:00:00.000Z" } } }),
+  );
+  assert.deepEqual(keywordRoots, [
+    "/home/user/.gentle-shell/agent",
+    "/home/user/.pi/agent",
+    "/srv/work/agent",
+  ]);
+  assert.deepEqual(resolveRoots("/home/user", null, "{broken-json"), [
+    "/home/user/.gentle-shell/agent",
+    "/home/user/.pi/agent",
+  ]);
+});
+
 test("parseDesktopSnapshot validates schema and detects agy-cli provider", () => {
   assert.equal(parseDesktopSnapshot("{invalid"), null);
   assert.equal(parseDesktopSnapshot(JSON.stringify({ schema: "other/v1", identity: { sessionId: "x" } })), null);

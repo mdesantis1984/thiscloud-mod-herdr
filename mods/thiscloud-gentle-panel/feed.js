@@ -19,11 +19,39 @@ function expandRoot(entry, homeDir) {
   return null;
 }
 
+function extractLauncherConfigRoots(launcherConfigText, baseHome) {
+  if (typeof launcherConfigText !== "string" || !launcherConfigText.trim()) return [];
+  try {
+    const parsed = JSON.parse(launcherConfigText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    const candidates = [];
+    if (typeof parsed.home === "string") {
+      const expandedHome = expandRoot(parsed.home, baseHome);
+      if (expandedHome) candidates.push(expandedHome);
+    }
+    if (parsed.provisioned && typeof parsed.provisioned === "object" && !Array.isArray(parsed.provisioned)) {
+      const entries = Object.entries(parsed.provisioned).map(([dir, meta]) => ({
+        dir,
+        at: typeof meta?.at === "string" ? Date.parse(meta.at) || 0 : 0,
+      }));
+      entries.sort((a, b) => (b.at - a.at) || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
+      for (const entry of entries) {
+        const expanded = expandRoot(entry.dir, baseHome);
+        if (expanded) candidates.push(expanded);
+      }
+    }
+    return candidates;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Resolves agent directories to scan for desktop session feeds.
- * Order: ~/.gentle-shell/agent, ~/.pi/agent, then valid entries from gentle-shell-roots.json (max 8).
+ * Order: ~/.gentle-shell/agent, ~/.pi/agent, explicit entries from gentle-shell-roots.json,
+ * then provisioned homes from ~/.gentle-shell/config.json sorted most-recent-first (max 8).
  */
-export function resolveRoots(homeDir, rootsJsonText = null) {
+export function resolveRoots(homeDir, rootsJsonText = null, launcherConfigText = null) {
   const baseHome = trimTrailingSlash(homeDir);
   const out = [];
   const seen = new Set();
@@ -49,6 +77,10 @@ export function resolveRoots(homeDir, rootsJsonText = null) {
     } catch {
       // Ignore malformed roots override file cleanly.
     }
+  }
+
+  for (const item of extractLauncherConfigRoots(launcherConfigText, baseHome)) {
+    push(item);
   }
 
   return out;

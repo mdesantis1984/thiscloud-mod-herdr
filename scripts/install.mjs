@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MANIFEST_NAME = ".thiscloud-mod-herdr-manifest.json";
@@ -12,6 +13,126 @@ const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
 
+function expandPath(candidate, homeDir) {
+  if (typeof candidate !== "string") return null;
+  const raw = candidate.trim();
+  if (!raw) return null;
+  if (raw === "~") return path.resolve(homeDir);
+  if (raw.startsWith("~/")) return path.resolve(homeDir, raw.slice(2));
+  if (path.isAbsolute(raw)) return path.resolve(raw);
+  return null;
+}
+
+function expandExplicitPath(candidate, homeDir) {
+  if (typeof candidate !== "string") return null;
+  const raw = candidate.trim();
+  if (!raw) return null;
+  if (raw === "~") return path.resolve(homeDir);
+  if (raw.startsWith("~/")) return path.resolve(homeDir, raw.slice(2));
+  return path.resolve(raw);
+}
+
+function isSamePathOrRealpath(a, b) {
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  if (resolvedA === resolvedB) return true;
+  try {
+    return fs.realpathSync(resolvedA) === fs.realpathSync(resolvedB);
+  } catch {
+    return false;
+  }
+}
+
+function isExistingDir(dirPath) {
+  try {
+    return fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function discoverAgentDirs(homeDir = os.homedir(), targetDir = null, env = process.env) {
+  const dirs = [];
+  const seen = new Set();
+  const push = (candidate, requireExisting = false) => {
+    const resolved = expandPath(candidate, homeDir);
+    if (!resolved || seen.has(resolved)) return;
+    if (requireExisting && !isExistingDir(resolved)) return;
+    seen.add(resolved);
+    dirs.push(resolved);
+  };
+
+  const explicitEnv = typeof env.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
+  if (explicitEnv) {
+    const resolvedEnv = expandExplicitPath(explicitEnv, homeDir);
+    if (resolvedEnv && !seen.has(resolvedEnv)) {
+      seen.add(resolvedEnv);
+      dirs.push(resolvedEnv);
+    }
+  }
+
+  const defaultAgentDir = path.join(homeDir, ".gentle-shell", "agent");
+  if (isExistingDir(defaultAgentDir)) {
+    push(defaultAgentDir, false);
+  }
+
+  const launcherConfigPath = path.join(homeDir, ".gentle-shell", "config.json");
+  try {
+    if (fs.existsSync(launcherConfigPath)) {
+      const parsed = JSON.parse(fs.readFileSync(launcherConfigPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (typeof parsed.home === "string") {
+          push(parsed.home, true);
+        }
+        if (parsed.provisioned && typeof parsed.provisioned === "object" && !Array.isArray(parsed.provisioned)) {
+          const entries = Object.entries(parsed.provisioned).map(([dir, meta]) => ({
+            dir,
+            at: typeof meta?.at === "string" ? Date.parse(meta.at) || 0 : 0,
+          }));
+          entries.sort((a, b) => (b.at - a.at) || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
+          for (const entry of entries) {
+            push(entry.dir, true);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed launcher config cleanly.
+  }
+
+  if (targetDir) {
+    const rootsOverridePath = path.join(targetDir, "gentle-shell-roots.json");
+    try {
+      if (fs.existsSync(rootsOverridePath)) {
+        const parsed = JSON.parse(fs.readFileSync(rootsOverridePath, "utf8"));
+        const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.roots) ? parsed.roots : [];
+        for (const item of list) {
+          push(item, true);
+        }
+      }
+    } catch {
+      // Ignore malformed roots override cleanly.
+    }
+  }
+
+  if (dirs.length === 0) {
+    push(defaultAgentDir, false);
+  }
+
+  return dirs;
+}
+
+function readManifestAgentDirs(target) {
+  try {
+    const manifestPath = path.join(target, MANIFEST_NAME);
+    if (!fs.existsSync(manifestPath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    return Array.isArray(parsed?.agentDirs) ? parsed.agentDirs.filter((d) => typeof d === "string" && d.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
 function parseArgs(argv) {
   const defaultTarget = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
   const opts = {
@@ -20,7 +141,8 @@ function parseArgs(argv) {
     uninstall: false,
     target: defaultTarget,
     customTarget: false,
-    agentDir: null,
+    explicitAgentDirs: false,
+    agentDirs: [],
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -35,16 +157,21 @@ function parseArgs(argv) {
     } else if (arg === "--agent-dir") {
       const next = argv[++i];
       if (!next) throw new Error("--agent-dir requires a directory path");
-      opts.agentDir = path.resolve(next);
+      const resolved = path.resolve(next);
+      if (!opts.agentDirs.includes(resolved)) opts.agentDirs.push(resolved);
+      opts.explicitAgentDirs = true;
     } else if (arg === "-h" || arg === "--help") {
-      console.log("Usage: node scripts/install.mjs [--dry-run] [--status] [--uninstall] [--target <dir>] [--agent-dir <dir>]");
+      console.log(
+        "Usage: node scripts/install.mjs [--dry-run] [--status] [--uninstall] [--target <dir>] [--agent-dir <dir>...]\n" +
+          "Without --agent-dir or --target, auto-discovers all existing Gentle Shell homes from ~/.gentle-shell/config.json.",
+      );
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  if (!opts.agentDir && !opts.customTarget) {
-    opts.agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".gentle-shell", "agent");
+  if (!opts.explicitAgentDirs && !opts.customTarget) {
+    opts.agentDirs = discoverAgentDirs(os.homedir(), opts.target, process.env);
   }
   return opts;
 }
@@ -61,7 +188,7 @@ function copyDirClean(src, dest) {
   });
 }
 
-function showStatus(target, agentDir) {
+function showStatus(target, agentDirs) {
   const manifestPath = path.join(target, MANIFEST_NAME);
   const layoutExists = LAYOUTS.every((f) => fs.existsSync(path.join(target, "layouts", f)));
   const themesExist = THEMES.every((f) => fs.existsSync(path.join(target, "themes", f)));
@@ -79,7 +206,7 @@ function showStatus(target, agentDir) {
   for (const m of MODS) {
     console.log(`  mod mods/${m}: ${fs.existsSync(path.join(target, "mods", m, "main.js")) ? "ok" : "missing"}`);
   }
-  if (agentDir) {
+  for (const agentDir of agentDirs) {
     for (const ext of PI_EXTENSIONS) {
       console.log(`  pi extension ${path.join(agentDir, "extensions", ext)}: ${fs.existsSync(path.join(agentDir, "extensions", ext)) ? "ok" : "missing"}`);
     }
@@ -89,13 +216,30 @@ function showStatus(target, agentDir) {
   }
 }
 
-function uninstall(target, agentDir, dryRun) {
+function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
+  const uninstallAgentDirs = agentDirs.filter((dir) => !isSamePathOrRealpath(dir, REPO_ROOT));
+  if (!explicitAgentDirs) {
+    const homeDir = os.homedir();
+    for (const recorded of readManifestAgentDirs(target)) {
+      const resolved = expandPath(recorded, homeDir);
+      if (
+        resolved &&
+        !uninstallAgentDirs.includes(resolved) &&
+        !isSamePathOrRealpath(resolved, REPO_ROOT) &&
+        isExistingDir(resolved)
+      ) {
+        uninstallAgentDirs.push(resolved);
+      }
+    }
+  }
   const targets = [
     ...LAYOUTS.map((f) => path.join(target, "layouts", f)),
     ...THEMES.map((f) => path.join(target, "themes", f)),
     ...MODS.map((m) => path.join(target, "mods", m)),
-    ...(agentDir ? PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)) : []),
-    ...(agentDir ? PI_EXTENSION_DIRS.map((dir) => path.join(agentDir, "extensions", dir)) : []),
+    ...uninstallAgentDirs.flatMap((agentDir) => [
+      ...PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)),
+      ...PI_EXTENSION_DIRS.map((dir) => path.join(agentDir, "extensions", dir)),
+    ]),
     path.join(target, MANIFEST_NAME),
   ];
   for (const p of targets) {
@@ -108,7 +252,7 @@ function uninstall(target, agentDir, dryRun) {
   }
 }
 
-function install(target, agentDir, dryRun) {
+function install(target, agentDirs, dryRun) {
   const plan = [
     ...LAYOUTS.map((f) => ({
       kind: "file",
@@ -135,20 +279,18 @@ function install(target, agentDir, dryRun) {
       src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-transcribe"),
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "transcribe"),
     },
-    ...(agentDir
-      ? [
-          ...PI_EXTENSIONS.map((ext) => ({
-            kind: "file",
-            src: path.join(REPO_ROOT, "extensions", ext),
-            dest: path.join(agentDir, "extensions", ext),
-          })),
-          ...PI_EXTENSION_DIRS.map((dir) => ({
-            kind: "dir",
-            src: path.join(REPO_ROOT, "extensions", dir),
-            dest: path.join(agentDir, "extensions", dir),
-          })),
-        ]
-      : []),
+    ...agentDirs.flatMap((agentDir) => [
+      ...PI_EXTENSIONS.map((ext) => ({
+        kind: "file",
+        src: path.join(REPO_ROOT, "extensions", ext),
+        dest: path.join(agentDir, "extensions", ext),
+      })),
+      ...PI_EXTENSION_DIRS.map((dir) => ({
+        kind: "dir",
+        src: path.join(REPO_ROOT, "extensions", dir),
+        dest: path.join(agentDir, "extensions", dir),
+      })),
+    ]),
   ];
 
   for (const step of plan) {
@@ -175,14 +317,17 @@ function install(target, agentDir, dryRun) {
       layouts: LAYOUTS,
       themes: THEMES,
       mods: MODS,
-      piExtensions: agentDir ? PI_EXTENSIONS : [],
-      piExtensionDirs: agentDir ? PI_EXTENSION_DIRS : [],
+      agentDirs,
+      piExtensions: agentDirs.length > 0 ? PI_EXTENSIONS : [],
+      piExtensionDirs: agentDirs.length > 0 ? PI_EXTENSION_DIRS : [],
     };
     fs.writeFileSync(path.join(target, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
   }
 }
 
-const opts = parseArgs(process.argv.slice(2));
-if (opts.status) showStatus(opts.target, opts.agentDir);
-else if (opts.uninstall) uninstall(opts.target, opts.agentDir, opts.dryRun);
-else install(opts.target, opts.agentDir, opts.dryRun);
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.status) showStatus(opts.target, opts.agentDirs);
+  else if (opts.uninstall) uninstall(opts.target, opts.agentDirs, opts.explicitAgentDirs, opts.dryRun);
+  else install(opts.target, opts.agentDirs, opts.dryRun);
+}

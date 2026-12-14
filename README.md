@@ -23,7 +23,7 @@ El proyecto está en desarrollo y todavía no se publicó: no hay versiones, ins
 | Composer nativo de Herdr (`thiscloud-gentle-panel`) | Mascota 3D animada, dictado por voz (`F8`), menú de adjuntos (`Imagen`, `Audio`, `Video`) con transcripción local `faster-whisper` y ETA en vivo, permisos (`Normal`, `Auto`, `YOLO`, `SUPER YOLO`), selector de esfuerzo, límites del plan y modal de Uso. |
 | Selector de modelos, Gestor de perfiles y Proveedores | Cambio de modelo en vivo (`thiscloud.set-model/v1`), edición lossless/renombrado de `profiles.json` (`0600`) con `apply_profile`, y gestión nativa de `Proveedores` (OAuth y Claves de API vía `ModelRuntime`). |
 | Tema `rosefall-pink` y sincronización TUI | Tema oficial integrado y extensión `thiscloud-herdr-tui-sync.js` que oculta paneles duplicados del TUI sin perder el composer al colapsar el cajón. |
-| Instalación local (`npm run install:herdr`) | Instalador con `--dry-run`, respaldo y `--uninstall`, validado con `npm run check` y `herdr-app check`. |
+| Instalación local (`npm run install:herdr`) | Instalador multi-home (descubre automáticamente los homes de `~/.gentle-shell/config.json` y admite `--agent-dir` repetible) con `--dry-run`, `--status` y `--uninstall`, validado con `npm run check` y `herdr-app check`. |
 
 ## Cómo encaja
 
