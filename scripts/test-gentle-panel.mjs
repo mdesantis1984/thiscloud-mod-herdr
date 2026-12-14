@@ -1101,11 +1101,14 @@ test("buildIntegrationsCardModel combines permissions, account/bridge, and Engra
     [
       { key: "claude-account", text: "✗ CLAUDE BLOCKED · WORK" },
       { key: "engram", text: "🧠 homelab · ready" },
+      { key: "gentle:mode", text: "Permissions: SUPER-YOLO" },
+      { key: "gentle:yolo", text: "💥 SUPER YOLO ON" },
     ],
   );
   const blockedAccount = mixedModel.items.find((i) => i.id === "ext:claude-account");
   assert.equal(blockedAccount?.tone, "blocked");
   assert.equal(mixedModel.items.filter((i) => i.kind === "engram").length, 1);
+  assert.equal(mixedModel.items.some((i) => i.id === "ext:gentle:mode" || i.id === "ext:gentle:yolo"), false);
 });
 
 test("buildMcpServersCardModel renders live companion MCP servers, falls back to mcp.json, and separates disabled servers", () => {

@@ -1,5 +1,15 @@
 const DUPLICATE_MCP_PATTERN = /\b\d+\s+mcp\s+namespaces?\b|^mcp$/i;
-const EXCLUDED_EXTENSION_KEYS = new Set(["gentle-fast", "gentle-mode", "gentle-yolo", "gentle-jobs", "mcp"]);
+const EXCLUDED_EXTENSION_KEYS = new Set([
+  "gentle-fast",
+  "gentle-mode",
+  "gentle-yolo",
+  "gentle-jobs",
+  "gentle:fast",
+  "gentle:mode",
+  "gentle:yolo",
+  "gentle:jobs",
+  "mcp",
+]);
 
 function normalizePermissionMode(mode) {
   if (typeof mode !== "string" || !mode.trim()) return null;

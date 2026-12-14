@@ -1019,18 +1019,19 @@ test("extractExtensionStatusesFromFooterDigest and writeSessionStatusesSnapshot 
       ["engram", "🧠 unknown · ready"],
       ["fff", "FFF indexed"],
       ["gentle-fast", "fast"],
-      ["gentle-mode", "Permissions: NORMAL"],
-      ["gentle-yolo", "normal"],
+      ["gentle:mode", "Permissions: NORMAL"],
+      ["gentle:yolo", "💥 SUPER YOLO ON"],
+      ["gentle:jobs", "1 job"],
       ["mcp", "4 MCP namespaces"],
     ],
   ]);
   const rawDigest = JSON.stringify([innerKey, [], "", ""]);
   const extracted = extractExtensionStatusesFromFooterDigest(rawDigest);
-  assert.equal(extracted.length, 7);
+  assert.equal(extracted.length, 8);
   assert.deepEqual(extracted[0], ["claude-account", "● WORK · user@work.example"]);
   // Direct header/statusbar digest (footerStatus.key() without outer wrapper array)
   const directExtracted = extractExtensionStatusesFromFooterDigest(innerKey);
-  assert.equal(directExtracted.length, 7);
+  assert.equal(directExtracted.length, 8);
   assert.deepEqual(directExtracted[0], ["claude-account", "● WORK · user@work.example"]);
   assert.deepEqual(extractExtensionStatusesFromFooterDigest("{bad"), []);
 

@@ -583,6 +583,10 @@ const EXCLUDED_EXTENSION_STATUS_KEYS = new Set([
   "gentle-mode",
   "gentle-yolo",
   "gentle-jobs",
+  "gentle:fast",
+  "gentle:mode",
+  "gentle:yolo",
+  "gentle:jobs",
   "mcp",
 ]);
 const MCP_NAMESPACE_STATUS_PATTERN = /\b\d+\s+mcp\s+namespaces?\b/i;
