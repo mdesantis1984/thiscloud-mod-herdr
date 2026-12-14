@@ -1989,3 +1989,48 @@ test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionProm
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_up"/);
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_down"/);
 });
+
+test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multiline Textarea (no unbounded auto-grow), and overflow_hidden containment", () => {
+  const layoutDoc = JSON.parse(
+    fs.readFileSync(new URL("../layouts/thiscloud-herdr.json", import.meta.url), "utf8"),
+  );
+  const findNode = (node, id) => {
+    if (!node || typeof node !== "object") return null;
+    if (node.id === id) return node;
+    const kids = Array.isArray(node.children) ? node.children : [];
+    for (const k of kids) {
+      const hit = findNode(k, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const composerNode = findNode(layoutDoc.root ?? layoutDoc, "composer");
+  assert.ok(composerNode, "composer node must exist in layouts/thiscloud-herdr.json");
+  assert.ok(
+    typeof composerNode.size?.px === "number" && composerNode.size.px >= 176,
+    `expected composer dock height >= 176px, got ${composerNode.size?.px}`,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /TextareaState\.new\(\{\s*placeholder:\s*"[^"]+",\s*rows:\s*4\s*\}\)/);
+  assert.doesNotMatch(mainSrc, /composerInput\.set_auto_grow\(/);
+  assert.match(mainSrc, /composerInput\.set_soft_wrap\(true\)/);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  // Card, Textarea wrapper, and Textarea itself must clip/bound height so text never overflows onto bottom controls
+  assert.match(viewSrc, /id\("thiscloud-composer-card"\)[\s\S]*?\.overflow_hidden\(\)/);
+  assert.match(
+    viewSrc,
+    /\.flex_1\(\)\s*\.w_full\(\)\s*\.min_w\(0\)\s*\.min_h\(0\)\s*\.overflow_hidden\(\)\s*\.key_context\("ThiscloudComposerInput"\)/,
+  );
+  assert.match(
+    viewSrc,
+    /Textarea\.new\(textareaState\)[\s\S]*?\.h_full\(\)[\s\S]*?\.overflow_hidden\(\)/,
+  );
+});

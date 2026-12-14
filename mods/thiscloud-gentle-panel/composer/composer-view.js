@@ -762,6 +762,7 @@ export function renderComposerBar(
     .flex_1()
     .min_w(0)
     .h_full()
+    .overflow_hidden()
     .rounded(18)
     .border(1)
     .border_color(
@@ -775,9 +776,9 @@ export function renderComposerBar(
     )
     .bg(t.chrome ?? t.background)
     .px(14)
-    .pt(9)
-    .pb(7)
-    .gap(5)
+    .pt(10)
+    .pb(8)
+    .gap(6)
     .on_drop((e, cx) => {
       if (Array.isArray(e?.paths) && e.paths.length > 0) {
         onDropPaths?.(e.paths, cx);
@@ -789,6 +790,7 @@ export function renderComposerBar(
         .w_full()
         .min_w(0)
         .min_h(0)
+        .overflow_hidden()
         .key_context("ThiscloudComposerInput")
         .on_action("thiscloud_composer_up", (_e, cx) => onVerticalKey?.("up", cx))
         .on_action("thiscloud_composer_down", (_e, cx) => onVerticalKey?.("down", cx))
@@ -868,7 +870,10 @@ export function renderComposerBar(
         .child(
           Textarea.new(textareaState)
             .w_full()
+            .h_full()
             .min_w(0)
+            .min_h(0)
+            .overflow_hidden()
             .text_size(13.2)
             .text_color(t.foreground),
         ),
@@ -879,6 +884,7 @@ export function renderComposerBar(
         .flex_none()
         .items_center()
         .gap(7)
+        .bg(t.chrome ?? t.background)
         // Left toolbar group: Commands, Paperclip, Voice (preserved) + Model, Effort, Plan Limits (Gentle GPUI layout)
         .child(
           div()

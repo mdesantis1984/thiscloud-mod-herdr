@@ -958,8 +958,7 @@ export default class ThiscloudGentlePanel extends View {
         stateFile: null,
         pollTimer: null,
       };
-      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 2 });
-      this.composerInput.set_auto_grow(2, 5);
+      this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 4 });
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
         const next = this.composerInput.value();
