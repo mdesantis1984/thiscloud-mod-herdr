@@ -7,10 +7,14 @@ import path from "node:path";
 
 import {
   CONTEXT_POPOVER_DIMENSIONS,
+  USAGE_POPOVER_WIDTH,
   buildComposerModel,
+  buildUsagePopoverModel,
+  computeUsagePopoverHeight,
   formatFriendlyModelName,
   isBlockingPendingQuestion,
   normalizeComposerPrompt,
+  parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
   resolveContextPopoverHeight,
@@ -1817,4 +1821,54 @@ test("S3: Contexto popover usa umbrales GPUI 70/90, consejo dinamico y altura co
   const mDanger = buildComposerModel({ context: { percent: 91, tokens: 910_000, window: 1_000_000 } });
   assert.equal(mDanger.context.tone, "danger");
   assert.match(mDanger.context.advice, /casi llena/i);
+});
+
+test("S4: popover $ Uso muestra ultimo turno (Entrada, Salida, Lectura de cache) + Costo de la sesion estilo GPUI", () => {
+  assert.equal(USAGE_POPOVER_WIDTH, 360);
+
+  const jsonl = [
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: "primera",
+        usage: { input: 100, output: 200, cacheRead: 300, cacheWrite: 50 },
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: "segunda",
+        usage: { input: 4300, output: 7600, cacheRead: 114700, cacheWrite: 900 },
+      },
+    }),
+  ].join("\n");
+
+  const lastUsage = parseLastAssistantUsage(jsonl);
+  assert.deepEqual(lastUsage, { input: 4300, output: 7600, cacheRead: 114700, cacheWrite: 900 });
+  assert.equal(parseLastAssistantUsage(""), null);
+
+  const snap = {
+    cost: { total: 1.09 },
+    stats: { input: 10_000, output: 20_000, cacheRead: 300_000, cost: 1.09 },
+  };
+  const model = buildUsagePopoverModel(snap, { lastUsage });
+  assert.equal(model.title, "Uso");
+  assert.deepEqual(model.rows, [
+    { id: "input", label: "Entrada", value: "4.3k" },
+    { id: "output", label: "Salida", value: "7.6k" },
+    { id: "cacheRead", label: "Lectura de caché", value: "114.7k" },
+    { id: "cost", label: "Costo de la sesión", value: "$1.09" },
+  ]);
+  assert.ok(computeUsagePopoverHeight(model.rows.length) <= 200);
+
+  // Fallback to snapshot.stats when lastUsage is not yet loaded
+  const fallbackModel = buildUsagePopoverModel(snap, { lastUsage: null });
+  assert.equal(fallbackModel.rows.length, 4);
+  assert.equal(fallbackModel.rows[0].value, "10k");
+
+  // Brand-new empty session still shows Costo de la sesion ($0.00)
+  const emptyModel = buildUsagePopoverModel({ cost: { total: 0 }, stats: {} }, { lastUsage: null });
+  assert.deepEqual(emptyModel.rows, [{ id: "cost", label: "Costo de la sesión", value: "$0.00" }]);
 });

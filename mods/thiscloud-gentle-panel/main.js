@@ -71,9 +71,13 @@ import {
 } from "./composer/voice-isolation.js";
 import {
   CONTEXT_POPOVER_DIMENSIONS,
+  USAGE_POPOVER_WIDTH,
   buildComposerModel,
+  buildUsagePopoverModel,
+  computeUsagePopoverHeight,
   isBlockingPendingQuestion,
   normalizeComposerPrompt,
+  parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
   resolveContextPopoverHeight,
@@ -86,6 +90,7 @@ import {
 } from "./composer/composer-view.js";
 import { resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
+import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
 import { renderPlanLimitsPopover } from "./composer/plan-limits-view.js";
 import {
@@ -702,6 +707,18 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    const usagePopover = props()?.usagePopover ?? null;
+    if (usagePopover) {
+      this.usagePopover = {
+        snapshot: usagePopover.snapshot ?? null,
+        lastUsage: usagePopover.lastUsage ?? null,
+      };
+      if (!checking()) {
+        this.loadUsagePopoverDetails(cx);
+      }
+      return;
+    }
+
     const inspectAgent = props()?.inspectAgent ?? null;
     if (inspectAgent) {
       const initialSize = loadInspectorSize();
@@ -1068,6 +1085,22 @@ export default class ThiscloudGentlePanel extends View {
     cx.timer.every(FALLBACK_POLL_MS, (cx) => {
       if (window()?.active === false) return;
       this.scheduleRefresh(cx, false);
+    });
+  }
+
+  loadUsagePopoverDetails(cx) {
+    const up = this.usagePopover;
+    if (!up) return;
+    const sessionFile = up.snapshot?.identity?.sessionFile ?? null;
+    if (!sessionFile) return;
+    cx.spawn(async (innerCx) => {
+      const jsonlRaw = await readTextFile(sessionFile).catch(() => null);
+      if (!jsonlRaw || !this.usagePopover) return;
+      const parsed = parseLastAssistantUsage(jsonlRaw);
+      if (parsed) {
+        this.usagePopover.lastUsage = parsed;
+        innerCx.notify();
+      }
     });
   }
 
@@ -3433,6 +3466,38 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  openUsagePopover(snapshot, event) {
+    if (!snapshot) return;
+    const previewModel = buildUsagePopoverModel(snapshot);
+    const expectedRows = previewModel.rows.length > 1 || (snapshot?.context?.tokens ?? 0) > 0
+      ? Math.max(4, previewModel.rows.length)
+      : previewModel.rows.length;
+    const width = USAGE_POPOVER_WIDTH;
+    const height = computeUsagePopoverHeight(expectedRows);
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        usagePopover: {
+          snapshot,
+        },
+      },
+    });
+  }
+
   loadInspectorThread(cx) {
     const ins = this.inspector;
     if (!ins || ins.fetching) return;
@@ -5700,6 +5765,14 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.usagePopover) {
+      const up = this.usagePopover;
+      const usageModel = buildUsagePopoverModel(up.snapshot, { lastUsage: up.lastUsage });
+      return renderUsagePopover(usageModel, t, {
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
     if (this.contextPopover) {
       const cp = this.contextPopover;
       const model = buildComposerModel(cp.snapshot, {
@@ -5940,6 +6013,7 @@ export default class ThiscloudGentlePanel extends View {
         onSubmit: (cx) => this.handleComposerSubmit(cx),
         onStop: (cx) => this.handleComposerStop(cx),
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
+        onOpenUsagePopover: (e) => this.openUsagePopover(snapshot, e),
         onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
         onOpenEffort: (e) => this.handleComposerEffortClick(snapshot, e),
         onOpenModelPicker: (e) => this.handleComposerModelClick(snapshot, e),

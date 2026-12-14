@@ -13,6 +13,13 @@ export const CONTEXT_POPOVER_DIMENSIONS = Object.freeze({
   expandedHeight: 540,
 });
 
+export const USAGE_POPOVER_WIDTH = 360;
+
+export function computeUsagePopoverHeight(rowCount = 4) {
+  const n = typeof rowCount === "number" && Number.isFinite(rowCount) ? Math.max(1, Math.round(rowCount)) : 1;
+  return 58 + n * 28;
+}
+
 export function resolveContextPopoverHeight(expanded, viewportHeight = 1080) {
   if (!expanded) return CONTEXT_POPOVER_DIMENSIONS.collapsedHeight;
   const vh = typeof viewportHeight === "number" && Number.isFinite(viewportHeight) && viewportHeight > 0
@@ -132,6 +139,88 @@ export function parseSessionMessageBreakdown(jsonlRaw) {
 
   result.sessionTitle = namedTitle || firstUserPrompt || null;
   return result;
+}
+
+function readUsageCounter(usage, keys) {
+  for (const key of keys) {
+    const val = usage?.[key];
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) return val;
+  }
+  return 0;
+}
+
+/**
+ * Extracts the last assistant turn's token usage from a Pi session `.jsonl` file,
+ * matching `gentle-shell-gpui`'s `transcript.last_usage` for the `$ Uso` popover.
+ */
+export function parseLastAssistantUsage(jsonlRaw) {
+  if (typeof jsonlRaw !== "string" || !jsonlRaw.trim()) return null;
+  let last = null;
+  for (const line of jsonlRaw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (parsed?.type !== "message" || parsed?.message?.role !== "assistant") continue;
+    const usage = parsed.message.usage;
+    if (!usage || typeof usage !== "object") continue;
+    const input = readUsageCounter(usage, ["input", "inputTokens", "input_tokens"]);
+    const output = readUsageCounter(usage, ["output", "outputTokens", "output_tokens"]);
+    const cacheRead = readUsageCounter(usage, ["cacheRead", "cache_read", "cacheReadInputTokens", "cache_read_input_tokens"]);
+    const cacheWrite = readUsageCounter(usage, ["cacheWrite", "cache_write", "cacheCreationInputTokens", "cache_creation_input_tokens"]);
+    if (input + output + cacheRead + cacheWrite > 0) {
+      last = { input, output, cacheRead, cacheWrite };
+    }
+  }
+  return last;
+}
+
+/**
+ * Builds the `$ Uso` cost popover model matching `gentle-shell-gpui`:
+ * Entrada, Salida, Lectura de caché (from last response, falling back to session stats)
+ * and Costo de la sesión (`$X.XX`).
+ */
+export function buildUsagePopoverModel(snapshot, { lastUsage = null } = {}) {
+  const stats = snapshot?.stats ?? {};
+  const cost = snapshot?.cost ?? {};
+  const costNum = typeof stats.cost === "number" && Number.isFinite(stats.cost)
+    ? Math.max(0, stats.cost)
+    : typeof cost.total === "number" && Number.isFinite(cost.total)
+      ? Math.max(0, cost.total)
+      : 0;
+
+  let usage = lastUsage && typeof lastUsage === "object" ? lastUsage : null;
+  if (!usage) {
+    const input = typeof stats.input === "number" && Number.isFinite(stats.input) ? Math.max(0, stats.input) : 0;
+    const output = typeof stats.output === "number" && Number.isFinite(stats.output) ? Math.max(0, stats.output) : 0;
+    const cacheRead = typeof stats.cacheRead === "number" && Number.isFinite(stats.cacheRead) ? Math.max(0, stats.cacheRead) : 0;
+    if (input + output + cacheRead > 0) {
+      usage = { input, output, cacheRead };
+    }
+  }
+
+  const rows = [];
+  if (usage) {
+    rows.push(
+      { id: "input", label: "Entrada", value: formatCompactTokens(usage.input ?? 0) },
+      { id: "output", label: "Salida", value: formatCompactTokens(usage.output ?? 0) },
+      { id: "cacheRead", label: "Lectura de caché", value: formatCompactTokens(usage.cacheRead ?? 0) },
+    );
+  }
+  rows.push({
+    id: "cost",
+    label: "Costo de la sesión",
+    value: `$${costNum.toFixed(2)}`,
+  });
+
+  return {
+    title: "Uso",
+    rows,
+  };
 }
 
 export function readAutoCompactEnabled(settingsRaw) {
