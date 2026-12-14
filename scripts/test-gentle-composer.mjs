@@ -17,18 +17,23 @@ import {
 import {
   DESKTOP_ACTION_SCHEMA,
   THISCLOUD_CLEAR_PROFILE_SCHEMA,
+  THISCLOUD_COMMANDS_CATALOG_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   THISCLOUD_RELOAD_CREDENTIALS_SCHEMA,
   THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
+  THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   buildApplyProfileAction,
+  buildSubmitCommandAction,
   buildThiscloudClearProfileAction,
+  buildThiscloudCommandsCatalogPath,
   buildThiscloudModelsCatalogPath,
   buildThiscloudReloadCredentialsAction,
   buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
   dispatchApplyProfile,
+  dispatchSubmitCommand,
   dispatchThiscloudClearProfile,
   dispatchThiscloudReloadCredentials,
   dispatchThiscloudSetModel,
@@ -43,6 +48,10 @@ import {
   dispatchThiscloudSetPermissionMode,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
+import {
+  COMMANDS_CATALOG_SCHEMA,
+  parseCommandsCatalogSnapshot,
+} from "../mods/thiscloud-gentle-panel/feed.js";
 import {
   buildFallbackModelsCatalog,
   buildModelPickerSections,
@@ -147,8 +156,10 @@ import {
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
+  classifySlashCommandRoute,
   detectAutocompleteTrigger,
   extractSnapshotCommands,
+  shouldSubmitSlashOnEnter,
 } from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
 import {
   isStatusVoicePreview,
@@ -1534,4 +1545,81 @@ test("providers-helper security guards reject traversal/invalid args, unlink str
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("S1: comandos slash fusionan catalogo sin tope + builtins, filtran internos y enrutan nativo/prompt/editor", async () => {
+  const parsedCatalog = parseCommandsCatalogSnapshot(
+    JSON.stringify({
+      schema: COMMANDS_CATALOG_SCHEMA,
+      sessionId: "s-1",
+      pid: 1234,
+      commands: [
+        { name: "engram", description: "Memoria persistente", source: "extension" },
+        { name: "skill:custom-review", description: "Custom skill", source: "skill" },
+        { name: "gentle:desktop", description: "hidden", source: "extension" },
+        { name: "gentle-ui:event", description: "hidden", source: "extension" },
+      ],
+    }),
+  );
+  assert.equal(parsedCatalog.commands.length, 4);
+
+  const merged = extractSnapshotCommands({
+    thiscloudCommands: parsedCatalog.commands,
+    commands: { items: [{ name: "mcp", description: "MCP servers", source: "extension" }] },
+  });
+  const names = new Set(merged.map((c) => c.name));
+  assert.equal(names.has("engram"), true);
+  assert.equal(names.has("skill:custom-review"), true);
+  assert.equal(names.has("mcp"), true);
+  assert.equal(names.has("compact"), true);
+  assert.equal(names.has("reload"), true);
+  assert.equal(names.has("gentle:desktop"), false);
+  assert.equal(names.has("gentle-ui:event"), false);
+
+  // Scrollable list returns more than 8 matches by default
+  const triggerAll = detectAutocompleteTrigger("/");
+  const suggestions = buildAutocompleteSuggestions(triggerAll, { commands: merged });
+  assert.ok(suggestions.length > 12, `expected > 12 slash suggestions, got ${suggestions.length}`);
+
+  // Route classification
+  assert.deepEqual(classifySlashCommandRoute("/model", merged), {
+    route: "native_screen",
+    screen: "model_picker",
+    command: "model",
+    args: "",
+  });
+  assert.equal(classifySlashCommandRoute("/model sonnet", merged).route, "editor_command");
+  assert.equal(classifySlashCommandRoute("/thinking", merged).screen, "effort");
+  assert.equal(classifySlashCommandRoute("/resume", merged).screen, "sessions");
+  assert.equal(classifySlashCommandRoute("/gentle:usage", merged).screen, "usage");
+  assert.equal(classifySlashCommandRoute("/gentle:mode plan", merged).screen, "permission_mode");
+  assert.equal(classifySlashCommandRoute("/gentle:mode plan", merged).mode, "plan");
+  assert.equal(classifySlashCommandRoute("/skill:custom-review foo", merged).route, "prompt_template");
+  assert.equal(classifySlashCommandRoute("/engram", merged).route, "editor_command");
+  assert.equal(classifySlashCommandRoute("/compact keep auth", merged).route, "editor_command");
+  assert.equal(classifySlashCommandRoute("!git status", merged).route, "editor_command");
+
+  // Enter behavior: exact match or instant native screen executes immediately; partial completes
+  const compactItem = suggestions.find((s) => s.label === "/compact");
+  const modelItem = suggestions.find((s) => s.label === "/model");
+  assert.equal(shouldSubmitSlashOnEnter("/compact", compactItem), true);
+  assert.equal(shouldSubmitSlashOnEnter("/com", compactItem), false);
+  assert.equal(shouldSubmitSlashOnEnter("/mod", modelItem), true);
+
+  // Action builder & dispatcher
+  const action = buildSubmitCommandAction("s-1", "/reload", "2026-12-14T00:00:00Z", "act_test1");
+  assert.equal(action.schema, THISCLOUD_SUBMIT_COMMAND_SCHEMA);
+  assert.equal(action.text, "/reload");
+  assert.equal(buildThiscloudCommandsCatalogPath("/tmp/agent", "s-1"), "/tmp/agent/desktop/thiscloud-commands/s-1.json");
+
+  const writes = [];
+  const res = await dispatchSubmitCommand(
+    { identity: { sessionId: "s-1", agentDir: "/tmp/agent" } },
+    "/engram",
+    async (p, body) => writes.push({ p, body }),
+  );
+  assert.equal(res.ok, true);
+  assert.equal(writes.length, 1);
+  assert.equal(JSON.parse(writes[0].body).schema, THISCLOUD_SUBMIT_COMMAND_SCHEMA);
+  assert.equal(JSON.parse(writes[0].body).text, "/engram");
 });

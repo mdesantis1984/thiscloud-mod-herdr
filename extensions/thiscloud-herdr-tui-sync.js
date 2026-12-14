@@ -20,6 +20,11 @@ export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
 export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 export const THISCLOUD_EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
+export const THISCLOUD_COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
+export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
+const HIDDEN_INTERNAL_COMMANDS = new Set(["gentle:desktop", "gentle-ui:event", "gentle:guide", "gentle:panel"]);
+const MAX_COMMANDS_CATALOG_ITEMS = 2000;
+const SUBMIT_COMMAND_CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f]/;
 const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
 const GENTLE_PROFILES_SERVICE_CHANNEL = "gentle:desktop:profiles-service";
 const GENTLE_PROFILES_SERVICE_SCHEMA = "gentle-pi.desktop-profiles-service/v1";
@@ -914,6 +919,175 @@ export async function processReloadCredentialsActionFile(
   }
 }
 
+/**
+ * Builds an uncapped (up to 2000) commands catalog from `pi.getCommands()`,
+ * hiding internal-only plumbing commands matching `gentle-shell-gpui`.
+ */
+export function buildSessionCommandsCatalog(sessionId, rawCommands = [], pid = process.pid) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const list = Array.isArray(rawCommands) ? rawCommands : [];
+  const seen = new Set();
+  const commands = [];
+  for (const item of list) {
+    if (commands.length >= MAX_COMMANDS_CATALOG_ITEMS) break;
+    if (!item || typeof item !== "object") continue;
+    const rawName = typeof item.name === "string" ? item.name.trim().replace(/^\/+/, "") : "";
+    if (!rawName) continue;
+    const norm = rawName.toLowerCase();
+    if (HIDDEN_INTERNAL_COMMANDS.has(norm) || seen.has(norm)) continue;
+    seen.add(norm);
+    const description = typeof item.description === "string" ? stripAnsi(item.description).trim() : "";
+    const source = typeof item.source === "string" && item.source.trim() ? item.source.trim() : "command";
+    commands.push({
+      name: rawName,
+      description,
+      source,
+    });
+  }
+  return {
+    schema: THISCLOUD_COMMANDS_CATALOG_SCHEMA,
+    sessionId: sessionId.trim(),
+    pid: Number.isInteger(pid) ? pid : process.pid,
+    commands,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function writeSessionCommandsCatalog(desktopDir, sessionId, pi) {
+  if (!desktopDir || !sessionId || typeof pi?.getCommands !== "function") return false;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return false;
+  let rawCommands = [];
+  try {
+    const res = pi.getCommands();
+    if (Array.isArray(res)) rawCommands = res;
+  } catch {
+    return false;
+  }
+  const catalog = buildSessionCommandsCatalog(sessionId, rawCommands);
+  if (!catalog) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-commands");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(catalog)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionCommandsCatalog(desktopDir, sessionId) {
+  if (!desktopDir || !sessionId) return;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-commands", `${slug}.json`));
+  } catch {
+    // Ignore missing file.
+  }
+}
+
+/**
+ * Invokes Pi's active plain editor `onSubmit(text)` natively without going through
+ * fragile PTY bracketed paste. Refuses when a dialog or selector currently occupies
+ * `editorContainer` (`isPlainEditorContainer` is false).
+ */
+export function submitTextViaPiEditor(editorContainer, text) {
+  if (typeof text !== "string" || !text.trim()) {
+    return { ok: false, code: "empty_text", error: "Texto vacío" };
+  }
+  if (!isPlainEditorContainer(editorContainer)) {
+    return { ok: false, code: "editor_not_active", error: "El editor de Pi no está activo (hay un diálogo abierto)" };
+  }
+  const editor = editorContainer.children[0];
+  if (typeof editor?.onSubmit !== "function") {
+    return { ok: false, code: "missing_submit_handler", error: "El editor de Pi no expone onSubmit" };
+  }
+  try {
+    editor.onSubmit(text.trim());
+    return { ok: true, method: "editor_onSubmit" };
+  } catch (err) {
+    return { ok: false, code: "submit_exception", error: String(err?.message ?? err ?? "submit_failed") };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.submit-command/v1` inbox file, validates `sessionId` and
+ * payload hygiene, executes `submitCommand(text)`, and writes an atomic `0600` receipt.
+ */
+export async function processSubmitCommandActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  submitCommand,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SUBMIT_COMMAND_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (!expectedSessionId || typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
+  if (!text || text.length > 8000 || SUBMIT_COMMAND_CONTROL_CHAR_PATTERN.test(text)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_text", message: "Comando inválido" },
+    });
+    return { ok: false, error: "invalid_text" };
+  }
+  try {
+    const result = await submitCommand(text);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "submit_failed", message: result?.error || "No se pudo ejecutar el comando" },
+      });
+      return { ok: false, error: result?.code || "submit_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "submit_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "submit_exception" };
+  }
+}
+
 export function parseHerdrPanelState(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
   try {
@@ -1017,8 +1191,7 @@ function isContainerLike(value) {
   return Boolean(
     value
     && typeof value === "object"
-    && Array.isArray(value.children)
-    && typeof value.render === "function",
+    && Array.isArray(value.children),
   );
 }
 
@@ -1446,12 +1619,26 @@ export function createHerdrSidebarController() {
     }
   };
 
+  const submitEditorCommand = (text) => {
+    ensureHooks(currentTui);
+    const res = submitTextViaPiEditor(hookedEditor, text);
+    if (res.ok) {
+      try {
+        currentTui?.requestRender?.();
+      } catch {
+        // Best-effort render.
+      }
+    }
+    return res;
+  };
+
   return {
     attach,
     setSuppressed,
     isSuppressed: () => suppressed,
     renderBottomBar,
     readExtensionStatuses,
+    submitEditorCommand,
     dispose,
   };
 }
@@ -2021,6 +2208,25 @@ export default function thiscloudHerdrTuiSync(pi) {
           });
         continue;
       }
+      if (schema === THISCLOUD_SUBMIT_COMMAND_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processSubmitCommandActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              (cmdText) => controller.submitEditorCommand(cmdText),
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
       if (typeof pi?.sendUserMessage !== "function") continue;
       processComposerSubmitFile(
         fullPath,
@@ -2043,6 +2249,7 @@ export default function thiscloudHerdrTuiSync(pi) {
     if (activeSessionId) {
       removeSessionModelsCatalog(desktopDir, activeSessionId);
       removeSessionStatusesSnapshot(desktopDir, activeSessionId);
+      removeSessionCommandsCatalog(desktopDir, activeSessionId);
     }
     lastStatusesSig = "";
     removeEmptyDirSafe(activeInboxDir);
@@ -2141,6 +2348,7 @@ export default function thiscloudHerdrTuiSync(pi) {
     if (sid) {
       startComposerInbox(sid);
       writeSessionModelsCatalog(desktopDir, sid, ctx);
+      writeSessionCommandsCatalog(desktopDir, sid, pi);
       syncExtensionStatuses(true);
     }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
@@ -2168,6 +2376,12 @@ export default function thiscloudHerdrTuiSync(pi) {
       },
       { placement: "belowEditor" },
     );
+  });
+
+  pi.on("resources_discover", () => {
+    if (activeSessionId) {
+      writeSessionCommandsCatalog(desktopDir, activeSessionId, pi);
+    }
   });
 
   pi.on("model_select", (_event, ctx) => {
