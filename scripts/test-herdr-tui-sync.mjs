@@ -17,12 +17,17 @@ import {
   THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
+  THISCLOUD_EXTENSION_STATUSES_SCHEMA,
   buildMultimodalUserContent,
   buildSessionModelsCatalog,
+  buildSessionStatusesSnapshot,
   buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
   createTranscriptionTools,
   discoverGentleProfilesService,
+  extractExtensionStatusesFromFooterDigest,
+  removeSessionStatusesSnapshot,
+  writeSessionStatusesSnapshot,
   discoverGentleYoloAdapter,
   filterYoloBannerLines,
   isHerdrComposerActive,
@@ -990,6 +995,61 @@ test("processReloadCredentialsActionFile refreshes credentials with strict sessi
     assert.equal(noSidRes.ok, false);
     assert.equal(noSidRes.error, "session_mismatch");
     assert.equal(reloaded, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("extractExtensionStatusesFromFooterDigest and writeSessionStatusesSnapshot export 0600 statuses and clean up on shutdown", () => {
+  const innerKey = JSON.stringify([
+    [1, 2, 3],
+    0,
+    "claude-opus-5-5",
+    "claude-bridge",
+    1000000,
+    "medium",
+    false,
+    "main",
+    "Claude-Plata",
+    null,
+    null,
+    "/repo/work",
+    [
+      ["claude-account", "\u001b[32m● WORK · user@work.example\u001b[0m"],
+      ["engram", "🧠 unknown · ready"],
+      ["fff", "FFF indexed"],
+      ["gentle-fast", "fast"],
+      ["gentle-mode", "Permissions: NORMAL"],
+      ["gentle-yolo", "normal"],
+      ["mcp", "4 MCP namespaces"],
+    ],
+  ]);
+  const rawDigest = JSON.stringify([innerKey, [], "", ""]);
+  const extracted = extractExtensionStatusesFromFooterDigest(rawDigest);
+  assert.equal(extracted.length, 7);
+  assert.deepEqual(extracted[0], ["claude-account", "● WORK · user@work.example"]);
+  assert.deepEqual(extractExtensionStatusesFromFooterDigest("{bad"), []);
+
+  const snap = buildSessionStatusesSnapshot("sess-work-1", extracted);
+  assert.equal(snap.schema, THISCLOUD_EXTENSION_STATUSES_SCHEMA);
+  assert.equal(snap.sessionId, "sess-work-1");
+  assert.deepEqual(
+    snap.statuses.map((s) => s.key),
+    ["claude-account", "engram", "fff"],
+  );
+  assert.equal(snap.statuses[0].text, "● WORK · user@work.example");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-statuses-"));
+  try {
+    assert.equal(writeSessionStatusesSnapshot(tmp, "sess-work-1", extracted), true);
+    const outFile = path.join(tmp, "thiscloud-statuses", "sess-work-1.json");
+    assert.equal(fs.existsSync(outFile), true);
+    assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
+    const persisted = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.equal(persisted.statuses.length, 3);
+
+    removeSessionStatusesSnapshot(tmp, "sess-work-1");
+    assert.equal(fs.existsSync(outFile), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

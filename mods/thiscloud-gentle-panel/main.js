@@ -138,7 +138,7 @@ import {
   detectAutocompleteTrigger,
   extractSnapshotCommands,
 } from "./composer/autocomplete-model.js";
-import { parseBridgeCompanion, parseDesktopSnapshot, resolveRoots } from "./feed.js";
+import { parseBridgeCompanion, parseDesktopSnapshot, parseExtensionStatusesSnapshot, resolveRoots } from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
 import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
@@ -354,6 +354,7 @@ function readFocusedContext() {
 const SHARED_FEED_CACHE = {
   snapshots: [],
   companions: new Map(),
+  extensionStatuses: new Map(),
   terminalMeta: new Map(),
   optimisticPermission: new Map(),
   optimisticEffort: new Map(),
@@ -935,6 +936,7 @@ export default class ThiscloudGentlePanel extends View {
     this.collapsed = loadCollapsedState();
     this.snapshots = SHARED_FEED_CACHE.snapshots;
     this.companions = SHARED_FEED_CACHE.companions;
+    this.extensionStatuses = SHARED_FEED_CACHE.extensionStatuses;
     this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
     this.oddFileCache = new Map();
     this.agentLiveSteps = new Map();
@@ -4725,6 +4727,7 @@ export default class ThiscloudGentlePanel extends View {
 
         const loaded = [];
         const companions = new Map();
+        const extensionStatuses = new Map();
 
         for (const root of roots) {
           const sessionsDir = `${root}/desktop/sessions`;
@@ -4756,11 +4759,25 @@ export default class ThiscloudGentlePanel extends View {
             const companion = parseBridgeCompanion(raw);
             if (companion) companions.set(companion.sessionId, companion);
           }
+
+          const statusesDir = `${root}/desktop/thiscloud-statuses`;
+          let statusFiles = [];
+          try {
+            statusFiles = (await readdir(statusesDir)).filter((name) => name.endsWith(".json"));
+          } catch {
+            statusFiles = [];
+          }
+          for (const name of statusFiles) {
+            const raw = await readTextFile(`${statusesDir}/${name}`).catch(() => null);
+            const parsed = parseExtensionStatusesSnapshot(raw);
+            if (parsed) extensionStatuses.set(parsed.sessionId, parsed);
+          }
         }
 
         const pidMap = await this.resolveAlivePids([
           ...loaded.map((s) => s.identity?.pid),
           ...[...companions.values()].map((c) => c.pid),
+          ...[...extensionStatuses.values()].map((e) => e.pid),
         ]);
         const liveSnapshots = pidMap
           ? loaded.filter((s) => !Number.isInteger(s.identity?.pid) || pidMap.get(s.identity.pid) !== false)
@@ -4769,6 +4786,11 @@ export default class ThiscloudGentlePanel extends View {
           for (const [sid, comp] of companions) {
             if (Number.isInteger(comp.pid) && pidMap.get(comp.pid) === false) {
               companions.delete(sid);
+            }
+          }
+          for (const [sid, entry] of extensionStatuses) {
+            if (Number.isInteger(entry.pid) && pidMap.get(entry.pid) === false) {
+              extensionStatuses.delete(sid);
             }
           }
         }
@@ -4829,8 +4851,10 @@ export default class ThiscloudGentlePanel extends View {
 
         this.snapshots = liveSnapshots;
         this.companions = companions;
+        this.extensionStatuses = extensionStatuses;
         SHARED_FEED_CACHE.snapshots = liveSnapshots;
         SHARED_FEED_CACHE.companions = companions;
+        SHARED_FEED_CACHE.extensionStatuses = extensionStatuses;
         SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
         cx.timer.after(1, (cx) => {
           this.ensureWatchers(roots, cx);
@@ -6145,9 +6169,13 @@ export default class ThiscloudGentlePanel extends View {
           onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
         });
       } else if (activeSection === "integrations") {
+        const extStatuses = snapshot?.identity?.sessionId
+          ? this.extensionStatuses?.get(snapshot.identity.sessionId)?.statuses ?? null
+          : null;
         cardEl = renderIntegrationsCard(snapshot, companion, t, {
           collapsed: false,
           onToggle: () => {},
+          extensionStatuses: extStatuses,
         });
       } else {
         cardEl = renderMcpServersCard(companion, this.fallbackMcpServers, t, {

@@ -1,4 +1,5 @@
 const DUPLICATE_MCP_PATTERN = /\b\d+\s+mcp\s+namespaces?\b|^mcp$/i;
+const EXCLUDED_EXTENSION_KEYS = new Set(["gentle-fast", "gentle-mode", "gentle-yolo", "gentle-jobs", "mcp"]);
 
 function normalizePermissionMode(mode) {
   if (typeof mode !== "string" || !mode.trim()) return null;
@@ -12,13 +13,100 @@ function permissionTone(mode) {
   return "done";
 }
 
+function parseExtensionStatusEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const key = typeof entry.key === "string" ? entry.key.trim() : "";
+  const rawText = typeof entry.text === "string" ? entry.text.trim() : "";
+  if (!key || !rawText) return null;
+  const lowerKey = key.toLowerCase();
+  if (EXCLUDED_EXTENSION_KEYS.has(lowerKey) || DUPLICATE_MCP_PATTERN.test(rawText)) return null;
+
+  const isBlocked = /^[✗✖✘]|blocked|error|failed/i.test(rawText);
+  const isWarning = /^[⚠!]|degraded|warn|offline/i.test(rawText);
+  const tone = isBlocked ? "blocked" : isWarning ? "working" : "done";
+
+  // Claude Account Guard (`● WORK · user@domain` or `✗ CLAUDE BLOCKED · WORK`)
+  if (lowerKey === "claude-account") {
+    const clean = rawText.replace(/^[●○•✓✔✗✖✘⚠]\s*/, "").trim();
+    const sepIdx = clean.indexOf(" · ");
+    if (sepIdx > 0) {
+      return {
+        id: `ext:${lowerKey}`,
+        kind: "account",
+        label: clean.slice(0, sepIdx).trim(),
+        badge: null,
+        detail: clean.slice(sepIdx + 3).trim(),
+        tone,
+      };
+    }
+    return {
+      id: `ext:${lowerKey}`,
+      kind: "account",
+      label: "Claude",
+      badge: null,
+      detail: clean,
+      tone,
+    };
+  }
+
+  // Engram (`🧠 project · ready` or `🧠 unknown · ready`)
+  if (lowerKey === "engram" || lowerKey === "gentle-engram" || rawText.startsWith("🧠")) {
+    const clean = rawText.replace(/^🧠\s*/, "").trim();
+    return {
+      id: `ext:${lowerKey}`,
+      kind: "engram",
+      label: "Engram",
+      badge: null,
+      detail: clean,
+      tone,
+    };
+  }
+
+  // FFF (`FFF indexed`)
+  if (lowerKey === "fff" || /^FFF\b/i.test(rawText)) {
+    const detail = rawText.replace(/^FFF\s*/i, "").trim();
+    return {
+      id: `ext:${lowerKey}`,
+      kind: "extension",
+      label: "FFF",
+      badge: null,
+      detail: detail || rawText,
+      tone,
+    };
+  }
+
+  // Generic extension status for any user extension in any environment
+  const clean = rawText.replace(/^[●○•✓✔✗✖✘⚠]\s*/, "").trim();
+  const sepIdx = clean.indexOf(" · ");
+  if (sepIdx > 0) {
+    return {
+      id: `ext:${lowerKey}`,
+      kind: "extension",
+      label: clean.slice(0, sepIdx).trim(),
+      badge: null,
+      detail: clean.slice(sepIdx + 3).trim(),
+      tone,
+    };
+  }
+  return {
+    id: `ext:${lowerKey}`,
+    kind: "extension",
+    label: key,
+    badge: null,
+    detail: clean,
+    tone,
+  };
+}
+
 /**
  * Pure view-model builder for Card 5 (`Integrations`):
- * merges Gentle Shell `desktop-feed/v1` `permission` with `thiscloud.bridge-feed/v1` `integrations[]`
+ * merges Gentle Shell `desktop-feed/v1` `permission`, live Pi `extensionStatuses`
+ * (`thiscloud.extension-statuses/v1`), and `thiscloud.bridge-feed/v1` `integrations[]`
  * while strictly excluding MCP namespace summaries (which belong exclusively to Card 6 `MCP Servers`).
  */
-export function buildIntegrationsCardModel(snapshot, companion) {
-  if (!snapshot && !companion) {
+export function buildIntegrationsCardModel(snapshot, companion, extensionStatuses = null) {
+  const statusList = Array.isArray(extensionStatuses) ? extensionStatuses : [];
+  if (!snapshot && !companion && statusList.length === 0) {
     return {
       title: "Integrations",
       countLabel: "0",
@@ -29,6 +117,7 @@ export function buildIntegrationsCardModel(snapshot, companion) {
 
   const items = [];
   const seenKinds = new Set();
+  const seenSignatures = new Set();
 
   // 1. Permission mode & detail from Gentle Shell desktop-feed/v1
   const perm = snapshot?.permission;
@@ -52,7 +141,19 @@ export function buildIntegrationsCardModel(snapshot, companion) {
     }
   }
 
-  // 2. Companion integrations (account/bridge, Engram, etc.) — never duplicating MCP counts
+  // 2. Live Pi extension statuses (works across every home & provider: WORK account, Engram, FFF, custom extensions)
+  for (const rawEntry of statusList) {
+    const parsed = parseExtensionStatusEntry(rawEntry);
+    if (!parsed) continue;
+    const sig = `${parsed.kind}|${parsed.label.toLowerCase()}|${parsed.detail.toLowerCase()}`;
+    if (seenSignatures.has(sig)) continue;
+    if (parsed.kind === "engram" && seenKinds.has("engram")) continue;
+    seenSignatures.add(sig);
+    seenKinds.add(parsed.kind);
+    items.push(parsed);
+  }
+
+  // 3. Companion integrations (account/bridge, Engram, etc.) — deduplicating against live Pi statuses and never duplicating MCP counts
   const rawList = Array.isArray(companion?.integrations) ? companion.integrations : [];
   const usagePlan = typeof snapshot?.usage?.plan === "string" && snapshot.usage.plan.trim()
     ? snapshot.usage.plan.trim()
@@ -67,11 +168,18 @@ export function buildIntegrationsCardModel(snapshot, companion) {
     if (kind === "mcp" || DUPLICATE_MCP_PATTERN.test(label) || DUPLICATE_MCP_PATTERN.test(detail)) {
       continue;
     }
+    if (kind === "engram" && seenKinds.has("engram")) {
+      continue;
+    }
 
     // Enrich generic provider placeholder with live usage plan (e.g. "Google AI Ultra") when available
     if (kind === "account" && usagePlan && (!detail || detail === "agy-cli" || detail === "Antigravity CLI")) {
       detail = usagePlan;
     }
+
+    const sig = `${kind}|${(label || kind).toLowerCase()}|${detail.toLowerCase()}`;
+    if (seenSignatures.has(sig)) continue;
+    seenSignatures.add(sig);
 
     const state = typeof entry.state === "string" ? entry.state.trim().toLowerCase() : "ready";
     const tone = state === "degraded" ? "working" : state === "disabled" ? "muted" : "done";
@@ -87,7 +195,7 @@ export function buildIntegrationsCardModel(snapshot, companion) {
     seenKinds.add(kind);
   }
 
-  // 3. Fallback account/provider row for non-companion sessions
+  // 4. Fallback account/provider row for non-companion sessions without an explicit account status
   if (!seenKinds.has("account") && snapshot?.model?.provider) {
     const provider = String(snapshot.model.provider).trim();
     if (provider) {

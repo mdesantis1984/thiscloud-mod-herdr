@@ -7,13 +7,15 @@ import { buildIntegrationsCardModel } from "./integrations-model.js";
  * Renders Card 5 (`Integrations`) natively in GPUI: permissions, active account/bridge,
  * and Engram memory status, with zero duplication of `MCP Servers`.
  */
-export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onToggle }) {
-  const model = buildIntegrationsCardModel(snapshot, companion);
+export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onToggle, extensionStatuses = null }) {
+  const model = buildIntegrationsCardModel(snapshot, companion, extensionStatuses);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
+  const blockedColor = t.blocked ?? t.ansi1 ?? "#f87171";
 
   const toneColor = (tone) => {
     if (tone === "done") return doneColor;
+    if (tone === "blocked") return blockedColor;
     if (tone === "working") return activeColor;
     if (tone === "accent") return t.accent ?? t.foreground;
     return t.muted;

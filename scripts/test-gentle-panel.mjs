@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mods/thiscloud-gentle-panel/feed.js";
+import {
+  EXTENSION_STATUSES_SCHEMA,
+  parseBridgeCompanion,
+  parseDesktopSnapshot,
+  parseExtensionStatusesSnapshot,
+  resolveRoots,
+} from "../mods/thiscloud-gentle-panel/feed.js";
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
 import { buildAgentsCardModel, matchesSessionHistoricalTask } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
@@ -1060,6 +1066,46 @@ test("buildIntegrationsCardModel combines permissions, account/bridge, and Engra
   assert.equal(model.items[2].kind, "engram");
   assert.equal(model.items[2].detail, "homelab · ready");
   assert.equal(model.items.some((i) => /mcp namespaces/i.test(`${i.label} ${i.detail}`)), false);
+
+  // Non-companion session (e.g. gs-work with claude-bridge): Pi extensionStatuses provide WORK account, Engram, FFF
+  const parsedStatuses = parseExtensionStatusesSnapshot(
+    JSON.stringify({
+      schema: EXTENSION_STATUSES_SCHEMA,
+      sessionId: "sess-work",
+      pid: 1234,
+      statuses: [
+        { key: "claude-account", text: "● WORK · user@company.example" },
+        { key: "engram", text: "🧠 unknown · ready" },
+        { key: "fff", text: "FFF indexed" },
+        { key: "mcp", text: "4 MCP namespaces" },
+      ],
+    }),
+  );
+  assert.equal(parsedStatuses?.sessionId, "sess-work");
+  assert.equal(parseExtensionStatusesSnapshot("{broken"), null);
+
+  const workModel = buildIntegrationsCardModel(
+    { permission: { mode: "normal", detail: "standard" }, model: { provider: "claude-bridge" } },
+    null,
+    parsedStatuses.statuses,
+  );
+  assert.equal(workModel.items.some((i) => i.kind === "account" && i.label === "WORK" && i.detail === "user@company.example"), true);
+  assert.equal(workModel.items.some((i) => i.kind === "engram" && i.detail === "unknown · ready"), true);
+  assert.equal(workModel.items.some((i) => i.label === "FFF" && i.detail === "indexed"), true);
+  assert.equal(workModel.items.some((i) => /mcp namespaces/i.test(`${i.label} ${i.detail}`)), false);
+
+  // Blocked claude-account status renders with blocked tone; Engram is deduplicated when both companion and statuses report it
+  const mixedModel = buildIntegrationsCardModel(
+    snapshot,
+    companion,
+    [
+      { key: "claude-account", text: "✗ CLAUDE BLOCKED · WORK" },
+      { key: "engram", text: "🧠 homelab · ready" },
+    ],
+  );
+  const blockedAccount = mixedModel.items.find((i) => i.id === "ext:claude-account");
+  assert.equal(blockedAccount?.tone, "blocked");
+  assert.equal(mixedModel.items.filter((i) => i.kind === "engram").length, 1);
 });
 
 test("buildMcpServersCardModel renders live companion MCP servers, falls back to mcp.json, and separates disabled servers", () => {
