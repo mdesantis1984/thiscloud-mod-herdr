@@ -29,6 +29,7 @@ export function renderFilesCard({
   clipboard,
   copiedPath,
   collapsed,
+  fullHeight = false,
   treeScroll,
   t,
   onToggle,
@@ -203,6 +204,7 @@ export function renderFilesCard({
 
   const body = v_flex()
     .w_full()
+    .when(fullHeight, (el) => el.flex_1().min_h(0))
     .px(8)
     .pb(8)
     .pt(2)
@@ -330,7 +332,8 @@ export function renderFilesCard({
           v_flex()
             .id("files-tree-scroll")
             .w_full()
-            .max_h(340)
+            .when(fullHeight, (el) => el.flex_1())
+            .when(!fullHeight, (el) => el.max_h(340))
             .min_h(0)
             .gap(0.5)
             .overflow_y_scrollbar()
@@ -356,13 +359,12 @@ export function renderFilesCard({
   return v_flex()
     .id("card-files")
     .w_full()
-    .rounded(10)
-    .border(1)
-    .border_color(t.border)
+    .when(fullHeight, (el) => el.flex_1().h_full().min_h(0))
+    .when(!fullHeight, (el) => el.rounded(10).border(1).border_color(t.border))
     .bg(t.background)
     .overflow_hidden()
     .child(header)
-    .when(!collapsed, (el) => el.child(body));
+    .when(!collapsed || fullHeight, (el) => el.child(body));
 }
 
 /**

@@ -121,9 +121,12 @@ export default class ThiscloudTabs extends View {
     const activeTabId = space?.tabs?.find((t) => t.active)?.id;
     const onTab = allPanes.filter((p) => p.tab === activeTabId);
     const activePane = onTab.find((p) => p.active || p.focused) ?? onTab[0] ?? null;
-    const composerOn = value === "gentle-shell" && isGentleShellPane(activePane);
+    const railNode = findNode(layout(), "activity-rail");
+    const railVisible = Boolean(railNode && !railNode.hidden && resolveEnabledPanels().includes("gentle-shell"));
+    const effectivePanel = value === "gentle-shell" || railVisible ? "gentle-shell" : value;
+    const composerOn = effectivePanel === "gentle-shell" && isGentleShellPane(activePane);
     run(composerOn ? "layout.show" : "layout.hide", { id: "composer" });
-    this.publishPanelState(space, value, allPanes, composerOn, cx);
+    this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx);
   }
 
   publishPanelState(space, activePanel, allPanes, composerActive, cx) {
@@ -230,12 +233,15 @@ export default class ThiscloudTabs extends View {
     const activeTabId = space?.tabs?.find((t) => t.active)?.id;
     const onTab = allPanes.filter((p) => p.tab === activeTabId);
     const activePane = onTab.find((p) => p.active || p.focused) ?? onTab[0] ?? null;
-    const composerOn = now === "gentle-shell" && isGentleShellPane(activePane);
+    const railNode = findNode(layout(), "activity-rail");
+    const railVisible = Boolean(railNode && !railNode.hidden && enabled.includes("gentle-shell"));
+    const effectivePanel = now === "gentle-shell" || railVisible ? "gentle-shell" : now;
+    const composerOn = effectivePanel === "gentle-shell" && isGentleShellPane(activePane);
     const composerNode = findNode(layout(), "composer");
     if (composerNode && Boolean(composerNode.hidden) === composerOn) {
       run(composerOn ? "layout.show" : "layout.hide", { id: "composer" });
     }
-    this.publishPanelState(space, now, allPanes, composerOn, cx);
+    this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx);
   }
 
   renderMenu(t) {

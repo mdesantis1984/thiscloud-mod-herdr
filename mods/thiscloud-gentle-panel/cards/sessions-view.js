@@ -360,6 +360,7 @@ export function renderSessionsCard({
   confirmingTrash,
   copiedId,
   collapsed,
+  fullHeight = false,
   listScroll,
   t,
   onToggle,
@@ -477,6 +478,7 @@ export function renderSessionsCard({
 
   const body = v_flex()
     .w_full()
+    .when(fullHeight, (el) => el.flex_1().min_h(0))
     .px(8)
     .pb(8)
     .pt(2)
@@ -557,7 +559,8 @@ export function renderSessionsCard({
       v_flex()
         .id("sessions-list-scroll")
         .w_full()
-        .max_h(300)
+        .when(fullHeight, (el) => el.flex_1())
+        .when(!fullHeight, (el) => el.max_h(300))
         .min_h(0)
         .gap(2)
         .overflow_y_scrollbar()
@@ -604,13 +607,12 @@ export function renderSessionsCard({
   return v_flex()
     .id("card-sessions")
     .w_full()
-    .rounded(10)
-    .border(1)
-    .border_color(t.border)
+    .when(fullHeight, (el) => el.flex_1().h_full().min_h(0))
+    .when(!fullHeight, (el) => el.rounded(10).border(1).border_color(t.border))
     .bg(t.background)
     .overflow_hidden()
     .child(header)
-    .when(!collapsed, (el) => el.child(body));
+    .when(!collapsed || fullHeight, (el) => el.child(body));
 }
 
 /**

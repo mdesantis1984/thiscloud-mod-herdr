@@ -1,6 +1,6 @@
 import { randomBytes } from "crypto";
 import { readdir } from "fs/promises";
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, InputState, EditorState, TextareaState } from "gpui-base";
 import {
   appHome,
@@ -10,6 +10,7 @@ import {
   focused,
   hc,
   home,
+  layout,
   openOverlay,
   panes,
   pickFiles,
@@ -118,6 +119,15 @@ import {
 import { renderProfilesModal } from "./composer/profiles-modal-view.js";
 import { parseProvidersListOutput } from "./composer/providers-modal-model.js";
 import { renderProvidersModal } from "./composer/providers-modal-view.js";
+import {
+  RAIL_SECTION_STORAGE_KEY,
+  RAIL_STATE_SHARED_KEY,
+  buildRailBadges,
+  getRailSectionMeta,
+  normalizeRailSection,
+  resolveRailSectionClick,
+} from "./rail/rail-model.js";
+import { renderActivityRail } from "./rail/rail-view.js";
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
@@ -369,6 +379,36 @@ function shortFolder(cwd) {
   if (typeof cwd !== "string" || !cwd) return null;
   const parts = cwd.replace(/\/+$/, "").split("/").filter(Boolean);
   return parts.length ? parts[parts.length - 1] : cwd;
+}
+
+function findLayoutNode(node, id) {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      const hit = findLayoutNode(child, id);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function readSavedRailSection() {
+  try {
+    return normalizeRailSection(localStorage.getItem(RAIL_SECTION_STORAGE_KEY));
+  } catch {
+    return "files";
+  }
+}
+
+function saveRailSection(sectionId) {
+  const norm = normalizeRailSection(sectionId);
+  try {
+    localStorage.setItem(RAIL_SECTION_STORAGE_KEY, norm);
+  } catch {
+    // Ignore storage unavailability during checks.
+  }
+  return norm;
 }
 
 export default class ThiscloudGentlePanel extends View {
@@ -775,6 +815,27 @@ export default class ThiscloudGentlePanel extends View {
       searchInput.focus();
       if (!checking()) {
         this.loadModalSessions(cx);
+      }
+      return;
+    }
+
+    this.railMode = props()?.view === "rail";
+    if (this.railMode) {
+      this.snapshots = SHARED_FEED_CACHE.snapshots;
+      this.companions = SHARED_FEED_CACHE.companions;
+      this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
+      this.fallbackMcpServers = [];
+      this.roots = [];
+      this.watchers = [];
+      this.lastTerminalKey = "";
+      this.refreshInFlight = false;
+      this.pendingRefresh = false;
+      if (!checking()) {
+        this.scheduleRefresh(cx, true);
+        cx.timer.every(2000, (innerCx) => {
+          if (window()?.active === false) return;
+          this.scheduleRefresh(innerCx, false);
+        });
       }
       return;
     }
@@ -5280,6 +5341,69 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.railMode) {
+      const ctx = readFocusedContext();
+      const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
+      if (!checking() && termKey !== this.lastTerminalKey) {
+        this.lastTerminalKey = termKey;
+        cx.timer.after(1, (innerCx) => this.scheduleRefresh(innerCx, true));
+      }
+      const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
+      const target = {
+        pane: ctx.pane,
+        terminal: ctx.terminal,
+        terminalPid: meta?.terminalPid ?? null,
+        foregroundPid: meta?.foregroundPid ?? null,
+        cwd: meta?.cwd ?? ctx.cwd,
+        realCwd: ctx.cwd,
+      };
+      const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+      const companion = snapshot ? (this.companions.get(snapshot.identity.sessionId) ?? null) : null;
+      const panelNode = findLayoutNode(layout(), "panel");
+      const drawerOpen = Boolean(panelNode && !panelNode.hidden);
+      const railShared = shared(RAIL_STATE_SHARED_KEY);
+      const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
+      const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers);
+
+      return renderActivityRail(
+        { activeSection, drawerOpen, badges },
+        t,
+        {
+          onToggleDrawer: () => {
+            if (drawerOpen) {
+              setShared(RAIL_STATE_SHARED_KEY, { section: activeSection, open: false, t: Date.now() });
+              run("layout.hide", { id: "panel" });
+            } else {
+              const sec = saveRailSection(activeSection);
+              setShared(RAIL_STATE_SHARED_KEY, { section: sec, open: true, t: Date.now() });
+              run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+              run("layout.show", { id: "panel" });
+            }
+          },
+          onSelectSection: (sectionId) => {
+            const next = resolveRailSectionClick(activeSection, drawerOpen, sectionId);
+            saveRailSection(next.section);
+            setShared(RAIL_STATE_SHARED_KEY, { section: next.section, open: next.open, t: Date.now() });
+            if (next.open) {
+              run("layout.select", { stack: "panel-body", child: "gentle-shell" });
+              run("layout.show", { id: "panel" });
+            } else {
+              run("layout.hide", { id: "panel" });
+            }
+          },
+          onUtilityAction: (utilId) => {
+            if (utilId === "profiles") {
+              this.handleComposerOpenProfilesModal(snapshot);
+            } else if (utilId === "providers") {
+              this.handleComposerOpenProvidersModal(snapshot);
+            } else if (utilId === "usage") {
+              this.handleComposerOpenUsageModal(snapshot);
+            }
+          },
+        },
+      );
+    }
+
     if (this.composerMode) {
       const popupAction = shared(COMPOSER_POPUP_ACTION_KEY);
       if (
@@ -5428,6 +5552,8 @@ export default class ThiscloudGentlePanel extends View {
           if (snapshot && firstFile) {
             this.handleInspectChange(snapshot, firstFile);
           } else {
+            saveRailSection("changes");
+            setShared(RAIL_STATE_SHARED_KEY, { section: "changes", open: true, t: Date.now() });
             run("layout.select", { stack: "panel-body", child: "gentle-shell" });
             run("layout.show", { id: "panel" });
           }
@@ -5786,225 +5912,288 @@ export default class ThiscloudGentlePanel extends View {
     const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
     const modelId = snapshot?.model?.id ?? null;
     const isAgyBridge = Boolean(snapshot?.isAgyBridge || companion?.provider === "agy-cli");
+    const railShared = shared(RAIL_STATE_SHARED_KEY);
+    const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
+    const sectionMeta = getRailSectionMeta(activeSection);
+    const branchName = snapshot?.project?.branch ?? snapshot?.changes?.branch ?? null;
+    const changesCount = Array.isArray(snapshot?.changes?.files) ? snapshot.changes.files.length : 0;
 
     const topHeader = h_flex()
       .id("gentle-panel-header")
       .w_full()
+      .flex_none()
       .px(12)
-      .py(9)
+      .py(8)
       .gap(8)
       .items_center()
-      .border_b(1)
+      .border_b_1()
       .border_color(t.border)
-      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).flex_none().child("Gentle Shell"))
+      .child(
+        div()
+          .flex_none()
+          .text_color(t.accent ?? t.muted)
+          .child(svg(sectionMeta.icon).size(15)),
+      )
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).flex_none().child(sectionMeta.label))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(projectLabel))
-      .when(isAgyBridge, (el) =>
+      .when(isAgyBridge && activeSection !== "files", (el) =>
         el.child(
           div()
             .px(6)
             .py(1.5)
             .rounded(5)
             .bg(t.selected)
-            .text_size(10.5)
+            .text_size(10)
             .font_medium()
             .text_color(t.accent)
             .flex_none()
-            .child(modelId ? `agy-cli · ${modelId}` : "agy-cli"),
+            .child(modelId || "agy-cli"),
         ),
       )
       .when(Boolean(snapshot), (el) => el.child(this.renderStatusBadge(snapshot, t)));
+
+    const renderActiveSectionContent = () => {
+      if (activeSection === "files") {
+        return renderFilesCard({
+          rootLabel: shortFolder(activeFilesRoot),
+          hasRoot: Boolean(activeFilesRoot),
+          loading: this.filesLoading,
+          error: this.filesError,
+          entriesByDir: this.filesEntries,
+          expandedDirs: this.filesExpanded,
+          ignoredPaths: this.filesIgnored,
+          showIgnored: this.filesShowIgnored,
+          changeFiles: snapshot?.changes?.files ?? [],
+          searchInput: this.filesSearchInput,
+          searchQuery: this.filesSearchQuery,
+          allIndexedFiles: this.filesIndex,
+          inlineOp: this.filesInlineOp,
+          inlineInput: this.filesInlineInput,
+          inlineError: this.filesInlineError,
+          clipboard: this.filesClipboard,
+          copiedPath: this.filesCopiedPath,
+          collapsed: false,
+          fullHeight: true,
+          treeScroll: this.filesTreeScroll,
+          t,
+          onToggle: () => {},
+          onStartNewFile: (_e, cx) => this.startFilesInlineOp("new-file", "", cx),
+          onStartNewFolder: (_e, cx) => this.startFilesInlineOp("new-folder", "", cx),
+          onOpenDotsMenu: (e, cx) => this.openFilesDotsMenu(e, cx),
+          onClearSearch: (_e, cx) => {
+            this.filesSearchInput.set_value("");
+            this.filesSearchQuery = "";
+            cx.notify();
+          },
+          onConfirmInline: (cx) => this.confirmFilesInlineOp(cx),
+          onCancelInline: (cx) => {
+            this.filesInlineOp = null;
+            this.filesInlineError = null;
+            cx.notify();
+          },
+          onToggleDir: (relDir, cx) => this.toggleFilesDir(relDir, cx),
+          onOpenFile: (relPath) => this.openFileInViewer(snapshot, relPath),
+          onOpenRowMenu: (row, e, cx) => this.openFilesRowContextMenu(snapshot, row, e, cx),
+        });
+      }
+
+      if (activeSection === "sessions") {
+        return renderSessionsCard({
+          sessions: this.sessionsList,
+          hasMore: this.sessionsHasMore,
+          activeSessionId: snapshot?.identity?.sessionId ?? null,
+          liveSessionIds: new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)),
+          scope: this.sessionsScope,
+          loading: this.sessionsLoading,
+          error: this.sessionsError,
+          searchInput: this.sessionsSearchInput,
+          searchQuery: this.sessionsSearchQuery,
+          renamingSession: this.renamingSession,
+          renameInput: this.renameSessionInput,
+          renameError: this.renameSessionError,
+          confirmingTrash: this.confirmingTrashSession,
+          copiedId: this.sessionsCopiedId,
+          collapsed: false,
+          fullHeight: true,
+          listScroll: this.sessionsListScroll,
+          t,
+          onToggle: () => {},
+          onNewSession: () => this.handleNewSession(activeFilesRoot),
+          onOpenModal: () => this.openSessionsModal(activeAgentDir, activeFilesRoot, snapshot?.identity?.sessionId ?? null),
+          onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx),
+          onSetScope: (nextScope, cx) => {
+            if (this.sessionsScope === nextScope) return;
+            this.sessionsScope = nextScope;
+            this.loadSessionsList(activeAgentDir, activeFilesRoot, nextScope, cx);
+          },
+          onClearSearch: (_e, cx) => {
+            this.sessionsSearchInput.set_value("");
+            this.sessionsSearchQuery = "";
+            cx.notify();
+          },
+          onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode),
+          onStartRename: (sess, cx) => this.startRenameSession(sess, cx),
+          onConfirmRename: (cx) => this.confirmRenameSession(cx),
+          onCancelRename: (cx) => {
+            this.renamingSession = null;
+            this.renameSessionError = null;
+            cx.notify();
+          },
+          onRequestTrash: (sess, cx) => {
+            this.renamingSession = null;
+            this.confirmingTrashSession = sess;
+            cx.notify();
+          },
+          onConfirmTrash: (sess, cx) =>
+            this.confirmTrashSession(sess, new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx),
+          onCancelTrash: (cx) => {
+            this.confirmingTrashSession = null;
+            cx.notify();
+          },
+          onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),
+        });
+      }
+
+      let cardEl;
+      if (activeSection === "todos") {
+        cardEl = renderTodosCard(snapshot, t, {
+          collapsed: false,
+          copiedKind: this.copiedKind,
+          oddTaskFile,
+          projectLabel,
+          onToggle: () => {},
+          onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
+        });
+      } else if (activeSection === "agents") {
+        cardEl = renderAgentsCard(snapshot, companion, t, {
+          collapsed: false,
+          cancellingIds: this.cancellingAgents,
+          liveStepsById: this.agentLiveSteps,
+          historicalTasks: this.historicalTasks,
+          homeDir: home(),
+          onToggle: () => {},
+          onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
+          onInspectAgent: (agent) => this.handleInspectAgent(agent),
+        });
+      } else if (activeSection === "changes") {
+        cardEl = renderChangesCard(snapshot, t, {
+          collapsed: false,
+          showAll: Boolean(this.changesShowAll),
+          copiedPath: this.copiedChangePath,
+          onToggle: () => {},
+          onToggleShowAll: (_e, cx) => {
+            this.changesShowAll = !this.changesShowAll;
+            cx.notify();
+          },
+          onOpenChangesTab: () => this.handleOpenChangesTab(),
+          onInspectFile: (file) => this.handleInspectChange(snapshot, file),
+          onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
+        });
+      } else if (activeSection === "stats") {
+        cardEl = renderStatsCard(snapshot, t, {
+          collapsed: false,
+          refreshingUsage: Boolean(this.refreshingUsage),
+          onToggle: () => {},
+          onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
+        });
+      } else if (activeSection === "integrations") {
+        cardEl = renderIntegrationsCard(snapshot, companion, t, {
+          collapsed: false,
+          onToggle: () => {},
+        });
+      } else {
+        cardEl = renderMcpServersCard(companion, this.fallbackMcpServers, t, {
+          collapsed: false,
+          showDisabled: Boolean(this.mcpShowDisabled),
+          onToggle: () => {},
+          onToggleDisabled: (_e, cx) => {
+            this.mcpShowDisabled = !this.mcpShowDisabled;
+            cx.notify();
+          },
+        });
+      }
+
+      return v_flex()
+        .id("gentle-panel-cards")
+        .flex_1()
+        .min_h(0)
+        .w_full()
+        .p(10)
+        .gap(10)
+        .overflow_y_scrollbar()
+        .mode("hover")
+        .track_scroll(this.scroll)
+        .when(Boolean(ctx.machine), (el) =>
+          el.child(
+            div()
+              .w_full()
+              .px(10)
+              .py(8)
+              .rounded(8)
+              .border(1)
+              .border_color(t.border)
+              .bg(t.chrome)
+              .text_size(11.5)
+              .text_color(t.muted)
+              .child(`Remote space (${ctx.machine}): local desktop feeds apply to local sessions.`),
+          ),
+        )
+        .child(cardEl);
+    };
+
+    const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
+    const bottomGitFooter = h_flex()
+      .id("gentle-panel-git-footer")
+      .w_full()
+      .h(34)
+      .flex_none()
+      .px(12)
+      .gap(8)
+      .items_center()
+      .border_t_1()
+      .border_color(t.border)
+      .bg(t.chrome ?? t.background)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(changesCount > 0 ? `${changesCount} archivos modificados — abrir Cambios` : "Ver estado de Git")
+      .on_mouse_down("left", (_e, innerCx) => innerCx.stop_propagation())
+      .on_click(() => {
+        saveRailSection("changes");
+        setShared(RAIL_STATE_SHARED_KEY, { section: "changes", open: true, t: Date.now() });
+      })
+      .child(
+        div()
+          .flex_none()
+          .text_color(t.muted)
+          .child(svg("mods/thiscloud-gentle-panel/icons/git-branch.svg").size(14)),
+      )
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(11.5)
+          .text_color(t.muted)
+          .child(branchName || projectLabel),
+      )
+      .when(changesCount > 0, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .text_size(11.5)
+            .font_medium()
+            .text_color(warnColor)
+            .child(`±${changesCount}`),
+        ),
+      );
 
     return v_flex()
       .id("thiscloud-gentle-panel")
       .size_full()
       .min_h(0)
       .bg(t.background)
-      .child(topHeader)
-      .child(
-        v_flex()
-          .id("gentle-panel-cards")
-          .flex_1()
-          .min_h(0)
-          .w_full()
-          .p(10)
-          .gap(10)
-          .overflow_y_scrollbar()
-          .mode("hover")
-          .track_scroll(this.scroll)
-          .when(Boolean(ctx.machine), (el) =>
-            el.child(
-              div()
-                .w_full()
-                .px(10)
-                .py(8)
-                .rounded(8)
-                .border(1)
-                .border_color(t.border)
-                .bg(t.chrome)
-                .text_size(11.5)
-                .text_color(t.muted)
-                .child(`Remote space (${ctx.machine}): local desktop feeds apply to local sessions.`),
-            ),
-          )
-          .child(
-            renderTodosCard(snapshot, t, {
-              collapsed: Boolean(this.collapsed.todos),
-              copiedKind: this.copiedKind,
-              oddTaskFile,
-              projectLabel,
-              onToggle: (_e, cx) => this.toggleCard("todos", cx),
-              onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
-            }),
-          )
-          .child(
-            renderAgentsCard(snapshot, companion, t, {
-              collapsed: Boolean(this.collapsed.agents),
-              cancellingIds: this.cancellingAgents,
-              liveStepsById: this.agentLiveSteps,
-              historicalTasks: this.historicalTasks,
-              homeDir: home(),
-              onToggle: (_e, cx) => this.toggleCard("agents", cx),
-              onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
-              onInspectAgent: (agent) => this.handleInspectAgent(agent),
-            }),
-          )
-          .child(
-            renderChangesCard(snapshot, t, {
-              collapsed: Boolean(this.collapsed.changes),
-              showAll: Boolean(this.changesShowAll),
-              copiedPath: this.copiedChangePath,
-              onToggle: (_e, cx) => this.toggleCard("changes", cx),
-              onToggleShowAll: (_e, cx) => {
-                this.changesShowAll = !this.changesShowAll;
-                cx.notify();
-              },
-              onOpenChangesTab: () => this.handleOpenChangesTab(),
-              onInspectFile: (file) => this.handleInspectChange(snapshot, file),
-              onCopyFilePath: (relPath, cx) => this.handleCopyChangePath(relPath, cx),
-            }),
-          )
-          .child(
-            renderStatsCard(snapshot, t, {
-              collapsed: Boolean(this.collapsed.stats),
-              refreshingUsage: Boolean(this.refreshingUsage),
-              onToggle: (_e, cx) => this.toggleCard("stats", cx),
-              onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
-            }),
-          )
-          .child(
-            renderIntegrationsCard(snapshot, companion, t, {
-              collapsed: Boolean(this.collapsed.integrations),
-              onToggle: (_e, cx) => this.toggleCard("integrations", cx),
-            }),
-          )
-          .child(
-            renderMcpServersCard(companion, this.fallbackMcpServers, t, {
-              collapsed: Boolean(this.collapsed.mcp),
-              showDisabled: Boolean(this.mcpShowDisabled),
-              onToggle: (_e, cx) => this.toggleCard("mcp", cx),
-              onToggleDisabled: (_e, cx) => {
-                this.mcpShowDisabled = !this.mcpShowDisabled;
-                cx.notify();
-              },
-            }),
-          )
-          .child(
-            renderFilesCard({
-              rootLabel: shortFolder(activeFilesRoot),
-              hasRoot: Boolean(activeFilesRoot),
-              loading: this.filesLoading,
-              error: this.filesError,
-              entriesByDir: this.filesEntries,
-              expandedDirs: this.filesExpanded,
-              ignoredPaths: this.filesIgnored,
-              showIgnored: this.filesShowIgnored,
-              changeFiles: snapshot?.changes?.files ?? [],
-              searchInput: this.filesSearchInput,
-              searchQuery: this.filesSearchQuery,
-              allIndexedFiles: this.filesIndex,
-              inlineOp: this.filesInlineOp,
-              inlineInput: this.filesInlineInput,
-              inlineError: this.filesInlineError,
-              clipboard: this.filesClipboard,
-              copiedPath: this.filesCopiedPath,
-              collapsed: Boolean(this.collapsed.files),
-              treeScroll: this.filesTreeScroll,
-              t,
-              onToggle: (_e, cx) => this.toggleCard("files", cx),
-              onStartNewFile: (_e, cx) => this.startFilesInlineOp("new-file", "", cx),
-              onStartNewFolder: (_e, cx) => this.startFilesInlineOp("new-folder", "", cx),
-              onOpenDotsMenu: (e, cx) => this.openFilesDotsMenu(e, cx),
-              onClearSearch: (_e, cx) => {
-                this.filesSearchInput.set_value("");
-                this.filesSearchQuery = "";
-                cx.notify();
-              },
-              onConfirmInline: (cx) => this.confirmFilesInlineOp(cx),
-              onCancelInline: (cx) => {
-                this.filesInlineOp = null;
-                this.filesInlineError = null;
-                cx.notify();
-              },
-              onToggleDir: (relDir, cx) => this.toggleFilesDir(relDir, cx),
-              onOpenFile: (relPath) => this.openFileInViewer(snapshot, relPath),
-              onOpenRowMenu: (row, e, cx) => this.openFilesRowContextMenu(snapshot, row, e, cx),
-            }),
-          )
-          .child(
-            renderSessionsCard({
-              sessions: this.sessionsList,
-              hasMore: this.sessionsHasMore,
-              activeSessionId: snapshot?.identity?.sessionId ?? null,
-              liveSessionIds: new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)),
-              scope: this.sessionsScope,
-              loading: this.sessionsLoading,
-              error: this.sessionsError,
-              searchInput: this.sessionsSearchInput,
-              searchQuery: this.sessionsSearchQuery,
-              renamingSession: this.renamingSession,
-              renameInput: this.renameSessionInput,
-              renameError: this.renameSessionError,
-              confirmingTrash: this.confirmingTrashSession,
-              copiedId: this.sessionsCopiedId,
-              collapsed: Boolean(this.collapsed.sessions),
-              listScroll: this.sessionsListScroll,
-              t,
-              onToggle: (_e, cx) => this.toggleCard("sessions", cx),
-              onNewSession: () => this.handleNewSession(activeFilesRoot),
-              onOpenModal: () => this.openSessionsModal(activeAgentDir, activeFilesRoot, snapshot?.identity?.sessionId ?? null),
-              onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx),
-              onSetScope: (nextScope, cx) => {
-                if (this.sessionsScope === nextScope) return;
-                this.sessionsScope = nextScope;
-                this.loadSessionsList(activeAgentDir, activeFilesRoot, nextScope, cx);
-              },
-              onClearSearch: (_e, cx) => {
-                this.sessionsSearchInput.set_value("");
-                this.sessionsSearchQuery = "";
-                cx.notify();
-              },
-              onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode),
-              onStartRename: (sess, cx) => this.startRenameSession(sess, cx),
-              onConfirmRename: (cx) => this.confirmRenameSession(cx),
-              onCancelRename: (cx) => {
-                this.renamingSession = null;
-                this.renameSessionError = null;
-                cx.notify();
-              },
-              onRequestTrash: (sess, cx) => {
-                this.renamingSession = null;
-                this.confirmingTrashSession = sess;
-                cx.notify();
-              },
-              onConfirmTrash: (sess, cx) =>
-                this.confirmTrashSession(sess, new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx),
-              onCancelTrash: (cx) => {
-                this.confirmingTrashSession = null;
-                cx.notify();
-              },
-              onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),
-            }),
-          ),
-      );
+      .when(activeSection !== "files", (el) => el.child(topHeader))
+      .child(renderActiveSectionContent())
+      .when(Boolean(branchName || changesCount > 0), (el) => el.child(bottomGitFooter));
   }
 }
