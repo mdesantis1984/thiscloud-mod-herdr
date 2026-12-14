@@ -473,7 +473,7 @@ export default class ThiscloudGentlePanel extends View {
 
     const usageModal = props()?.usageModal ?? null;
     if (usageModal) {
-      const modalAgentDir = usageModal.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const modalAgentDir = (usageModal.agentDir ?? `${home()}/.gentle-shell/agent`).replace(/\/+$/, "");
       const cachedStats =
         SHARED_FEED_CACHE.localStats &&
         SHARED_FEED_CACHE.localStats.agentDir === modalAgentDir &&
@@ -1441,7 +1441,7 @@ export default class ThiscloudGentlePanel extends View {
             um.statsSourceLabel = parsed.sourceLabel || "Desde Gentle Shell";
             SHARED_FEED_CACHE.localStats = {
               at: Date.now(),
-              agentDir: um.agentDir,
+              agentDir: (um.agentDir || "").replace(/\/+$/, ""),
               ranges: parsed.ranges,
               sourceLabel: um.statsSourceLabel,
             };

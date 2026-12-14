@@ -124,3 +124,38 @@ test("install.mjs supports repeatable --agent-dir overrides", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("install.mjs --uninstall ignores relative/repo-root manifest agentDirs and preserves relative PI_CODING_AGENT_DIR", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-safety-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const target = path.join(tmp, "herdr");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(target, { recursive: true });
+
+    // Relative "." or REPO_ROOT in manifest must never be targeted for deletion by --uninstall
+    fs.writeFileSync(
+      path.join(target, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", agentDirs: [".", REPO_ROOT] }),
+    );
+    const uninstallDry = runInstall(["--uninstall", "--dry-run", "--target", target], {
+      HOME: fakeHome,
+      PI_CODING_AGENT_DIR: "",
+    });
+    assert.doesNotMatch(
+      uninstallDry,
+      new RegExp(path.join(REPO_ROOT, "extensions").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    );
+
+    // Explicit relative PI_CODING_AGENT_DIR must not be silently dropped
+    const relDry = runInstall(["--dry-run"], {
+      HOME: fakeHome,
+      HERDR_APP_HOME: target,
+      PI_CODING_AGENT_DIR: "./custom-rel-agent",
+    });
+    const expectedRel = path.resolve(REPO_ROOT, "./custom-rel-agent", "extensions", "thiscloud-herdr-tui-sync.js");
+    assert.match(relDry, new RegExp(expectedRel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

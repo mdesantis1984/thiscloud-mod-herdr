@@ -23,6 +23,26 @@ function expandPath(candidate, homeDir) {
   return null;
 }
 
+function expandExplicitPath(candidate, homeDir) {
+  if (typeof candidate !== "string") return null;
+  const raw = candidate.trim();
+  if (!raw) return null;
+  if (raw === "~") return path.resolve(homeDir);
+  if (raw.startsWith("~/")) return path.resolve(homeDir, raw.slice(2));
+  return path.resolve(raw);
+}
+
+function isSamePathOrRealpath(a, b) {
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  if (resolvedA === resolvedB) return true;
+  try {
+    return fs.realpathSync(resolvedA) === fs.realpathSync(resolvedB);
+  } catch {
+    return false;
+  }
+}
+
 function isExistingDir(dirPath) {
   try {
     return fs.statSync(dirPath).isDirectory();
@@ -44,7 +64,11 @@ export function discoverAgentDirs(homeDir = os.homedir(), targetDir = null, env 
 
   const explicitEnv = typeof env.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
   if (explicitEnv) {
-    push(explicitEnv, false);
+    const resolvedEnv = expandExplicitPath(explicitEnv, homeDir);
+    if (resolvedEnv && !seen.has(resolvedEnv)) {
+      seen.add(resolvedEnv);
+      dirs.push(resolvedEnv);
+    }
   }
 
   const defaultAgentDir = path.join(homeDir, ".gentle-shell", "agent");
@@ -193,11 +217,17 @@ function showStatus(target, agentDirs) {
 }
 
 function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
-  const uninstallAgentDirs = [...agentDirs];
+  const uninstallAgentDirs = agentDirs.filter((dir) => !isSamePathOrRealpath(dir, REPO_ROOT));
   if (!explicitAgentDirs) {
+    const homeDir = os.homedir();
     for (const recorded of readManifestAgentDirs(target)) {
-      const resolved = path.resolve(recorded);
-      if (!uninstallAgentDirs.includes(resolved) && isExistingDir(resolved)) {
+      const resolved = expandPath(recorded, homeDir);
+      if (
+        resolved &&
+        !uninstallAgentDirs.includes(resolved) &&
+        !isSamePathOrRealpath(resolved, REPO_ROOT) &&
+        isExistingDir(resolved)
+      ) {
         uninstallAgentDirs.push(resolved);
       }
     }
