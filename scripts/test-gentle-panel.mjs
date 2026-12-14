@@ -127,7 +127,7 @@ test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click tog
     },
     {
       state: "idle",
-      activity: { active: false },
+      activity: { active: [], recent: [] },
       subagents: [{ state: "running" }, { state: "completed" }],
       mcpServers: [{ name: "engram", enabled: true }, { name: "off", enabled: false }],
     },
@@ -137,19 +137,26 @@ test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click tog
   assert.deepEqual(badges.agents, { count: 2, tone: "done" });
   assert.deepEqual(badges.mcp, { count: 1, tone: "done" });
 
-  // Completed/cancelled todos & idle agents yield null badges
+  // Completed/cancelled todos & idle agents (including real empty Array `activity.active: []`) yield null badges
   const idleBadges = buildRailBadges(
     {
       changes: { files: [] },
       todo: { items: [{ state: "done" }, { state: "completed" }, { state: "cancelled" }] },
       agents: { active: 0, items: [{ state: "done" }] },
     },
-    { state: "idle", activity: { active: false }, subagents: [], mcpServers: [] },
+    { state: "idle", activity: { active: [], recent: [] }, subagents: [], mcpServers: [] },
   );
   assert.equal(idleBadges.changes, null);
   assert.equal(idleBadges.todos, null);
   assert.equal(idleBadges.agents, null);
   assert.equal(idleBadges.mcp, null);
+
+  // Active bridge tool calls in `companion.activity.active` array trigger agents badge
+  const activeToolBadges = buildRailBadges(
+    { agents: { active: 0, items: [] } },
+    { state: "idle", activity: { active: [{ id: "call-1" }], recent: [] }, subagents: [] },
+  );
+  assert.deepEqual(activeToolBadges.agents, { count: 1, tone: "done" });
 });
 
 test("resolveRoots returns default roots, expands ~/, ignores invalid entries and caps at 8", () => {

@@ -137,8 +137,11 @@ export function buildRailBadges(snapshot, companion = null, fallbackMcp = []) {
   const compRunningSubs = Array.isArray(companion?.subagents)
     ? companion.subagents.filter((s) => s && isActiveAgentState(s.state ?? s.status)).length
     : 0;
-  const compActive = Boolean(companion?.activity?.active) || isActiveAgentState(companion?.state);
-  const runningAgentsTotal = Math.max(gentleActiveCount, gentleRunningItems) + compRunningSubs + (compActive && compRunningSubs === 0 ? 1 : 0);
+  const compActiveCount = Array.isArray(companion?.activity?.active)
+    ? companion.activity.active.length
+    : (companion?.activity?.active ? 1 : 0);
+  const compActive = compActiveCount > 0 || isActiveAgentState(companion?.state);
+  const runningAgentsTotal = Math.max(gentleActiveCount, gentleRunningItems) + compRunningSubs + (compActive && compRunningSubs === 0 ? Math.max(1, compActiveCount) : 0);
 
   const compMcp = Array.isArray(companion?.mcpServers) ? companion.mcpServers : [];
   const activeMcpCount = compMcp.length > 0
