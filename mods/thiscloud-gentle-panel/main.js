@@ -1575,6 +1575,8 @@ export default class ThiscloudGentlePanel extends View {
         if (!parsed.ok) {
           if (this.profilesModal) {
             this.profilesModal.doc = null;
+            this.profilesModal.statusMessage = null;
+            this.profilesModal.statusTone = "error";
             this.profilesModal.errorMessage = parsed.error || "Error al analizar profiles.json";
           }
           return;
@@ -1654,7 +1656,7 @@ export default class ThiscloudGentlePanel extends View {
     }
     try {
       await writeTextFile(pm.profilesPath, serialized, pm.rawFileText);
-      await exec("chmod", ["600", pm.profilesPath]).catch(() => {});
+      await exec("chmod", ["600", "--", pm.profilesPath]).catch(() => {});
       pm.rawFileText = serialized;
       pm.baselineSerialized = serialized;
       return { ok: true };
@@ -1665,7 +1667,7 @@ export default class ThiscloudGentlePanel extends View {
 
   handleProfilesModalSave(cx) {
     const pm = this.profilesModal;
-    if (!pm || !pm.doc || pm.isSaving) return;
+    if (!pm || !pm.doc || pm.isSaving || pm.isApplying) return;
     pm.isSaving = true;
     pm.statusMessage = "Guardando profiles.json…";
     pm.statusTone = "muted";
@@ -1688,7 +1690,7 @@ export default class ThiscloudGentlePanel extends View {
 
   handleProfilesModalSetDefault(profileName, cx) {
     const pm = this.profilesModal;
-    if (!pm || !pm.doc || !profileName || pm.isSaving) return;
+    if (!pm || !pm.doc || !profileName || pm.isSaving || pm.isApplying) return;
     pm.doc = setDefaultProfileInDoc(pm.doc, profileName);
     pm.isSaving = true;
     pm.statusMessage = `Marcando "${profileName}" como predeterminado…`;
@@ -1712,7 +1714,7 @@ export default class ThiscloudGentlePanel extends View {
 
   handleProfilesModalUseInSession(profileName, cx, { confirmation = null } = {}) {
     const pm = this.profilesModal;
-    if (!pm || !pm.doc || !profileName || pm.isApplying) return;
+    if (!pm || !pm.doc || !profileName || pm.isApplying || pm.isSaving) return;
     pm.isApplying = true;
     pm.pendingConfirmation = null;
     pm.statusMessage = `Aplicando "${profileName}" en esta sesión…`;
@@ -1721,7 +1723,9 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       try {
         if (isProfilesDocDirty(pm.baselineSerialized, pm.doc)) {
+          pm.isSaving = true;
           const saved = await this.writeProfilesModalDocToDisk();
+          pm.isSaving = false;
           if (!saved.ok) {
             if (this.profilesModal) {
               this.profilesModal.statusMessage = saved.error;
@@ -1750,19 +1754,26 @@ export default class ThiscloudGentlePanel extends View {
           intervalMs: 80,
         });
         if (!this.profilesModal) return;
-        const confToken = receipt?.result?.confirmation ?? receipt?.error?.confirmation ?? null;
-        if (confToken && (receipt?.result?.status === "confirmation_required" || receipt?.error?.code === "confirmation_required")) {
-          this.profilesModal.pendingConfirmation = {
-            profileName,
-            title: receipt?.result?.title ?? receipt?.error?.title ?? "Confirmar aplicación del perfil",
-            message: receipt?.result?.message ?? receipt?.error?.message ?? "Gentle Shell requiere confirmación explícita.",
-            confirmation: confToken,
-          };
-          this.profilesModal.statusMessage = "Confirmá la aplicación en el aviso superior.";
-          this.profilesModal.statusTone = "warning";
+        const resultStatus = receipt?.result?.status ?? null;
+        const confToken = receipt?.result?.confirmation ?? receipt?.result?.confirmationToken ?? receipt?.error?.confirmation ?? null;
+        if (resultStatus === "confirmation_required" || receipt?.error?.code === "confirmation_required") {
+          if (confToken) {
+            this.profilesModal.pendingConfirmation = {
+              profileName,
+              title: receipt?.result?.title ?? receipt?.error?.title ?? "Confirmar aplicación del perfil",
+              message: receipt?.result?.message ?? receipt?.error?.message ?? "Gentle Shell requiere confirmación explícita.",
+              confirmation: confToken,
+            };
+            this.profilesModal.statusMessage = "Confirmá la aplicación en el aviso superior.";
+            this.profilesModal.statusTone = "warning";
+          } else {
+            this.profilesModal.statusMessage = receipt?.result?.message ?? "Gentle Shell requiere confirmación adicional en la TUI.";
+            this.profilesModal.statusTone = "warning";
+          }
           return;
         }
-        if (receipt?.ok) {
+        const appliedOk = Boolean(receipt?.ok) && (!resultStatus || resultStatus === "applied" || resultStatus === "unchanged");
+        if (appliedOk) {
           this.profilesModal.sessionProfileName = profileName;
           this.profilesModal.statusMessage = `Perfil "${profileName}" aplicado a esta sesión.`;
           this.profilesModal.statusTone = "success";
@@ -1775,12 +1786,17 @@ export default class ThiscloudGentlePanel extends View {
             orchestratorModel: orchModel,
           });
         } else {
-          const msg = receipt?.error?.message ?? (receipt?.timedOut ? "Tiempo de espera agotado esperando respuesta de Gentle Shell" : "No se pudo aplicar el perfil");
+          const msg = receipt?.error?.message
+            ?? (resultStatus ? `No se pudo aplicar el perfil (${resultStatus})` : null)
+            ?? (receipt?.timedOut ? "Tiempo de espera agotado esperando respuesta de Gentle Shell" : "No se pudo aplicar el perfil");
           this.profilesModal.statusMessage = msg;
           this.profilesModal.statusTone = "error";
         }
       } finally {
-        if (this.profilesModal) this.profilesModal.isApplying = false;
+        if (this.profilesModal) {
+          this.profilesModal.isSaving = false;
+          this.profilesModal.isApplying = false;
+        }
         innerCx.notify();
       }
     });
@@ -4702,6 +4718,27 @@ export default class ThiscloudGentlePanel extends View {
             pm.statusMessage = "Recargado desde disco.";
             pm.statusTone = "muted";
             this.loadProfilesModalData(innerCx);
+          },
+          onKeyDown: (e, innerCx) => {
+            const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+            if (key !== "escape") return;
+            if (pm.editingCell) {
+              innerCx.stop_propagation();
+              pm.editingCell = null;
+              innerCx.notify();
+            } else if (pm.sidebarMode) {
+              innerCx.stop_propagation();
+              pm.sidebarMode = null;
+              innerCx.notify();
+            } else if (pm.confirmDeleteName) {
+              innerCx.stop_propagation();
+              pm.confirmDeleteName = null;
+              innerCx.notify();
+            } else if (pm.pendingConfirmation) {
+              innerCx.stop_propagation();
+              pm.pendingConfirmation = null;
+              innerCx.notify();
+            }
           },
           onClose: () => closeOverlay(props().overlay),
         },

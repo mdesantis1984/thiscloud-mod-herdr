@@ -41,7 +41,7 @@ export function formatContextWindowBadge(contextWindow) {
   if (!Number.isFinite(n) || n <= 0) return "";
   if (n >= 950_000) {
     const millions = Math.round((n / 1_000_000) * 10) / 10;
-    return Number.isInteger(millions) ? `${millions}M` : `${millions}M`;
+    return `${millions}M`;
   }
   if (n >= 1_000) {
     return `${Math.round(n / 1_000)}k`;

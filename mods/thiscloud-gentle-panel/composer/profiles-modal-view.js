@@ -83,6 +83,7 @@ export function renderProfilesModal(
     onConfirmPendingApply,
     onDismissPendingApply,
     onRefresh,
+    onKeyDown,
     onClose,
   } = {},
 ) {
@@ -680,6 +681,7 @@ export function renderProfilesModal(
               )
               .child(
                 v_flex()
+                  .id(`profiles-model-list-${row.role}`)
                   .w_full()
                   .max_h(168)
                   .overflow_y_scroll()
@@ -1082,6 +1084,7 @@ export function renderProfilesModal(
     .bg(surfaceBg)
     .shadow_md()
     .overflow_hidden()
+    .on_key_down((e, cx) => onKeyDown?.(e, cx))
     .child(header)
     .child(
       h_flex()
