@@ -1028,6 +1028,10 @@ test("extractExtensionStatusesFromFooterDigest and writeSessionStatusesSnapshot 
   const extracted = extractExtensionStatusesFromFooterDigest(rawDigest);
   assert.equal(extracted.length, 7);
   assert.deepEqual(extracted[0], ["claude-account", "● WORK · user@work.example"]);
+  // Direct header/statusbar digest (footerStatus.key() without outer wrapper array)
+  const directExtracted = extractExtensionStatusesFromFooterDigest(innerKey);
+  assert.equal(directExtracted.length, 7);
+  assert.deepEqual(directExtracted[0], ["claude-account", "● WORK · user@work.example"]);
   assert.deepEqual(extractExtensionStatusesFromFooterDigest("{bad"), []);
 
   const snap = buildSessionStatusesSnapshot("sess-work-1", extracted);

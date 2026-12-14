@@ -596,16 +596,34 @@ export function extractExtensionStatusesFromFooterDigest(rawDigest) {
   if (typeof rawDigest !== "string" || !rawDigest.trim()) return [];
   try {
     const outer = JSON.parse(rawDigest);
-    const innerRaw = Array.isArray(outer) && typeof outer[0] === "string" ? outer[0] : rawDigest;
-    const inner = JSON.parse(innerRaw);
+    let inner = outer;
+    if (Array.isArray(outer) && typeof outer[0] === "string" && outer[0].trim().startsWith("[")) {
+      try {
+        inner = JSON.parse(outer[0]);
+      } catch {
+        inner = outer;
+      }
+    }
     if (!Array.isArray(inner)) return [];
-    const isTupleList = (val) =>
-      Array.isArray(val) &&
-      val.length > 0 &&
-      val.every((pair) => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string");
-    let rawPairs = isTupleList(inner[12]) ? inner[12] : null;
-    if (!rawPairs) {
-      rawPairs = inner.find((item) => isTupleList(item)) ?? [];
+    const extractPairs = (val) => {
+      if (!Array.isArray(val) || val.length === 0) return [];
+      const pairs = [];
+      for (const item of val) {
+        if (Array.isArray(item) && item.length === 2 && typeof item[0] === "string" && typeof item[1] === "string") {
+          pairs.push(item);
+        }
+      }
+      return pairs.length === val.length ? pairs : [];
+    };
+    let rawPairs = extractPairs(inner[12]);
+    if (rawPairs.length === 0) {
+      for (const candidate of inner) {
+        const found = extractPairs(candidate);
+        if (found.length > 0) {
+          rawPairs = found;
+          break;
+        }
+      }
     }
     const cleaned = [];
     for (const [key, rawText] of rawPairs) {
@@ -1408,11 +1426,17 @@ export function createHerdrSidebarController() {
 
   const readExtensionStatuses = () => {
     try {
-      const footerPart = getState(currentTui)?.parts?.get("footer");
-      if (!footerPart) return [];
-      const digestFn = footerPart[WRAPPED_PART_SYM]?.origDigest ?? footerPart.digest;
-      if (typeof digestFn !== "function") return [];
-      return extractExtensionStatusesFromFooterDigest(digestFn.call(footerPart));
+      const parts = getState(currentTui)?.parts;
+      if (!parts) return [];
+      for (const key of ["header", "statusbar", "footer"]) {
+        const part = parts.get(key);
+        if (!part) continue;
+        const digestFn = part[WRAPPED_PART_SYM]?.origDigest ?? part.digest;
+        if (typeof digestFn !== "function") continue;
+        const parsed = extractExtensionStatusesFromFooterDigest(digestFn.call(part));
+        if (parsed.length > 0) return parsed;
+      }
+      return [];
     } catch {
       return [];
     }
@@ -1730,6 +1754,7 @@ export default function thiscloudHerdrTuiSync(pi) {
   let activeOutboxDir = null;
   let lastMtimeMs = -1;
   let lastStatusesSig = "";
+  let widgetGeneration = 0;
   const inFlightInbox = new Set();
 
   const syncExtensionStatuses = (force = false) => {
@@ -2115,22 +2140,25 @@ export default function thiscloudHerdrTuiSync(pi) {
       syncExtensionStatuses(true);
     }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
-    startWatching();
+    const gen = ++widgetGeneration;
     ctx.ui.setWidget(
       WIDGET_KEY,
       (tui) => {
         const widget = {
           render() {
+            syncExtensionStatuses(false);
             return controller.renderBottomBar();
           },
           invalidate() {},
           dispose() {
+            if (gen !== widgetGeneration) return;
             stopWatching();
             stopComposerInbox();
             controller.dispose();
           },
         };
         controller.attach(tui, widget);
+        startWatching();
         refreshFromDisk(true);
         return widget;
       },
