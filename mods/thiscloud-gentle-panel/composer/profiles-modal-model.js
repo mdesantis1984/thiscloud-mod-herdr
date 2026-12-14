@@ -282,6 +282,7 @@ export function renameProfileInDoc(doc, oldName, newName) {
   if (next.workflow && Object.prototype.hasOwnProperty.call(next.workflow, oldName)) {
     const nextWf = {};
     for (const [key, val] of Object.entries(next.workflow)) {
+      if (key === cleanNew) continue;
       nextWf[key === oldName ? cleanNew : key] = val;
     }
     next.workflow = nextWf;

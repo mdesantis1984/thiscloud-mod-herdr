@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { readdir } from "fs/promises";
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, InputState, EditorState, TextareaState } from "gpui-base";
@@ -540,7 +541,9 @@ export default class ThiscloudGentlePanel extends View {
         errorMessage: null,
         sidebarScroll: ScrollHandle.new(),
         tableScroll: ScrollHandle.new(),
+        focus: cx.focus_handle(),
       };
+      this.profilesModal.focus.focus();
       modelFilterInput.on("change", (_e, innerCx) => {
         if (!this.profilesModal) return;
         const next = modelFilterInput.value();
@@ -581,6 +584,7 @@ export default class ThiscloudGentlePanel extends View {
         searchInput,
         answerInput,
         scroll: ScrollHandle.new(),
+        focus: cx.focus_handle(),
       };
       searchInput.on("change", (_e, innerCx) => {
         if (!this.providersModal) return;
@@ -1598,6 +1602,7 @@ export default class ThiscloudGentlePanel extends View {
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "dialog",
+      modal: true,
       frame: "none",
       width: 760,
       height: 640,
@@ -1670,10 +1675,17 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
+  cleanupProvidersRunDir(runDir, cx) {
+    if (!runDir || !runDir.includes("/desktop/thiscloud-providers/")) return;
+    cx.spawn(async () => {
+      await exec("rm", ["-rf", "--", runDir]).catch(() => {});
+    });
+  }
+
   startProvidersModalLogin(provider, authType, cx) {
     const pv = this.providersModal;
     if (!pv || !provider?.id || pv.flow) return;
-    const runId = `prov_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const runId = `prov_${Date.now().toString(36)}_${randomBytes(6).toString("hex")}`;
     const cleanAgent = pv.agentDir.replace(/\/+$/, "");
     const runDir = `${cleanAgent}/desktop/thiscloud-providers/${runId}`;
     const helper = this.resolveProvidersHelperPath();
@@ -1683,6 +1695,7 @@ export default class ThiscloudGentlePanel extends View {
     pv.lastPromptId = null;
     pv.answerInput.set_value("");
     pv.answerInput.set_masked(authType === "api_key");
+    pv.focus?.focus?.();
     pv.flow = {
       runId,
       runDir,
@@ -1774,6 +1787,7 @@ export default class ThiscloudGentlePanel extends View {
       }
       if (cur.finished) {
         this.stopProvidersModalPolling();
+        this.cleanupProvidersRunDir(cur.runDir, innerCx);
         if (cur.ok) {
           this.reloadSessionCredentialsAfterAuthChange(innerCx);
           this.loadProvidersModalList(innerCx);
@@ -1786,9 +1800,10 @@ export default class ThiscloudGentlePanel extends View {
   submitProvidersModalAnswer(promptId, cx, explicitValue = null) {
     const pv = this.providersModal;
     const flow = pv?.flow;
-    if (!pv || !flow || !promptId) return;
+    if (!pv || !flow || flow.finished || !promptId) return;
     const value = explicitValue !== null ? String(explicitValue) : (pv.answerInput?.value?.() ?? "");
     const responsePath = flow.responsePath;
+    const runId = flow.runId;
     pv.answerInput?.set_value?.("");
     flow.prompt = null;
     cx.notify();
@@ -1796,8 +1811,12 @@ export default class ThiscloudGentlePanel extends View {
       try {
         await writeTextFile(responsePath, `${JSON.stringify({ id: promptId, value })}\n`, null);
         await exec("chmod", ["600", "--", responsePath]).catch(() => {});
+        const stillLive = this.providersModal?.flow?.runId === runId && !this.providersModal.flow.finished;
+        if (!stillLive) {
+          await exec("rm", ["-f", "--", responsePath]).catch(() => {});
+        }
       } catch {
-        // Flow polling will surface timeout/error if unreachable.
+        await exec("rm", ["-f", "--", responsePath]).catch(() => {});
       }
     });
   }
@@ -1809,8 +1828,13 @@ export default class ThiscloudGentlePanel extends View {
     if (!pv) return;
     if (flow?.cancelPath) {
       const cancelPath = flow.cancelPath;
+      const responsePath = flow.responsePath;
+      const runDir = flow.runDir;
       cx.spawn(async () => {
+        await exec("rm", ["-f", "--", responsePath]).catch(() => {});
         await writeTextFile(cancelPath, "cancel\n", null).catch(() => {});
+        await new Promise((r) => setTimeout(r, 350));
+        await exec("rm", ["-rf", "--", runDir]).catch(() => {});
       });
     }
     pv.flow = null;
@@ -1952,9 +1976,6 @@ export default class ThiscloudGentlePanel extends View {
     }
     pm.doc = result.doc;
     pm.selectedProfile = result.name;
-    if (mode === "rename" && pm.sessionProfileName === prevSelected) {
-      pm.sessionProfileName = result.name;
-    }
     pm.sidebarMode = null;
     pm.editingCell = null;
     pm.statusMessage = mode === "rename"
@@ -4931,11 +4952,13 @@ export default class ThiscloudGentlePanel extends View {
           pendingConfirmation: pm.pendingConfirmation,
           sidebarScrollHandle: pm.sidebarScroll,
           tableScrollHandle: pm.tableScroll,
+          focusHandle: pm.focus,
         },
         t,
         {
           onSelectProfile: (name, innerCx) => {
             pm.selectedProfile = name;
+            pm.sidebarMode = null;
             pm.editingCell = null;
             pm.confirmDeleteName = null;
             pm.pendingConfirmation = null;
@@ -4958,6 +4981,7 @@ export default class ThiscloudGentlePanel extends View {
           },
           onStartRename: (sourceName, innerCx) => {
             if (!pm.doc || !sourceName) return;
+            pm.selectedProfile = sourceName;
             pm.sidebarMode = "rename";
             pm.confirmDeleteName = null;
             pm.editingCell = null;
@@ -5093,6 +5117,7 @@ export default class ThiscloudGentlePanel extends View {
           searchInputState: pv.searchInput,
           answerInputState: pv.answerInput,
           scrollHandle: pv.scroll,
+          focusHandle: pv.focus,
         },
         t,
         {
@@ -5122,6 +5147,7 @@ export default class ThiscloudGentlePanel extends View {
           onCancelFlow: (innerCx) => this.cancelProvidersModalFlow(innerCx),
           onBackToList: (innerCx) => {
             this.stopProvidersModalPolling();
+            if (pv.flow?.runDir) this.cleanupProvidersRunDir(pv.flow.runDir, innerCx);
             pv.flow = null;
             pv.openedAuthUrl = null;
             pv.lastPromptId = null;
@@ -5143,7 +5169,10 @@ export default class ThiscloudGentlePanel extends View {
           },
           onClose: (innerCx) => {
             if (pv.flow && !pv.flow.finished) this.cancelProvidersModalFlow(innerCx);
-            else this.stopProvidersModalPolling();
+            else {
+              this.stopProvidersModalPolling();
+              if (pv.flow?.runDir) this.cleanupProvidersRunDir(pv.flow.runDir, innerCx);
+            }
             closeOverlay(props().overlay);
           },
         },

@@ -73,6 +73,11 @@ import {
   providerInitial,
 } from "../mods/thiscloud-gentle-panel/composer/providers-modal-model.js";
 import {
+  consumeResponseFileOnce,
+  sweepStaleProviderRuns,
+  validateLoginFlowArgs,
+} from "../mods/thiscloud-gentle-panel/composer/providers-helper.mjs";
+import {
   PERMISSION_MODES,
   PERMISSION_MODE_SCHEMA,
   buildPermissionsPopoverModel,
@@ -1418,4 +1423,49 @@ test("providers-modal-model groups signed-in, subscriptions, and API keys cleanl
   assert.equal(res.ok, true);
   assert.match(res.path, /thiscloud-inbox\/sess-1\//);
   assert.equal(JSON.parse(writes[0].content).schema, THISCLOUD_RELOAD_CREDENTIALS_SCHEMA);
+});
+
+test("providers-helper security guards reject traversal/invalid args, unlink stray response.json fail-closed, and sweep stale runs", () => {
+  assert.equal(validateLoginFlowArgs("/mock/agent", "../escape", "openai", "oauth").ok, false);
+  assert.equal(validateLoginFlowArgs("/mock/agent", "prov_abc123", "../evil", "oauth").ok, false);
+  assert.equal(validateLoginFlowArgs("/mock/agent", "prov_abc123", "openai", "shell").ok, false);
+  const okArgs = validateLoginFlowArgs("/mock/agent", "prov_abc123", "openai", "api_key");
+  assert.equal(okArgs.ok, true);
+  assert.match(okArgs.runDir, /\/desktop\/thiscloud-providers\/prov_abc123$/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-prov-sec-"));
+  try {
+    // 1. Fail-closed unlink even when activePrompt is null (stray late secret must not linger)
+    const strayResp = path.join(tmp, "response.json");
+    fs.writeFileSync(strayResp, JSON.stringify({ id: 1, value: "sk-secret-never-linger" }), { mode: 0o600 });
+    const strayOutcome = consumeResponseFileOnce(strayResp, null);
+    assert.equal(strayOutcome.consumed, true);
+    assert.equal(strayOutcome.matched, false);
+    assert.equal(fs.existsSync(strayResp), false);
+
+    // 2. Active prompt consumes value and unlinks file immediately
+    fs.writeFileSync(strayResp, JSON.stringify({ id: 7, value: "code-xyz" }), { mode: 0o600 });
+    const matched = consumeResponseFileOnce(strayResp, { id: 7 });
+    assert.equal(matched.consumed, true);
+    assert.equal(matched.matched, true);
+    assert.equal(matched.value, "code-xyz");
+    assert.equal(fs.existsSync(strayResp), false);
+
+    // 3. Stale/finished run sweep removes stray response.json and finished run dirs while keeping active run
+    const agentDir = path.join(tmp, "agent");
+    const finishedDir = path.join(agentDir, "desktop", "thiscloud-providers", "prov_done");
+    const activeDir = path.join(agentDir, "desktop", "thiscloud-providers", "prov_active");
+    fs.mkdirSync(finishedDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(activeDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(finishedDir, "state.json"), JSON.stringify({ finished: true }), { mode: 0o600 });
+    fs.writeFileSync(path.join(finishedDir, "response.json"), JSON.stringify({ id: 1, value: "leak" }), { mode: 0o600 });
+    fs.writeFileSync(path.join(activeDir, "state.json"), JSON.stringify({ finished: false }), { mode: 0o600 });
+
+    const swept = sweepStaleProviderRuns(agentDir, "prov_active");
+    assert.equal(swept, 1);
+    assert.equal(fs.existsSync(finishedDir), false);
+    assert.equal(fs.existsSync(activeDir), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

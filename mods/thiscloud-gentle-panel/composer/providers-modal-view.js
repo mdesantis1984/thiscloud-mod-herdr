@@ -88,6 +88,7 @@ export function renderProvidersModal(
     searchInputState = null,
     answerInputState = null,
     scrollHandle = null,
+    focusHandle = null,
   },
   t,
   {
@@ -505,6 +506,7 @@ export function renderProvidersModal(
       .bg(surfaceBg)
       .shadow_md()
       .overflow_hidden()
+      .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
       .on_key_down((e, cx) => onKeyDown?.(e, cx))
       .child(header)
       .child(flowBody);
@@ -780,6 +782,7 @@ export function renderProvidersModal(
     .bg(surfaceBg)
     .shadow_md()
     .overflow_hidden()
+    .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
     .on_key_down((e, cx) => onKeyDown?.(e, cx))
     .child(header)
     // Search input row

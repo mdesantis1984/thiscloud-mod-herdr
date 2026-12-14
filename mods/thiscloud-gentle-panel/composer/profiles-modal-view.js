@@ -60,6 +60,7 @@ export function renderProfilesModal(
     pendingConfirmation = null,
     sidebarScrollHandle = null,
     tableScrollHandle = null,
+    focusHandle = null,
   },
   t,
   {
@@ -1132,6 +1133,7 @@ export function renderProfilesModal(
     .bg(surfaceBg)
     .shadow_md()
     .overflow_hidden()
+    .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
     .on_key_down((e, cx) => onKeyDown?.(e, cx))
     .child(header)
     .child(

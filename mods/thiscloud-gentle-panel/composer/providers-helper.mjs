@@ -7,9 +7,12 @@
  *
  * Security invariants:
  * - Never reads, prints, or persists raw secrets (`ModelRuntime` owns `auth.json`).
+ * - External packages are loaded only through canonicalized `createRequire`
+ *   with literal relative specifiers (zero dynamic `import()`).
  * - Secrets entered during interactive flows pass only through a `0600` file
  *   inside `<agentDir>/desktop/thiscloud-providers/<runId>/response.json`
- *   which is immediately unlinked before delivery.
+ *   (`0700` dir) which is immediately unlinked before parsing (even when no
+ *   prompt is active) and swept on startup/exit.
  *
  * Commands:
  *   node providers-helper.mjs list   <agentDir>
@@ -19,14 +22,16 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SAFE_RUN_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const NATIVE_PROVIDERS_TIMEOUT_MS = 3_000;
 const LOGIN_FLOW_TIMEOUT_MS = 5 * 60 * 1000;
+const STALE_RUN_MAX_AGE_MS = 15 * 60 * 1000;
 
 export function resolveGentlePiRoots(env = process.env) {
   const candidates = [];
@@ -63,12 +68,133 @@ export function resolveGentlePiRoots(env = process.env) {
   );
 
   for (const root of candidates) {
-    const piPkgDir = path.join(root, "node_modules", "@earendil-works", "pi-coding-agent");
-    if (fs.existsSync(path.join(piPkgDir, "dist", "index.js"))) {
-      return { gentlePiRoot: root, piPkgDir };
+    try {
+      const canonicalRoot = fs.realpathSync(root);
+      const piPkgDir = fs.realpathSync(path.join(canonicalRoot, "node_modules", "@earendil-works", "pi-coding-agent"));
+      if (fs.existsSync(path.join(piPkgDir, "dist", "index.js"))) {
+        return { gentlePiRoot: canonicalRoot, piPkgDir };
+      }
+    } catch {
+      // Try next candidate.
     }
   }
   return null;
+}
+
+/**
+ * Validates `login` arguments and returns canonicalized `providersRoot` and `runDir`,
+ * rejecting path traversal, malformed `runId`, invalid `provider`, or invalid `authType`.
+ */
+export function validateLoginFlowArgs(agentDir, runId, provider, authType) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) {
+    return { ok: false, error: "Invalid agentDir" };
+  }
+  if (typeof runId !== "string" || !SAFE_RUN_ID_RE.test(runId)) {
+    return { ok: false, error: "Invalid runId" };
+  }
+  if (typeof provider !== "string" || !PROVIDER_ID_RE.test(provider)) {
+    return { ok: false, error: "Invalid provider" };
+  }
+  if (authType !== "oauth" && authType !== "api_key") {
+    return { ok: false, error: "Invalid authType" };
+  }
+  const providersRoot = path.resolve(agentDir.trim(), "desktop", "thiscloud-providers");
+  const runDir = path.resolve(providersRoot, runId);
+  if (!runDir.startsWith(`${providersRoot}${path.sep}`)) {
+    return { ok: false, error: "Unsafe run directory" };
+  }
+  return { ok: true, providersRoot, runDir };
+}
+
+/**
+ * Fail-closed consumer for `<runDir>/response.json`: unlinks the file immediately
+ * whenever it exists (even if `!activePrompt`) so plaintext secrets never linger on disk.
+ */
+export function consumeResponseFileOnce(responsePath, activePrompt) {
+  if (!responsePath || !fs.existsSync(responsePath)) {
+    return { consumed: false, matched: false };
+  }
+  let raw = null;
+  try {
+    raw = fs.readFileSync(responsePath, "utf8");
+  } catch {
+    raw = null;
+  }
+  try {
+    fs.unlinkSync(responsePath);
+  } catch {
+    return { consumed: false, matched: false };
+  }
+  if (!activePrompt || typeof raw !== "string") {
+    return { consumed: true, matched: false };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { consumed: true, matched: false };
+  }
+  if (parsed && parsed.id === activePrompt.id) {
+    return {
+      consumed: true,
+      matched: true,
+      cancel: Boolean(parsed.cancel),
+      value: typeof parsed.value === "string" ? parsed.value : "",
+    };
+  }
+  return { consumed: true, matched: false };
+}
+
+/**
+ * Sweeps orphaned/finished provider login directories under `<agentDir>/desktop/thiscloud-providers/`:
+ * immediately unlinks any stray `response.json` in non-active dirs and deletes finished or stale run dirs.
+ */
+export function sweepStaleProviderRuns(agentDir, activeRunId = null, maxAgeMs = STALE_RUN_MAX_AGE_MS, nowMs = Date.now()) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return 0;
+  const providersRoot = path.resolve(agentDir.trim(), "desktop", "thiscloud-providers");
+  let entries;
+  try {
+    entries = fs.readdirSync(providersRoot);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of entries) {
+    if (activeRunId && name === activeRunId) continue;
+    const runDir = path.resolve(providersRoot, name);
+    if (!runDir.startsWith(`${providersRoot}${path.sep}`)) continue;
+    try {
+      const resp = path.join(runDir, "response.json");
+      if (fs.existsSync(resp)) {
+        try { fs.unlinkSync(resp); } catch { /* ignore */ }
+      }
+      let shouldRemove = false;
+      const statePath = path.join(runDir, "state.json");
+      if (fs.existsSync(statePath)) {
+        try {
+          const st = fs.statSync(statePath);
+          const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+          if (parsed?.finished || nowMs - st.mtimeMs > maxAgeMs) {
+            shouldRemove = true;
+          }
+        } catch {
+          shouldRemove = true;
+        }
+      } else {
+        const dirStat = fs.statSync(runDir);
+        if (nowMs - dirStat.mtimeMs > maxAgeMs) {
+          shouldRemove = true;
+        }
+      }
+      if (shouldRemove) {
+        fs.rmSync(runDir, { recursive: true, force: true });
+        removed += 1;
+      }
+    } catch {
+      // Ignore concurrent cleanup races.
+    }
+  }
+  return removed;
 }
 
 async function createRuntime(agentDir) {
@@ -77,7 +203,8 @@ async function createRuntime(agentDir) {
     throw new Error("No se encontró la instalación de gentle-pi / @earendil-works/pi-coding-agent.");
   }
   const { gentlePiRoot, piPkgDir } = resolved;
-  const { ModelRuntime, SettingsManager } = await import(pathToFileURL(path.join(piPkgDir, "dist", "index.js")).href);
+  const piRequire = createRequire(pathToFileURL(path.join(piPkgDir, "package.json")).href);
+  const { ModelRuntime, SettingsManager } = piRequire("./dist/index.js");
   const runtime = await ModelRuntime.create({
     authPath: path.join(agentDir, "auth.json"),
     modelsPath: path.join(agentDir, "models.json"),
@@ -89,8 +216,9 @@ async function createRuntime(agentDir) {
     try {
       const modPath = path.join(gentlePiRoot, "runtime", "provider-configs.mjs");
       if (fs.existsSync(modPath)) {
-        const step = (async () => {
-          const { getProviderConfigs } = await import(pathToFileURL(modPath).href);
+        const gentleRequire = createRequire(pathToFileURL(path.join(gentlePiRoot, "package.json")).href);
+        const step = Promise.resolve().then(() => {
+          const { getProviderConfigs } = gentleRequire("./runtime/provider-configs.mjs");
           for (const provider of getProviderConfigs()) {
             try {
               runtime.registerNativeProvider(provider);
@@ -98,7 +226,7 @@ async function createRuntime(agentDir) {
               // Skip invalid/unsupported provider individually.
             }
           }
-        })();
+        }).catch(() => {});
         const bound = new Promise((resolve) => {
           timer = setTimeout(resolve, NATIVE_PROVIDERS_TIMEOUT_MS);
         });
@@ -145,16 +273,15 @@ function writeAtomicJson600(filePath, payload) {
 }
 
 async function runLoginFlow(agentDir, runId, provider, authType) {
-  if (!SAFE_RUN_ID_RE.test(runId)) throw new Error("Invalid runId");
-  if (!PROVIDER_ID_RE.test(provider)) throw new Error("Invalid provider");
-  if (authType !== "oauth" && authType !== "api_key") throw new Error("Invalid authType");
+  const checked = validateLoginFlowArgs(agentDir, runId, provider, authType);
+  if (!checked.ok) throw new Error(checked.error);
+  const { providersRoot, runDir } = checked;
 
-  const providersRoot = path.resolve(agentDir, "desktop", "thiscloud-providers");
-  const runDir = path.resolve(providersRoot, runId);
-  if (!runDir.startsWith(`${providersRoot}${path.sep}`)) {
-    throw new Error("Unsafe run directory");
-  }
+  fs.mkdirSync(providersRoot, { recursive: true, mode: 0o700 });
+  fs.chmodSync(providersRoot, 0o700);
+  sweepStaleProviderRuns(agentDir, runId);
   fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(runDir, 0o700);
 
   const statePath = path.join(runDir, "state.json");
   const responsePath = path.join(runDir, "response.json");
@@ -189,46 +316,32 @@ async function runLoginFlow(agentDir, runId, provider, authType) {
   let seq = 0;
   let activePrompt = null;
 
+  const rejectActivePrompt = (reason) => {
+    if (!activePrompt) return;
+    const current = activePrompt;
+    activePrompt = null;
+    state.prompt = null;
+    flush();
+    current.reject(new Error(reason));
+  };
+
   const checkControlFiles = () => {
     if (fs.existsSync(cancelPath)) {
       try { fs.unlinkSync(cancelPath); } catch { /* ignore */ }
-      if (activePrompt) {
-        const current = activePrompt;
-        activePrompt = null;
-        current.reject(new Error("Inicio de sesión cancelado"));
-      }
+      rejectActivePrompt("Inicio de sesión cancelado");
       abort.abort();
       return;
     }
-    if (activePrompt && fs.existsSync(responsePath)) {
-      let raw;
-      try {
-        raw = fs.readFileSync(responsePath, "utf8");
-      } catch {
-        return;
-      }
-      // Fail-closed: unlink response file (which may contain an API key or OAuth code) immediately.
-      try {
-        fs.unlinkSync(responsePath);
-      } catch {
-        return;
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        return;
-      }
-      if (parsed && parsed.id === activePrompt.id) {
-        const current = activePrompt;
-        activePrompt = null;
-        state.prompt = null;
-        flush();
-        if (parsed.cancel) {
-          current.reject(new Error("Inicio de sesión cancelado"));
-        } else {
-          current.resolve(typeof parsed.value === "string" ? parsed.value : "");
-        }
+    const consumed = consumeResponseFileOnce(responsePath, activePrompt);
+    if (consumed.matched && activePrompt) {
+      const current = activePrompt;
+      activePrompt = null;
+      state.prompt = null;
+      flush();
+      if (consumed.cancel) {
+        current.reject(new Error("Inicio de sesión cancelado"));
+      } else {
+        current.resolve(consumed.value);
       }
     }
   };
@@ -236,6 +349,7 @@ async function runLoginFlow(agentDir, runId, provider, authType) {
   const pollTimer = setInterval(checkControlFiles, 120);
   const safetyTimer = setTimeout(() => {
     state.error = "Tiempo máximo de inicio de sesión agotado (5 min).";
+    rejectActivePrompt(state.error);
     abort.abort();
   }, LOGIN_FLOW_TIMEOUT_MS);
 
@@ -285,20 +399,18 @@ async function runLoginFlow(agentDir, runId, provider, authType) {
                   }))
                 : null,
             };
+            const onAbort = () => {
+              if (activePrompt?.id === id) {
+                activePrompt = null;
+                state.prompt = null;
+                flush();
+                reject(new Error("Inicio de sesión cancelado"));
+              }
+            };
             activePrompt = { id, resolve, reject };
             flush();
-            signal?.addEventListener(
-              "abort",
-              () => {
-                if (activePrompt?.id === id) {
-                  activePrompt = null;
-                  state.prompt = null;
-                  flush();
-                  reject(new Error("Inicio de sesión cancelado"));
-                }
-              },
-              { once: true },
-            );
+            signal?.addEventListener("abort", onAbort, { once: true });
+            abort.signal.addEventListener("abort", onAbort, { once: true });
           }),
       },
       { getDeviceId: () => settings.getOrCreateDeviceId() },
@@ -336,6 +448,7 @@ async function main() {
   );
 
   if (cmd === "list") {
+    sweepStaleProviderRuns(agentDir);
     const { runtime } = await createRuntime(agentDir);
     const providers = listProvidersFromRuntime(runtime);
     process.stdout.write(`${JSON.stringify({ ok: true, providers })}\n`);
@@ -343,6 +456,7 @@ async function main() {
   }
 
   if (cmd === "logout") {
+    sweepStaleProviderRuns(agentDir);
     const provider = typeof arg2 === "string" ? arg2.trim() : "";
     if (!PROVIDER_ID_RE.test(provider)) {
       process.stdout.write(`${JSON.stringify({ ok: false, error: "Proveedor inválido" })}\n`);
@@ -364,7 +478,16 @@ async function main() {
   process.exitCode = 1;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
+function isDirectCliEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+
+if (isDirectCliEntry()) {
   main().catch((err) => {
     process.stdout.write(`${JSON.stringify({ ok: false, error: String(err?.message ?? err ?? "error") })}\n`);
     process.exitCode = 1;

@@ -1541,6 +1541,40 @@ export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
       }
     }
   }
+  // Sweep stale provider login dirs and immediately unlink any stray response.json secret files.
+  const providersRoot = path.join(desktopDir, "thiscloud-providers");
+  try {
+    const nowMs = Date.now();
+    for (const name of fs.readdirSync(providersRoot)) {
+      const runDir = path.join(providersRoot, name);
+      try {
+        const st = fs.statSync(runDir);
+        if (!st.isDirectory()) continue;
+        const statePath = path.join(runDir, "state.json");
+        let stale = nowMs - st.mtimeMs > 15 * 60 * 1000;
+        if (!stale && fs.existsSync(statePath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+            if (parsed?.finished) stale = true;
+          } catch {
+            stale = true;
+          }
+        }
+        if (stale) {
+          const resp = path.join(runDir, "response.json");
+          if (fs.existsSync(resp)) {
+            try { fs.unlinkSync(resp); } catch { /* ignore */ }
+          }
+          fs.rmSync(runDir, { recursive: true, force: true });
+          removed += 1;
+        }
+      } catch {
+        // Ignore transient cleanup errors.
+      }
+    }
+  } catch {
+    // No providers dir yet.
+  }
   return removed;
 }
 
