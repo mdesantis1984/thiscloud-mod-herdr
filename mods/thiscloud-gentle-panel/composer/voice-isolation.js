@@ -39,3 +39,96 @@ export function buildIsolatedVoiceLaunch(
     slice: safeSlice,
   };
 }
+
+function tryParseBridgeJson(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const lines = raw.trim().split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object" && ("ok" in parsed || "text" in parsed || "error" in parsed)) {
+        return {
+          ok: Boolean(parsed.ok),
+          text: typeof parsed.text === "string" ? parsed.text.trim() : "",
+          error: typeof parsed.error === "string" && parsed.error.trim() ? parsed.error.trim() : null,
+        };
+      }
+    } catch {
+      // Skip non-JSON lines emitted by tools/wrapper.
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses the structured JSON output from `herdr-voice-bridge.mjs`, checking stdout
+ * first (scanning backwards to ignore any stray noise lines) and falling back to
+ * the per-take `--result` JSON file so piped stdout truncation can never lose speech.
+ */
+export function parseVoiceBridgeResult(stdout, resultFileRaw = null) {
+  const fromStdout = tryParseBridgeJson(stdout);
+  if (fromStdout && (fromStdout.text || fromStdout.error || fromStdout.ok)) {
+    if (fromStdout.text || !resultFileRaw) return fromStdout;
+  }
+  const fromFile = tryParseBridgeJson(resultFileRaw);
+  if (fromFile) return fromFile;
+  return fromStdout ?? { ok: false, text: "", error: null };
+}
+
+/**
+ * Appends a transcribed voice snippet cleanly to the existing composer input text.
+ */
+export function mergeVoiceTranscript(existingText, transcriptText) {
+  const clean = typeof transcriptText === "string" ? transcriptText.trim() : "";
+  const base = typeof existingText === "string" ? existingText : "";
+  if (!clean) return base;
+  if (!base) return clean;
+  const sep = /\s$/.test(base) ? "" : " ";
+  return `${base}${sep}${clean}`;
+}
+
+/**
+ * Decides how an unmodified `Enter` in the composer should interact with voice dictation:
+ * - `"stop"`: dictation is actively starting/recording -> stop & transcribe (do NOT submit).
+ * - `"swallow"`: dictation is already stopping/transcribing, or just finished within `cooldownMs`
+ *   -> swallow so a duplicate/closing `Enter` never auto-submits before the user sees the text.
+ * - `"pass"`: dictation is idle -> submit normally.
+ */
+export function shouldConsumeEnterForVoice({
+  voiceState = "idle",
+  stopping = false,
+  justCompletedAt = 0,
+  now = Date.now(),
+  cooldownMs = 350,
+} = {}) {
+  const state = typeof voiceState === "string" ? voiceState : "idle";
+  if (stopping || state === "stopping" || state === "transcribing") {
+    return "swallow";
+  }
+  if (state !== "idle" && state !== "error") {
+    return "stop";
+  }
+  if (typeof justCompletedAt === "number" && justCompletedAt > 0) {
+    const elapsed = now - justCompletedAt;
+    if (elapsed >= 0 && elapsed < cooldownMs) {
+      return "swallow";
+    }
+  }
+  return "pass";
+}
+
+/**
+ * Debounces duplicate voice-toggle dispatches (e.g. when both Herdr `keys.json`
+ * `nextCommand("voice-toggle")` and local `on_key_down("f8")` fire for one key press).
+ */
+export function shouldIgnoreDuplicateVoiceToggle({
+  lastToggleAt = 0,
+  now = Date.now(),
+  debounceMs = 250,
+} = {}) {
+  if (typeof lastToggleAt !== "number" || lastToggleAt <= 0) return false;
+  const elapsed = now - lastToggleAt;
+  return elapsed >= 0 && elapsed < debounceMs;
+}

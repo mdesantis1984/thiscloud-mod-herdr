@@ -6,29 +6,42 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  CONTEXT_POPOVER_DIMENSIONS,
+  USAGE_POPOVER_WIDTH,
   buildComposerModel,
+  buildUsagePopoverModel,
+  computeUsagePopoverHeight,
   formatFriendlyModelName,
   isBlockingPendingQuestion,
   normalizeComposerPrompt,
+  parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveContextPopoverHeight,
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
   DESKTOP_ACTION_SCHEMA,
   THISCLOUD_CLEAR_PROFILE_SCHEMA,
+  THISCLOUD_COMMANDS_CATALOG_SCHEMA,
   THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
   THISCLOUD_RELOAD_CREDENTIALS_SCHEMA,
   THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
+  THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   buildApplyProfileAction,
+  buildSubmitCommandAction,
   buildThiscloudClearProfileAction,
+  buildThiscloudCommandsCatalogPath,
   buildThiscloudModelsCatalogPath,
+  buildThiscloudPromptHistoryPath,
   buildThiscloudReloadCredentialsAction,
   buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
+  createHerdrSleep,
   dispatchApplyProfile,
+  dispatchSubmitCommand,
   dispatchThiscloudClearProfile,
   dispatchThiscloudReloadCredentials,
   dispatchThiscloudSetModel,
@@ -43,6 +56,26 @@ import {
   dispatchThiscloudSetPermissionMode,
   waitForActionResult,
 } from "../mods/thiscloud-gentle-panel/actions.js";
+import {
+  COMMANDS_CATALOG_SCHEMA,
+  parseCommandsCatalogSnapshot,
+} from "../mods/thiscloud-gentle-panel/feed.js";
+import {
+  PROMPT_HISTORY_LIMIT,
+  THISCLOUD_PROMPT_HISTORY_SCHEMA,
+  createPromptHistory,
+  extractUserPromptsFromSessionJsonl,
+  isBrowsingPromptHistory,
+  leavePromptHistory,
+  moveCaretByLine,
+  parseSessionPromptHistoryPayload,
+  recallNewerPrompt,
+  recallOlderPrompt,
+  recordPrompt,
+  seedPromptHistoryOnce,
+  shouldTriggerHistoryNavigation,
+  stripSyntheticPromptHeaders,
+} from "../mods/thiscloud-gentle-panel/composer/prompt-history-model.js";
 import {
   buildFallbackModelsCatalog,
   buildModelPickerSections,
@@ -124,6 +157,7 @@ import {
   classifyAttachmentPath,
   isSupportedAttachmentForKind,
   removeComposerAttachment,
+  shouldRestoreClearedComposerText,
 } from "../mods/thiscloud-gentle-panel/composer/attachments-model.js";
 import {
   TRANSCRIBE_JOB_SCHEMA,
@@ -147,14 +181,25 @@ import {
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
+  classifySlashCommandRoute,
   detectAutocompleteTrigger,
   extractSnapshotCommands,
+  shouldSubmitSlashOnEnter,
 } from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
-import { loadVoicePluginModules, resolveVoicePluginDir } from "../scripts/herdr-voice-bridge.mjs";
+import {
+  isStatusVoicePreview,
+  loadVoicePluginModules,
+  resolveVoiceBridgeTranscript,
+  resolveVoicePluginDir,
+} from "../scripts/herdr-voice-bridge.mjs";
 import {
   DEFAULT_VOICE_SLICE,
   buildIsolatedVoiceLaunch,
+  mergeVoiceTranscript,
+  parseVoiceBridgeResult,
   sanitizeVoiceUnitId,
+  shouldConsumeEnterForVoice,
+  shouldIgnoreDuplicateVoiceToggle,
 } from "../mods/thiscloud-gentle-panel/composer/voice-isolation.js";
 
 test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
@@ -515,6 +560,65 @@ test("voice-isolation launches voice bridge inside dedicated pi-voice.slice outs
     assert.match(out, /pi-voice\.slice/);
     assert.doesNotMatch(out, /herdr/i);
   }
+});
+
+test("voice bridge transcript fallback, result parsing, merge, exec timeout contract, and error UI", () => {
+  // 1. Status placeholders are never mistaken for spoken transcript
+  assert.equal(isStatusVoicePreview("Preparando micrófono…"), true);
+  assert.equal(isStatusVoicePreview("Escuchando…"), true);
+  assert.equal(isStatusVoicePreview("Finalizando…"), true);
+  assert.equal(isStatusVoicePreview("Transcribiendo…"), true);
+  assert.equal(isStatusVoicePreview("Grabando · F8/Enter detener · /moonshine-cancel descartar"), true);
+  assert.equal(isStatusVoicePreview("Hola esto es una prueba real"), false);
+
+  // 2. Fallback to last spoken preview when finalText is empty and not cancelled
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "texto final", lastSpokenPreview: "parcial", cancelled: false }),
+    "texto final",
+  );
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "", lastSpokenPreview: "texto hablado en vivo", cancelled: false }),
+    "texto hablado en vivo",
+  );
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "", lastSpokenPreview: "texto hablado en vivo", cancelled: true }),
+    "",
+  );
+  assert.equal(
+    resolveVoiceBridgeTranscript({ finalText: "", lastSpokenPreview: "Escuchando…", cancelled: false }),
+    "",
+  );
+
+  // 3. Result parser handles noisy stdout, falls back to --result file, and preserves error
+  assert.deepEqual(
+    parseVoiceBridgeResult('warn line\n{"ok":true,"text":"hola desde stdout"}\ntrailing noise', null),
+    { ok: true, text: "hola desde stdout", error: null },
+  );
+  assert.deepEqual(
+    parseVoiceBridgeResult("", JSON.stringify({ ok: true, text: "hola desde result file" })),
+    { ok: true, text: "hola desde result file", error: null },
+  );
+  assert.deepEqual(
+    parseVoiceBridgeResult("", JSON.stringify({ ok: false, error: "Micrófono ocupado" })),
+    { ok: false, text: "", error: "Micrófono ocupado" },
+  );
+
+  // 4. Transcript merge handles empty and existing composer text cleanly
+  assert.equal(mergeVoiceTranscript("", "  revisa esta captura  "), "revisa esta captura");
+  assert.equal(mergeVoiceTranscript("Mirate esto", "por favor"), "Mirate esto por favor");
+  assert.equal(mergeVoiceTranscript("Mirate esto\n", "por favor"), "Mirate esto\npor favor");
+
+  // 5. Contract: Herdr exec() in main.js must use `timeout` (never `timeout_ms`), and composer-view renders voice.error
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const mainSrc = fs.readFileSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.equal(/\btimeout_ms\s*:/.test(mainSrc), false, "main.js must use Herdr exec `timeout`, not `timeout_ms`");
+  assert.match(mainSrc, /--result/);
+
+  const composerViewSrc = fs.readFileSync(
+    path.join(repoRoot, "mods/thiscloud-gentle-panel/composer/composer-view.js"),
+    "utf8",
+  );
+  assert.match(composerViewSrc, /composer-voice-error-pill/);
 });
 
 test("clip attachment dropdown defines Imagen/Audio/Video with filtered file pickers, audio numbering, and transcriber icons", () => {
@@ -1468,4 +1572,640 @@ test("providers-helper security guards reject traversal/invalid args, unlink str
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("S1: comandos slash fusionan catalogo sin tope + builtins, filtran internos y enrutan nativo/prompt/editor", async () => {
+  const parsedCatalog = parseCommandsCatalogSnapshot(
+    JSON.stringify({
+      schema: COMMANDS_CATALOG_SCHEMA,
+      sessionId: "s-1",
+      pid: 1234,
+      commands: [
+        { name: "engram", description: "Memoria persistente", source: "extension" },
+        { name: "skill:custom-review", description: "Custom skill", source: "skill" },
+        { name: "gentle:desktop", description: "hidden", source: "extension" },
+        { name: "gentle-ui:event", description: "hidden", source: "extension" },
+      ],
+    }),
+  );
+  assert.equal(parsedCatalog.commands.length, 4);
+
+  const merged = extractSnapshotCommands({
+    thiscloudCommands: parsedCatalog.commands,
+    commands: { items: [{ name: "mcp", description: "MCP servers", source: "extension" }] },
+  });
+  const names = new Set(merged.map((c) => c.name));
+  assert.equal(names.has("engram"), true);
+  assert.equal(names.has("skill:custom-review"), true);
+  assert.equal(names.has("mcp"), true);
+  assert.equal(names.has("compact"), true);
+  assert.equal(names.has("reload"), true);
+  assert.equal(names.has("gentle:desktop"), false);
+  assert.equal(names.has("gentle-ui:event"), false);
+
+  // Scrollable list returns more than 8 matches by default
+  const triggerAll = detectAutocompleteTrigger("/");
+  const suggestions = buildAutocompleteSuggestions(triggerAll, { commands: merged });
+  assert.ok(suggestions.length > 12, `expected > 12 slash suggestions, got ${suggestions.length}`);
+
+  // Route classification
+  assert.deepEqual(classifySlashCommandRoute("/model", merged), {
+    route: "native_screen",
+    screen: "model_picker",
+    command: "model",
+    args: "",
+  });
+  assert.equal(classifySlashCommandRoute("/model sonnet", merged).route, "editor_command");
+  assert.equal(classifySlashCommandRoute("/thinking", merged).screen, "effort");
+  assert.equal(classifySlashCommandRoute("/resume", merged).screen, "sessions");
+  assert.equal(classifySlashCommandRoute("/gentle:usage", merged).screen, "usage");
+  assert.equal(classifySlashCommandRoute("/gentle:mode plan", merged).screen, "permission_mode");
+  assert.equal(classifySlashCommandRoute("/gentle:mode plan", merged).mode, "plan");
+  assert.equal(classifySlashCommandRoute("/skill:custom-review foo", merged).route, "prompt_template");
+  assert.equal(classifySlashCommandRoute("/engram", merged).route, "editor_command");
+  assert.equal(classifySlashCommandRoute("/compact keep auth", merged).route, "editor_command");
+  assert.equal(classifySlashCommandRoute("!git status", merged).route, "editor_command");
+
+  // Enter behavior: exact match or instant native screen executes immediately; partial completes
+  const compactItem = suggestions.find((s) => s.label === "/compact");
+  const modelItem = suggestions.find((s) => s.label === "/model");
+  assert.equal(shouldSubmitSlashOnEnter("/compact", compactItem), true);
+  assert.equal(shouldSubmitSlashOnEnter("/com", compactItem), false);
+  assert.equal(shouldSubmitSlashOnEnter("/mod", modelItem), true);
+
+  // Action builder & dispatcher
+  const fixtureAgentDir = "/var/lib/thiscloud-test/agent";
+  const action = buildSubmitCommandAction("s-1", "/reload", "2026-12-14T00:00:00Z", "act_test1");
+  assert.equal(action.schema, THISCLOUD_SUBMIT_COMMAND_SCHEMA);
+  assert.equal(action.text, "/reload");
+  assert.equal(
+    buildThiscloudCommandsCatalogPath(fixtureAgentDir, "s-1"),
+    `${fixtureAgentDir}/desktop/thiscloud-commands/s-1.json`,
+  );
+
+  const writes = [];
+  const res = await dispatchSubmitCommand(
+    { identity: { sessionId: "s-1", agentDir: fixtureAgentDir } },
+    "/engram",
+    async (p, body) => writes.push({ p, body }),
+  );
+  assert.equal(res.ok, true);
+  assert.equal(writes.length, 1);
+  assert.equal(JSON.parse(writes[0].body).schema, THISCLOUD_SUBMIT_COMMAND_SCHEMA);
+  assert.equal(JSON.parse(writes[0].body).text, "/engram");
+});
+
+test("S2: prompt-history-model navega con flecha arriba/abajo, preserva borrador, siembra desde .jsonl y respeta multilinea", () => {
+  const hist = createPromptHistory();
+  assert.equal(isBrowsingPromptHistory(hist), false);
+  assert.deepEqual(recallOlderPrompt(hist, "borrador"), { handled: false, text: null });
+
+  const jsonl = [
+    JSON.stringify({ type: "message", message: { role: "user", content: "primer prompt" } }),
+    JSON.stringify({ type: "message", message: { role: "assistant", content: "respuesta" } }),
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "> Adjuntos referenciados por ID (las imágenes adjuntas siguen exactamente este orden):\n- [Imagen 1] clip.png\n\nrevisa esta captura",
+          },
+          { type: "image", data: "abc", mimeType: "image/png" },
+        ],
+      },
+    }),
+    JSON.stringify({ type: "message", message: { role: "user", content: "   " } }),
+    JSON.stringify({ type: "message", message: { role: "user", content: "revisa esta captura" } }),
+  ].join("\n");
+
+  const seeded = extractUserPromptsFromSessionJsonl(jsonl);
+  assert.deepEqual(seeded, ["primer prompt", "revisa esta captura"]);
+
+  seedPromptHistoryOnce(hist, seeded);
+  assert.deepEqual(hist.entries, ["primer prompt", "revisa esta captura"]);
+  // Second seed is a no-op
+  seedPromptHistoryOnce(hist, ["otro"]);
+  assert.deepEqual(hist.entries, ["primer prompt", "revisa esta captura"]);
+
+  // Record dedupes consecutive & trims
+  recordPrompt(hist, "revisa esta captura");
+  assert.equal(hist.entries.length, 2);
+  recordPrompt(hist, "  /compact  ");
+  assert.equal(hist.entries.length, 3);
+  assert.equal(hist.entries[2], "/compact");
+
+  // Up walks older and saves draft; Down walks newer and restores draft
+  assert.deepEqual(recallOlderPrompt(hist, "mi borrador actual"), { handled: true, text: "/compact" });
+  assert.equal(isBrowsingPromptHistory(hist), true);
+  assert.deepEqual(recallOlderPrompt(hist, "/compact"), { handled: true, text: "revisa esta captura" });
+  assert.deepEqual(recallOlderPrompt(hist, "revisa esta captura"), { handled: true, text: "primer prompt" });
+  // Already at oldest -> consumes key, stays put
+  assert.deepEqual(recallOlderPrompt(hist, "primer prompt"), { handled: true, text: null });
+
+  assert.deepEqual(recallNewerPrompt(hist), { handled: true, text: "revisa esta captura" });
+  assert.deepEqual(recallNewerPrompt(hist), { handled: true, text: "/compact" });
+  assert.deepEqual(recallNewerPrompt(hist), { handled: true, text: "mi borrador actual" });
+  assert.equal(isBrowsingPromptHistory(hist), false);
+  assert.deepEqual(recallNewerPrompt(hist), { handled: false, text: null });
+
+  // Cap at PROMPT_HISTORY_LIMIT (200)
+  const capped = createPromptHistory();
+  for (let i = 0; i < PROMPT_HISTORY_LIMIT + 15; i += 1) {
+    recordPrompt(capped, `msg-${i}`);
+  }
+  assert.equal(capped.entries.length, PROMPT_HISTORY_LIMIT);
+  assert.equal(capped.entries[0], "msg-15");
+
+  leavePromptHistory(hist);
+  assert.equal(isBrowsingPromptHistory(hist), false);
+
+  // Multiline & autocomplete guards
+  const multi = "linea 1\nlinea 2";
+  // Was on line 2 -> Textarea moved caret to line 1 -> MUST NOT trigger history
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: multi,
+      prevRange: { start: 12, end: 12 },
+      currRange: { start: 4, end: 4 },
+      browsing: false,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    false,
+  );
+  // Was already on line 1 -> triggers history
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: multi,
+      prevRange: { start: 4, end: 4 },
+      currRange: { start: 0, end: 0 },
+      browsing: false,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    true,
+  );
+  // Blocked when attachments exist
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "",
+      prevRange: { start: 0, end: 0 },
+      currRange: { start: 0, end: 0 },
+      browsing: false,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: true,
+      modifiers: {},
+    }),
+    false,
+  );
+  // Slash menu owns arrows when NOT browsing; history wins when already browsing
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "/com",
+      prevRange: { start: 4, end: 4 },
+      currRange: { start: 4, end: 4 },
+      browsing: false,
+      acOpen: true,
+      acMode: "command",
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    false,
+  );
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "/compact",
+      prevRange: { start: 8, end: 8 },
+      currRange: { start: 8, end: 8 },
+      browsing: true,
+      acOpen: true,
+      acMode: "command",
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    true,
+  );
+  // @ file menu always wins even if browsing
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "hola @foo",
+      prevRange: { start: 9, end: 9 },
+      currRange: { start: 9, end: 9 },
+      browsing: true,
+      acOpen: true,
+      acMode: "file",
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    false,
+  );
+});
+
+test("S3: Contexto popover usa umbrales GPUI 70/90, consejo dinamico y altura compacta vs expandida scrolleable", () => {
+  assert.equal(CONTEXT_POPOVER_DIMENSIONS.width, 360);
+  assert.ok(CONTEXT_POPOVER_DIMENSIONS.collapsedHeight < 330);
+  assert.ok(CONTEXT_POPOVER_DIMENSIONS.expandedHeight >= 500);
+
+  assert.equal(resolveContextPopoverHeight(false, 1080), CONTEXT_POPOVER_DIMENSIONS.collapsedHeight);
+  assert.equal(resolveContextPopoverHeight(true, 1080), CONTEXT_POPOVER_DIMENSIONS.expandedHeight);
+  assert.ok(resolveContextPopoverHeight(true, 700) <= Math.round(700 * 0.6));
+
+  const mOk = buildComposerModel({ context: { percent: 68, tokens: 680_000, window: 1_000_000 } });
+  assert.equal(mOk.context.tone, "ok");
+  assert.match(mOk.context.advice, /Compactar resume la conversación/);
+
+  const mWarn = buildComposerModel({ context: { percent: 72, tokens: 720_000, window: 1_000_000 } });
+  assert.equal(mWarn.context.tone, "warning");
+  assert.match(mWarn.context.advice, /se está llenando/i);
+
+  const mDanger = buildComposerModel({ context: { percent: 91, tokens: 910_000, window: 1_000_000 } });
+  assert.equal(mDanger.context.tone, "danger");
+  assert.match(mDanger.context.advice, /casi llena/i);
+});
+
+test("S4: popover $ Uso muestra ultimo turno (Entrada, Salida, Lectura de cache) + Costo de la sesion estilo GPUI", () => {
+  assert.equal(USAGE_POPOVER_WIDTH, 360);
+
+  const jsonl = [
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: "primera",
+        usage: { input: 100, output: 200, cacheRead: 300, cacheWrite: 50 },
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: "segunda",
+        usage: { input: 4300, output: 7600, cacheRead: 114700, cacheWrite: 900 },
+      },
+    }),
+  ].join("\n");
+
+  const lastUsage = parseLastAssistantUsage(jsonl);
+  assert.deepEqual(lastUsage, { input: 4300, output: 7600, cacheRead: 114700, cacheWrite: 900 });
+  assert.equal(parseLastAssistantUsage(""), null);
+
+  const snap = {
+    cost: { total: 1.09 },
+    stats: { input: 10_000, output: 20_000, cacheRead: 300_000, cost: 1.09 },
+  };
+  const model = buildUsagePopoverModel(snap, { lastUsage });
+  assert.equal(model.title, "Uso");
+  assert.deepEqual(model.rows, [
+    { id: "input", label: "Entrada", value: "4.3k" },
+    { id: "output", label: "Salida", value: "7.6k" },
+    { id: "cacheRead", label: "Lectura de caché", value: "114.7k" },
+    { id: "cost", label: "Costo de la sesión", value: "$1.09" },
+  ]);
+  assert.ok(computeUsagePopoverHeight(model.rows.length) <= 200);
+
+  // Fallback to snapshot.stats when lastUsage is not yet loaded
+  const fallbackModel = buildUsagePopoverModel(snap, { lastUsage: null });
+  assert.equal(fallbackModel.rows.length, 4);
+  assert.equal(fallbackModel.rows[0].value, "10k");
+
+  // Brand-new empty session still shows Costo de la sesion ($0.00)
+  const emptyModel = buildUsagePopoverModel({ cost: { total: 0 }, stats: {} }, { lastUsage: null });
+  assert.deepEqual(emptyModel.rows, [{ id: "cost", label: "Costo de la sesión", value: "$0.00" }]);
+});
+
+test("S2 regression: stripSyntheticPromptHeaders strips real buildPromptWithAttachments output (image/audio) and unclosed <hc>/reload, and main.js exits history browsing on manual edit", () => {
+  const imgPayload = buildPromptWithAttachments("Revisá el header", [
+    { kind: "image", sourcePath: "/var/lib/thiscloud-test/screen.png", name: "screen.png" },
+  ]);
+  assert.equal(stripSyntheticPromptHeaders(imgPayload.text), "Revisá el header");
+
+  const audioPayload = buildPromptWithAttachments("Transcribí esto", [
+    { kind: "audio", sourcePath: "/var/lib/thiscloud-test/voice.mp3", name: "voice.mp3" },
+  ]);
+  assert.equal(stripSyntheticPromptHeaders(audioPayload.text), "Transcribí esto");
+
+  assert.equal(stripSyntheticPromptHeaders("<hc>/reload"), "");
+  assert.equal(stripSyntheticPromptHeaders('<hc from="t1">/compact</hc>'), "");
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bleavePromptHistory\(/);
+  assert.doesNotMatch(mainSrc, /\bcomposerSuppressAcOnce\b/);
+});
+
+test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionPromptHistoryPayload, GPUI action interception and >1MiB tail seeding", () => {
+  // Logical multiline vertical caret movement preserves column and clamps to shorter lines
+  const text = "hola mundo\nab\n1234567890";
+  // Line 3 col 7 (offset 14 + 7 = 21) -> Up goes to line 2 end (offset 11 + 2 = 13)
+  assert.deepEqual(moveCaretByLine(text, { start: 21, end: 21 }, "up"), {
+    moved: true,
+    range: { start: 13, end: 13 },
+  });
+  // Line 2 col 2 (offset 13) -> Up goes to line 1 col 2 (offset 2)
+  assert.deepEqual(moveCaretByLine(text, { start: 13, end: 13 }, "up"), {
+    moved: true,
+    range: { start: 2, end: 2 },
+  });
+  // Already on line 1 -> Up reports moved: false
+  assert.deepEqual(moveCaretByLine(text, { start: 2, end: 2 }, "up"), {
+    moved: false,
+    range: { start: 2, end: 2 },
+  });
+  // Line 1 col 5 (offset 5) -> Down goes to line 2 end (offset 13)
+  assert.deepEqual(moveCaretByLine(text, { start: 5, end: 5 }, "down"), {
+    moved: true,
+    range: { start: 13, end: 13 },
+  });
+  // Already on last line -> Down reports moved: false
+  assert.deepEqual(moveCaretByLine(text, { start: 16, end: 16 }, "down"), {
+    moved: false,
+    range: { start: 16, end: 16 },
+  });
+
+  // While browsing a recalled multiline prompt with untouched caret at end, Up/Down step history directly
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "linea 1\nlinea 2\nlinea 3",
+      prevRange: { start: 23, end: 23 },
+      currRange: { start: 23, end: 23 },
+      browsing: true,
+      caretUntouchedInHistory: true,
+      acOpen: false,
+      acMode: null,
+      hasAttachments: false,
+      modifiers: {},
+    }),
+    true,
+  );
+
+  // Parsing exported thiscloud-history payload
+  const parsed = parseSessionPromptHistoryPayload(
+    JSON.stringify({
+      schema: THISCLOUD_PROMPT_HISTORY_SCHEMA,
+      sessionId: "sess-1",
+      prompts: [
+        "  primer prompt  ",
+        "<hc>/reload",
+        "primer prompt",
+        "segundo prompt",
+      ],
+    }),
+  );
+  assert.deepEqual(parsed, ["primer prompt", "segundo prompt"]);
+  assert.deepEqual(parseSessionPromptHistoryPayload("{bad json"), []);
+
+  // Source wiring: GPUI bind_keys + key_context + on_action + tail -c fallback for >1MiB sessions
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.equal(
+    buildThiscloudPromptHistoryPath("/var/lib/thiscloud-test/agent", "sess-42"),
+    "/var/lib/thiscloud-test/agent/desktop/thiscloud-history/sess-42.json",
+  );
+  assert.match(mainSrc, /bind_keys\(/);
+  assert.match(mainSrc, /ThiscloudComposerInput && Input/);
+  assert.match(mainSrc, /thiscloud_composer_up/);
+  assert.match(mainSrc, /thiscloud_composer_down/);
+  assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
+  assert.match(mainSrc, /exec\("tail",\s*\["-c"/);
+  assert.match(viewSrc, /\.key_context\("ThiscloudComposerInput"\)/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_up"/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_down"/);
+});
+
+test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multiline Textarea (no unbounded auto-grow), and overflow_hidden containment", () => {
+  const layoutDoc = JSON.parse(
+    fs.readFileSync(new URL("../layouts/thiscloud-herdr.json", import.meta.url), "utf8"),
+  );
+  const findNode = (node, id) => {
+    if (!node || typeof node !== "object") return null;
+    if (node.id === id) return node;
+    const kids = Array.isArray(node.children) ? node.children : [];
+    for (const k of kids) {
+      const hit = findNode(k, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const composerNode = findNode(layoutDoc.root ?? layoutDoc, "composer");
+  assert.ok(composerNode, "composer node must exist in layouts/thiscloud-herdr.json");
+  assert.ok(
+    typeof composerNode.size?.px === "number" && composerNode.size.px >= 176,
+    `expected composer dock height >= 176px, got ${composerNode.size?.px}`,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /TextareaState\.new\(\{\s*placeholder:\s*"[^"]+",\s*rows:\s*4\s*\}\)/);
+  assert.doesNotMatch(mainSrc, /composerInput\.set_auto_grow\(/);
+  assert.match(mainSrc, /composerInput\.set_soft_wrap\(true\)/);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  // Card, Textarea wrapper, and Textarea itself must clip/bound height so text never overflows onto bottom controls
+  assert.match(viewSrc, /id\("thiscloud-composer-card"\)[\s\S]*?\.overflow_hidden\(\)/);
+  assert.match(
+    viewSrc,
+    /\.flex_1\(\)\s*\.w_full\(\)\s*\.min_w\(0\)\s*\.min_h\(0\)\s*\.overflow_hidden\(\)\s*\.key_context\("ThiscloudComposerInput"\)/,
+  );
+  assert.match(
+    viewSrc,
+    /Textarea\.new\(textareaState\)[\s\S]*?\.h_full\(\)[\s\S]*?\.overflow_hidden\(\)/,
+  );
+});
+
+test("TMH-19 T3 (S3, S4): cursor moves to end on voice dictation/focus return and attachment removal preserves composer text", () => {
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 40,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "otra cosa",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 40,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "revisá esta imagen",
+      elapsedMs: 500,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRestoreClearedComposerText({
+      nextText: "",
+      preservedText: "",
+      elapsedMs: 10,
+    }),
+    false,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bmoveComposerCursorToEnd\(\)/);
+  assert.match(mainSrc, /\bfocusComposerInputAtEnd\(/);
+  // Focus event moves cursor to end when returning focus
+  assert.match(mainSrc, /composerInput\.on\("focus",[\s\S]*?moveComposerCursorToEnd\(\)/);
+  // Voice dictation start and completion both place cursor at end
+  assert.match(mainSrc, /mergeVoiceTranscript\(existing,\s*parsed\.text\);[\s\S]*?focusComposerInputAtEnd\(/);
+  // Attachment removal snapshots/preserves text and refocuses at end
+  assert.match(
+    mainSrc,
+    /handleComposerRemoveAttachment\(uid,\s*cx\)\s*\{[\s\S]*?preservedText[\s\S]*?removeComposerAttachment[\s\S]*?focusComposerInputAtEnd\(/,
+  );
+  // removeBtn stops click propagation cleanly
+  assert.match(
+    viewSrc,
+    /composer-att-remove-\$\{item\.uid\}[\s\S]*?\.on_click\(\(_e,\s*cx\)\s*=>\s*\{\s*cx\.stop_propagation\(\);\s*onRemoveAttachment\?\.\(item\.uid,\s*cx\);\s*\}\)/,
+  );
+});
+
+test("TMH-19 T4 (S5): exclusive Herdr voice dictation lifecycle (F8/Enter stop -> show in input -> 2nd Enter submit) and global nextCommand() wiring", () => {
+  // Recording/starting -> Enter stops recording instead of submitting
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "starting", stopping: false, justCompletedAt: 0, now: 1000 }), "stop");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "recording", stopping: false, justCompletedAt: 0, now: 1000 }), "stop");
+  // Already stopping/transcribing -> Enter is swallowed (never submits, never cancels)
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "recording", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "stopping", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "transcribing", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  // Right after transcript lands (<350ms) -> swallow stray closing Enter so text stays visible in input
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 900, now: 1050 }), "swallow");
+  // After cooldown -> second Enter submits normally
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 500, now: 1050 }), "pass");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 0, now: 1050 }), "pass");
+
+  // Debounce prevents F8 double-toggle when both keys.json nextCommand and local keydown fire
+  assert.equal(shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: 1000, now: 1120 }), true);
+  assert.equal(shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: 1000, now: 1300 }), false);
+
+  // Voice bridge status preview filter ignores transient engine switch notices
+  assert.equal(isStatusVoicePreview("Cambiando a Whisper…"), true);
+  assert.equal(isStatusVoicePreview("Cargando modelo…"), true);
+  assert.equal(isStatusVoicePreview("hola mundo desde voz"), false);
+
+  // Global nextCommand() loop wired ONLY inside composerMode with voice-toggle/voice-cancel
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bnextCommand\b/);
+  assert.match(mainSrc, /cmd === "voice-toggle"/);
+  assert.match(mainSrc, /shouldConsumeEnterForVoice\(/);
+  assert.match(mainSrc, /shouldIgnoreDuplicateVoiceToggle\(/);
+  assert.match(mainSrc, /justCompletedAt = Date\.now\(\)/);
+});
+
+test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidden setTimeout) and handleComposerSubmit falls back safely on synthetic question_open", async () => {
+  // Simulate Herdr QuickJS where setTimeout throws synchronously
+  const realSetTimeout = globalThis.setTimeout;
+  let timerCalls = 0;
+  const fakeCx = {
+    timer: {
+      after(_ms, cb) {
+        timerCalls += 1;
+        queueMicrotask(cb);
+      },
+    },
+  };
+  let attempts = 0;
+  try {
+    globalThis.setTimeout = () => {
+      throw new Error("`setTimeout` is not available in the shell: use cx.timer.after(ms, callback)");
+    };
+    const receipt = await waitForActionResult(
+      "/var/lib/thiscloud-test/outbox/act_1.json",
+      async () => {
+        attempts += 1;
+        if (attempts < 3) return null;
+        return JSON.stringify({ ok: true, result: { queued: false } });
+      },
+      { timeoutMs: 500, intervalMs: 20, cx: fakeCx },
+    );
+    assert.equal(receipt.ok, true);
+    assert.equal(attempts, 3);
+    assert.ok(timerCalls >= 2, `expected cx.timer.after to be used, got ${timerCalls}`);
+
+    // Direct createHerdrSleep(fakeCx) must also avoid setTimeout
+    const sleep = createHerdrSleep(fakeCx);
+    await sleep(10);
+    assert.ok(timerCalls >= 3);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  // Zero bare setTimeout/setInterval in Herdr QuickJS main.js
+  assert.doesNotMatch(mainSrc, /\bsetTimeout\s*\(/);
+  assert.doesNotMatch(mainSrc, /\bsetInterval\s*\(/);
+
+  // Every waitForActionResult(...) call in main.js must pass cx or sleepFn
+  const waitCalls = [...mainSrc.matchAll(/waitForActionResult\(([\s\S]*?)\);/g)];
+  assert.ok(waitCalls.length >= 10, `expected >= 10 waitForActionResult calls, found ${waitCalls.length}`);
+  for (const match of waitCalls) {
+    assert.match(
+      match[1],
+      /\b(?:cx|sleepFn)\b/,
+      `waitForActionResult call missing cx/sleepFn: ${match[0].slice(0, 140)}`,
+    );
+  }
+
+  // handleComposerSubmit must catch unexpected errors (never drop user text) and fall back through
+  // dispatchSubmitCommand + dispatchMultimodalPrompt when send_prompt rejects synthetic question_open
+  const submitMatch = mainSrc.match(/handleComposerSubmit\(cx\)\s*\{[\s\S]*?\n  \}\n\n  handleComposerStop/);
+  assert.ok(submitMatch, "handleComposerSubmit block not found");
+  const submitSrc = submitMatch[0];
+  assert.match(submitSrc, /\}\s*catch\s*\{/);
+  assert.match(submitSrc, /dispatchSubmitCommand\(snapshot,\s*finalPrompt,\s*writeTextFile\)/);
+  // Plain text fallback via dispatchSubmitCommand must not be gated exclusively on isSlashOrBang
+  assert.doesNotMatch(
+    submitSrc,
+    /if\s*\(!delivered\s*&&\s*isSlashOrBang\s*&&\s*!hasPendingQuestion\s*&&\s*snapshot\s*&&\s*finalPrompt\)\s*\{\s*const cmdRes = await dispatchSubmitCommand/,
+  );
+
+  // Same-repo multi-instance isolation: handleComposerSubmit refreshes fetchTerminalMeta when match
+  // is not yet PID/pane-exact, and resolveComposerSnapshot excludes other terminals' PIDs.
+  assert.match(mainSrc, /\bcollectOtherTerminalPids\(/);
+  assert.match(submitSrc, /await this\.fetchTerminalMeta\(ctx\.terminal\)/);
 });

@@ -199,7 +199,10 @@ function renderAttachmentPreviewStrip(
           .hover((s) => s.bg(t.blocked ?? "#e06c75").text_color(t.background))
           .tooltip(`Quitar ${item.label}`)
           .on_mouse_down("left", stopMouseDown)
-          .on_click((_e, cx) => onRemoveAttachment?.(item.uid, cx))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            onRemoveAttachment?.(item.uid, cx);
+          })
           .child("×");
 
         const isImage = item.kind === "image" && Boolean(item.previewRelPath);
@@ -694,6 +697,7 @@ export function renderComposerBar(
     mascot,
     voice,
     autocomplete,
+    autocompleteScroll = null,
     attachments = [],
     attachMenuOpen = false,
     permissionsModel = null,
@@ -707,6 +711,7 @@ export function renderComposerBar(
     onSubmit,
     onStop,
     onOpenContextPopover,
+    onOpenUsagePopover,
     onOpenPlanLimits,
     onOpenEffort,
     onOpenModelPicker,
@@ -728,6 +733,10 @@ export function renderComposerBar(
     onVoiceToggle,
     onVoiceCancel,
     onAutocompleteKey,
+    isBrowsingHistory = false,
+    onHistoryKey,
+    onVerticalKey,
+    onSyncCursorRange,
   },
 ) {
   const doneColor = resolveDoneColor(t);
@@ -756,6 +765,7 @@ export function renderComposerBar(
     .flex_1()
     .min_w(0)
     .h_full()
+    .overflow_hidden()
     .rounded(18)
     .border(1)
     .border_color(
@@ -769,9 +779,9 @@ export function renderComposerBar(
     )
     .bg(t.chrome ?? t.background)
     .px(14)
-    .pt(9)
-    .pb(7)
-    .gap(5)
+    .pt(10)
+    .pb(8)
+    .gap(6)
     .on_drop((e, cx) => {
       if (Array.isArray(e?.paths) && e.paths.length > 0) {
         onDropPaths?.(e.paths, cx);
@@ -783,7 +793,17 @@ export function renderComposerBar(
         .w_full()
         .min_w(0)
         .min_h(0)
+        .overflow_hidden()
+        .key_context("ThiscloudComposerInput")
+        .on_action("thiscloud_composer_up", (_e, cx) => onVerticalKey?.("up", cx))
+        .on_action("thiscloud_composer_down", (_e, cx) => onVerticalKey?.("down", cx))
         .on_mouse_down("left", stopMouseDown)
+        .on_mouse_up("left", (_e, cx) => onSyncCursorRange?.(cx, { userNavigated: true }))
+        .on_key_up((e, cx) => {
+          const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+          const userNavigated = key !== "up" && key !== "down";
+          onSyncCursorRange?.(cx, { userNavigated });
+        })
         .on_key_down((e, cx) => {
           const mod = e?.modifiers ?? {};
           const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
@@ -815,8 +835,15 @@ export function renderComposerBar(
             }
           }
 
+          const acMode = autocomplete?.trigger?.mode ?? null;
           if (acOpen) {
-            if (key === "down" || key === "up" || key === "tab" || key === "escape") {
+            const acOwnsArrows = acMode === "file" || !isBrowsingHistory;
+            if ((key === "down" || key === "up") && acOwnsArrows) {
+              cx.stop_propagation();
+              onAutocompleteKey?.(key, cx);
+              return;
+            }
+            if (key === "tab" || key === "escape") {
               cx.stop_propagation();
               onAutocompleteKey?.(key, cx);
               return;
@@ -824,6 +851,13 @@ export function renderComposerBar(
             if (key === "enter" && !mod.shift && !mod.control) {
               cx.stop_propagation();
               onAutocompleteKey?.("enter", cx);
+              return;
+            }
+          }
+
+          if ((key === "up" || key === "down") && !mod.shift && !mod.control && !mod.alt && !mod.platform) {
+            if (onHistoryKey?.(key, mod, cx)) {
+              cx.stop_propagation();
               return;
             }
           }
@@ -839,7 +873,10 @@ export function renderComposerBar(
         .child(
           Textarea.new(textareaState)
             .w_full()
+            .h_full()
             .min_w(0)
+            .min_h(0)
+            .overflow_hidden()
             .text_size(13.2)
             .text_color(t.foreground),
         ),
@@ -850,6 +887,7 @@ export function renderComposerBar(
         .flex_none()
         .items_center()
         .gap(7)
+        .bg(t.chrome ?? t.background)
         // Left toolbar group: Commands, Paperclip, Voice (preserved) + Model, Effort, Plan Limits (Gentle GPUI layout)
         .child(
           div()
@@ -1020,6 +1058,34 @@ export function renderComposerBar(
               ),
           ),
         )
+        // Visible voice error pill so failures/timeouts are never swallowed silently
+        .when(!voiceActive && Boolean(voice?.error), (el) =>
+          el.child(
+            h_flex()
+              .id("composer-voice-error-pill")
+              .px(8)
+              .py(3)
+              .gap(5)
+              .min_w(0)
+              .max_w(220)
+              .items_center()
+              .rounded(8)
+              .bg(t.raised ?? t.hover)
+              .border(1)
+              .border_color(dangerColor)
+              .tooltip(String(voice.error))
+              .child(div().size(6).rounded(3).flex_none().bg(dangerColor))
+              .child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .text_size(11)
+                  .font_medium()
+                  .text_color(dangerColor)
+                  .child(String(voice.error)),
+              ),
+          ),
+        )
         // Shell `!` mode badge
         .when(!voiceActive && isShellMode, (el) =>
           el.child(
@@ -1094,10 +1160,10 @@ export function renderComposerBar(
             .bg(t.raised ?? t.hover)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
-            .tooltip(`Costo de la sesión: ${model.totals.costUsd} · Clic para ver detalles`)
+            .tooltip(`Costo de la sesión: ${model.totals.costUsd} · Clic para ver uso`)
             .on_mouse_down("left", (e, cx) => {
               cx.stop_propagation();
-              onOpenContextPopover?.(e, cx);
+              (onOpenUsagePopover ?? onOpenContextPopover)?.(e, cx);
             })
             .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(model.costShort)),
         )
@@ -1226,7 +1292,7 @@ export function renderComposerBar(
                           selectedIndex: autocomplete?.selectedIndex ?? 0,
                         },
                         t,
-                        { onPick: onAutocompletePick },
+                        { onPick: onAutocompletePick, scrollHandle: autocompleteScroll },
                       ),
                     ),
                 ),

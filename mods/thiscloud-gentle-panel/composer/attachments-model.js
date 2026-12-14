@@ -278,6 +278,22 @@ export function removeComposerAttachment(existing, uid) {
 }
 
 /**
+ * Guards against spurious empty `change` resets emitted during `Popup` teardown right
+ * after clicking remove on an image/audio/video attachment card.
+ */
+export function shouldRestoreClearedComposerText({
+  nextText = "",
+  preservedText = "",
+  elapsedMs = Infinity,
+  windowMs = 250,
+} = {}) {
+  if (typeof preservedText !== "string" || preservedText.length === 0) return false;
+  if (typeof nextText !== "string" || nextText.length > 0) return false;
+  if (typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return false;
+  return elapsedMs <= windowMs;
+}
+
+/**
  * Formats user text + attachments into a multimodal submission payload.
  * - Images: sent as real binary `ImageContent` (ordered 1..N) AND mapped by exact ID (`Imagen N`).
  * - Audio: referenced by ID + path (`[Audio N]`) with native async transcription tool hint.

@@ -8,10 +8,11 @@ import { execFileSync } from "node:child_process";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const INSTALL_SCRIPT = path.join(REPO_ROOT, "scripts/install.mjs");
 
-function runInstall(args) {
+function runInstall(args, envOverrides = {}) {
   return execFileSync(process.execPath, [INSTALL_SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
+    env: { ...process.env, ...envOverrides },
   });
 }
 
@@ -51,6 +52,146 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), false);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-transcribe")), false);
     assert.equal(fs.readFileSync(path.join(tmp, "layouts/main.json"), "utf8"), '{"shipped":true}\n');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install.mjs auto-discovers all existing provisioned Gentle Shell homes from config.json and skips deleted ones", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-multihome-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const herdrHome = path.join(tmp, "herdr-app");
+    const personalAgent = path.join(fakeHome, ".gentle-shell", "agent");
+    const workAgent = path.join(fakeHome, ".gentle-shell-work", "agent");
+    const deletedAgent = path.join(fakeHome, ".gentle-shell", "profiles", "deleted-old");
+
+    fs.mkdirSync(personalAgent, { recursive: true });
+    fs.mkdirSync(workAgent, { recursive: true });
+    fs.mkdirSync(herdrHome, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, ".gentle-shell", "config.json"),
+      JSON.stringify({
+        home: "isolated",
+        provisioned: {
+          [personalAgent]: { at: "2026-12-09T02:00:00.000Z" },
+          [workAgent]: { at: "2026-12-09T04:00:00.000Z" },
+          [deletedAgent]: { at: "2026-11-10T21:00:00.000Z" },
+        },
+      }),
+    );
+
+    const env = { HOME: fakeHome, HERDR_APP_HOME: herdrHome, PI_CODING_AGENT_DIR: "" };
+    runInstall([], env);
+
+    assert.equal(fs.existsSync(path.join(personalAgent, "extensions/thiscloud-herdr-tui-sync.js")), true);
+    assert.equal(fs.existsSync(path.join(personalAgent, "extensions/thiscloud-herdr-transcribe/herdr-transcribe.py")), true);
+    assert.equal(fs.existsSync(path.join(workAgent, "extensions/thiscloud-herdr-tui-sync.js")), true);
+    assert.equal(fs.existsSync(path.join(workAgent, "extensions/thiscloud-herdr-transcribe/herdr-transcribe.py")), true);
+    // Deleted stale home must never be recreated on disk
+    assert.equal(fs.existsSync(deletedAgent), false);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(herdrHome, ".thiscloud-mod-herdr-manifest.json"), "utf8"));
+    assert.deepEqual(manifest.agentDirs, [personalAgent, workAgent]);
+
+    const status = runInstall(["--status"], env);
+    assert.match(status, new RegExp(personalAgent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(status, new RegExp(workAgent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+    runInstall(["--uninstall"], env);
+    assert.equal(fs.existsSync(path.join(personalAgent, "extensions/thiscloud-herdr-tui-sync.js")), false);
+    assert.equal(fs.existsSync(path.join(workAgent, "extensions/thiscloud-herdr-tui-sync.js")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install.mjs supports repeatable --agent-dir overrides", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-repeat-"));
+  try {
+    const target = path.join(tmp, "herdr");
+    const dirA = path.join(tmp, "agent-a");
+    const dirB = path.join(tmp, "agent-b");
+
+    runInstall(["--target", target, "--agent-dir", dirA, "--agent-dir", dirB]);
+    assert.equal(fs.existsSync(path.join(dirA, "extensions/thiscloud-herdr-tui-sync.js")), true);
+    assert.equal(fs.existsSync(path.join(dirB, "extensions/thiscloud-herdr-tui-sync.js")), true);
+
+    runInstall(["--uninstall", "--target", target, "--agent-dir", dirA, "--agent-dir", dirB]);
+    assert.equal(fs.existsSync(path.join(dirA, "extensions/thiscloud-herdr-tui-sync.js")), false);
+    assert.equal(fs.existsSync(path.join(dirB, "extensions/thiscloud-herdr-tui-sync.js")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install.mjs --uninstall ignores relative/repo-root manifest agentDirs and preserves relative PI_CODING_AGENT_DIR", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-safety-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const target = path.join(tmp, "herdr");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(target, { recursive: true });
+
+    // Relative "." or REPO_ROOT in manifest must never be targeted for deletion by --uninstall
+    fs.writeFileSync(
+      path.join(target, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", agentDirs: [".", REPO_ROOT] }),
+    );
+    const uninstallDry = runInstall(["--uninstall", "--dry-run", "--target", target], {
+      HOME: fakeHome,
+      PI_CODING_AGENT_DIR: "",
+    });
+    assert.doesNotMatch(
+      uninstallDry,
+      new RegExp(path.join(REPO_ROOT, "extensions").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    );
+
+    // Explicit relative PI_CODING_AGENT_DIR must not be silently dropped
+    const relDry = runInstall(["--dry-run"], {
+      HOME: fakeHome,
+      HERDR_APP_HOME: target,
+      PI_CODING_AGENT_DIR: "./custom-rel-agent",
+    });
+    const expectedRel = path.resolve(REPO_ROOT, "./custom-rel-agent", "extensions", "thiscloud-herdr-tui-sync.js");
+    assert.match(relDry, new RegExp(expectedRel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install.mjs merges layout:thiscloud-herdr F8 voice binding into keys.json preserving user keys and cleanly removes only managed binding on --uninstall", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-keys-"));
+  try {
+    const keysPath = path.join(tmp, "keys.json");
+    fs.writeFileSync(
+      keysPath,
+      JSON.stringify(
+        {
+          global: { f2: "tab.rename", "ctrl-shift-p": "app.palette" },
+          terminal: { "ctrl-v": "terminal.paste_image" },
+          "layout:thiscloud-herdr": { "alt-x": "custom.action" },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+
+    runInstall(["--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
+    const installed = JSON.parse(fs.readFileSync(keysPath, "utf8"));
+    assert.equal(installed["layout:thiscloud-herdr"].f8, "thiscloud-gentle-panel.voice-toggle");
+    assert.equal(installed["layout:thiscloud-herdr"]["alt-x"], "custom.action");
+    assert.equal(installed.global.f2, "tab.rename");
+    assert.equal(installed.terminal["ctrl-v"], "terminal.paste_image");
+
+    const status = runInstall(["--status", "--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
+    assert.match(status, /keys\.json.*f8.*ok/i);
+
+    runInstall(["--uninstall", "--target", tmp, "--agent-dir", path.join(tmp, "agent")]);
+    const afterUninstall = JSON.parse(fs.readFileSync(keysPath, "utf8"));
+    assert.equal(afterUninstall["layout:thiscloud-herdr"]?.f8, undefined);
+    assert.equal(afterUninstall["layout:thiscloud-herdr"]["alt-x"], "custom.action");
+    assert.equal(afterUninstall.global.f2, "tab.rename");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

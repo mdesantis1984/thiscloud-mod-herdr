@@ -8,6 +8,8 @@ export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
 export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
 export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
+export const THISCLOUD_COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
+export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 const SAFE_ACTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -55,14 +57,41 @@ export function buildOutboxActionPath(agentDir, sessionId, actionId) {
   return `${cleanDir}/desktop/outbox/${slug}/${actionId.trim()}.json`;
 }
 
+/**
+ * Returns a Herdr QuickJS-compatible async sleep helper (`cx.timer.after`), falling back
+ * to `globalThis.setTimeout` in Node.js test environments without ever throwing when
+ * `setTimeout` is unavailable in the Herdr shell.
+ */
+export function createHerdrSleep(cx) {
+  if (typeof cx?.timer?.after === "function") {
+    return (ms) =>
+      new Promise((resolve) => {
+        cx.timer.after(Math.max(0, Number(ms) || 0), () => resolve());
+      });
+  }
+  return (ms) =>
+    new Promise((resolve) => {
+      if (typeof globalThis.setTimeout === "function") {
+        try {
+          globalThis.setTimeout(resolve, Math.max(0, Number(ms) || 0));
+          return;
+        } catch {
+          // Herdr QuickJS throws if setTimeout is called without cx.timer.after.
+        }
+      }
+      resolve();
+    });
+}
+
 export async function waitForActionResult(
   outboxPath,
   readTextFile,
-  { timeoutMs = 650, intervalMs = 80, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+  { timeoutMs = 650, intervalMs = 80, sleepFn, cx } = {},
 ) {
   if (!outboxPath || typeof readTextFile !== "function") {
     return { ok: false, error: null, timedOut: true };
   }
+  const sleep = typeof sleepFn === "function" ? sleepFn : createHerdrSleep(cx);
   const deadline = Date.now() + Math.max(0, timeoutMs);
   while (Date.now() <= deadline) {
     try {
@@ -82,7 +111,7 @@ export async function waitForActionResult(
       // File may not exist yet or still be written.
     }
     if (Date.now() >= deadline) break;
-    await sleepFn(intervalMs);
+    await sleep(intervalMs);
   }
   return { ok: false, error: null, timedOut: true };
 }
@@ -257,6 +286,68 @@ export function buildThiscloudModelsCatalogPath(agentDir, sessionId) {
   if (!slug) return null;
   const cleanDir = agentDir.replace(/\/+$/, "");
   return `${cleanDir}/desktop/thiscloud-models/${slug}.json`;
+}
+
+export function buildThiscloudCommandsCatalogPath(agentDir, sessionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-commands/${slug}.json`;
+}
+
+export function buildThiscloudPromptHistoryPath(agentDir, sessionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-history/${slug}.json`;
+}
+
+export function buildSubmitCommandAction(
+  sessionId,
+  text,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const cleanText = typeof text === "string" ? text.trim() : "";
+  if (!cleanText || cleanText.length > 8000 || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(cleanText)) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_SUBMIT_COMMAND_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    text: cleanText,
+    createdAt: createdAtIso,
+  };
+}
+
+export async function dispatchSubmitCommand(snapshot, text, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildSubmitCommandAction(sessionId, text);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildThiscloudInboxPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildThiscloudOutboxPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
 }
 
 export function buildMultimodalSubmitAction(

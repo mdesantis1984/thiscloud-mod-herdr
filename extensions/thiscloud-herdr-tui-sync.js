@@ -19,6 +19,18 @@ export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
 export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
 export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
+export const THISCLOUD_EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
+export const THISCLOUD_COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
+export const THISCLOUD_PROMPT_HISTORY_SCHEMA = "thiscloud.prompt-history/v1";
+export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
+const MAX_PROMPT_HISTORY_ITEMS = 200;
+const PROMPT_ATTACHMENTS_BLOCK_RE = /^(?:>\s*)?Adjuntos referenciados por ID[^\n]*\n(?:- \[[^\n]*\n)+(?:Nota para audio\/video:[^\n]*\n)?\s*/i;
+const PROMPT_GPUI_ATTACHED_FILES_RE = /^Attached files:\n(?:- [^\n]*\n)+\s*/i;
+const PROMPT_HC_WRAPPER_RE = /^<hc\b[^>]*>[\s\S]*?<\/hc>\s*/i;
+const PROMPT_HC_CONTROL_LINE_RE = /^<hc\b[^>]*>\s*\/[a-z0-9:_-]+[^\n]*\s*/i;
+const HIDDEN_INTERNAL_COMMANDS = new Set(["gentle:desktop", "gentle-ui:event", "gentle:guide", "gentle:panel"]);
+const MAX_COMMANDS_CATALOG_ITEMS = 2000;
+const SUBMIT_COMMAND_CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f]/;
 const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
 const GENTLE_PROFILES_SERVICE_CHANNEL = "gentle:desktop:profiles-service";
 const GENTLE_PROFILES_SERVICE_SCHEMA = "gentle-pi.desktop-profiles-service/v1";
@@ -577,6 +589,125 @@ export function removeSessionModelsCatalog(desktopDir, sessionId) {
   }
 }
 
+const EXCLUDED_EXTENSION_STATUS_KEYS = new Set([
+  "gentle-fast",
+  "gentle-mode",
+  "gentle-yolo",
+  "gentle-jobs",
+  "gentle:fast",
+  "gentle:mode",
+  "gentle:yolo",
+  "gentle:jobs",
+  "mcp",
+]);
+const MCP_NAMESPACE_STATUS_PATTERN = /\b\d+\s+mcp\s+namespaces?\b/i;
+
+/**
+ * Extracts `[key, cleanText]` extension status tuples from Gentle Shell's `footer`
+ * sidebar part digest (which serializes `[footerStatus.key(), ...]`, where `key()`
+ * embeds `[...footerData.getExtensionStatuses()]`).
+ */
+export function extractExtensionStatusesFromFooterDigest(rawDigest) {
+  if (typeof rawDigest !== "string" || !rawDigest.trim()) return [];
+  try {
+    const outer = JSON.parse(rawDigest);
+    let inner = outer;
+    if (Array.isArray(outer) && typeof outer[0] === "string" && outer[0].trim().startsWith("[")) {
+      try {
+        inner = JSON.parse(outer[0]);
+      } catch {
+        inner = outer;
+      }
+    }
+    if (!Array.isArray(inner)) return [];
+    const extractPairs = (val) => {
+      if (!Array.isArray(val) || val.length === 0) return [];
+      const pairs = [];
+      for (const item of val) {
+        if (Array.isArray(item) && item.length === 2 && typeof item[0] === "string" && typeof item[1] === "string") {
+          pairs.push(item);
+        }
+      }
+      return pairs.length === val.length ? pairs : [];
+    };
+    let rawPairs = extractPairs(inner[12]);
+    if (rawPairs.length === 0) {
+      for (const candidate of inner) {
+        const found = extractPairs(candidate);
+        if (found.length > 0) {
+          rawPairs = found;
+          break;
+        }
+      }
+    }
+    const cleaned = [];
+    for (const [key, rawText] of rawPairs) {
+      const cleanKey = key.trim();
+      const cleanText = stripAnsi(rawText).replace(/\s+/g, " ").trim();
+      if (!cleanKey || !cleanText) continue;
+      cleaned.push([cleanKey, cleanText]);
+    }
+    return cleaned;
+  } catch {
+    return [];
+  }
+}
+
+export function buildSessionStatusesSnapshot(sessionId, entries = []) {
+  const statuses = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const key = Array.isArray(entry) ? String(entry[0] ?? "").trim() : String(entry?.key ?? "").trim();
+    const rawText = Array.isArray(entry) ? String(entry[1] ?? "") : String(entry?.text ?? "");
+    const text = stripAnsi(rawText).replace(/\s+/g, " ").trim();
+    if (!key || !text) continue;
+    const lowerKey = key.toLowerCase();
+    if (EXCLUDED_EXTENSION_STATUS_KEYS.has(lowerKey)) continue;
+    if (MCP_NAMESPACE_STATUS_PATTERN.test(text)) continue;
+    if (seen.has(lowerKey)) continue;
+    seen.add(lowerKey);
+    statuses.push({ key, text });
+  }
+  return {
+    schema: THISCLOUD_EXTENSION_STATUSES_SCHEMA,
+    updatedAt: new Date().toISOString(),
+    sessionId: typeof sessionId === "string" ? sessionId : null,
+    pid: process.pid,
+    statuses,
+  };
+}
+
+/**
+ * Atomically persists `<desktopDir>/thiscloud-statuses/<slug>.json` (`0700` dir, `0600` file).
+ */
+export function writeSessionStatusesSnapshot(desktopDir, sessionId, entries = []) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-statuses");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    const payload = buildSessionStatusesSnapshot(sessionId, entries);
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionStatusesSnapshot(desktopDir, sessionId) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-statuses", `${slug}.json`));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Consumes a `thiscloud.set-model/v1` inbox file, validates provider/modelId & strict
  * sessionId, switches the live session model via `pi.setModel(model)`, and writes an
@@ -794,6 +925,266 @@ export async function processReloadCredentialsActionFile(
   }
 }
 
+/**
+ * Builds an uncapped (up to 2000) commands catalog from `pi.getCommands()`,
+ * hiding internal-only plumbing commands matching `gentle-shell-gpui`.
+ */
+export function buildSessionCommandsCatalog(sessionId, rawCommands = [], pid = process.pid) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const list = Array.isArray(rawCommands) ? rawCommands : [];
+  const seen = new Set();
+  const commands = [];
+  for (const item of list) {
+    if (commands.length >= MAX_COMMANDS_CATALOG_ITEMS) break;
+    if (!item || typeof item !== "object") continue;
+    const rawName = typeof item.name === "string" ? item.name.trim().replace(/^\/+/, "") : "";
+    if (!rawName) continue;
+    const norm = rawName.toLowerCase();
+    if (HIDDEN_INTERNAL_COMMANDS.has(norm) || seen.has(norm)) continue;
+    seen.add(norm);
+    const description = typeof item.description === "string" ? stripAnsi(item.description).trim() : "";
+    const source = typeof item.source === "string" && item.source.trim() ? item.source.trim() : "command";
+    commands.push({
+      name: rawName,
+      description,
+      source,
+    });
+  }
+  return {
+    schema: THISCLOUD_COMMANDS_CATALOG_SCHEMA,
+    sessionId: sessionId.trim(),
+    pid: Number.isInteger(pid) ? pid : process.pid,
+    commands,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function writeSessionCommandsCatalog(desktopDir, sessionId, pi) {
+  if (!desktopDir || !sessionId || typeof pi?.getCommands !== "function") return false;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return false;
+  let rawCommands = [];
+  try {
+    const res = pi.getCommands();
+    if (Array.isArray(res)) rawCommands = res;
+  } catch {
+    return false;
+  }
+  const catalog = buildSessionCommandsCatalog(sessionId, rawCommands);
+  if (!catalog) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-commands");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(catalog)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionCommandsCatalog(desktopDir, sessionId) {
+  if (!desktopDir || !sessionId) return;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-commands", `${slug}.json`));
+  } catch {
+    // Ignore missing file.
+  }
+}
+
+function stripPromptHistoryHeaders(raw) {
+  if (typeof raw !== "string") return "";
+  let text = raw.replace(/\r\n/g, "\n").trim();
+  let prev = null;
+  while (text && text !== prev) {
+    prev = text;
+    text = text
+      .replace(PROMPT_HC_WRAPPER_RE, "")
+      .replace(PROMPT_HC_CONTROL_LINE_RE, "")
+      .replace(PROMPT_ATTACHMENTS_BLOCK_RE, "")
+      .replace(PROMPT_GPUI_ATTACHED_FILES_RE, "")
+      .trim();
+  }
+  return text;
+}
+
+export function buildSessionPromptHistory(sessionId, entries, limit = MAX_PROMPT_HISTORY_ITEMS) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const list = Array.isArray(entries) ? entries : [];
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : MAX_PROMPT_HISTORY_ITEMS;
+  const prompts = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.type !== "message" || entry.message?.role !== "user") continue;
+    const content = entry.message.content;
+    let rawText = "";
+    if (typeof content === "string") {
+      rawText = content;
+    } else if (Array.isArray(content)) {
+      rawText = content
+        .filter((part) => part && part.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("\n");
+    }
+    const clean = stripPromptHistoryHeaders(rawText);
+    if (!clean) continue;
+    if (prompts.length > 0 && prompts[prompts.length - 1] === clean) continue;
+    prompts.push(clean);
+  }
+  const sliced = prompts.length > cap ? prompts.slice(prompts.length - cap) : prompts;
+  return {
+    schema: THISCLOUD_PROMPT_HISTORY_SCHEMA,
+    sessionId: sessionId.trim(),
+    updatedAt: new Date().toISOString(),
+    prompts: sliced,
+  };
+}
+
+export function writeSessionPromptHistory(desktopDir, sessionId, ctx) {
+  if (!desktopDir || !sessionId || !ctx?.sessionManager) return false;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return false;
+  let entries = [];
+  try {
+    if (typeof ctx.sessionManager.getBranch === "function") {
+      entries = ctx.sessionManager.getBranch();
+    } else if (typeof ctx.sessionManager.getEntries === "function") {
+      entries = ctx.sessionManager.getEntries();
+    }
+  } catch {
+    return false;
+  }
+  const payload = buildSessionPromptHistory(sessionId, entries);
+  if (!payload) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-history");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionPromptHistory(desktopDir, sessionId) {
+  if (!desktopDir || !sessionId) return;
+  const slug = sessionSlugForInbox(sessionId);
+  if (!slug) return;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-history", `${slug}.json`));
+  } catch {
+    // Ignore missing file.
+  }
+}
+
+/**
+ * Invokes Pi's active plain editor `onSubmit(text)` natively without going through
+ * fragile PTY bracketed paste. Refuses when a dialog or selector currently occupies
+ * `editorContainer` (`isPlainEditorContainer` is false).
+ */
+export function submitTextViaPiEditor(editorContainer, text) {
+  if (typeof text !== "string" || !text.trim()) {
+    return { ok: false, code: "empty_text", error: "Texto vacío" };
+  }
+  if (!editorContainer) {
+    return { ok: false, code: "editor_not_hooked", error: "El editor de Pi aún no está enlazado" };
+  }
+  if (!isPlainEditorContainer(editorContainer)) {
+    return { ok: false, code: "editor_not_active", error: "El editor de Pi no está activo (hay un diálogo abierto)" };
+  }
+  const editor = editorContainer.children[0];
+  if (typeof editor?.onSubmit !== "function") {
+    return { ok: false, code: "missing_submit_handler", error: "El editor de Pi no expone onSubmit" };
+  }
+  try {
+    editor.onSubmit(text.trim());
+    return { ok: true, method: "editor_onSubmit" };
+  } catch (err) {
+    return { ok: false, code: "submit_exception", error: String(err?.message ?? err ?? "submit_failed") };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.submit-command/v1` inbox file, validates `sessionId` and
+ * payload hygiene, executes `submitCommand(text)`, and writes an atomic `0600` receipt.
+ */
+export async function processSubmitCommandActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  submitCommand,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SUBMIT_COMMAND_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (!expectedSessionId || typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
+  if (!text || text.length > 8000 || SUBMIT_COMMAND_CONTROL_CHAR_PATTERN.test(text)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_text", message: "Comando inválido" },
+    });
+    return { ok: false, error: "invalid_text" };
+  }
+  try {
+    const result = await submitCommand(text);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "submit_failed", message: result?.error || "No se pudo ejecutar el comando" },
+      });
+      return { ok: false, error: result?.code || "submit_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "submit_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "submit_exception" };
+  }
+}
+
 export function parseHerdrPanelState(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
   try {
@@ -897,8 +1288,7 @@ function isContainerLike(value) {
   return Boolean(
     value
     && typeof value === "object"
-    && Array.isArray(value.children)
-    && typeof value.render === "function",
+    && Array.isArray(value.children),
   );
 }
 
@@ -1308,11 +1698,44 @@ export function createHerdrSidebarController() {
     currentTui = null;
   };
 
+  const readExtensionStatuses = () => {
+    try {
+      const parts = getState(currentTui)?.parts;
+      if (!parts) return [];
+      for (const key of ["header", "statusbar", "footer"]) {
+        const part = parts.get(key);
+        if (!part) continue;
+        const digestFn = part[WRAPPED_PART_SYM]?.origDigest ?? part.digest;
+        if (typeof digestFn !== "function") continue;
+        const parsed = extractExtensionStatusesFromFooterDigest(digestFn.call(part));
+        if (parsed.length > 0) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  };
+
+  const submitEditorCommand = (text) => {
+    ensureHooks(currentTui);
+    const res = submitTextViaPiEditor(hookedEditor, text);
+    if (res.ok) {
+      try {
+        currentTui?.requestRender?.();
+      } catch {
+        // Best-effort render.
+      }
+    }
+    return res;
+  };
+
   return {
     attach,
     setSuppressed,
     isSuppressed: () => suppressed,
     renderBottomBar,
+    readExtensionStatuses,
+    submitEditorCommand,
     dispose,
   };
 }
@@ -1618,7 +2041,18 @@ export default function thiscloudHerdrTuiSync(pi) {
   let activeInboxDir = null;
   let activeOutboxDir = null;
   let lastMtimeMs = -1;
+  let lastStatusesSig = "";
+  let widgetGeneration = 0;
   const inFlightInbox = new Set();
+
+  const syncExtensionStatuses = (force = false) => {
+    if (!activeSessionId) return;
+    const entries = controller.readExtensionStatuses?.() ?? [];
+    const sig = JSON.stringify(entries);
+    if (!force && sig === lastStatusesSig) return;
+    lastStatusesSig = sig;
+    writeSessionStatusesSnapshot(desktopDir, activeSessionId, entries);
+  };
 
   const applyLivePermissionMode = async (mode, persist = true) => {
     const adapter = await discoverGentleYoloAdapter(pi, activeSessionCtx);
@@ -1871,6 +2305,25 @@ export default function thiscloudHerdrTuiSync(pi) {
           });
         continue;
       }
+      if (schema === THISCLOUD_SUBMIT_COMMAND_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processSubmitCommandActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              (cmdText) => controller.submitEditorCommand(cmdText),
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
       if (typeof pi?.sendUserMessage !== "function") continue;
       processComposerSubmitFile(
         fullPath,
@@ -1892,7 +2345,11 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
     if (activeSessionId) {
       removeSessionModelsCatalog(desktopDir, activeSessionId);
+      removeSessionStatusesSnapshot(desktopDir, activeSessionId);
+      removeSessionCommandsCatalog(desktopDir, activeSessionId);
+      removeSessionPromptHistory(desktopDir, activeSessionId);
     }
+    lastStatusesSig = "";
     removeEmptyDirSafe(activeInboxDir);
     removeEmptyDirSafe(activeOutboxDir);
     activeSessionId = null;
@@ -1926,6 +2383,7 @@ export default function thiscloudHerdrTuiSync(pi) {
   };
 
   const refreshFromDisk = (force = false) => {
+    syncExtensionStatuses(force);
     try {
       const stat = fs.statSync(statePath);
       if (!force && stat.mtimeMs === lastMtimeMs) return;
@@ -1988,24 +2446,30 @@ export default function thiscloudHerdrTuiSync(pi) {
     if (sid) {
       startComposerInbox(sid);
       writeSessionModelsCatalog(desktopDir, sid, ctx);
+      writeSessionCommandsCatalog(desktopDir, sid, pi);
+      writeSessionPromptHistory(desktopDir, sid, ctx);
+      syncExtensionStatuses(true);
     }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
-    startWatching();
+    const gen = ++widgetGeneration;
     ctx.ui.setWidget(
       WIDGET_KEY,
       (tui) => {
         const widget = {
           render() {
+            syncExtensionStatuses(false);
             return controller.renderBottomBar();
           },
           invalidate() {},
           dispose() {
+            if (gen !== widgetGeneration) return;
             stopWatching();
             stopComposerInbox();
             controller.dispose();
           },
         };
         controller.attach(tui, widget);
+        startWatching();
         refreshFromDisk(true);
         return widget;
       },
@@ -2013,11 +2477,32 @@ export default function thiscloudHerdrTuiSync(pi) {
     );
   });
 
+  pi.on("resources_discover", () => {
+    if (activeSessionId) {
+      writeSessionCommandsCatalog(desktopDir, activeSessionId, pi);
+    }
+  });
+
   pi.on("model_select", (_event, ctx) => {
     if (ctx) activeSessionCtx = ctx;
     if (activeSessionId) {
       writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+      syncExtensionStatuses(false);
     }
+  });
+
+  pi.on("turn_start", () => {
+    if (activeSessionId && activeSessionCtx) {
+      writeSessionPromptHistory(desktopDir, activeSessionId, activeSessionCtx);
+    }
+    syncExtensionStatuses(false);
+  });
+
+  pi.on("agent_end", () => {
+    if (activeSessionId && activeSessionCtx) {
+      writeSessionPromptHistory(desktopDir, activeSessionId, activeSessionCtx);
+    }
+    syncExtensionStatuses(false);
   });
 
   pi.on("session_shutdown", () => {

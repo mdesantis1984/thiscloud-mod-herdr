@@ -1,3 +1,4 @@
+import { readdir } from "fs/promises";
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
@@ -156,10 +157,17 @@ export default class ThiscloudTabs extends View {
     const appHomeDir = appHome();
     const serialized = `${JSON.stringify(payload)}\n`;
     cx.spawn(async () => {
-      const rootsOverride = await readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null);
-      const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride);
+      const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
+      const [rootsOverride, launcherConfig] = await Promise.all([
+        readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
+        cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
+      ]);
+      const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig);
       await Promise.all(
         targets.map(async (target) => {
+          const agentRoot = target.replace(/\/desktop\/herdr-panel-state\.json$/, "");
+          const exists = await readdir(agentRoot).then(() => true, () => false);
+          if (!exists) return;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             const current = await readTextFile(target).catch(() => null);
             try {

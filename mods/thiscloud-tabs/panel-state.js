@@ -3,15 +3,21 @@ export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 /**
  * Resolves the desktop state file paths read by Pi / Gentle Shell sessions.
  */
-export function resolveHerdrPanelStatePaths(homeDir, rootsOverrideRaw = null) {
+export function resolveHerdrPanelStatePaths(homeDir, rootsOverrideRaw = null, launcherConfigRaw = null) {
   const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
   const roots = [];
-  const pushRoot = (candidate) => {
-    if (typeof candidate !== "string") return;
+  const expandRoot = (candidate) => {
+    if (typeof candidate !== "string") return null;
     const trimmed = candidate.trim().replace(/\/+$/, "");
-    if (!trimmed) return;
-    const expanded = trimmed.startsWith("~/") && cleanHome ? `${cleanHome}${trimmed.slice(1)}` : trimmed;
-    if (!roots.includes(expanded)) roots.push(expanded);
+    if (!trimmed) return null;
+    if (trimmed === "~" && cleanHome) return cleanHome;
+    if (trimmed.startsWith("~/") && cleanHome) return `${cleanHome}${trimmed.slice(1)}`;
+    if (trimmed.startsWith("/")) return trimmed;
+    return null;
+  };
+  const pushRoot = (candidate) => {
+    const expanded = expandRoot(candidate);
+    if (expanded && !roots.includes(expanded)) roots.push(expanded);
   };
 
   if (typeof rootsOverrideRaw === "string" && rootsOverrideRaw.trim()) {
@@ -27,6 +33,25 @@ export function resolveHerdrPanelStatePaths(homeDir, rootsOverrideRaw = null) {
   if (cleanHome) {
     pushRoot(`${cleanHome}/.gentle-shell/agent`);
     pushRoot(`${cleanHome}/.pi/agent`);
+  }
+
+  if (typeof launcherConfigRaw === "string" && launcherConfigRaw.trim()) {
+    try {
+      const parsed = JSON.parse(launcherConfigRaw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (typeof parsed.home === "string") pushRoot(parsed.home);
+        if (parsed.provisioned && typeof parsed.provisioned === "object" && !Array.isArray(parsed.provisioned)) {
+          const entries = Object.entries(parsed.provisioned).map(([dir, meta]) => ({
+            dir,
+            at: typeof meta?.at === "string" ? Date.parse(meta.at) || 0 : 0,
+          }));
+          entries.sort((a, b) => (b.at - a.at) || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
+          for (const entry of entries) pushRoot(entry.dir);
+        }
+      }
+    } catch {
+      // Ignore malformed launcher config JSON cleanly.
+    }
   }
 
   return roots.map((root) => `${root}/desktop/herdr-panel-state.json`);

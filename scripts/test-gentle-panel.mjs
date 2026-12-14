@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { resolveRoots, parseDesktopSnapshot, parseBridgeCompanion } from "../mods/thiscloud-gentle-panel/feed.js";
+import {
+  EXTENSION_STATUSES_SCHEMA,
+  parseBridgeCompanion,
+  parseDesktopSnapshot,
+  parseExtensionStatusesSnapshot,
+  resolveRoots,
+} from "../mods/thiscloud-gentle-panel/feed.js";
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
 import { buildTodosCardModel, buildTodoContentCopyText, resolveTodoCopyUrl, resolveDoneColor, matchOddTaskFile } from "../mods/thiscloud-gentle-panel/cards/todos-model.js";
 import { buildAgentsCardModel, matchesSessionHistoricalTask } from "../mods/thiscloud-gentle-panel/cards/agents-model.js";
@@ -180,6 +186,43 @@ test("resolveRoots returns default roots, expands ~/, ignores invalid entries an
   assert.equal(roots.length, 8);
 });
 
+test("resolveRoots discovers provisioned homes and path-based home from gentle-shell launcher config.json", () => {
+  const launcherConfig = JSON.stringify({
+    home: "~/custom-default/agent/",
+    provisioned: {
+      "/home/user/.gentle-shell/agent": { at: "2026-12-09T02:00:00.000Z" },
+      "/home/user/.gentle-shell/profiles/older": { at: "2026-11-10T21:00:00.000Z" },
+      "/home/user/.gentle-shell-work/agent": { at: "2026-12-09T04:00:00.000Z" },
+      "relative/ignored": { at: "2026-12-10T00:00:00.000Z" },
+    },
+  });
+  const roots = resolveRoots("/home/user", JSON.stringify(["/opt/override/agent"]), launcherConfig);
+  assert.deepEqual(roots, [
+    "/home/user/.gentle-shell/agent",
+    "/home/user/.pi/agent",
+    "/opt/override/agent",
+    "/home/user/custom-default/agent",
+    "/home/user/.gentle-shell-work/agent",
+    "/home/user/.gentle-shell/profiles/older",
+  ]);
+
+  // Mode keywords like "isolated" or "link" and malformed JSON are ignored safely.
+  const keywordRoots = resolveRoots(
+    "/home/user",
+    null,
+    JSON.stringify({ home: "isolated", provisioned: { "/srv/work/agent": { at: "2026-12-09T00:00:00.000Z" } } }),
+  );
+  assert.deepEqual(keywordRoots, [
+    "/home/user/.gentle-shell/agent",
+    "/home/user/.pi/agent",
+    "/srv/work/agent",
+  ]);
+  assert.deepEqual(resolveRoots("/home/user", null, "{broken-json"), [
+    "/home/user/.gentle-shell/agent",
+    "/home/user/.pi/agent",
+  ]);
+});
+
 test("parseDesktopSnapshot validates schema and detects agy-cli provider", () => {
   assert.equal(parseDesktopSnapshot("{invalid"), null);
   assert.equal(parseDesktopSnapshot(JSON.stringify({ schema: "other/v1", identity: { sessionId: "x" } })), null);
@@ -291,6 +334,21 @@ test("matchSessionSnapshot matches deterministically by paneId, foregroundPid, t
   const noPrefixMatch = matchSessionSnapshot({ pane: "p-4", terminalPid: 7777, foregroundPid: 7778, cwd: "/repo/HakunaMatata-v2" }, [s1, s2]);
   assert.equal(noPrefixMatch.snapshot, null);
   assert.equal(noPrefixMatch.matchBy, null);
+
+  // Two instances in the same repository: when another terminal owns s2's PIDs (excludeTerminalPids),
+  // a brand-new sibling terminal in the same cwd MUST NOT hijack s2 via cwd fallback.
+  const noHijack = matchSessionSnapshot(
+    {
+      pane: "p-sibling",
+      terminalPid: 1204640,
+      foregroundPid: 1207890,
+      cwd: "/repo/HakunaMatata",
+      excludeTerminalPids: [1000, 1001, 25392, 2295348],
+    },
+    [s1, s2],
+  );
+  assert.equal(noHijack.snapshot, null);
+  assert.equal(noHijack.matchBy, null);
 });
 
 test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy payloads and green completed state", () => {
@@ -1023,6 +1081,49 @@ test("buildIntegrationsCardModel combines permissions, account/bridge, and Engra
   assert.equal(model.items[2].kind, "engram");
   assert.equal(model.items[2].detail, "homelab · ready");
   assert.equal(model.items.some((i) => /mcp namespaces/i.test(`${i.label} ${i.detail}`)), false);
+
+  // Non-companion session (e.g. gs-work with claude-bridge): Pi extensionStatuses provide WORK account, Engram, FFF
+  const parsedStatuses = parseExtensionStatusesSnapshot(
+    JSON.stringify({
+      schema: EXTENSION_STATUSES_SCHEMA,
+      sessionId: "sess-work",
+      pid: 1234,
+      statuses: [
+        { key: "claude-account", text: "● WORK · user@company.example" },
+        { key: "engram", text: "🧠 unknown · ready" },
+        { key: "fff", text: "FFF indexed" },
+        { key: "mcp", text: "4 MCP namespaces" },
+      ],
+    }),
+  );
+  assert.equal(parsedStatuses?.sessionId, "sess-work");
+  assert.equal(parseExtensionStatusesSnapshot("{broken"), null);
+
+  const workModel = buildIntegrationsCardModel(
+    { permission: { mode: "normal", detail: "standard" }, model: { provider: "claude-bridge" } },
+    null,
+    parsedStatuses.statuses,
+  );
+  assert.equal(workModel.items.some((i) => i.kind === "account" && i.label === "WORK" && i.detail === "user@company.example"), true);
+  assert.equal(workModel.items.some((i) => i.kind === "engram" && i.detail === "unknown · ready"), true);
+  assert.equal(workModel.items.some((i) => i.label === "FFF" && i.detail === "indexed"), true);
+  assert.equal(workModel.items.some((i) => /mcp namespaces/i.test(`${i.label} ${i.detail}`)), false);
+
+  // Blocked claude-account status renders with blocked tone; Engram is deduplicated when both companion and statuses report it
+  const mixedModel = buildIntegrationsCardModel(
+    snapshot,
+    companion,
+    [
+      { key: "claude-account", text: "✗ CLAUDE BLOCKED · WORK" },
+      { key: "engram", text: "🧠 homelab · ready" },
+      { key: "gentle:mode", text: "Permissions: SUPER-YOLO" },
+      { key: "gentle:yolo", text: "💥 SUPER YOLO ON" },
+    ],
+  );
+  const blockedAccount = mixedModel.items.find((i) => i.id === "ext:claude-account");
+  assert.equal(blockedAccount?.tone, "blocked");
+  assert.equal(mixedModel.items.filter((i) => i.kind === "engram").length, 1);
+  assert.equal(mixedModel.items.some((i) => i.id === "ext:gentle:mode" || i.id === "ext:gentle:yolo"), false);
 });
 
 test("buildMcpServersCardModel renders live companion MCP servers, falls back to mcp.json, and separates disabled servers", () => {

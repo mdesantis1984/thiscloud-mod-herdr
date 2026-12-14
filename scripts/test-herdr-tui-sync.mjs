@@ -17,12 +17,28 @@ import {
   THISCLOUD_SET_MODEL_SCHEMA,
   THISCLOUD_SET_PERMISSION_SCHEMA,
   THISCLOUD_SET_THINKING_SCHEMA,
+  THISCLOUD_COMMANDS_CATALOG_SCHEMA,
+  THISCLOUD_EXTENSION_STATUSES_SCHEMA,
+  THISCLOUD_PROMPT_HISTORY_SCHEMA,
+  THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   buildMultimodalUserContent,
+  buildSessionCommandsCatalog,
   buildSessionModelsCatalog,
+  buildSessionPromptHistory,
+  buildSessionStatusesSnapshot,
   buildTranscriptionCompletionMessage,
   createHerdrSidebarController,
   createTranscriptionTools,
   discoverGentleProfilesService,
+  extractExtensionStatusesFromFooterDigest,
+  processSubmitCommandActionFile,
+  removeSessionCommandsCatalog,
+  removeSessionPromptHistory,
+  removeSessionStatusesSnapshot,
+  submitTextViaPiEditor,
+  writeSessionCommandsCatalog,
+  writeSessionPromptHistory,
+  writeSessionStatusesSnapshot,
   discoverGentleYoloAdapter,
   filterYoloBannerLines,
   isHerdrComposerActive,
@@ -78,6 +94,27 @@ test("panel-state.js builds accurate per-pane Herdr panel state across spaces", 
 
   const paths = resolveHerdrPanelStatePaths("/home/test");
   assert.equal(paths[0], "/home/test/.gentle-shell/agent/desktop/herdr-panel-state.json");
+
+  const multiPaths = resolveHerdrPanelStatePaths(
+    "/home/test",
+    JSON.stringify(["/opt/override/agent"]),
+    JSON.stringify({
+      home: "isolated",
+      provisioned: {
+        "/home/test/.gentle-shell/agent": { at: "2026-12-09T02:00:00.000Z" },
+        "/home/test/.gentle-shell/profiles/old": { at: "2026-11-01T00:00:00.000Z" },
+        "/home/test/.gentle-shell-work/agent": { at: "2026-12-09T04:00:00.000Z" },
+        "relative/bad": { at: "2026-12-10T00:00:00.000Z" },
+      },
+    }),
+  );
+  assert.deepEqual(multiPaths, [
+    "/opt/override/agent/desktop/herdr-panel-state.json",
+    "/home/test/.gentle-shell/agent/desktop/herdr-panel-state.json",
+    "/home/test/.pi/agent/desktop/herdr-panel-state.json",
+    "/home/test/.gentle-shell-work/agent/desktop/herdr-panel-state.json",
+    "/home/test/.gentle-shell/profiles/old/desktop/herdr-panel-state.json",
+  ]);
 });
 
 test("thiscloud-herdr-tui-sync resolves per-pane Gentle Shell panel state safely", () => {
@@ -969,6 +1006,213 @@ test("processReloadCredentialsActionFile refreshes credentials with strict sessi
     assert.equal(noSidRes.ok, false);
     assert.equal(noSidRes.error, "session_mismatch");
     assert.equal(reloaded, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("extractExtensionStatusesFromFooterDigest and writeSessionStatusesSnapshot export 0600 statuses and clean up on shutdown", () => {
+  const innerKey = JSON.stringify([
+    [1, 2, 3],
+    0,
+    "claude-opus-5-5",
+    "claude-bridge",
+    1000000,
+    "medium",
+    false,
+    "main",
+    "Claude-Plata",
+    null,
+    null,
+    "/repo/work",
+    [
+      ["claude-account", "\u001b[32m● WORK · user@work.example\u001b[0m"],
+      ["engram", "🧠 unknown · ready"],
+      ["fff", "FFF indexed"],
+      ["gentle-fast", "fast"],
+      ["gentle:mode", "Permissions: NORMAL"],
+      ["gentle:yolo", "💥 SUPER YOLO ON"],
+      ["gentle:jobs", "1 job"],
+      ["mcp", "4 MCP namespaces"],
+    ],
+  ]);
+  const rawDigest = JSON.stringify([innerKey, [], "", ""]);
+  const extracted = extractExtensionStatusesFromFooterDigest(rawDigest);
+  assert.equal(extracted.length, 8);
+  assert.deepEqual(extracted[0], ["claude-account", "● WORK · user@work.example"]);
+  // Direct header/statusbar digest (footerStatus.key() without outer wrapper array)
+  const directExtracted = extractExtensionStatusesFromFooterDigest(innerKey);
+  assert.equal(directExtracted.length, 8);
+  assert.deepEqual(directExtracted[0], ["claude-account", "● WORK · user@work.example"]);
+  assert.deepEqual(extractExtensionStatusesFromFooterDigest("{bad"), []);
+
+  const snap = buildSessionStatusesSnapshot("sess-work-1", extracted);
+  assert.equal(snap.schema, THISCLOUD_EXTENSION_STATUSES_SCHEMA);
+  assert.equal(snap.sessionId, "sess-work-1");
+  assert.deepEqual(
+    snap.statuses.map((s) => s.key),
+    ["claude-account", "engram", "fff"],
+  );
+  assert.equal(snap.statuses[0].text, "● WORK · user@work.example");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-statuses-"));
+  try {
+    assert.equal(writeSessionStatusesSnapshot(tmp, "sess-work-1", extracted), true);
+    const outFile = path.join(tmp, "thiscloud-statuses", "sess-work-1.json");
+    assert.equal(fs.existsSync(outFile), true);
+    assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
+    const persisted = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.equal(persisted.statuses.length, 3);
+
+    removeSessionStatusesSnapshot(tmp, "sess-work-1");
+    assert.equal(fs.existsSync(outFile), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("exporta todos los comandos de pi.getCommands() sin recorte de 200 y filtra comandos internos", () => {
+  const fakeCommands = [];
+  for (let i = 0; i < 245; i += 1) {
+    fakeCommands.push({
+      name: i === 0 ? "/engram" : `skill:tool-${i}`,
+      description: `Skill ${i}`,
+      source: i === 0 ? "extension" : "skill",
+    });
+  }
+  fakeCommands.push(
+    { name: "gentle:desktop", description: "internal", source: "extension" },
+    { name: "gentle-ui:event", description: "internal", source: "extension" },
+    { name: "gentle:guide", description: "internal", source: "extension" },
+    { name: "gentle:panel", description: "internal", source: "extension" },
+  );
+
+  const catalog = buildSessionCommandsCatalog("sess-cmd-1", fakeCommands);
+  assert.equal(catalog.schema, THISCLOUD_COMMANDS_CATALOG_SCHEMA);
+  assert.equal(catalog.sessionId, "sess-cmd-1");
+  assert.equal(catalog.commands.length, 245);
+  assert.equal(catalog.commands[0].name, "engram");
+  assert.equal(catalog.commands.some((c) => c.name === "gentle:desktop"), false);
+  assert.equal(catalog.commands.some((c) => c.name === "gentle-ui:event"), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-cmds-"));
+  try {
+    const ok = writeSessionCommandsCatalog(tmp, "sess-cmd-1", { getCommands: () => fakeCommands });
+    assert.equal(ok, true);
+    const outFile = path.join(tmp, "thiscloud-commands", "sess-cmd-1.json");
+    assert.equal(fs.existsSync(outFile), true);
+    assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
+    const persisted = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.equal(persisted.commands.length, 245);
+
+    removeSessionCommandsCatalog(tmp, "sess-cmd-1");
+    assert.equal(fs.existsSync(outFile), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("submitTextViaPiEditor y processSubmitCommandActionFile ejecutan comandos via editor.onSubmit y bloquean si hay dialogo abierto", async () => {
+  const submitted = [];
+  const plainEditorChild = {
+    getText: () => "",
+    setText: () => {},
+    onSubmit: (txt) => submitted.push(txt),
+  };
+  const plainContainer = { children: [plainEditorChild] };
+  const okRes = submitTextViaPiEditor(plainContainer, "/reload");
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(submitted, ["/reload"]);
+
+  const dialogContainer = { children: [{ render: () => ["dialog"] }] };
+  const blockedRes = submitTextViaPiEditor(dialogContainer, "/reload");
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.code, "editor_not_active");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-submit-cmd-"));
+  try {
+    const inboxFile = path.join(tmp, "act_cmd_1.json");
+    const outboxDir = path.join(tmp, "outbox");
+    fs.writeFileSync(
+      inboxFile,
+      JSON.stringify({
+        schema: THISCLOUD_SUBMIT_COMMAND_SCHEMA,
+        id: "act_cmd_1",
+        sessionId: "sess-abc",
+        text: "/compact mantener decisiones",
+        createdAt: new Date().toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+    const received = [];
+    const res = await processSubmitCommandActionFile(inboxFile, outboxDir, "sess-abc", (txt) => {
+      received.push(txt);
+      return { ok: true, method: "editor_onSubmit" };
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(received, ["/compact mantener decisiones"]);
+    assert.equal(fs.existsSync(inboxFile), false);
+    const receiptPath = path.join(outboxDir, "act_cmd_1.json");
+    assert.equal(fs.existsSync(receiptPath), true);
+    assert.equal(fs.statSync(receiptPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).ok, true);
+
+    // Reject session mismatch
+    const mismatchFile = path.join(tmp, "act_cmd_2.json");
+    fs.writeFileSync(
+      mismatchFile,
+      JSON.stringify({
+        schema: THISCLOUD_SUBMIT_COMMAND_SCHEMA,
+        id: "act_cmd_2",
+        sessionId: "other-session",
+        text: "/reload",
+      }),
+      { mode: 0o600 },
+    );
+    const mismatchRes = await processSubmitCommandActionFile(mismatchFile, outboxDir, "sess-abc", () => ({ ok: true }));
+    assert.equal(mismatchRes.ok, false);
+    assert.equal(mismatchRes.error, "session_mismatch");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("writeSessionPromptHistory exporta historial compacto (0600) sin headers sinteticos y lo limpia al cerrar", () => {
+  const entries = [
+    { type: "message", message: { role: "user", content: "primer prompt" } },
+    { type: "message", message: { role: "assistant", content: "ok" } },
+    {
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "> Adjuntos referenciados por ID:\n- [Imagen 1] /tmp/x.png\n\nrevisar layout",
+          },
+          { type: "image", data: "abc", mimeType: "image/png" },
+        ],
+      },
+    },
+    { type: "message", message: { role: "user", content: "<hc>/reload" } },
+    { type: "message", message: { role: "user", content: "revisar layout" } },
+  ];
+  const payload = buildSessionPromptHistory("sess-hist-1", entries);
+  assert.equal(payload.schema, THISCLOUD_PROMPT_HISTORY_SCHEMA);
+  assert.deepEqual(payload.prompts, ["primer prompt", "revisar layout"]);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-hist-export-"));
+  try {
+    const fakeCtx = { sessionManager: { getBranch: () => entries } };
+    assert.equal(writeSessionPromptHistory(tmp, "sess-hist-1", fakeCtx), true);
+    const outFile = path.join(tmp, "thiscloud-history", "sess-hist-1.json");
+    assert.equal(fs.existsSync(outFile), true);
+    assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
+    const saved = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.deepEqual(saved.prompts, ["primer prompt", "revisar layout"]);
+
+    removeSessionPromptHistory(tmp, "sess-hist-1");
+    assert.equal(fs.existsSync(outFile), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

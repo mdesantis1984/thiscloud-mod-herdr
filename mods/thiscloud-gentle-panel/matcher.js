@@ -74,7 +74,21 @@ export function matchSessionSnapshot(target, snapshots) {
     [normalizePath(target.cwd), normalizePath(target.realCwd)].filter(Boolean),
   );
   if (targetPaths.size) {
+    const excludedPids = new Set();
+    if (target.excludeTerminalPids && typeof target.excludeTerminalPids[Symbol.iterator] === "function") {
+      for (const pid of target.excludeTerminalPids) {
+        if (isPositiveInt(pid) && pid !== target.terminalPid && pid !== target.foregroundPid) {
+          excludedPids.add(pid);
+        }
+      }
+    }
     const byCwd = snapshots.filter((s) => {
+      if (excludedPids.size > 0) {
+        const snapPids = snapshotPidSet(s);
+        for (const pid of excludedPids) {
+          if (snapPids.has(pid)) return false;
+        }
+      }
       const candidates = [
         normalizePath(s?.identity?.realCwd),
         normalizePath(s?.identity?.cwd),
