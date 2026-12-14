@@ -119,7 +119,7 @@ export function renderContextPopover(
         .items_center()
         .gap(6)
         .text_color(t.foreground)
-        .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(18))
+        .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(19))
         .child(div().flex_1().text_size(12.5).font_semibold().text_color(t.foreground).child("Contexto"))
         .child(
           div()
@@ -226,7 +226,7 @@ export function renderContextPopover(
             .bg(model.autoCompactEnabled ? accentColor : t.background)
             .text_color(t.background)
             .when(model.autoCompactEnabled, (box) =>
-              box.child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(13)),
+              box.child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(14)),
             ),
         )
         .child(

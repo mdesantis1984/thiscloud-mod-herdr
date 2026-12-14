@@ -5,9 +5,26 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  listSessionTranscribeJobs,
+  readTranscribeJobStatus,
+  startBackgroundTranscriptionJob,
+} from "./thiscloud-herdr-transcribe/runner.mjs";
 
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 export const THISCLOUD_COMPOSER_SUBMIT_SCHEMA = "thiscloud.composer-submit/v1";
+export const THISCLOUD_SET_PERMISSION_SCHEMA = "thiscloud.set-permission-mode/v1";
+export const THISCLOUD_SET_THINKING_SCHEMA = "thiscloud.set-thinking-level/v1";
+export const THISCLOUD_SET_MODEL_SCHEMA = "thiscloud.set-model/v1";
+export const THISCLOUD_CLEAR_PROFILE_SCHEMA = "thiscloud.clear-profile/v1";
+export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials/v1";
+export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
+const GENTLE_YOLO_HOST_UI_CHANNEL = "gentle:yolo:host-ui";
+const GENTLE_PROFILES_SERVICE_CHANNEL = "gentle:desktop:profiles-service";
+const GENTLE_PROFILES_SERVICE_SCHEMA = "gentle-pi.desktop-profiles-service/v1";
+const ALLOWED_PERMISSION_MODES = new Set(["normal", "auto", "yolo", "super-yolo"]);
+const ALLOWED_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
 const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
 const LAYOUT_NODE_SYM = Symbol.for("@earendil-works/pi-tui/layout-node");
@@ -224,6 +241,556 @@ export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId
     const receipt = { ok: false, id: actionId, error: String(err?.message ?? err ?? "send_failed") };
     writeReceipt(receipt);
     return receipt;
+  }
+}
+
+function writeThiscloudOutboxReceipt(outboxDir, actionId, payload) {
+  if (!outboxDir || !actionId) return;
+  try {
+    fs.mkdirSync(outboxDir, { recursive: true, mode: 0o700 });
+    const target = path.join(outboxDir, `${actionId}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+  } catch {
+    // Best-effort receipt.
+  }
+}
+
+/**
+ * Discovers Gentle Shell's live `YoloUiAdapter` over `pi.events` (`gentle:yolo:host-ui`),
+ * the exact same owner interface used by `gentle-shell-gpui` and `gentle-desktop-feed.ts`.
+ */
+export function discoverGentleYoloAdapter(pi, context, timeoutMs = 150) {
+  if (!pi?.events?.emit || !context) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, timeoutMs);
+    const respond = (adapter) => {
+      if (!adapter || typeof adapter !== "object" || typeof adapter.setMode !== "function") return;
+      if (settled) {
+        try { adapter.dispose?.(); } catch { /* ignore */ }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(adapter);
+    };
+    try {
+      pi.events.emit(GENTLE_YOLO_HOST_UI_CHANNEL, { context, respond });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+/**
+ * Consumes a `thiscloud.set-permission-mode/v1` inbox file, applies the requested mode
+ * to the live Gentle Shell session + persists the global default via `YoloUiAdapter`,
+ * and writes an atomic receipt to `outboxDir`.
+ */
+export async function processPermissionModeActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  applyPermissionMode,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SET_PERMISSION_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const mode = typeof parsed.mode === "string" ? parsed.mode.trim().toLowerCase().replace(/_/g, "-") : "";
+  if (!ALLOWED_PERMISSION_MODES.has(mode)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_mode", message: `Modo inválido: ${mode}` },
+    });
+    return { ok: false, error: "invalid_mode" };
+  }
+  const persist = parsed.persist !== false;
+  try {
+    const result = await applyPermissionMode(mode, persist);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "apply_failed", message: result?.error || "No se pudo cambiar el modo" },
+      });
+      return { ok: false, error: result?.code || "apply_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "apply_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "apply_exception" };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.set-thinking-level/v1` inbox file, applies the requested
+ * reasoning effort level via Pi's official `pi.setThinkingLevel(level)` API,
+ * and writes an atomic `0600` receipt to `outboxDir`.
+ */
+export async function processThinkingLevelActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  applyThinkingLevel,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SET_THINKING_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const level = typeof parsed.level === "string" ? parsed.level.trim().toLowerCase() : "";
+  if (!ALLOWED_THINKING_LEVELS.has(level)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_level", message: `Nivel de esfuerzo inválido: ${level}` },
+    });
+    return { ok: false, error: "invalid_level" };
+  }
+  try {
+    const result = await applyThinkingLevel(level);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "apply_failed", message: result?.error || "No se pudo cambiar el esfuerzo" },
+      });
+      return { ok: false, error: result?.code || "apply_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "apply_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "apply_exception" };
+  }
+}
+
+/**
+ * Discovers Gentle Shell's live `DesktopProfilesService` over `pi.events`
+ * (`gentle:desktop:profiles-service`), used for session profile clear/apply.
+ */
+export function discoverGentleProfilesService(pi, context, timeoutMs = 150) {
+  if (!pi?.events?.emit || !context) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, timeoutMs);
+    const respond = (service) => {
+      if (
+        !service
+        || typeof service !== "object"
+        || service.schema !== GENTLE_PROFILES_SERVICE_SCHEMA
+        || typeof service.apply !== "function"
+        || typeof service.dispose !== "function"
+      ) {
+        return;
+      }
+      if (settled) {
+        try { service.dispose(); } catch { /* ignore */ }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(service);
+    };
+    try {
+      pi.events.emit(GENTLE_PROFILES_SERVICE_CHANNEL, { context, respond });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+/**
+ * Builds the sanitized, authenticated model catalog snapshot for a live Pi session
+ * using `ctx.modelRegistry.getAvailable()`.
+ */
+export function buildSessionModelsCatalog(sessionId, ctx) {
+  const rawModels = (() => {
+    try {
+      const list = ctx?.modelRegistry?.getAvailable?.();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const seen = new Set();
+  const models = [];
+  for (const item of rawModels) {
+    if (!item || typeof item !== "object") continue;
+    const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!provider || !id || provider.length > 128 || id.length > 256) continue;
+    if (CONTROL_CHAR_PATTERN.test(provider) || CONTROL_CHAR_PATTERN.test(id)) continue;
+    const key = `${provider}/${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 160) : id;
+    const contextWindow = Number.isFinite(Number(item.contextWindow)) && Number(item.contextWindow) > 0
+      ? Math.round(Number(item.contextWindow))
+      : null;
+    const maxTokens = Number.isFinite(Number(item.maxTokens)) && Number(item.maxTokens) > 0
+      ? Math.round(Number(item.maxTokens))
+      : null;
+    models.push({
+      provider,
+      id,
+      name,
+      contextWindow,
+      maxTokens,
+      reasoning: Boolean(item.reasoning),
+    });
+    if (models.length >= 500) break;
+  }
+
+  const currentModel = ctx?.model && typeof ctx.model === "object" && typeof ctx.model.provider === "string" && typeof ctx.model.id === "string"
+    ? {
+        provider: ctx.model.provider.trim(),
+        id: ctx.model.id.trim(),
+        name: typeof ctx.model.name === "string" && ctx.model.name.trim() ? ctx.model.name.trim() : ctx.model.id.trim(),
+      }
+    : null;
+
+  return {
+    schema: THISCLOUD_MODELS_CATALOG_SCHEMA,
+    sessionId: typeof sessionId === "string" ? sessionId.trim() : "",
+    updatedAt: new Date().toISOString(),
+    current: currentModel,
+    models,
+  };
+}
+
+/**
+ * Atomically persists `<desktopDir>/thiscloud-models/<slug>.json` (`0700` dir, `0600` file).
+ */
+export function writeSessionModelsCatalog(desktopDir, sessionId, ctx) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    const dir = path.join(desktopDir, "thiscloud-models");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, `${slug}.json`);
+    const tmp = `${target}.tmp.${process.pid}`;
+    const payload = buildSessionModelsCatalog(sessionId, ctx);
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeSessionModelsCatalog(desktopDir, sessionId) {
+  const slug = sessionSlugForInbox(sessionId);
+  if (!desktopDir || !slug) return false;
+  try {
+    fs.unlinkSync(path.join(desktopDir, "thiscloud-models", `${slug}.json`));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Consumes a `thiscloud.set-model/v1` inbox file, validates provider/modelId & strict
+ * sessionId, switches the live session model via `pi.setModel(model)`, and writes an
+ * atomic `0600` receipt to `outboxDir`.
+ */
+export async function processSetModelActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  applyModel,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_SET_MODEL_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  const provider = typeof parsed.provider === "string" ? parsed.provider.trim() : "";
+  const modelId = typeof parsed.modelId === "string" ? parsed.modelId.trim() : "";
+  if (
+    !provider
+    || !modelId
+    || provider.length > 128
+    || modelId.length > 256
+    || CONTROL_CHAR_PATTERN.test(provider)
+    || CONTROL_CHAR_PATTERN.test(modelId)
+    || provider.includes("..")
+    || provider.includes("/")
+    || provider.includes("\\")
+  ) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "invalid_model", message: "Proveedor o identificador de modelo inválido" },
+    });
+    return { ok: false, error: "invalid_model" };
+  }
+  try {
+    const result = await applyModel(provider, modelId);
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "apply_failed", message: result?.error || "No se pudo cambiar el modelo" },
+      });
+      return { ok: false, error: result?.code || "apply_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "apply_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "apply_exception" };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.clear-profile/v1` inbox file and clears the active session
+ * profile binding via Gentle Shell's `gentle:desktop:profiles-service`.
+ */
+export async function processClearProfileActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  clearProfile,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_CLEAR_PROFILE_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (expectedSessionId && (typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId)) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  try {
+    const result = await clearProfile();
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "clear_failed", message: result?.error || "No se pudo limpiar el perfil" },
+      });
+      return { ok: false, error: result?.code || "clear_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "clear_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "clear_exception" };
+  }
+}
+
+/**
+ * Consumes a `thiscloud.reload-credentials/v1` inbox file, refreshes the session's
+ * in-memory `modelRegistry` (`allowNetwork: false`) and re-exports the live models
+ * catalog so newly signed-in or signed-out providers take effect without `/reload`.
+ */
+export async function processReloadCredentialsActionFile(
+  filePath,
+  outboxDir,
+  expectedSessionId,
+  reloadCredentials,
+) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+  if (!parsed || parsed.schema !== THISCLOUD_RELOAD_CREDENTIALS_SCHEMA) {
+    return { ok: false, error: "invalid_schema" };
+  }
+  const actionId = typeof parsed.id === "string" && SAFE_SLUG_PATTERN.test(parsed.id) ? parsed.id : null;
+  if (!expectedSessionId || typeof parsed.sessionId !== "string" || parsed.sessionId !== expectedSessionId) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "session_mismatch", message: "La acción pertenece a otra sesión" },
+    });
+    return { ok: false, error: "session_mismatch" };
+  }
+  try {
+    const result = await reloadCredentials();
+    if (!result?.ok) {
+      writeThiscloudOutboxReceipt(outboxDir, actionId, {
+        ok: false,
+        id: actionId,
+        error: { code: result?.code || "reload_failed", message: result?.error || "No se pudieron recargar las credenciales" },
+      });
+      return { ok: false, error: result?.code || "reload_failed" };
+    }
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: true,
+      id: actionId,
+      result,
+    });
+    return { ok: true, result };
+  } catch (err) {
+    writeThiscloudOutboxReceipt(outboxDir, actionId, {
+      ok: false,
+      id: actionId,
+      error: { code: "reload_exception", message: String(err?.message ?? err ?? "error") },
+    });
+    return { ok: false, error: "reload_exception" };
   }
 }
 
@@ -750,12 +1317,296 @@ export function createHerdrSidebarController() {
   };
 }
 
+export function buildTranscriptionCompletionMessage(result) {
+  if (!result || !result.ok) {
+    return [
+      `La transcripción en segundo plano de **${result?.label || "media"}** (\`${result?.sourcePath || ""}\`) falló:`,
+      `> ${result?.error || "Error desconocido"}`,
+    ].join("\n");
+  }
+  const text = typeof result.text === "string" && result.text.trim()
+    ? result.text.trim()
+    : "(Sin voz detectada en el archivo.)";
+  const maxInline = 12_000;
+  const body = text.length > maxInline
+    ? `${text.slice(0, maxInline)}\n\n… *(truncado en mensaje; transcripción completa guardada en \`${result.outputPath}\`)*`
+    : text;
+  return [
+    `Transcripción completada para **${result.label}** (\`${path.basename(result.sourcePath || "archivo")}\`):`,
+    `- **Archivo transcrito:** \`${result.outputPath}\``,
+    `- **Motor:** \`faster-whisper\` (${result.model || "large-v3"}, ${result.device || "auto"}) · idioma \`${result.language || "es"}\` · duración ${Math.round(result.durationSec || 0)}s · cómputo ${Number(result.elapsedSec || 0).toFixed(1)}s`,
+    "",
+    body,
+  ].join("\n");
+}
+
+/**
+ * Creates the native non-blocking transcription tools (`thiscloud_transcribe_media` &
+ * `thiscloud_transcribe_status`) registered by `thiscloud-herdr-tui-sync.js`.
+ */
+export function createTranscriptionTools({
+  getAgentDir,
+  getSessionId,
+  sendMessage,
+  startJob = startBackgroundTranscriptionJob,
+  readStatus = readTranscribeJobStatus,
+  listJobs = listSessionTranscribeJobs,
+}) {
+  const transcribeMediaTool = {
+    name: "thiscloud_transcribe_media",
+    label: "Transcribir audio o video (GPU/local)",
+    exposure: "direct",
+    defaultActive: true,
+    description:
+      "Starts a non-blocking local audio or video transcription job using Thiscloud Mod Herdr's native faster-whisper (large-v3 GPU/CUDA with automatic CPU fallback) engine. Returns immediately with jobId, statusPath, and outputPath so the orchestrator can keep conversing freely while Herdr displays a live ETA indicator. When finished, the completed transcript is delivered back to the session automatically.",
+    promptSnippet:
+      "Transcribe attached audio or video files locally in the background (non-blocking, with live ETA in Herdr)",
+    promptGuidelines: [
+      "When the user asks to transcribe an attached [Audio N] or [Video N] (or any local audio/video file), call `thiscloud_transcribe_media` immediately.",
+      "`thiscloud_transcribe_media` runs asynchronously in the background so you can reply immediately and keep chatting with the user without blocking; you will receive the finished transcript automatically via a follow-up message.",
+      "Use `thiscloud_transcribe_status` only if the user asks for current progress or to re-read an already completed transcript.",
+    ],
+    parameters: {
+      type: "object",
+      properties: {
+        filePath: {
+          type: "string",
+          description: "Absolute path to the audio or video file to transcribe.",
+        },
+        label: {
+          type: "string",
+          description: "Human label shown in Herdr ETA bar (e.g., 'Audio 1', 'Video 1').",
+        },
+        language: {
+          type: "string",
+          description: "BCP-47 language code (default 'es') or 'auto' for auto-detection.",
+        },
+        model: {
+          type: "string",
+          description: "Whisper model name (default 'large-v3').",
+        },
+        outputPath: {
+          type: "string",
+          description: "Optional custom output Markdown path for the transcript.",
+        },
+      },
+      required: ["filePath"],
+      additionalProperties: false,
+    },
+    async execute(_toolCallId, params) {
+      const filePath = typeof params?.filePath === "string" ? params.filePath.trim() : "";
+      if (!filePath) {
+        return {
+          content: [{ type: "text", text: "Error: `filePath` es requerido para transcribir." }],
+          details: { ok: false, error: "missing_file_path" },
+        };
+      }
+      const agentDir = getAgentDir();
+      const sessionId = getSessionId() || "global";
+      const started = startJob(
+        {
+          agentDir,
+          sessionId,
+          inputPath: filePath,
+          outputPath: typeof params?.outputPath === "string" && params.outputPath.trim()
+            ? params.outputPath.trim()
+            : null,
+          label: typeof params?.label === "string" && params.label.trim() ? params.label.trim() : null,
+          language: typeof params?.language === "string" && params.language.trim() ? params.language.trim() : "es",
+          model: typeof params?.model === "string" && params.model.trim() ? params.model.trim() : "large-v3",
+        },
+        {
+          onComplete: (result) => {
+            if (typeof sendMessage === "function") {
+              try {
+                sendMessage(
+                  {
+                    customType: "thiscloud-transcription-result",
+                    content: buildTranscriptionCompletionMessage(result),
+                    display: true,
+                    details: result,
+                  },
+                  { triggerTurn: true, deliverAs: "followUp" },
+                );
+              } catch {
+                // Ignore if session already closed.
+              }
+            }
+          },
+        },
+      );
+
+      if (!started?.ok) {
+        return {
+          content: [{ type: "text", text: `Error al iniciar la transcripción: ${started?.error || "desconocido"}` }],
+          details: started || { ok: false },
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: [
+              `Transcripción iniciada en segundo plano para **${started.label}** (job \`${started.jobId}\`).`,
+              `- Estado y ETA en vivo: \`${started.statusPath}\``,
+              `- Transcripción final: \`${started.outputPath}\``,
+              "Podés responderle al usuario inmediatamente y seguir conversando; cuando termine llegará el resultado automáticamente.",
+            ].join("\n"),
+          },
+        ],
+        details: started,
+      };
+    },
+  };
+
+  const transcribeStatusTool = {
+    name: "thiscloud_transcribe_status",
+    label: "Estado de transcripciones",
+    exposure: "direct",
+    defaultActive: true,
+    description:
+      "Checks live progress, ETA, or final output path of active or recent background transcription jobs for this session.",
+    promptSnippet: "Check progress/ETA or output of background audio/video transcription jobs",
+    parameters: {
+      type: "object",
+      properties: {
+        jobId: {
+          type: "string",
+          description: "Optional specific jobId to inspect; omit to list all session transcription jobs.",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(_toolCallId, params) {
+      const agentDir = getAgentDir();
+      const sessionId = getSessionId() || "global";
+      const jobs = listJobs(agentDir, sessionId);
+      const targetId = typeof params?.jobId === "string" && params.jobId.trim() ? params.jobId.trim() : null;
+      const filtered = targetId ? jobs.filter((j) => j.jobId === targetId) : jobs;
+      if (!filtered.length) {
+        return {
+          content: [{ type: "text", text: "No hay trabajos de transcripción registrados en esta sesión." }],
+          details: { jobs: [] },
+        };
+      }
+      const lines = filtered.map((j) => {
+        const refreshed = j.statusPath ? readStatus(j.statusPath) || j : j;
+        const eta = Number.isFinite(Number(refreshed.etaSec)) ? `, ETA ~${Math.round(Number(refreshed.etaSec))}s` : "";
+        return `- [${refreshed.jobId}] ${refreshed.label}: ${refreshed.status} (${refreshed.percent ?? 0}%${eta}) -> ${refreshed.outputPath}`;
+      });
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: { jobs: filtered },
+      };
+    },
+  };
+
+  return [transcribeMediaTool, transcribeStatusTool];
+}
+
+export function removeEmptyDirSafe(dirPath) {
+  if (!dirPath) return false;
+  try {
+    const entries = fs.readdirSync(dirPath);
+    if (entries.length === 0) {
+      fs.rmdirSync(dirPath);
+      return true;
+    }
+  } catch {
+    // Ignore missing or busy directories.
+  }
+  return false;
+}
+
+/**
+ * Removes orphaned empty per-session directories under `desktop/thiscloud-inbox/` and
+ * `desktop/thiscloud-outbox/` (skipping `activeSlug`) so closed sessions leave zero clutter.
+ */
+export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
+  if (!desktopDir) return 0;
+  let removed = 0;
+  for (const sub of ["thiscloud-inbox", "thiscloud-outbox"]) {
+    const root = path.join(desktopDir, sub);
+    let entries;
+    try {
+      entries = fs.readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (activeSlug && name === activeSlug) continue;
+      if (removeEmptyDirSafe(path.join(root, name))) {
+        removed += 1;
+      }
+    }
+  }
+  // Sweep stale provider login dirs and immediately unlink any stray response.json secret files.
+  const providersRoot = path.join(desktopDir, "thiscloud-providers");
+  try {
+    const nowMs = Date.now();
+    for (const name of fs.readdirSync(providersRoot)) {
+      const runDir = path.join(providersRoot, name);
+      try {
+        const st = fs.statSync(runDir);
+        if (!st.isDirectory()) continue;
+        const statePath = path.join(runDir, "state.json");
+        let stale = nowMs - st.mtimeMs > 15 * 60 * 1000;
+        if (!stale && fs.existsSync(statePath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+            if (parsed?.finished) stale = true;
+          } catch {
+            stale = true;
+          }
+        }
+        if (stale) {
+          const resp = path.join(runDir, "response.json");
+          if (fs.existsSync(resp)) {
+            try { fs.unlinkSync(resp); } catch { /* ignore */ }
+          }
+          fs.rmSync(runDir, { recursive: true, force: true });
+          removed += 1;
+        }
+      } catch {
+        // Ignore transient cleanup errors.
+      }
+    }
+  } catch {
+    // No providers dir yet.
+  }
+  return removed;
+}
+
 export default function thiscloudHerdrTuiSync(pi) {
+  const agentDir = resolveAgentDir();
+  let activeSessionId = null;
+  let activeSessionCtx = null;
+
+  // Register native non-blocking audio/video transcription tools unconditionally
+  // so anyone installing Thiscloud Mod Herdr gets native local transcription out of the box.
+  if (typeof pi?.registerTool === "function") {
+    const tools = createTranscriptionTools({
+      getAgentDir: () => agentDir,
+      getSessionId: () => activeSessionId,
+      sendMessage: typeof pi.sendMessage === "function" ? (msg, opts) => pi.sendMessage(msg, opts) : null,
+    });
+    for (const tool of tools) {
+      pi.registerTool(tool);
+    }
+  }
+
   if (!isRunningInsideHerdr(process.env)) {
+    pi.on?.("session_start", (_event, ctx) => {
+      try {
+        activeSessionId = ctx?.sessionManager?.getSessionId?.() ?? null;
+      } catch {
+        activeSessionId = null;
+      }
+    });
     return;
   }
 
-  const agentDir = resolveAgentDir();
   const desktopDir = path.join(agentDir, "desktop");
   const statePath = path.join(desktopDir, "herdr-panel-state.json");
   const controller = createHerdrSidebarController();
@@ -764,13 +1615,150 @@ export default function thiscloudHerdrTuiSync(pi) {
   let pollTimer = null;
   let inboxWatcher = null;
   let inboxPollTimer = null;
-  let activeSessionId = null;
   let activeInboxDir = null;
   let activeOutboxDir = null;
   let lastMtimeMs = -1;
+  const inFlightInbox = new Set();
+
+  const applyLivePermissionMode = async (mode, persist = true) => {
+    const adapter = await discoverGentleYoloAdapter(pi, activeSessionCtx);
+    if (!adapter) {
+      return { ok: false, code: "adapter_unavailable", error: "Gentle Shell permission adapter no disponible" };
+    }
+    try {
+      const applied = await adapter.setMode(mode);
+      if (!applied) {
+        return { ok: false, code: "denied", error: "No se pudo aplicar el modo en esta sesión" };
+      }
+      let persisted = false;
+      if (persist && typeof adapter.saveDefault === "function") {
+        try {
+          persisted = Boolean(await adapter.saveDefault(mode));
+        } catch {
+          persisted = false;
+        }
+      }
+      const snap = typeof adapter.readSnapshot === "function" ? await adapter.readSnapshot().catch(() => null) : null;
+      return {
+        ok: true,
+        mode: snap?.mode ?? mode,
+        defaultMode: snap?.defaultMode ?? (persisted ? mode : undefined),
+        persisted,
+      };
+    } finally {
+      try { adapter.dispose?.(); } catch { /* ignore */ }
+    }
+  };
+
+  const applyLiveThinkingLevel = async (level) => {
+    if (typeof pi?.setThinkingLevel !== "function") {
+      return { ok: false, code: "unsupported", error: "pi.setThinkingLevel no disponible" };
+    }
+    pi.setThinkingLevel(level);
+    const effective = typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : level;
+    try {
+      activeSessionCtx?.ui?.requestRender?.();
+    } catch {
+      // Best-effort UI refresh.
+    }
+    return {
+      ok: true,
+      requested: level,
+      level: typeof effective === "string" && effective ? effective : level,
+    };
+  };
+
+  const applyLiveModel = async (provider, modelId) => {
+    if (typeof pi?.setModel !== "function") {
+      return { ok: false, code: "unsupported", error: "pi.setModel no disponible" };
+    }
+    const registry = activeSessionCtx?.modelRegistry;
+    let model = typeof registry?.find === "function" ? registry.find(provider, modelId) : null;
+    if (!model && typeof registry?.getAvailable === "function") {
+      try {
+        const available = registry.getAvailable();
+        if (Array.isArray(available)) {
+          model = available.find((m) => m && m.provider === provider && m.id === modelId) ?? null;
+        }
+      } catch {
+        model = null;
+      }
+    }
+    if (!model) {
+      return { ok: false, code: "model_not_found", error: `Modelo no disponible: ${provider}/${modelId}` };
+    }
+    const switched = await pi.setModel(model);
+    if (!switched) {
+      return { ok: false, code: "no_auth", error: `Sin credenciales válidas para ${provider}/${modelId}` };
+    }
+    if (activeSessionId) {
+      writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+    }
+    try {
+      activeSessionCtx?.ui?.requestRender?.();
+    } catch {
+      // Best-effort UI refresh.
+    }
+    return {
+      ok: true,
+      provider: model.provider,
+      modelId: model.id,
+      name: model.name || model.id,
+    };
+  };
+
+  const applyClearSessionProfile = async () => {
+    const service = await discoverGentleProfilesService(pi, activeSessionCtx);
+    if (!service || typeof service.clear !== "function") {
+      return { ok: false, code: "profiles_unavailable", error: "Servicio de perfiles no disponible en esta sesión" };
+    }
+    try {
+      const res = await service.clear();
+      const status = res?.status ?? "not_cleared";
+      if (status !== "cleared" && status !== "unchanged") {
+        return { ok: false, code: status, error: `No se pudo limpiar el perfil (${status})` };
+      }
+      if (activeSessionId) {
+        writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+      }
+      return { ok: true, status };
+    } finally {
+      try { service.dispose(); } catch { /* ignore */ }
+    }
+  };
+
+  const applyReloadCredentials = async () => {
+    const registry = activeSessionCtx?.modelRegistry;
+    if (typeof registry?.refresh === "function") {
+      try {
+        await registry.refresh({ allowNetwork: false });
+      } catch {
+        // Still rewrite catalog from current registry state.
+      }
+    }
+    if (activeSessionId) {
+      writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+    }
+    try {
+      activeSessionCtx?.ui?.requestRender?.();
+    } catch {
+      // Best-effort UI refresh.
+    }
+    const availableCount = (() => {
+      try {
+        const list = registry?.getAvailable?.();
+        return Array.isArray(list) ? list.length : 0;
+      } catch {
+        return 0;
+      }
+    })();
+    return { ok: true, availableCount };
+  };
+
+  let permissionActionQueue = Promise.resolve();
 
   const drainComposerInbox = () => {
-    if (!activeInboxDir || typeof pi?.sendUserMessage !== "function") return;
+    if (!activeInboxDir) return;
     let entries;
     try {
       entries = fs.readdirSync(activeInboxDir);
@@ -779,8 +1767,113 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
     const jsonFiles = entries.filter((name) => name.endsWith(".json")).sort();
     for (const file of jsonFiles) {
+      const fullPath = path.join(activeInboxDir, file);
+      if (inFlightInbox.has(fullPath)) continue;
+      let schema = null;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+        schema = parsed?.schema ?? null;
+      } catch {
+        // Let processor clean up invalid JSON.
+      }
+      if (schema === THISCLOUD_SET_PERMISSION_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processPermissionModeActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyLivePermissionMode,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (schema === THISCLOUD_SET_THINKING_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processThinkingLevelActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyLiveThinkingLevel,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (schema === THISCLOUD_SET_MODEL_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processSetModelActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyLiveModel,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (schema === THISCLOUD_CLEAR_PROFILE_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processClearProfileActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyClearSessionProfile,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (schema === THISCLOUD_RELOAD_CREDENTIALS_SCHEMA) {
+        inFlightInbox.add(fullPath);
+        const outboxDirSnapshot = activeOutboxDir;
+        const sessionIdSnapshot = activeSessionId;
+        permissionActionQueue = permissionActionQueue
+          .then(() =>
+            processReloadCredentialsActionFile(
+              fullPath,
+              outboxDirSnapshot,
+              sessionIdSnapshot,
+              applyReloadCredentials,
+            ),
+          )
+          .catch(() => null)
+          .finally(() => {
+            inFlightInbox.delete(fullPath);
+          });
+        continue;
+      }
+      if (typeof pi?.sendUserMessage !== "function") continue;
       processComposerSubmitFile(
-        path.join(activeInboxDir, file),
+        fullPath,
         activeOutboxDir,
         activeSessionId,
         (content, opts) => pi.sendUserMessage(content, opts),
@@ -797,6 +1890,11 @@ export default function thiscloudHerdrTuiSync(pi) {
       clearInterval(inboxPollTimer);
       inboxPollTimer = null;
     }
+    if (activeSessionId) {
+      removeSessionModelsCatalog(desktopDir, activeSessionId);
+    }
+    removeEmptyDirSafe(activeInboxDir);
+    removeEmptyDirSafe(activeOutboxDir);
     activeSessionId = null;
     activeInboxDir = null;
     activeOutboxDir = null;
@@ -806,12 +1904,13 @@ export default function thiscloudHerdrTuiSync(pi) {
     stopComposerInbox();
     const slug = sessionSlugForInbox(sessionId);
     if (!slug) return;
+    sweepStaleComposerDirs(desktopDir, slug);
     activeSessionId = sessionId;
     activeInboxDir = path.join(desktopDir, "thiscloud-inbox", slug);
     activeOutboxDir = path.join(desktopDir, "thiscloud-outbox", slug);
     try {
-      fs.mkdirSync(activeInboxDir, { recursive: true });
-      fs.mkdirSync(activeOutboxDir, { recursive: true });
+      fs.mkdirSync(activeInboxDir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(activeOutboxDir, { recursive: true, mode: 0o700 });
     } catch {
       return;
     }
@@ -882,10 +1981,14 @@ export default function thiscloudHerdrTuiSync(pi) {
   };
 
   pi.on("session_start", (_event, ctx) => {
+    activeSessionCtx = ctx ?? null;
     const sid = (() => {
       try { return ctx?.sessionManager?.getSessionId?.() ?? null; } catch { return null; }
     })();
-    if (sid) startComposerInbox(sid);
+    if (sid) {
+      startComposerInbox(sid);
+      writeSessionModelsCatalog(desktopDir, sid, ctx);
+    }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
     startWatching();
     ctx.ui.setWidget(
@@ -910,7 +2013,15 @@ export default function thiscloudHerdrTuiSync(pi) {
     );
   });
 
+  pi.on("model_select", (_event, ctx) => {
+    if (ctx) activeSessionCtx = ctx;
+    if (activeSessionId) {
+      writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+    }
+  });
+
   pi.on("session_shutdown", () => {
+    activeSessionCtx = null;
     stopWatching();
     stopComposerInbox();
     controller.dispose();

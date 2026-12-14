@@ -2,6 +2,9 @@ import { div, image, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Popup, Textarea } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
 import { renderAutocompletePopup } from "./autocomplete-view.js";
+import { ATTACH_MENU_OPTIONS } from "./attachments-model.js";
+import { resolvePermissionModeVisual } from "./permissions-model.js";
+import { resolveProviderColor, splitQualifiedModel } from "./model-picker-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -155,7 +158,12 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
  * in the top-right corner) and an integrated 1-line ID footer (`#1` pill + `Imagen 1` /
  * `Doc 1` / `Video 1`) below so nothing obscures the image and the tray hugs its content.
  */
-function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttachment }) {
+function renderAttachmentPreviewStrip(
+  attachments,
+  t,
+  warnColor,
+  { onRemoveAttachment, onTranscribeAttachment },
+) {
   const items = Array.isArray(attachments) ? attachments : [];
   if (!items.length) return div();
 
@@ -195,11 +203,15 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
           .child("×");
 
         const isImage = item.kind === "image" && Boolean(item.previewRelPath);
+        const isAudio = item.kind === "audio";
         const isVideo = item.kind === "video";
-        const pillBg = isVideo ? warnColor : (t.accent ?? t.selected);
+        const audioColor = t.done ?? "#4ade80";
+        const pillBg = isVideo ? warnColor : isAudio ? audioColor : (t.accent ?? t.selected);
         const iconPath = isVideo
           ? "mods/thiscloud-gentle-panel/icons/video.svg"
-          : "mods/thiscloud-gentle-panel/icons/file-doc.svg";
+          : isAudio
+            ? "mods/thiscloud-gentle-panel/icons/audio.svg"
+            : "mods/thiscloud-gentle-panel/icons/file-doc.svg";
 
         const previewTop = isImage
           ? div()
@@ -221,7 +233,7 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
               .items_center()
               .justify_center()
               .bg(t.background)
-              .child(svg(iconPath).size(22).flex_none().text_color(pillBg))
+              .child(svg(iconPath).size(23).flex_none().text_color(pillBg))
               .child(
                 div()
                   .w_full()
@@ -231,8 +243,26 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
                   .text_color(t.foreground)
                   .child(item.name),
               )
-              .when(isVideo, (el) =>
-                el.child(div().text_size(9).text_color(t.dim).child("enlace / ruta")),
+              .when(isAudio || isVideo, (el) =>
+                el.child(
+                  div()
+                    .id(`composer-att-transcribe-${item.uid}`)
+                    .px(7)
+                    .py(1.5)
+                    .rounded(6)
+                    .bg(t.raised ?? t.hover)
+                    .border(1)
+                    .border_color(pillBg)
+                    .text_size(9)
+                    .font_semibold()
+                    .text_color(pillBg)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(pillBg).text_color(t.background))
+                    .tooltip(`Transcribir ${item.label} en GPU en segundo plano (sin bloquear el chat)`)
+                    .on_mouse_down("left", stopMouseDown)
+                    .on_click((_e, cx) => onTranscribeAttachment?.(item, cx))
+                    .child("Transcribir"),
+                ),
               )
               .child(div().absolute().top(4).right(4).child(removeBtn));
 
@@ -285,6 +315,375 @@ function renderAttachmentPreviewStrip(attachments, t, warnColor, { onRemoveAttac
 }
 
 /**
+ * Renders the floating dropdown menu anchored directly above the paperclip button
+ * with dedicated icon options for Image, Audio, and Video.
+ */
+export function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
+  const colorByKind = {
+    image: t.accent ?? t.selected,
+    audio: doneColor,
+    video: warnColor,
+  };
+
+  return v_flex()
+    .id("thiscloud-composer-attach-menu")
+    .w_full()
+    .p(6)
+    .gap(2)
+    .rounded(12)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_md()
+    .child(
+      div()
+        .px(8)
+        .py(3)
+        .text_size(10)
+        .font_semibold()
+        .text_color(t.dim)
+        .child("Adjuntar archivo"),
+    )
+    .children(
+      ATTACH_MENU_OPTIONS.map((opt) => {
+        const iconColor = colorByKind[opt.kind] ?? (t.accent ?? t.foreground);
+        return h_flex()
+          .id(`composer-attach-opt-${opt.kind}`)
+          .w_full()
+          .px(8)
+          .py(6)
+          .gap(9)
+          .items_center()
+          .rounded(8)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onPickKind?.(opt.kind, cx))
+          .child(
+            div()
+              .size(26)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(7)
+              .bg(t.raised ?? t.background)
+              .text_color(iconColor)
+              .child(svg(opt.icon).size(16)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(1)
+              .child(
+                div()
+                  .text_size(12)
+                  .font_medium()
+                  .text_color(t.foreground)
+                  .child(opt.label),
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(9.5)
+                  .text_color(t.dim)
+                  .child(opt.subtitle),
+              ),
+          );
+      }),
+    );
+}
+
+/**
+ * Renders live background transcription jobs (audio/video) with real-time progress bar
+ * and remaining ETA directly above the composer so conversation keeps flowing unblocked.
+ */
+function renderTranscriptionProgressStrip(
+  transcriptionBanner,
+  t,
+  doneColor,
+  warnColor,
+  dangerColor,
+  { onDismissTranscribe, onCopyTranscribeOutput },
+) {
+  const jobs = Array.isArray(transcriptionBanner?.jobs) ? transcriptionBanner.jobs : [];
+  if (!jobs.length) return div();
+
+  return v_flex()
+    .id("thiscloud-composer-transcribe-strip")
+    .w_full()
+    .max_w(736)
+    .gap(6)
+    .children(
+      jobs.map((job) => {
+        const accent = job.isError
+          ? dangerColor
+          : job.isDone
+            ? doneColor
+            : job.mediaKind === "video"
+              ? warnColor
+              : (t.accent ?? t.selected);
+        const iconPath =
+          job.mediaKind === "video"
+            ? "mods/thiscloud-gentle-panel/icons/video.svg"
+            : "mods/thiscloud-gentle-panel/icons/audio.svg";
+        const barWidthPx = Math.max(8, Math.round((Math.min(100, Math.max(0, job.percent)) / 100) * 140));
+
+        return h_flex()
+          .id(`composer-transcribe-job-${job.jobId}`)
+          .w_full()
+          .px(10)
+          .py(7)
+          .gap(9)
+          .items_center()
+          .rounded(12)
+          .border(1)
+          .border_color(job.isActive ? accent : t.border)
+          .bg(t.popover ?? t.chrome ?? t.background)
+          .shadow_md()
+          .child(
+            div()
+              .size(24)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(7)
+              .bg(t.raised ?? t.background)
+              .text_color(accent)
+              .child(svg(iconPath).size(15)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(2)
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(
+                    div()
+                      .truncate()
+                      .text_size(11.5)
+                      .font_semibold()
+                      .text_color(t.foreground)
+                      .child(job.isDone ? `✓ ${job.label} transcrito` : `Transcribiendo ${job.label}`),
+                  )
+                  .when(Boolean(job.deviceBadge), (el) =>
+                    el.child(
+                      div()
+                        .flex_none()
+                        .px(4.5)
+                        .py(0.5)
+                        .rounded(4)
+                        .bg(t.raised ?? t.hover)
+                        .text_size(9)
+                        .font_semibold()
+                        .text_color(accent)
+                        .child(job.deviceBadge),
+                    ),
+                  )
+                  .when(Boolean(job.timeRangeText), (el) =>
+                    el.child(
+                      div()
+                        .flex_none()
+                        .text_size(10)
+                        .text_color(t.dim)
+                        .child(job.timeRangeText),
+                    ),
+                  ),
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(10)
+                  .text_color(job.isError ? dangerColor : t.muted)
+                  .child(
+                    job.isError
+                      ? (job.error || "Error al transcribir")
+                      : job.isDone
+                        ? `${job.fileName} · listo para el orquestador`
+                        : `${job.fileName} · ${job.etaText}`,
+                  ),
+              ),
+          )
+          .when(job.isActive, (row) =>
+            row.child(
+              h_flex()
+                .flex_none()
+                .gap(7)
+                .items_center()
+                .child(
+                  div()
+                    .w(140)
+                    .h(6)
+                    .rounded(3)
+                    .overflow_hidden()
+                    .bg(t.raised ?? t.hover)
+                    .child(div().w(barWidthPx).h(6).rounded(3).bg(accent)),
+                )
+                .child(
+                  div()
+                    .w(32)
+                    .text_right()
+                    .text_size(10.5)
+                    .font_semibold()
+                    .text_color(accent)
+                    .child(job.percentText),
+                ),
+            ),
+          )
+          .when(job.isDone && Boolean(job.outputPath), (row) =>
+            row.child(
+              div()
+                .id(`composer-transcribe-copy-${job.jobId}`)
+                .flex_none()
+                .px(7)
+                .py(3)
+                .rounded(7)
+                .bg(t.raised ?? t.hover)
+                .text_size(10)
+                .font_medium()
+                .text_color(doneColor)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .tooltip(`Copiar ruta de transcripción (${job.outputPath})`)
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onCopyTranscribeOutput?.(job.outputPath, cx))
+                .child("Copiar .md"),
+            ),
+          )
+          .when(!job.isActive, (row) =>
+            row.child(
+              div()
+                .id(`composer-transcribe-dismiss-${job.jobId}`)
+                .size(20)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(6)
+                .text_size(12)
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .tooltip("Ocultar aviso")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onDismissTranscribe?.(job.jobId, cx))
+                .child("×"),
+            ),
+          );
+      }),
+    );
+}
+
+/**
+ * Renders the pixel-faithful `PERMISOS` popover matching `gentle-shell-gpui`
+ * (`crates/app/src/features/session/view/permissions.rs`):
+ * width 340px, 6px padding, uppercase `PERMISOS` header, 4 mode rows with 28×28
+ * soft-tinted rounded icon tiles, active surface highlight + accent checkmark,
+ * and persistence footer.
+ */
+export function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
+  const pm = permissionsModel ?? {};
+  const modes = Array.isArray(pm.modes) ? pm.modes : [];
+  const activeRowId = pm.activeRowId ?? pm.currentId ?? "normal";
+
+  return v_flex()
+    .id("thiscloud-composer-permissions-menu")
+    .w_full()
+    .p(6)
+    .gap(2)
+    .rounded(14)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_md()
+    .child(
+      div()
+        .px(10)
+        .pt(6)
+        .pb(4)
+        .text_size(11)
+        .font_semibold()
+        .text_color(t.dim)
+        .child("PERMISOS"),
+    )
+    .children(
+      modes.map((mode) => {
+        const vis = resolvePermissionModeVisual(mode.id, t);
+        const isCurrent = activeRowId === mode.id;
+        return h_flex()
+          .id(`composer-perm-opt-${mode.id}`)
+          .w_full()
+          .px(10)
+          .py(9)
+          .gap(12)
+          .items_center()
+          .rounded(10)
+          .cursor_pointer()
+          .when(isCurrent, (el) => el.bg(t.hover))
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onPickMode?.(mode.id, cx))
+          .child(
+            div()
+              .size(30)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(8)
+              .bg(vis.tileBg)
+              .text_color(vis.color)
+              .child(svg(vis.icon).size(17)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(2)
+              .child(
+                div()
+                  .text_size(13)
+                  .font_semibold()
+                  .text_color(t.foreground)
+                  .child(mode.label),
+              )
+              .child(
+                div()
+                  .text_size(12)
+                  .text_color(t.muted)
+                  .child(mode.description),
+              ),
+          )
+          .when(isCurrent, (el) =>
+            el.child(
+              div()
+                .flex_none()
+                .text_color(t.accent ?? t.foreground)
+                .child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(16)),
+            ),
+          );
+      }),
+    )
+    .child(
+      div()
+        .mt(4)
+        .px(10)
+        .pt(8)
+        .pb(4)
+        .border_t_1()
+        .border_color(t.border)
+        .text_size(11)
+        .text_color(t.dim)
+        .child(pm.footerText || "Se aplica ahora a esta conversación y a las nuevas."),
+    );
+}
+
+/**
  * Renders the centered, proportional Herdr Chat Composer bar with full-height 3D mascot avatar,
  * PI Voice To Text mic control (`F8`), `Ctrl+Enter`/`Enter` submission, and `/`, `@`, `!` indicators.
  */
@@ -296,6 +695,11 @@ export function renderComposerBar(
     voice,
     autocomplete,
     attachments = [],
+    attachMenuOpen = false,
+    permissionsModel = null,
+    permissionsMenuOpen = false,
+    effortModel = null,
+    transcriptionBanner = null,
     textareaState,
     hasText,
     focused,
@@ -303,10 +707,21 @@ export function renderComposerBar(
     onSubmit,
     onStop,
     onOpenContextPopover,
+    onOpenPlanLimits,
+    onOpenEffort,
+    onOpenModelPicker,
     onOpenChanges,
     onPlusClick,
     onAttachClick,
+    onAttachPickKind,
+    onCloseAttachMenu,
+    onPermissionsClick,
+    onPickPermissionMode,
+    onClosePermissionsMenu,
     onRemoveAttachment,
+    onTranscribeAttachment,
+    onDismissTranscribe,
+    onCopyTranscribeOutput,
     onDropPaths,
     onAutocompletePick,
     onMascotClick,
@@ -333,7 +748,8 @@ export function renderComposerBar(
   const isShellMode = liveText.startsWith("!");
   const voiceActive = Boolean(voice && voice.state && voice.state !== "idle" && voice.state !== "error");
   const acOpen = Boolean(autocomplete?.open && Array.isArray(autocomplete.items) && autocomplete.items.length > 0);
-  const hasAboveContent = acOpen || hasAttachments;
+  const hasTranscriptionBanner = Boolean(transcriptionBanner?.hasVisible);
+  const hasAboveContent = acOpen || hasAttachments || hasTranscriptionBanner;
 
   const card = v_flex()
     .id("thiscloud-composer-card")
@@ -372,6 +788,14 @@ export function renderComposerBar(
           const mod = e?.modifiers ?? {};
           const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
 
+          if (key === "escape" && permissionsMenuOpen) {
+            onClosePermissionsMenu?.(cx);
+            return;
+          }
+          if (key === "escape" && attachMenuOpen) {
+            onCloseAttachMenu?.(cx);
+            return;
+          }
           if (key === "f8") {
             cx.stop_propagation();
             onVoiceToggle?.(cx);
@@ -426,7 +850,7 @@ export function renderComposerBar(
         .flex_none()
         .items_center()
         .gap(7)
-        // #2 Commands action button (replaces legacy `+` icon)
+        // Left toolbar group: Commands, Paperclip, Voice (preserved) + Model, Effort, Plan Limits (Gentle GPUI layout)
         .child(
           div()
             .id("composer-plus-btn")
@@ -444,7 +868,7 @@ export function renderComposerBar(
             .on_click((_e, cx) => onPlusClick?.(cx))
             .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(19)),
         )
-        // Paperclip attachment button (images, documents, video links)
+        // Paperclip attachment button (opens native Herdr `popup` overlay right above the clip)
         .child(
           div()
             .id("composer-attach-btn")
@@ -458,10 +882,12 @@ export function renderComposerBar(
             .cursor_pointer()
             .text_color(hasAttachments ? (t.accent ?? t.foreground) : t.muted)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip("Adjuntar imágenes, documentos o videos (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((_e, cx) => onAttachClick?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(18))
+            .tooltip("Adjuntar imagen, audio o video (también podés pegar imágenes con Ctrl+V o arrastrar archivos)")
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onAttachClick?.(e, cx);
+            })
+            .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(19))
             .when(hasAttachments, (el) =>
               el.child(
                 div()
@@ -495,8 +921,80 @@ export function renderComposerBar(
             .tooltip(voiceActive ? "Detener dictado (F8 / Enter · Esc cancelar)" : "Dictado por voz — PI Voice To Text (F8)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onVoiceToggle?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(18)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(19)),
         )
+        // Model indicator (dot + model name + chevron, clickable to open Model Picker & Profiles)
+        .child((() => {
+          const { provider } = splitQualifiedModel(model.sessionInfo?.model ?? "");
+          const dotColor = resolveProviderColor(provider, t);
+          return h_flex()
+            .id("composer-model-pill")
+            .px(7)
+            .py(3.5)
+            .gap(6)
+            .items_center()
+            .rounded(8)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.raised ?? t.hover))
+            .tooltip(`${model.sessionInfo.model} · Clic para elegir modelo o gestionar perfiles`)
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenModelPicker?.(e, cx);
+            })
+            .child(div().size(8).rounded(4).flex_none().bg(dotColor))
+            .child(div().text_size(12.5).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
+            .child(div().text_size(11).text_color(t.muted).child("▾"));
+        })())
+        // Reasoning effort selector trigger (opens "ESFUERZO" slider popover)
+        .child((() => {
+          const effIcon = effortModel?.icon ?? "mods/thiscloud-gentle-panel/icons/bulb.svg";
+          const effName = effortModel?.name ?? model.effortLabel;
+          const effTip = effortModel?.tooltip ?? `Esfuerzo de razonamiento: ${effName}`;
+          return h_flex()
+            .id("composer-effort-pill")
+            .px(7)
+            .py(3.5)
+            .gap(5)
+            .items_center()
+            .rounded(8)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.raised ?? t.hover).text_color(t.foreground))
+            .tooltip(`${effTip} · Clic para ajustar`)
+            .text_color(t.muted)
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenEffort?.(e, cx);
+            })
+            .child(svg(effIcon).size(17))
+            .child(div().text_size(12.5).text_color(t.muted).child(effName));
+        })())
+        // Plan usage limits gauge percentage (clickable — opens "Límites de uso del plan" popover)
+        .when(Boolean(model.planLimits?.hasWindows), (el) => {
+          const planTone = model.planLimits.tone === "danger"
+            ? dangerColor
+            : model.planLimits.tone === "warning"
+              ? warnColor
+              : t.muted;
+          return el.child(
+            h_flex()
+              .id("composer-plan-limits-pill")
+              .px(8)
+              .py(3.5)
+              .gap(6)
+              .items_center()
+              .rounded(8)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.raised ?? t.hover))
+              .tooltip(`${model.planLimits.tooltip} · Clic para ver límites del plan`)
+              .text_color(planTone)
+              .on_mouse_down("left", (e, cx) => {
+                cx.stop_propagation();
+                onOpenPlanLimits?.(e, cx);
+              })
+              .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(17))
+              .child(div().text_size(12.5).font_medium().text_color(planTone).child(model.planLimits.triggerLabel || model.planLimits.percentLabel)),
+          );
+        })
         // Live Voice recording/transcribing status pill
         .when(voiceActive, (el) =>
           el.child(
@@ -506,7 +1004,7 @@ export function renderComposerBar(
               .py(3)
               .gap(6)
               .min_w(0)
-              .max_w(240)
+              .max_w(220)
               .items_center()
               .rounded(8)
               .bg(t.raised ?? t.hover)
@@ -545,7 +1043,7 @@ export function renderComposerBar(
               .py(2.5)
               .gap(5)
               .min_w(0)
-              .max_w(200)
+              .max_w(180)
               .items_center()
               .rounded(7)
               .bg(t.raised ?? t.hover)
@@ -565,82 +1063,43 @@ export function renderComposerBar(
               ),
           ),
         )
-        .child(div().flex_1())
-        // Dirty changes + YOLO badges
-        .when(model.changesCount > 0, (el) =>
-          el.child(
-            h_flex()
-              .id("composer-changes-pill")
-              .px(6)
-              .py(3)
-              .items_center()
-              .rounded(7)
-              .cursor_pointer()
-              .tooltip(`${model.changesCount} archivos modificados — abrir Diff Inspector`)
-              .hover((s) => s.bg(t.hover))
-              .on_mouse_down("left", stopMouseDown)
-              .on_click((_e, cx) => onOpenChanges?.(cx))
-              .child(div().text_size(12).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
-          ),
-        )
-        .when(model.isYolo, (el) =>
-          el.child(
-            div()
-              .id("composer-yolo-badge")
-              .size(28)
-              .flex_none()
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded(7)
-              .tooltip(model.isSuperYolo ? "SUPER-YOLO activo — sin prompts de permiso" : "YOLO activo")
-              .text_color(dangerColor)
-              .child(svg("mods/thiscloud-gentle-panel/icons/flame.svg").size(18)),
-          ),
-        )
-        // #1 Context ring gauge + Cost trigger
+        .child(div().flex_1().min_w(0))
+        // Right toolbar group: Context ring gauge + rounded Cost pill + circular Send/Stop button
         .child(
-          h_flex()
+          div()
             .id("composer-context-trigger")
-            .px(7)
-            .py(3)
-            .gap(7)
+            .size(28)
+            .flex_none()
+            .flex()
             .items_center()
-            .rounded(7)
+            .justify_center()
+            .rounded(8)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .tooltip(`Contexto: ${model.context.percentLabel} (${model.context.usedLabel} / ${model.context.windowLabel}) · Clic para ver detalles`)
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((e, cx) => onOpenContextPopover?.(e, cx))
-            .child(renderContextRingGauge(model.context.percent, ringColor, t.border))
-            .child(div().text_size(12).font_medium().text_color(t.muted).child(model.costShort)),
-        )
-        // #4 Model + Effort indicators
-        .child(
-          h_flex()
-            .id("composer-model-pill")
-            .px(6)
-            .py(3)
-            .gap(5)
-            .items_center()
-            .rounded(7)
-            .tooltip(model.sessionInfo.model)
-            .child(div().size(7).rounded(3.5).flex_none().bg(warnColor))
-            .child(div().text_size(12).font_medium().text_color(t.foreground).child(model.modelLabel))
-            .child(div().text_size(11).text_color(t.muted).child("▾")),
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenContextPopover?.(e, cx);
+            })
+            .child(renderContextRingGauge(model.context.percent, ringColor, t.border)),
         )
         .child(
           h_flex()
-            .id("composer-effort-pill")
-            .px(5)
-            .py(3)
-            .gap(5)
+            .id("composer-cost-pill")
+            .px(11)
+            .py(4)
+            .flex_none()
             .items_center()
-            .rounded(7)
-            .tooltip(`Esfuerzo de razonamiento: ${model.effortLabel}`)
-            .text_color(t.muted)
-            .child(svg("mods/thiscloud-gentle-panel/icons/bulb.svg").size(17))
-            .child(div().text_size(12).text_color(t.muted).child(model.effortLabel)),
+            .rounded(9)
+            .bg(t.raised ?? t.hover)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip(`Costo de la sesión: ${model.totals.costUsd} · Clic para ver detalles`)
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenContextPopover?.(e, cx);
+            })
+            .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(model.costShort)),
         )
         // #5 Send / Stop circular button
         .child(
@@ -666,9 +1125,78 @@ export function renderComposerBar(
                 model.isWorking
                   ? "mods/thiscloud-gentle-panel/icons/stop.svg"
                   : "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
-              ).size(18),
+              ).size(19),
             ),
         ),
+    );
+
+  // Top-right status strip sitting cleanly above the composer card (matching Gentle GPUI):
+  // `± N` changes + review mode eye indicator + dynamic permission trigger (`PERMISOS`).
+  const activePermId = permissionsModel?.currentId ?? model.permissionMode ?? "normal";
+  const permVis = resolvePermissionModeVisual(activePermId, t);
+  const reviewOn = Boolean(model.reviewMode?.enabled);
+  const topStatusStrip = h_flex()
+    .id("composer-top-status-strip")
+    .w_full()
+    .h(22)
+    .flex_none()
+    .pr(6)
+    .gap(8)
+    .justify_end()
+    .items_center()
+    .when(model.changesCount > 0, (el) =>
+      el.child(
+        h_flex()
+          .id("composer-changes-pill")
+          .px(5)
+          .py(1.5)
+          .items_center()
+          .rounded(6)
+          .cursor_pointer()
+          .tooltip(`${model.changesCount} archivos modificados — abrir Diff Inspector`)
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onOpenChanges?.(cx))
+          .child(div().text_size(12).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
+      ),
+    )
+    .child(
+      div()
+        .id("composer-review-indicator")
+        .size(24)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(6)
+        .tooltip(model.reviewMode?.tooltip ?? "Modo revisión (RDD)")
+        .text_color(reviewOn ? t.muted : (t.accent ?? warnColor))
+        .child(
+          svg(
+            reviewOn
+              ? "mods/thiscloud-gentle-panel/icons/eye.svg"
+              : "mods/thiscloud-gentle-panel/icons/eye-off.svg",
+          ).size(17),
+        ),
+    )
+    .child(
+      div()
+        .id("composer-permissions-btn")
+        .size(24)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(6)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .tooltip(permissionsModel?.tooltip ?? `Permisos: ${permVis.label}`)
+        .text_color(permVis.triggerColor)
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          onPermissionsClick?.(e, cx);
+        })
+        .child(svg(permVis.icon).size(17)),
     );
 
   // Zero-height anchor sitting flush along the top edge of the composer card so
@@ -703,10 +1231,23 @@ export function renderComposerBar(
                     ),
                 ),
               )
+              .when(hasTranscriptionBanner, (col) =>
+                col.child(
+                  renderTranscriptionProgressStrip(
+                    transcriptionBanner,
+                    t,
+                    doneColor,
+                    warnColor,
+                    dangerColor,
+                    { onDismissTranscribe, onCopyTranscribeOutput },
+                  ),
+                ),
+              )
               .when(hasAttachments, (col) =>
                 col.child(
                   renderAttachmentPreviewStrip(attachmentList, t, warnColor, {
                     onRemoveAttachment,
+                    onTranscribeAttachment,
                   }),
                 ),
               ),
@@ -719,19 +1260,28 @@ export function renderComposerBar(
     .id("thiscloud-gentle-composer-root")
     .size_full()
     .px(16)
-    .py(6)
+    .pt(3)
+    .pb(6)
     .justify_center()
     .items_center()
     .bg(t.background)
     .child(
-      h_flex()
+      v_flex()
         .id("thiscloud-composer-shell")
         .w_full()
-        .max_w(860)
+        .max_w(900)
         .h_full()
-        .gap(10)
-        .items_stretch()
-        .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
-        .child(composerColumn),
+        .gap(4)
+        .child(topStatusStrip)
+        .child(
+          h_flex()
+            .w_full()
+            .flex_1()
+            .min_h(0)
+            .gap(10)
+            .items_stretch()
+            .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
+            .child(composerColumn),
+        ),
     );
 }

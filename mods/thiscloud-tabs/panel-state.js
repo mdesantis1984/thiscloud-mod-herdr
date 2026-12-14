@@ -49,6 +49,7 @@ export function buildHerdrPanelState({
   panesList = [],
   savedPanelsMap = {},
   composerActive = false,
+  railVisible = false,
   updatedAt = new Date().toISOString(),
 } = {}) {
   const tabToSpace = new Map();
@@ -74,6 +75,8 @@ export function buildHerdrPanelState({
       let resolved = activePanel ?? null;
       if (ownerSpace && ownerSpace === activeSpaceId) {
         resolved = activePanel ?? null;
+      } else if (railVisible) {
+        resolved = "gentle-shell";
       } else if (ownerSpace && savedPanelsMap && Object.prototype.hasOwnProperty.call(savedPanelsMap, ownerSpace)) {
         const stored = savedPanelsMap[ownerSpace];
         resolved = typeof stored === "string" ? stored : null;

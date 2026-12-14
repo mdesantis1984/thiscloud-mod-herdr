@@ -1,0 +1,157 @@
+/**
+ * Pure model and state-transition helpers for the Gentle GPUI-style right
+ * Activity Rail (`42px`) and single-section drawer in `thiscloud-gentle-panel`.
+ */
+
+export const RAIL_STATE_SHARED_KEY = "thiscloud.rail.state.v1";
+export const RAIL_SECTION_STORAGE_KEY = "thiscloud.rail.activeSection.v1";
+export const DEFAULT_RAIL_SECTION = "files";
+
+export const RAIL_SECTIONS = [
+  {
+    id: "files",
+    label: "Archivos",
+    icon: "mods/thiscloud-gentle-panel/icons/files-rail.svg",
+    tooltip: "Explorador de archivos del proyecto",
+  },
+  {
+    id: "changes",
+    label: "Cambios",
+    icon: "mods/thiscloud-gentle-panel/icons/git-branch.svg",
+    tooltip: "Cambios Git, worktrees y Diff Inspector",
+  },
+  {
+    id: "todos",
+    label: "To Do",
+    icon: "mods/thiscloud-gentle-panel/icons/list-todo.svg",
+    tooltip: "Tareas activas y seguimiento ODD",
+  },
+  {
+    id: "agents",
+    label: "Agentes",
+    icon: "mods/thiscloud-gentle-panel/icons/users.svg",
+    tooltip: "Subagentes en ejecución y actividad",
+  },
+  {
+    id: "stats",
+    label: "Estadísticas",
+    icon: "mods/thiscloud-gentle-panel/icons/gauge.svg",
+    tooltip: "Estadísticas, contexto, costo y cuotas",
+  },
+  {
+    id: "integrations",
+    label: "Integraciones",
+    icon: "mods/thiscloud-gentle-panel/icons/plug.svg",
+    tooltip: "Permisos, Antigravity CLI y Engram",
+  },
+  {
+    id: "mcp",
+    label: "MCP Servers",
+    icon: "mods/thiscloud-gentle-panel/icons/server.svg",
+    tooltip: "Servidores MCP activos y deshabilitados",
+  },
+  {
+    id: "sessions",
+    label: "Sesiones",
+    icon: "mods/thiscloud-gentle-panel/icons/history.svg",
+    tooltip: "Historial de sesiones de Gentle Shell",
+  },
+];
+
+export const RAIL_UTILITY_ACTIONS = [
+  {
+    id: "profiles",
+    label: "Perfiles",
+    icon: "mods/thiscloud-gentle-panel/icons/sliders.svg",
+    tooltip: "Perfiles y rutas de modelos",
+  },
+  {
+    id: "providers",
+    label: "Proveedores",
+    icon: "mods/thiscloud-gentle-panel/icons/key.svg",
+    tooltip: "Proveedores y credenciales (auth.json)",
+  },
+  {
+    id: "usage",
+    label: "Uso",
+    icon: "mods/thiscloud-gentle-panel/icons/chart-pie.svg",
+    tooltip: "Uso de suscripción y estadísticas locales",
+  },
+];
+
+const VALID_SECTION_IDS = new Set(RAIL_SECTIONS.map((s) => s.id));
+
+export function normalizeRailSection(id) {
+  if (typeof id === "string" && VALID_SECTION_IDS.has(id.trim())) {
+    return id.trim();
+  }
+  return DEFAULT_RAIL_SECTION;
+}
+
+export function getRailSectionMeta(id) {
+  const norm = normalizeRailSection(id);
+  return RAIL_SECTIONS.find((s) => s.id === norm) ?? RAIL_SECTIONS[0];
+}
+
+/**
+ * Pure Gentle GPUI / VS Code rail click reducer:
+ * - Clicking the active section while the drawer is open collapses the drawer.
+ * - Clicking any other section (or any section while collapsed) opens the drawer on that section.
+ */
+export function resolveRailSectionClick(currentSection, drawerOpen, clickedSection) {
+  const target = normalizeRailSection(clickedSection);
+  const current = normalizeRailSection(currentSection);
+  if (drawerOpen && target === current) {
+    return { section: current, open: false };
+  }
+  return { section: target, open: true };
+}
+
+/**
+ * Computes compact indicator badges for the right Activity Rail from live
+ * `desktop-feed/v1` snapshot and `thiscloud.bridge-feed/v1` companion payloads.
+ */
+export function buildRailBadges(snapshot, companion = null, fallbackMcp = []) {
+  const changesCount = Array.isArray(snapshot?.changes?.files) ? snapshot.changes.files.length : 0;
+
+  // Real desktop-feed/v1 todo items use `state` (`pending` | `in_progress` | `done` | `completed` | `cancelled`).
+  const todoItems = Array.isArray(snapshot?.todo?.items) ? snapshot.todo.items : [];
+  const activeTodosCount = todoItems.filter((it) => {
+    if (!it || typeof it !== "object") return false;
+    const st = String(it.state ?? it.status ?? "").trim().toLowerCase();
+    return st !== "done" && st !== "completed" && st !== "cancelled" && st !== "canceled";
+  }).length;
+
+  // Real desktop-feed/v1 agents use `agents.active` count and `items[].state`;
+  // real bridge-feed/v1 companion uses `companion.state`, `companion.subagents[].state`, and `companion.activity?.active`.
+  const isActiveAgentState = (val) => {
+    const st = String(val ?? "").trim().toLowerCase();
+    return st === "running" || st === "working" || st === "active" || st === "streaming" || st === "thinking";
+  };
+  const gentleActiveCount = typeof snapshot?.agents?.active === "number" && Number.isFinite(snapshot.agents.active)
+    ? Math.max(0, Math.round(snapshot.agents.active))
+    : 0;
+  const gentleRunningItems = Array.isArray(snapshot?.agents?.items)
+    ? snapshot.agents.items.filter((a) => a && isActiveAgentState(a.state ?? a.status)).length
+    : 0;
+  const compRunningSubs = Array.isArray(companion?.subagents)
+    ? companion.subagents.filter((s) => s && isActiveAgentState(s.state ?? s.status)).length
+    : 0;
+  const compActiveCount = Array.isArray(companion?.activity?.active)
+    ? companion.activity.active.length
+    : (companion?.activity?.active ? 1 : 0);
+  const compActive = compActiveCount > 0 || isActiveAgentState(companion?.state);
+  const runningAgentsTotal = Math.max(gentleActiveCount, gentleRunningItems) + compRunningSubs + (compActive && compRunningSubs === 0 ? Math.max(1, compActiveCount) : 0);
+
+  const compMcp = Array.isArray(companion?.mcpServers) ? companion.mcpServers : [];
+  const activeMcpCount = compMcp.length > 0
+    ? compMcp.filter((m) => m && m.enabled !== false).length
+    : (Array.isArray(fallbackMcp) ? fallbackMcp.filter((m) => m && m.enabled !== false).length : 0);
+
+  return {
+    changes: changesCount > 0 ? { count: changesCount, tone: "warning" } : null,
+    todos: activeTodosCount > 0 ? { count: activeTodosCount, tone: "accent" } : null,
+    agents: runningAgentsTotal > 0 ? { count: runningAgentsTotal, tone: "done" } : null,
+    mcp: activeMcpCount > 0 ? { count: activeMcpCount, tone: "done" } : null,
+  };
+}
