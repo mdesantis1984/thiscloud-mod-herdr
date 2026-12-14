@@ -473,17 +473,22 @@ export default class ThiscloudGentlePanel extends View {
 
     const usageModal = props()?.usageModal ?? null;
     if (usageModal) {
+      const modalAgentDir = usageModal.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const cachedStats =
+        SHARED_FEED_CACHE.localStats &&
+        SHARED_FEED_CACHE.localStats.agentDir === modalAgentDir &&
+        Date.now() - SHARED_FEED_CACHE.localStats.at < 120_000
+          ? SHARED_FEED_CACHE.localStats
+          : null;
       this.usageModal = {
         tab: usageModal.tab === "stats" ? "stats" : "subscription",
         activeSnapshot: usageModal.activeSnapshot ?? null,
         snapshots: Array.isArray(usageModal.snapshots) ? usageModal.snapshots : [],
-        agentDir: usageModal.agentDir ?? `${home()}/.gentle-shell/agent`,
+        agentDir: modalAgentDir,
         statsRange: "all",
         chartMetric: "tokens",
-        statsByRange: SHARED_FEED_CACHE.localStats && Date.now() - SHARED_FEED_CACHE.localStats.at < 120_000
-          ? SHARED_FEED_CACHE.localStats.ranges
-          : null,
-        statsSourceLabel: SHARED_FEED_CACHE.localStats?.sourceLabel ?? "Desde Gentle Shell",
+        statsByRange: cachedStats ? cachedStats.ranges : null,
+        statsSourceLabel: cachedStats?.sourceLabel ?? "Desde Gentle Shell",
         statsRecords: null,
         statsLoading: false,
         refreshing: false,
@@ -1436,6 +1441,7 @@ export default class ThiscloudGentlePanel extends View {
             um.statsSourceLabel = parsed.sourceLabel || "Desde Gentle Shell";
             SHARED_FEED_CACHE.localStats = {
               at: Date.now(),
+              agentDir: um.agentDir,
               ranges: parsed.ranges,
               sourceLabel: um.statsSourceLabel,
             };
@@ -4680,8 +4686,12 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (cx) => {
       try {
-        const rootsOverride = await readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null);
-        const roots = resolveRoots(homeDir, rootsOverride);
+        const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
+        const [rootsOverride, launcherConfig] = await Promise.all([
+          readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
+          cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
+        ]);
+        const roots = resolveRoots(homeDir, rootsOverride, launcherConfig);
         this.roots = roots;
 
         const loaded = [];

@@ -78,6 +78,27 @@ test("panel-state.js builds accurate per-pane Herdr panel state across spaces", 
 
   const paths = resolveHerdrPanelStatePaths("/home/test");
   assert.equal(paths[0], "/home/test/.gentle-shell/agent/desktop/herdr-panel-state.json");
+
+  const multiPaths = resolveHerdrPanelStatePaths(
+    "/home/test",
+    JSON.stringify(["/opt/override/agent"]),
+    JSON.stringify({
+      home: "isolated",
+      provisioned: {
+        "/home/test/.gentle-shell/agent": { at: "2026-12-09T02:00:00.000Z" },
+        "/home/test/.gentle-shell/profiles/old": { at: "2026-11-01T00:00:00.000Z" },
+        "/home/test/.gentle-shell-work/agent": { at: "2026-12-09T04:00:00.000Z" },
+        "relative/bad": { at: "2026-12-10T00:00:00.000Z" },
+      },
+    }),
+  );
+  assert.deepEqual(multiPaths, [
+    "/opt/override/agent/desktop/herdr-panel-state.json",
+    "/home/test/.gentle-shell/agent/desktop/herdr-panel-state.json",
+    "/home/test/.pi/agent/desktop/herdr-panel-state.json",
+    "/home/test/.gentle-shell-work/agent/desktop/herdr-panel-state.json",
+    "/home/test/.gentle-shell/profiles/old/desktop/herdr-panel-state.json",
+  ]);
 });
 
 test("thiscloud-herdr-tui-sync resolves per-pane Gentle Shell panel state safely", () => {
