@@ -152,6 +152,7 @@ import {
   createPromptHistory,
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
+  leavePromptHistory,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
@@ -926,7 +927,6 @@ export default class ThiscloudGentlePanel extends View {
       this.composerPromptHistoryBySession = new Map();
       this.composerHistorySeededFiles = new Set();
       this.composerLastRange = { start: 0, end: 0 };
-      this.composerSuppressAcOnce = false;
       this.composerFilesRoot = null;
       this.composerFilesList = [];
       this.composerFilesLoading = false;
@@ -949,12 +949,9 @@ export default class ThiscloudGentlePanel extends View {
         this.syncComposerCursorRange();
         if (next !== this.composerText) {
           this.composerText = next;
-          if (this.composerSuppressAcOnce) {
-            this.composerSuppressAcOnce = false;
-            if (this.composerAc?.open) this.closeComposerAutocomplete();
-          } else {
-            this.updateComposerAutocomplete(next, cx);
-          }
+          const snap = this.resolveComposerSnapshot(readFocusedContext(), cx);
+          leavePromptHistory(this.getComposerPromptHistory(snap));
+          this.updateComposerAutocomplete(next, cx);
           cx.notify();
         }
       });
@@ -2855,7 +2852,7 @@ export default class ThiscloudGentlePanel extends View {
       commands: extractSnapshotCommands(snapshot),
       files: this.composerFilesRoot === root ? this.composerFilesList : [],
       shellHistory: this.composerShellHistory,
-      limit: trigger.mode === "command" ? 60 : 8,
+      limit: trigger.mode === "command" ? 400 : 8,
     });
     if (!items.length) {
       if (this.composerAc?.open) {
@@ -3171,9 +3168,11 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (typeof res.text === "string") {
       if (this.composerAc?.open) this.closeComposerAutocomplete();
-      this.composerSuppressAcOnce = true;
-      this.composerInput.set_value(res.text);
+      // Set composerText BEFORE set_value so sync or async change events from
+      // programmatic recall see `next === this.composerText` and never reopen
+      // autocomplete or prematurely leave history browsing.
       this.composerText = res.text;
+      this.composerInput.set_value(res.text);
       const end = res.text.length;
       this.composerInput.set_selected_range?.({ start: end, end });
       this.composerLastRange = { start: end, end };
@@ -3317,6 +3316,7 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
         }
+        let blockedByOpenDialog = false;
         if (!delivered && isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
           const cmdRes = await dispatchSubmitCommand(snapshot, finalPrompt, writeTextFile);
           if (cmdRes.ok && cmdRes.outboxPath) {
@@ -3326,17 +3326,19 @@ export default class ThiscloudGentlePanel extends View {
             });
             if (receipt.ok) {
               delivered = true;
+            } else if (receipt.error?.code === "editor_not_active") {
+              blockedByOpenDialog = true;
             }
           }
         }
-        if (!delivered && isSlashOrBang && terminal && finalPrompt && /^[\x20-\x7e]{1,120}$/.test(finalPrompt)) {
+        if (!delivered && !blockedByOpenDialog && isSlashOrBang && terminal && finalPrompt && /^[\x20-\x7e]{1,120}$/.test(finalPrompt)) {
           const keyTokens = Array.from(finalPrompt).map((ch) => (ch === " " ? "space" : ch));
           const rk = await hc(["keys", terminal, ...keyTokens, "enter"]).catch(() => null);
           if (rk && rk.code === 0) {
             delivered = true;
           }
         }
-        if (!delivered && terminal && finalPrompt) {
+        if (!delivered && !blockedByOpenDialog && terminal && finalPrompt) {
           let r = await hc(["send", terminal, finalPrompt]).catch(() => null);
           if (!r || r.code !== 0) {
             r = await hc(["send", "--force", terminal, finalPrompt]).catch(() => null);

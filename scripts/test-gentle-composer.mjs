@@ -69,6 +69,7 @@ import {
   recordPrompt,
   seedPromptHistoryOnce,
   shouldTriggerHistoryNavigation,
+  stripSyntheticPromptHeaders,
 } from "../mods/thiscloud-gentle-panel/composer/prompt-history-model.js";
 import {
   buildFallbackModelsCatalog,
@@ -1625,14 +1626,18 @@ test("S1: comandos slash fusionan catalogo sin tope + builtins, filtran internos
   assert.equal(shouldSubmitSlashOnEnter("/mod", modelItem), true);
 
   // Action builder & dispatcher
+  const fixtureAgentDir = "/var/lib/thiscloud-test/agent";
   const action = buildSubmitCommandAction("s-1", "/reload", "2026-12-14T00:00:00Z", "act_test1");
   assert.equal(action.schema, THISCLOUD_SUBMIT_COMMAND_SCHEMA);
   assert.equal(action.text, "/reload");
-  assert.equal(buildThiscloudCommandsCatalogPath("/tmp/agent", "s-1"), "/tmp/agent/desktop/thiscloud-commands/s-1.json");
+  assert.equal(
+    buildThiscloudCommandsCatalogPath(fixtureAgentDir, "s-1"),
+    `${fixtureAgentDir}/desktop/thiscloud-commands/s-1.json`,
+  );
 
   const writes = [];
   const res = await dispatchSubmitCommand(
-    { identity: { sessionId: "s-1", agentDir: "/tmp/agent" } },
+    { identity: { sessionId: "s-1", agentDir: fixtureAgentDir } },
     "/engram",
     async (p, body) => writes.push({ p, body }),
   );
@@ -1871,4 +1876,26 @@ test("S4: popover $ Uso muestra ultimo turno (Entrada, Salida, Lectura de cache)
   // Brand-new empty session still shows Costo de la sesion ($0.00)
   const emptyModel = buildUsagePopoverModel({ cost: { total: 0 }, stats: {} }, { lastUsage: null });
   assert.deepEqual(emptyModel.rows, [{ id: "cost", label: "Costo de la sesión", value: "$0.00" }]);
+});
+
+test("S2 regression: stripSyntheticPromptHeaders strips real buildPromptWithAttachments output (image/audio) and unclosed <hc>/reload, and main.js exits history browsing on manual edit", () => {
+  const imgPayload = buildPromptWithAttachments("Revisá el header", [
+    { kind: "image", sourcePath: "/var/lib/thiscloud-test/screen.png", name: "screen.png" },
+  ]);
+  assert.equal(stripSyntheticPromptHeaders(imgPayload.text), "Revisá el header");
+
+  const audioPayload = buildPromptWithAttachments("Transcribí esto", [
+    { kind: "audio", sourcePath: "/var/lib/thiscloud-test/voice.mp3", name: "voice.mp3" },
+  ]);
+  assert.equal(stripSyntheticPromptHeaders(audioPayload.text), "Transcribí esto");
+
+  assert.equal(stripSyntheticPromptHeaders("<hc>/reload"), "");
+  assert.equal(stripSyntheticPromptHeaders('<hc from="t1">/compact</hc>'), "");
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bleavePromptHistory\(/);
+  assert.doesNotMatch(mainSrc, /\bcomposerSuppressAcOnce\b/);
 });

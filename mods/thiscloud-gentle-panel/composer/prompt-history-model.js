@@ -1,8 +1,9 @@
 export const PROMPT_HISTORY_LIMIT = 200;
 
-const ATTACHMENTS_BLOCK_RE = /^>\s*Adjuntos referenciados por ID[^\n]*\n(?:- \[[^\n]*\n)+\s*/i;
+const ATTACHMENTS_BLOCK_RE = /^(?:>\s*)?Adjuntos referenciados por ID[^\n]*\n(?:- \[[^\n]*\n)+(?:Nota para audio\/video:[^\n]*\n)?\s*/i;
 const GPUI_ATTACHED_FILES_RE = /^Attached files:\n(?:- [^\n]*\n)+\s*/i;
 const HC_WRAPPER_RE = /^<hc\b[^>]*>[\s\S]*?<\/hc>\s*/i;
+const HC_CONTROL_LINE_RE = /^<hc\b[^>]*>\s*\/[a-z0-9:_-]+[^\n]*\s*/i;
 
 /**
  * Strips synthetic Herdr / GPUI attachment headers and `<hc>` wrappers from stored
@@ -16,6 +17,7 @@ export function stripSyntheticPromptHeaders(raw) {
     prev = text;
     text = text
       .replace(HC_WRAPPER_RE, "")
+      .replace(HC_CONTROL_LINE_RE, "")
       .replace(ATTACHMENTS_BLOCK_RE, "")
       .replace(GPUI_ATTACHED_FILES_RE, "")
       .trim();
