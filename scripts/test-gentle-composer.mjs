@@ -39,6 +39,7 @@ import {
   buildThiscloudReloadCredentialsAction,
   buildThiscloudSetModelAction,
   buildThiscloudSetThinkingAction,
+  createHerdrSleep,
   dispatchApplyProfile,
   dispatchSubmitCommand,
   dispatchThiscloudClearProfile,
@@ -197,6 +198,8 @@ import {
   mergeVoiceTranscript,
   parseVoiceBridgeResult,
   sanitizeVoiceUnitId,
+  shouldConsumeEnterForVoice,
+  shouldIgnoreDuplicateVoiceToggle,
 } from "../mods/thiscloud-gentle-panel/composer/voice-isolation.js";
 
 test("parseSessionMessageBreakdown counts user, assistant, toolResult, and total messages accurately and extracts session title", () => {
@@ -2094,4 +2097,115 @@ test("TMH-19 T3 (S3, S4): cursor moves to end on voice dictation/focus return an
     viewSrc,
     /composer-att-remove-\$\{item\.uid\}[\s\S]*?\.on_click\(\(_e,\s*cx\)\s*=>\s*\{\s*cx\.stop_propagation\(\);\s*onRemoveAttachment\?\.\(item\.uid,\s*cx\);\s*\}\)/,
   );
+});
+
+test("TMH-19 T4 (S5): exclusive Herdr voice dictation lifecycle (F8/Enter stop -> show in input -> 2nd Enter submit) and global nextCommand() wiring", () => {
+  // Recording/starting -> Enter stops recording instead of submitting
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "starting", stopping: false, justCompletedAt: 0, now: 1000 }), "stop");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "recording", stopping: false, justCompletedAt: 0, now: 1000 }), "stop");
+  // Already stopping/transcribing -> Enter is swallowed (never submits, never cancels)
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "recording", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "stopping", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "transcribing", stopping: true, justCompletedAt: 0, now: 1000 }), "swallow");
+  // Right after transcript lands (<350ms) -> swallow stray closing Enter so text stays visible in input
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 900, now: 1050 }), "swallow");
+  // After cooldown -> second Enter submits normally
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 500, now: 1050 }), "pass");
+  assert.equal(shouldConsumeEnterForVoice({ voiceState: "idle", stopping: false, justCompletedAt: 0, now: 1050 }), "pass");
+
+  // Debounce prevents F8 double-toggle when both keys.json nextCommand and local keydown fire
+  assert.equal(shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: 1000, now: 1120 }), true);
+  assert.equal(shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: 1000, now: 1300 }), false);
+
+  // Voice bridge status preview filter ignores transient engine switch notices
+  assert.equal(isStatusVoicePreview("Cambiando a Whisper…"), true);
+  assert.equal(isStatusVoicePreview("Cargando modelo…"), true);
+  assert.equal(isStatusVoicePreview("hola mundo desde voz"), false);
+
+  // Global nextCommand() loop wired ONLY inside composerMode with voice-toggle/voice-cancel
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /\bnextCommand\b/);
+  assert.match(mainSrc, /cmd === "voice-toggle"/);
+  assert.match(mainSrc, /shouldConsumeEnterForVoice\(/);
+  assert.match(mainSrc, /shouldIgnoreDuplicateVoiceToggle\(/);
+  assert.match(mainSrc, /justCompletedAt = Date\.now\(\)/);
+});
+
+test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidden setTimeout) and handleComposerSubmit falls back safely on synthetic question_open", async () => {
+  // Simulate Herdr QuickJS where setTimeout throws synchronously
+  const realSetTimeout = globalThis.setTimeout;
+  let timerCalls = 0;
+  const fakeCx = {
+    timer: {
+      after(_ms, cb) {
+        timerCalls += 1;
+        queueMicrotask(cb);
+      },
+    },
+  };
+  let attempts = 0;
+  try {
+    globalThis.setTimeout = () => {
+      throw new Error("`setTimeout` is not available in the shell: use cx.timer.after(ms, callback)");
+    };
+    const receipt = await waitForActionResult(
+      "/var/lib/thiscloud-test/outbox/act_1.json",
+      async () => {
+        attempts += 1;
+        if (attempts < 3) return null;
+        return JSON.stringify({ ok: true, result: { queued: false } });
+      },
+      { timeoutMs: 500, intervalMs: 20, cx: fakeCx },
+    );
+    assert.equal(receipt.ok, true);
+    assert.equal(attempts, 3);
+    assert.ok(timerCalls >= 2, `expected cx.timer.after to be used, got ${timerCalls}`);
+
+    // Direct createHerdrSleep(fakeCx) must also avoid setTimeout
+    const sleep = createHerdrSleep(fakeCx);
+    await sleep(10);
+    assert.ok(timerCalls >= 3);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  // Zero bare setTimeout/setInterval in Herdr QuickJS main.js
+  assert.doesNotMatch(mainSrc, /\bsetTimeout\s*\(/);
+  assert.doesNotMatch(mainSrc, /\bsetInterval\s*\(/);
+
+  // Every waitForActionResult(...) call in main.js must pass cx or sleepFn
+  const waitCalls = [...mainSrc.matchAll(/waitForActionResult\(([\s\S]*?)\);/g)];
+  assert.ok(waitCalls.length >= 10, `expected >= 10 waitForActionResult calls, found ${waitCalls.length}`);
+  for (const match of waitCalls) {
+    assert.match(
+      match[1],
+      /\b(?:cx|sleepFn)\b/,
+      `waitForActionResult call missing cx/sleepFn: ${match[0].slice(0, 140)}`,
+    );
+  }
+
+  // handleComposerSubmit must catch unexpected errors (never drop user text) and fall back through
+  // dispatchSubmitCommand + dispatchMultimodalPrompt when send_prompt rejects synthetic question_open
+  const submitMatch = mainSrc.match(/handleComposerSubmit\(cx\)\s*\{[\s\S]*?\n  \}\n\n  handleComposerStop/);
+  assert.ok(submitMatch, "handleComposerSubmit block not found");
+  const submitSrc = submitMatch[0];
+  assert.match(submitSrc, /\}\s*catch\s*\{/);
+  assert.match(submitSrc, /dispatchSubmitCommand\(snapshot,\s*finalPrompt,\s*writeTextFile\)/);
+  // Plain text fallback via dispatchSubmitCommand must not be gated exclusively on isSlashOrBang
+  assert.doesNotMatch(
+    submitSrc,
+    /if\s*\(!delivered\s*&&\s*isSlashOrBang\s*&&\s*!hasPendingQuestion\s*&&\s*snapshot\s*&&\s*finalPrompt\)\s*\{\s*const cmdRes = await dispatchSubmitCommand/,
+  );
+
+  // Same-repo multi-instance isolation: handleComposerSubmit refreshes fetchTerminalMeta when match
+  // is not yet PID/pane-exact, and resolveComposerSnapshot excludes other terminals' PIDs.
+  assert.match(mainSrc, /\bcollectOtherTerminalPids\(/);
+  assert.match(submitSrc, /await this\.fetchTerminalMeta\(ctx\.terminal\)/);
 });

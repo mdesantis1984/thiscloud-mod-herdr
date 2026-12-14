@@ -11,6 +11,7 @@ import {
   hc,
   home,
   layout,
+  nextCommand,
   openOverlay,
   panes,
   pickFiles,
@@ -29,6 +30,7 @@ import {
 import {
   buildThiscloudModelsCatalogPath,
   buildThiscloudPromptHistoryPath,
+  createHerdrSleep,
   dispatchApplyProfile,
   dispatchCancelSubagent,
   dispatchRefreshUsage,
@@ -70,6 +72,8 @@ import {
   buildIsolatedVoiceLaunch,
   mergeVoiceTranscript,
   parseVoiceBridgeResult,
+  shouldConsumeEnterForVoice,
+  shouldIgnoreDuplicateVoiceToggle,
 } from "./composer/voice-isolation.js";
 import {
   CONTEXT_POPOVER_DIMENSIONS,
@@ -959,11 +963,25 @@ export default class ThiscloudGentlePanel extends View {
         cancelFile: null,
         stateFile: null,
         pollTimer: null,
+        lastToggleAt: 0,
+        justCompletedAt: 0,
       };
+      if (!checking() && typeof nextCommand === "function") {
+        cx.spawn(async (innerCx) => {
+          for (;;) {
+            const cmd = String(await nextCommand());
+            if (cmd === "voice-toggle") {
+              this.handleComposerVoiceToggle(innerCx);
+            } else if (cmd === "voice-cancel") {
+              this.handleComposerVoiceCancel(innerCx);
+            }
+          }
+        });
+      }
       this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 4 });
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
-        const next = this.composerInput.value();
+        const next = this.composerInput.value() ?? "";
         if (
           this.composerPreservedRemoval
           && shouldRestoreClearedComposerText({
@@ -1015,8 +1033,17 @@ export default class ThiscloudGentlePanel extends View {
       });
       this.composerInput.on("submit", (e, cx) => {
         if (e?.shift) return;
-        if (this.voice && this.voice.state !== "idle" && this.voice.state !== "error") {
+        const voiceEnter = shouldConsumeEnterForVoice({
+          voiceState: this.voice?.state,
+          stopping: Boolean(this.voice?.stopping),
+          justCompletedAt: this.voice?.justCompletedAt ?? 0,
+          now: Date.now(),
+        });
+        if (voiceEnter === "stop") {
           this.handleComposerVoiceToggle(cx);
+          return;
+        }
+        if (voiceEnter === "swallow") {
           return;
         }
         if (this.composerAc?.open && !e?.secondary) {
@@ -1181,13 +1208,14 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     const targetTerminal = cp.terminal;
     const snap = cp.snapshot;
-    cx.spawn(async () => {
+    cx.spawn(async (innerCx) => {
       if (snap) {
         const res = await dispatchSubmitCommand(snap, "/compact", writeTextFile);
         if (res.ok && res.outboxPath) {
           const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
             timeoutMs: 1200,
             intervalMs: 60,
+            cx: innerCx,
           });
           if (receipt?.ok) return;
         }
@@ -1239,9 +1267,20 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
   }
 
-  resolveComposerSnapshot(ctx, cx) {
+  collectOtherTerminalPids(activeTerminal) {
+    const other = new Set();
+    if (!this.terminalMeta) return other;
+    for (const [termId, meta] of this.terminalMeta.entries()) {
+      if (termId === activeTerminal || !meta) continue;
+      if (Number.isInteger(meta.terminalPid) && meta.terminalPid > 0) other.add(meta.terminalPid);
+      if (Number.isInteger(meta.foregroundPid) && meta.foregroundPid > 0) other.add(meta.foregroundPid);
+    }
+    return other;
+  }
+
+  resolveComposerMatch(ctx) {
     const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    const { snapshot } = matchSessionSnapshot(
+    return matchSessionSnapshot(
       {
         pane: ctx.pane,
         terminal: ctx.terminal,
@@ -1249,9 +1288,14 @@ export default class ThiscloudGentlePanel extends View {
         foregroundPid: meta?.foregroundPid ?? null,
         cwd: meta?.cwd ?? ctx.cwd,
         realCwd: ctx.cwd,
+        excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
       },
       this.snapshots,
     );
+  }
+
+  resolveComposerSnapshot(ctx, cx) {
+    const { snapshot } = this.resolveComposerMatch(ctx);
     const now = Date.now();
     if (snapshot && ctx.terminal) {
       this.lastSnapshotByTerminal?.set(ctx.terminal, { snapshot, at: now });
@@ -1775,6 +1819,7 @@ export default class ThiscloudGentlePanel extends View {
           const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
             timeoutMs: 1800,
             intervalMs: 60,
+            cx: innerCx,
           });
           if (receipt?.ok && receipt.result?.provider && receipt.result?.modelId && sid) {
             SHARED_FEED_CACHE.optimisticModel.set(sid, {
@@ -1864,10 +1909,14 @@ export default class ThiscloudGentlePanel extends View {
     const pv = this.providersModal;
     if (!pv) return;
     if (pv.snapshot) {
-      cx.spawn(async () => {
+      cx.spawn(async (innerCx) => {
         const dispatch = await dispatchThiscloudReloadCredentials(pv.snapshot, writeTextFile).catch(() => null);
         if (dispatch?.ok && dispatch.outboxPath) {
-          await waitForActionResult(dispatch.outboxPath, readTextFile, { timeoutMs: 2000, intervalMs: 70 }).catch(() => null);
+          await waitForActionResult(dispatch.outboxPath, readTextFile, {
+            timeoutMs: 2000,
+            intervalMs: 70,
+            cx: innerCx,
+          }).catch(() => null);
         }
         setShared(COMPOSER_POPUP_ACTION_KEY, {
           t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -2040,10 +2089,10 @@ export default class ThiscloudGentlePanel extends View {
       const cancelPath = flow.cancelPath;
       const responsePath = flow.responsePath;
       const runDir = flow.runDir;
-      cx.spawn(async () => {
+      cx.spawn(async (innerCx) => {
         await exec("rm", ["-f", "--", responsePath]).catch(() => {});
         await writeTextFile(cancelPath, "cancel\n", null).catch(() => {});
-        await new Promise((r) => setTimeout(r, 350));
+        await createHerdrSleep(innerCx)(350);
         await exec("rm", ["-rf", "--", runDir]).catch(() => {});
       });
     }
@@ -2306,6 +2355,7 @@ export default class ThiscloudGentlePanel extends View {
         const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
           timeoutMs: 3000,
           intervalMs: 80,
+          cx: innerCx,
         });
         if (!this.profilesModal) return;
         const resultStatus = receipt?.result?.status ?? null;
@@ -2376,6 +2426,7 @@ export default class ThiscloudGentlePanel extends View {
         const receipt = await waitForActionResult(dispatch.outboxPath, readTextFile, {
           timeoutMs: 2000,
           intervalMs: 70,
+          cx: innerCx,
         });
         if (!this.profilesModal) return;
         if (receipt?.ok) {
@@ -2458,6 +2509,7 @@ export default class ThiscloudGentlePanel extends View {
           const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
             timeoutMs: 1200,
             intervalMs: 50,
+            cx: innerCx,
           });
           if (receipt?.ok && typeof receipt.result?.level === "string" && sid) {
             SHARED_FEED_CACHE.optimisticEffort.set(sid, {
@@ -2572,6 +2624,7 @@ export default class ThiscloudGentlePanel extends View {
             const receipt = await waitForActionResult(directRes.outboxPath, readTextFile, {
               timeoutMs: 1200,
               intervalMs: 50,
+              cx: innerCx,
             });
             if (receipt?.ok) {
               appliedLive = true;
@@ -2598,6 +2651,7 @@ export default class ThiscloudGentlePanel extends View {
               const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
                 timeoutMs: 2000,
                 intervalMs: 80,
+                cx: innerCx,
               });
               if (receipt?.ok) {
                 appliedLive = true;
@@ -3029,8 +3083,10 @@ export default class ThiscloudGentlePanel extends View {
     const cancelFile = v.cancelFile;
     this.stopVoiceStatePolling();
     v.state = "idle";
+    v.stopping = false;
     v.preview = "";
     v.level = 0;
+    this.focusComposerInputAtEnd(cx);
     cx.notify();
     if (cancelFile) {
       cx.spawn(async () => {
@@ -3042,8 +3098,14 @@ export default class ThiscloudGentlePanel extends View {
   handleComposerVoiceToggle(cx) {
     const v = this.voice;
     if (!v) return;
+    const now = Date.now();
+    if (shouldIgnoreDuplicateVoiceToggle({ lastToggleAt: v.lastToggleAt ?? 0, now })) {
+      return;
+    }
+    v.lastToggleAt = now;
     // Second press while active -> stop recording and transcribe (guard duplicate clicks while stopping).
     if (v.state !== "idle" && v.state !== "error") {
+      this.focusComposerInputAtEnd(cx);
       if (v.stopping) return;
       v.stopping = true;
       v.preview = "Transcribiendo…";
@@ -3070,6 +3132,7 @@ export default class ThiscloudGentlePanel extends View {
 
     v.state = "starting";
     v.stopping = false;
+    v.justCompletedAt = 0;
     v.level = 0;
     v.preview = "Preparando micrófono…";
     v.error = null;
@@ -3146,6 +3209,7 @@ export default class ThiscloudGentlePanel extends View {
           this.composerText = nextValue;
           this.composerInput.set_value(nextValue);
           v.error = null;
+          v.justCompletedAt = Date.now();
           this.focusComposerInputAtEnd(innerCx);
           innerCx.notify();
         } else if (parsed.error) {
@@ -3403,6 +3467,19 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerSubmit(cx) {
     if (!this.composerMode || !this.composerInput || this.composerSending) return;
+    const voiceEnter = shouldConsumeEnterForVoice({
+      voiceState: this.voice?.state,
+      stopping: Boolean(this.voice?.stopping),
+      justCompletedAt: this.voice?.justCompletedAt ?? 0,
+      now: Date.now(),
+    });
+    if (voiceEnter === "stop") {
+      this.handleComposerVoiceToggle(cx);
+      return;
+    }
+    if (voiceEnter === "swallow") {
+      return;
+    }
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const rawText = this.composerInput.value() || this.composerText || "";
     const prompt = normalizeComposerPrompt(rawText);
@@ -3421,14 +3498,16 @@ export default class ThiscloudGentlePanel extends View {
     if (!finalPrompt && payload.images.length === 0) return;
 
     const ctx = readFocusedContext();
-    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    const initialMatch = this.resolveComposerMatch(ctx);
+    let snapshot = initialMatch.snapshot ?? this.resolveComposerSnapshot(ctx, cx);
+    let matchBy = initialMatch.matchBy;
     if (prompt) {
       recordPrompt(this.getComposerPromptHistory(snapshot), prompt);
     }
     const terminal = this.resolveComposerTerminal(ctx, snapshot);
     const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
-    const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
-    const commandRoute = isSlashOrBang && !hasPendingQuestion
+    const initialHasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
+    const initialCommandRoute = isSlashOrBang && !initialHasPendingQuestion
       ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
       : null;
 
@@ -3439,7 +3518,7 @@ export default class ThiscloudGentlePanel extends View {
     this.composerAttachMenuOpen = false;
     this.composerPermissionsMenuOpen = false;
 
-    if (commandRoute?.route === "native_screen" && this.executeNativeSlashScreen(commandRoute, snapshot, cx)) {
+    if (initialCommandRoute?.route === "native_screen" && this.executeNativeSlashScreen(initialCommandRoute, snapshot, cx)) {
       cx.notify();
       return;
     }
@@ -3447,9 +3526,24 @@ export default class ThiscloudGentlePanel extends View {
     this.composerSending = true;
     cx.notify();
 
-    cx.spawn(async (cx) => {
+    cx.spawn(async (innerCx) => {
       let delivered = false;
       try {
+        // When two instances share the same repository cwd (or a new terminal just started
+        // gentle-shell), refresh terminal PID metadata before dispatching so we bind to the
+        // exact focused terminal's session instead of falling back to a sibling instance.
+        if (ctx.terminal && !ctx.machine && (!snapshot || matchBy === "cwd")) {
+          await this.fetchTerminalMeta(ctx.terminal);
+          const refreshed = this.resolveComposerMatch(ctx);
+          if (refreshed.snapshot) {
+            snapshot = refreshed.snapshot;
+            matchBy = refreshed.matchBy;
+          }
+        }
+        const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
+        const commandRoute = isSlashOrBang && !hasPendingQuestion
+          ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
+          : null;
         if (payload.hasAttachments && !hasPendingQuestion && snapshot) {
           const multiRes = await dispatchMultimodalPrompt(
             snapshot,
@@ -3460,6 +3554,7 @@ export default class ThiscloudGentlePanel extends View {
             const receipt = await waitForActionResult(multiRes.outboxPath, readTextFile, {
               timeoutMs: 1200,
               intervalMs: 60,
+              cx: innerCx,
             });
             if (receipt.ok) {
               delivered = true;
@@ -3475,24 +3570,51 @@ export default class ThiscloudGentlePanel extends View {
         ) {
           const res = await dispatchSendPrompt(snapshot, finalPrompt, writeTextFile);
           if (res.ok && res.outboxPath) {
-            const receipt = await waitForActionResult(res.outboxPath, readTextFile);
+            const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+              timeoutMs: 900,
+              intervalMs: 50,
+              cx: innerCx,
+            });
             if (receipt.ok) {
               delivered = true;
             }
           }
         }
         let blockedByOpenDialog = false;
-        if (!delivered && isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+        if (!delivered && !hasPendingQuestion && snapshot && finalPrompt) {
+          // Handles both slash/bang commands AND plain/voice prompts when gentle-pi's
+          // `send_prompt` rejects a brand-new session's synthetic empty `pendingQuestion`
+          // with `question_open`, while still refusing if a real modal occupies the editor.
           const cmdRes = await dispatchSubmitCommand(snapshot, finalPrompt, writeTextFile);
           if (cmdRes.ok && cmdRes.outboxPath) {
             const receipt = await waitForActionResult(cmdRes.outboxPath, readTextFile, {
               timeoutMs: 1200,
               intervalMs: 60,
+              cx: innerCx,
             });
             if (receipt.ok) {
               delivered = true;
             } else if (receipt.error?.code === "editor_not_active") {
               blockedByOpenDialog = true;
+            }
+          }
+        }
+        if (!delivered && !blockedByOpenDialog && !isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+          // Direct Pi `sendUserMessage` fallback via `thiscloud-inbox` if editorContainer
+          // was not yet hooked on a brand-new session.
+          const directRes = await dispatchMultimodalPrompt(
+            snapshot,
+            { text: finalPrompt, images: [] },
+            writeTextFile,
+          );
+          if (directRes.ok && directRes.outboxPath) {
+            const receipt = await waitForActionResult(directRes.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 60,
+              cx: innerCx,
+            });
+            if (receipt.ok) {
+              delivered = true;
             }
           }
         }
@@ -3512,15 +3634,17 @@ export default class ThiscloudGentlePanel extends View {
             delivered = true;
           }
         }
+      } catch {
+        delivered = false;
+      } finally {
         if (!delivered && this.composerInput) {
           this.composerText = prompt;
           this.composerInput.set_value(prompt);
           this.composerAttachments = pendingAttachments;
-          this.focusComposerInputAtEnd(cx);
+          this.focusComposerInputAtEnd(innerCx);
         }
-      } finally {
         this.composerSending = false;
-        cx.notify();
+        innerCx.notify();
       }
     });
   }
@@ -5338,7 +5462,22 @@ export default class ThiscloudGentlePanel extends View {
         }
 
         const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-        if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > 5000)) {
+        const preMatch = ctx.terminal
+          ? matchSessionSnapshot(
+              {
+                pane: ctx.pane,
+                terminal: ctx.terminal,
+                terminalPid: existingMeta?.terminalPid ?? null,
+                foregroundPid: existingMeta?.foregroundPid ?? null,
+                cwd: existingMeta?.cwd ?? ctx.cwd,
+                realCwd: ctx.cwd,
+                excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
+              },
+              liveSnapshots,
+            )
+          : { snapshot: null, matchBy: null };
+        const metaTtlMs = !preMatch.snapshot || preMatch.matchBy === "cwd" ? 1200 : 5000;
+        if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > metaTtlMs)) {
           await this.fetchTerminalMeta(ctx.terminal);
         }
 
@@ -5351,6 +5490,7 @@ export default class ThiscloudGentlePanel extends View {
             foregroundPid: meta?.foregroundPid ?? null,
             cwd: meta?.cwd ?? ctx.cwd,
             realCwd: ctx.cwd,
+            excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
           },
           liveSnapshots,
         );

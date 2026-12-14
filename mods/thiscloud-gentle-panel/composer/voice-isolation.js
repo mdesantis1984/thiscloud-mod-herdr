@@ -88,3 +88,47 @@ export function mergeVoiceTranscript(existingText, transcriptText) {
   const sep = /\s$/.test(base) ? "" : " ";
   return `${base}${sep}${clean}`;
 }
+
+/**
+ * Decides how an unmodified `Enter` in the composer should interact with voice dictation:
+ * - `"stop"`: dictation is actively starting/recording -> stop & transcribe (do NOT submit).
+ * - `"swallow"`: dictation is already stopping/transcribing, or just finished within `cooldownMs`
+ *   -> swallow so a duplicate/closing `Enter` never auto-submits before the user sees the text.
+ * - `"pass"`: dictation is idle -> submit normally.
+ */
+export function shouldConsumeEnterForVoice({
+  voiceState = "idle",
+  stopping = false,
+  justCompletedAt = 0,
+  now = Date.now(),
+  cooldownMs = 350,
+} = {}) {
+  const state = typeof voiceState === "string" ? voiceState : "idle";
+  if (stopping || state === "stopping" || state === "transcribing") {
+    return "swallow";
+  }
+  if (state !== "idle" && state !== "error") {
+    return "stop";
+  }
+  if (typeof justCompletedAt === "number" && justCompletedAt > 0) {
+    const elapsed = now - justCompletedAt;
+    if (elapsed >= 0 && elapsed < cooldownMs) {
+      return "swallow";
+    }
+  }
+  return "pass";
+}
+
+/**
+ * Debounces duplicate voice-toggle dispatches (e.g. when both Herdr `keys.json`
+ * `nextCommand("voice-toggle")` and local `on_key_down("f8")` fire for one key press).
+ */
+export function shouldIgnoreDuplicateVoiceToggle({
+  lastToggleAt = 0,
+  now = Date.now(),
+  debounceMs = 250,
+} = {}) {
+  if (typeof lastToggleAt !== "number" || lastToggleAt <= 0) return false;
+  const elapsed = now - lastToggleAt;
+  return elapsed >= 0 && elapsed < debounceMs;
+}
