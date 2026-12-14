@@ -70,11 +70,13 @@ import {
   parseVoiceBridgeResult,
 } from "./composer/voice-isolation.js";
 import {
+  CONTEXT_POPOVER_DIMENSIONS,
   buildComposerModel,
   isBlockingPendingQuestion,
   normalizeComposerPrompt,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveContextPopoverHeight,
   toggleAutoCompactInSettings,
 } from "./composer/composer-model.js";
 import {
@@ -681,10 +683,13 @@ export default class ThiscloudGentlePanel extends View {
         snapshot: contextPopover.snapshot ?? null,
         terminal: contextPopover.terminal ?? null,
         machine: contextPopover.machine ?? null,
-        messageBreakdown: null,
-        autoCompactEnabled: true,
+        anchorEvent: contextPopover.anchorEvent ?? null,
+        messageBreakdown: contextPopover.messageBreakdown ?? null,
+        autoCompactEnabled: typeof contextPopover.autoCompactEnabled === "boolean"
+          ? contextPopover.autoCompactEnabled
+          : true,
         savingAutoCompact: false,
-        sessionInfoOpen: false,
+        sessionInfoOpen: Boolean(contextPopover.sessionInfoOpen),
         compactSent: false,
         compactTimer: null,
         copiedField: null,
@@ -3388,12 +3393,16 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
-  openContextPopover(snapshot, ctx, event) {
+  openContextPopover(snapshot, ctx, event, options = {}) {
     if (!snapshot) return;
-    const width = 380;
-    const height = 580;
+    const expanded = Boolean(options?.sessionInfoOpen);
+    const width = CONTEXT_POPOVER_DIMENSIONS.width;
+    const height = resolveContextPopoverHeight(expanded, window()?.height);
+    const anchorEvent = event?.position
+      ? { position: { x: event.position.x, y: event.position.y } }
+      : options?.anchorEvent ?? null;
     const at = computeAnchoredPopupAt({
-      event,
+      event: anchorEvent,
       width,
       height,
       zoom: readHerdrZoom(settings()),
@@ -3413,6 +3422,12 @@ export default class ThiscloudGentlePanel extends View {
           snapshot,
           terminal: ctx?.terminal ?? null,
           machine: ctx?.machine ?? null,
+          anchorEvent,
+          sessionInfoOpen: expanded,
+          messageBreakdown: options?.messageBreakdown ?? null,
+          autoCompactEnabled: typeof options?.autoCompactEnabled === "boolean"
+            ? options.autoCompactEnabled
+            : undefined,
         },
       },
     });
@@ -5698,9 +5713,21 @@ export default class ThiscloudGentlePanel extends View {
         compactSent: cp.compactSent,
         copiedField: cp.copiedField,
         savingAutoCompact: cp.savingAutoCompact,
-        onToggleSessionInfo: (cx) => {
-          cp.sessionInfoOpen = !cp.sessionInfoOpen;
-          cx.notify();
+        onToggleSessionInfo: () => {
+          const nextExpanded = !cp.sessionInfoOpen;
+          const currentOverlay = props()?.overlay;
+          this.openContextPopover(
+            cp.snapshot,
+            { terminal: cp.terminal, machine: cp.machine },
+            null,
+            {
+              anchorEvent: cp.anchorEvent,
+              sessionInfoOpen: nextExpanded,
+              messageBreakdown: cp.messageBreakdown,
+              autoCompactEnabled: cp.autoCompactEnabled,
+            },
+          );
+          if (currentOverlay) closeOverlay(currentOverlay);
         },
         onCompactNow: (cx) => this.handleContextCompactNow(cx),
         onToggleAutoCompact: (next, cx) => this.handleContextToggleAutoCompact(next, cx),

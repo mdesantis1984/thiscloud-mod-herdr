@@ -7,6 +7,21 @@ import { buildPlanLimitsPopoverModel } from "./plan-limits-model.js";
 
 const SYNTHETIC_PROMPT_PREFIX = /^<hc>\s*\/(?:reload|compact|new)\b/i;
 
+export const CONTEXT_POPOVER_DIMENSIONS = Object.freeze({
+  width: 360,
+  collapsedHeight: 292,
+  expandedHeight: 540,
+});
+
+export function resolveContextPopoverHeight(expanded, viewportHeight = 1080) {
+  if (!expanded) return CONTEXT_POPOVER_DIMENSIONS.collapsedHeight;
+  const vh = typeof viewportHeight === "number" && Number.isFinite(viewportHeight) && viewportHeight > 0
+    ? viewportHeight
+    : 1080;
+  const maxByViewport = Math.max(320, Math.round(vh * 0.6));
+  return Math.min(CONTEXT_POPOVER_DIMENSIONS.expandedHeight, maxByViewport);
+}
+
 export function formatFriendlyModelName(rawId) {
   if (typeof rawId !== "string" || !rawId.trim()) return "Sin modelo";
   const cleaned = rawId.trim().replace(/^[^/]+\//, "");
@@ -180,7 +195,12 @@ export function buildComposerModel(snapshot, options = {}) {
   const percentRounded = Math.round(rawPercent);
   const usedTokens = typeof ctx.tokens === "number" && Number.isFinite(ctx.tokens) ? Math.max(0, ctx.tokens) : 0;
   const windowTokens = typeof ctx.window === "number" && Number.isFinite(ctx.window) ? Math.max(0, ctx.window) : 0;
-  const tone = rawPercent >= 85 ? "danger" : rawPercent >= 65 ? "warning" : "ok";
+  const tone = rawPercent >= 90 ? "danger" : rawPercent >= 70 ? "warning" : "ok";
+  const advice = rawPercent >= 90
+    ? "La ventana de contexto está casi llena. Compacta ahora para evitar perder contexto. Agrega qué conservar con /compact <instructions>."
+    : rawPercent >= 70
+      ? "La ventana de contexto se está llenando. Compactar resume la conversación para liberar contexto. Agrega qué conservar con /compact <instructions>."
+      : "Compactar resume la conversación para liberar contexto. Agrega qué conservar con /compact <instructions>.";
 
   const inputTokens = typeof stats.input === "number" && Number.isFinite(stats.input) ? Math.max(0, stats.input) : 0;
   const outputTokens = typeof stats.output === "number" && Number.isFinite(stats.output) ? Math.max(0, stats.output) : 0;
@@ -238,6 +258,7 @@ export function buildComposerModel(snapshot, options = {}) {
       windowTokens,
       windowLabel: windowTokens > 0 ? formatCompactTokens(windowTokens) : "—",
       tone,
+      advice,
     },
     costShort: formatCostShort(costNum),
     totals: {

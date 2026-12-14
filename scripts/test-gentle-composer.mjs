@@ -6,12 +6,14 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  CONTEXT_POPOVER_DIMENSIONS,
   buildComposerModel,
   formatFriendlyModelName,
   isBlockingPendingQuestion,
   normalizeComposerPrompt,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveContextPopoverHeight,
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
@@ -1793,4 +1795,26 @@ test("S2: prompt-history-model navega con flecha arriba/abajo, preserva borrador
     }),
     false,
   );
+});
+
+test("S3: Contexto popover usa umbrales GPUI 70/90, consejo dinamico y altura compacta vs expandida scrolleable", () => {
+  assert.equal(CONTEXT_POPOVER_DIMENSIONS.width, 360);
+  assert.ok(CONTEXT_POPOVER_DIMENSIONS.collapsedHeight < 330);
+  assert.ok(CONTEXT_POPOVER_DIMENSIONS.expandedHeight >= 500);
+
+  assert.equal(resolveContextPopoverHeight(false, 1080), CONTEXT_POPOVER_DIMENSIONS.collapsedHeight);
+  assert.equal(resolveContextPopoverHeight(true, 1080), CONTEXT_POPOVER_DIMENSIONS.expandedHeight);
+  assert.ok(resolveContextPopoverHeight(true, 700) <= Math.round(700 * 0.6));
+
+  const mOk = buildComposerModel({ context: { percent: 68, tokens: 680_000, window: 1_000_000 } });
+  assert.equal(mOk.context.tone, "ok");
+  assert.match(mOk.context.advice, /Compactar resume la conversación/);
+
+  const mWarn = buildComposerModel({ context: { percent: 72, tokens: 720_000, window: 1_000_000 } });
+  assert.equal(mWarn.context.tone, "warning");
+  assert.match(mWarn.context.advice, /se está llenando/i);
+
+  const mDanger = buildComposerModel({ context: { percent: 91, tokens: 910_000, window: 1_000_000 } });
+  assert.equal(mDanger.context.tone, "danger");
+  assert.match(mDanger.context.advice, /casi llena/i);
 });
