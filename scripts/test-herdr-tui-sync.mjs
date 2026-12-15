@@ -21,24 +21,29 @@ import {
   THISCLOUD_EXTENSION_STATUSES_SCHEMA,
   THISCLOUD_PROMPT_HISTORY_SCHEMA,
   THISCLOUD_SUBMIT_COMMAND_SCHEMA,
+  VANILLA_DESKTOP_FEED_SOURCE,
   buildMultimodalUserContent,
   buildSessionCommandsCatalog,
   buildSessionModelsCatalog,
   buildSessionPromptHistory,
   buildSessionStatusesSnapshot,
   buildTranscriptionCompletionMessage,
+  buildVanillaDesktopFeedSnapshot,
   createHerdrSidebarController,
   createTranscriptionTools,
   discoverGentleProfilesService,
   extractExtensionStatusesFromFooterDigest,
+  isGentleDesktopFeedOwnerActive,
   processSubmitCommandActionFile,
   removeSessionCommandsCatalog,
   removeSessionPromptHistory,
   removeSessionStatusesSnapshot,
+  removeVanillaDesktopFeedSnapshot,
   submitTextViaPiEditor,
   writeSessionCommandsCatalog,
   writeSessionPromptHistory,
   writeSessionStatusesSnapshot,
+  writeVanillaDesktopFeedSnapshot,
   discoverGentleYoloAdapter,
   filterYoloBannerLines,
   isHerdrComposerActive,
@@ -1242,6 +1247,51 @@ test("writeSessionPromptHistory exporta historial compacto (0600) sin headers si
 
     removeSessionPromptHistory(tmp, "sess-hist-1");
     assert.equal(fs.existsSync(outFile), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TMH-32: vanilla Pi desktop-feed/v1 fallback writes 0600 snapshot in standalone Pi and stays dormant under Gentle Shell", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-vanilla-feed-"));
+  try {
+    const fakeCtx = {
+      cwd: "/workspace/demo",
+      model: { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet" },
+      getContextUsage: () => ({ tokens: 12000, contextWindow: 200000, percent: 6 }),
+      sessionManager: {
+        getSessionId: () => "sess-vanilla-1",
+        getCwd: () => "/workspace/demo",
+        getSessionFile: () => "/home/tester/.pi/agent/sessions/s1.jsonl",
+        getBranch: () => [{ message: { usage: { cost: { total: 0.042 } } } }],
+      },
+    };
+    const fakePi = { getThinkingLevel: () => "medium" };
+
+    // 1. Under Gentle Shell env (`GENTLE_SHELL_HOME` set), fallback stays 100% dormant
+    assert.equal(isGentleDesktopFeedOwnerActive(tmp, "sess-vanilla-1", { GENTLE_SHELL_HOME: "/home/tester/.gentle-shell" }), true);
+    const snap = buildVanillaDesktopFeedSnapshot(fakeCtx, fakePi, { agentDir: "/home/tester/.pi/agent", working: true });
+    assert.equal(snap.schema, "gentle-shell.desktop-feed/v1");
+    assert.equal(snap.source, VANILLA_DESKTOP_FEED_SOURCE);
+    assert.equal(snap.cost.total, 0.042);
+    assert.equal(writeVanillaDesktopFeedSnapshot(tmp, "sess-vanilla-1", snap, { GENTLE_SHELL_HOME: "/home/tester/.gentle-shell" }), false);
+
+    // 2. In standalone vanilla Pi, fallback writes atomic 0600 snapshot and cleans it up on shutdown
+    assert.equal(writeVanillaDesktopFeedSnapshot(tmp, "sess-vanilla-1", snap, {}), true);
+    const outPath = path.join(tmp, "sessions", "sess-vanilla-1.json");
+    assert.equal(fs.existsSync(outPath), true);
+    assert.equal(fs.statSync(outPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(outPath, "utf8")).model.id, "claude-sonnet-4-5");
+    assert.equal(removeVanillaDesktopFeedSnapshot(tmp, "sess-vanilla-1"), true);
+    assert.equal(fs.existsSync(outPath), false);
+
+    // 3. Never overwrites or removes a Gentle Shell owned snapshot (without source: thiscloud-vanilla-pi)
+    fs.mkdirSync(path.join(tmp, "sessions"), { recursive: true });
+    fs.writeFileSync(outPath, JSON.stringify({ schema: "gentle-shell.desktop-feed/v1", identity: { sessionId: "sess-vanilla-1" } }));
+    assert.equal(isGentleDesktopFeedOwnerActive(tmp, "sess-vanilla-1", {}), true);
+    assert.equal(writeVanillaDesktopFeedSnapshot(tmp, "sess-vanilla-1", snap, {}), false);
+    assert.equal(removeVanillaDesktopFeedSnapshot(tmp, "sess-vanilla-1"), false);
+    assert.equal(fs.existsSync(outPath), true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

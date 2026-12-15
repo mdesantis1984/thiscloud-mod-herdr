@@ -181,6 +181,12 @@ export function discoverAgentDirs(homeDir = os.homedir(), targetDir = null, env 
     push(defaultAgentDir, false);
   }
 
+  // Vanilla Pi (`@earendil-works/pi-coding-agent`) default home — auto-discovered when present
+  const vanillaPiAgentDir = path.join(homeDir, ".pi", "agent");
+  if (isExistingDir(vanillaPiAgentDir)) {
+    push(vanillaPiAgentDir, false);
+  }
+
   const launcherConfigPath = path.join(homeDir, ".gentle-shell", "config.json");
   try {
     if (fs.existsSync(launcherConfigPath)) {

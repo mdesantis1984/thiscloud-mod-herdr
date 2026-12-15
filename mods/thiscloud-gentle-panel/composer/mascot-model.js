@@ -110,7 +110,11 @@ export function collectActiveMascots(snapshot, companion) {
   const active = [];
   const seen = new Set();
 
-  const gentleAgents = Array.isArray(snapshot?.agents) ? snapshot.agents : [];
+  const gentleAgents = Array.isArray(snapshot?.agents?.items)
+    ? snapshot.agents.items
+    : Array.isArray(snapshot?.agents)
+      ? snapshot.agents
+      : [];
   for (const agent of gentleAgents) {
     if (!agent || !isRunningStatus(agent.status ?? agent.state)) continue;
     const id = cleanText(agent.id) || cleanText(agent.name) || cleanText(agent.agent);
@@ -189,7 +193,11 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
     };
   }
 
-  const activeTools = Array.isArray(companion?.active) ? companion.active.filter(Boolean) : [];
+  const activeTools = Array.isArray(companion?.activity?.active)
+    ? companion.activity.active.filter(Boolean)
+    : Array.isArray(companion?.active)
+      ? companion.active.filter(Boolean)
+      : [];
   if (activeTools.length > 0) {
     const tool = activeTools[Math.abs(Math.floor(rotationTick)) % activeTools.length];
     const def = MASCOT_DEFS.tools;

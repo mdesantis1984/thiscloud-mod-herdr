@@ -298,12 +298,12 @@ test("buildComposerModel builds faithful #1 Contexto, Totales, Desglose, and Inf
       sessionId: "01a25b0b-bb2e-75b0-82d3-1c58d8c1d7e8",
       sessionFile: "/home/u/.gentle-shell/agent/sessions/homelab/s.jsonl",
       sessionName: null,
-      cwd: "/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab",
+      cwd: "/workspace/projects/demo-repo",
       agentDir: "/home/u/.gentle-shell/agent",
     },
     project: {
       name: "HomeLab",
-      cwd: "/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab",
+      cwd: "/workspace/projects/demo-repo",
     },
     context: { percent: 12.6559, tokens: 126559, window: 1000000 },
     cost: { total: 1.0929602, subscription: false },
@@ -485,6 +485,41 @@ test("mascot-model classifies subagents, rotates parallel mascots, stays idle wi
   assert.equal(toolsState.kind, "tools");
   // Every role has a distinct accentRole so switching subagents changes the border beam color
   assert.equal(new Set([workFrames[0].accentRole, first.accentRole, second.accentRole, toolsState.accentRole]).size, 4);
+
+  // Real desktop-feed/v1 shape (`snapshot.agents.items`) and bridge-feed/v1 shape (`companion.activity.active`)
+  const realFeedSnap = {
+    activity: { working: true },
+    agents: {
+      active: 2,
+      items: [
+        { id: "g1", name: "gentle-ai-explore", state: "running", step: "Reading files" },
+        { id: "g2", name: "gentle-ai-worker", state: "running", step: "Editing module" },
+      ],
+    },
+  };
+  const realMascots = collectActiveMascots(realFeedSnap, null);
+  assert.equal(realMascots.length, 2);
+  const rot0 = resolveMascotState(realFeedSnap, null, { frameIndex: 0, rotationTick: 0 });
+  const rot1 = resolveMascotState(realFeedSnap, null, { frameIndex: 1, rotationTick: 1 });
+  assert.equal(rot0.kind, "explorer");
+  assert.equal(rot0.count, 2);
+  assert.equal(rot1.kind, "worker");
+  assert.equal(rot1.count, 2);
+
+  const realBridgeTools = resolveMascotState(
+    { activity: { working: true }, agents: { items: [], active: 0 } },
+    { activity: { active: [{ id: "c1", kind: "tool", name: "Read README.md", toolKind: "read" }] } },
+    { frameIndex: 0 },
+  );
+  assert.equal(realBridgeTools.kind, "tools");
+  assert.equal(realBridgeTools.label, "Read README.md");
+
+  // Composer view renders dedicated bottom-right numeric count badge for multi-agent rotation
+  const composerSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(composerSrc, /composer-mascot-count-badge/);
 
   // Verify every mascot PNG & border beam SVG referenced exists on disk
   const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -845,6 +880,7 @@ test("transcription-model parses live progress/ETA jobs and runner builds isolat
     sessionId: "sess-1",
     label: "Audio 1",
     mediaKind: "audio",
+    includeCuda: true,
   });
   assert.equal(launch.command, "sh");
   assert.equal(launch.slice, DEFAULT_TRANSCRIBE_SLICE);
@@ -852,6 +888,21 @@ test("transcription-model parses live progress/ETA jobs and runner builds isolat
   assert.equal(launch.args.includes("av>=16,<17"), true);
   assert.equal(launch.args.includes("nvidia-cublas-cu12"), true);
   assert.equal(launch.args.includes("nvidia-cudnn-cu12>=9"), true);
+
+  // CPU / macOS / ARM64 mode omits NVIDIA CUDA wheels cleanly
+  const cpuLaunch = buildIsolatedTranscribeLaunch(scriptPath, {
+    inputPath: "/mock/audio.m4a",
+    outputPath: paths.outputPath,
+    statusPath: paths.statusPath,
+    jobId: "tr_100",
+    sessionId: "sess-1",
+    label: "Audio 1",
+    mediaKind: "audio",
+    includeCuda: false,
+  });
+  assert.equal(cpuLaunch.args.includes("faster-whisper"), true);
+  assert.equal(cpuLaunch.args.includes("nvidia-cublas-cu12"), false);
+  assert.equal(cpuLaunch.args.includes("nvidia-cudnn-cu12>=9"), false);
 });
 
 test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERMISOS and Gentle Shell policy", async () => {

@@ -67,7 +67,7 @@ function cleanUserPrompt(raw) {
 
 /**
  * Encodes an absolute workspace path to Pi / Gentle Shell's session directory slug:
- * `/mnt/MDS_DOC/Foo` -> `--mnt-MDS_DOC-Foo--`
+ * `/workspace/projects/Foo` -> `--workspace-projects-Foo--`
  */
 export function encodeSessionDirSlug(cwd) {
   if (typeof cwd !== "string" || !cwd.trim()) return "";
@@ -225,16 +225,18 @@ export function filterAndSortSessions(sessions, opts = {}) {
 }
 
 /**
- * Builds the official `gentle-shell` CLI argv for opening or forking a session in a new Herdr tab.
+ * Builds the CLI argv for opening or forking a session in a new Herdr tab.
+ * Supports both `gentle-shell` (default) and standalone vanilla `pi`.
  */
-export function buildResumeSessionArgv(sessionFile, mode = "resume") {
+export function buildResumeSessionArgv(sessionFile, mode = "resume", cli = "gentle-shell") {
   if (typeof sessionFile !== "string" || !sessionFile.trim()) return null;
+  const bin = cli === "pi" ? "pi" : "gentle-shell";
   const flag = mode === "fork" ? "--fork" : "--session";
-  return ["gentle-shell", flag, sessionFile.trim()];
+  return [bin, flag, sessionFile.trim()];
 }
 
-export function buildNewSessionArgv() {
-  return ["gentle-shell"];
+export function buildNewSessionArgv(cli = "gentle-shell") {
+  return [cli === "pi" ? "pi" : "gentle-shell"];
 }
 
 /**

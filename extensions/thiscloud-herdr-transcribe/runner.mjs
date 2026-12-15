@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const TRANSCRIBE_JOB_SCHEMA = "thiscloud.transcribe-job/v1";
 export const DEFAULT_TRANSCRIBE_SLICE = "pi-voice.slice";
@@ -79,6 +80,27 @@ export function buildTranscribeJobPaths(agentDir, sessionId, jobId, sourcePath) 
   return { jobsDir, statusPath, outputPath, sessionSlug, jobId: safeJobId };
 }
 
+export function shouldIncludeCudaWheels({ platform = process.platform, arch = process.arch, device = "auto", fsImpl = fs } = {}) {
+  if (device === "cpu") return false;
+  if (platform !== "linux" || arch !== "x64") return false;
+  if (device === "cuda") return true;
+  try {
+    return fsImpl.existsSync("/proc/driver/nvidia/version") || fsImpl.existsSync("/dev/nvidiactl");
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDefaultPiAgentDir(homeDir = os.homedir(), env = process.env, fsImpl = fs) {
+  const explicit = typeof env?.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
+  if (explicit) return explicit;
+  const gentleDir = path.join(homeDir, ".gentle-shell", "agent");
+  const vanillaDir = path.join(homeDir, ".pi", "agent");
+  if (fsImpl.existsSync(gentleDir)) return gentleDir;
+  if (fsImpl.existsSync(vanillaDir)) return vanillaDir;
+  return gentleDir;
+}
+
 /**
  * Builds the `uv run` command for `herdr-transcribe.py` isolated inside `pi-voice.slice`
  * (when user systemd is present) so Whisper GPU/RAM is never attributed to Herdr's cgroup.
@@ -97,6 +119,7 @@ export function buildIsolatedTranscribeLaunch(
     language = "es",
     device = "auto",
     slice = DEFAULT_TRANSCRIBE_SLICE,
+    includeCuda = shouldIncludeCudaWheels({ device }),
   },
 ) {
   const unitName = sanitizeTranscribeUnitId(jobId);
@@ -127,6 +150,10 @@ export function buildIsolatedTranscribeLaunch(
     device === "cuda" || device === "cpu" ? device : "auto",
   ];
 
+  const cudaWithArgs = includeCuda
+    ? ["--with", "nvidia-cublas-cu12", "--with", "nvidia-cudnn-cu12>=9"]
+    : [];
+
   const uvEnvArgs = [
     "run",
     "--python",
@@ -135,13 +162,14 @@ export function buildIsolatedTranscribeLaunch(
     "faster-whisper",
     "--with",
     "av>=16,<17",
-    "--with",
-    "nvidia-cublas-cu12",
-    "--with",
-    "nvidia-cudnn-cu12>=9",
+    ...cudaWithArgs,
     "python",
     String(scriptPath),
   ];
+
+  const cudaEnvProbe = includeCuda
+    ? 'NVIDIA_LIBS="$("$UV_BIN" run --python 3.12 --with faster-whisper --with "av>=16,<17" --with nvidia-cublas-cu12 --with "nvidia-cudnn-cu12>=9" python "$script" --print-cuda-libs 2>/dev/null || true)"\nif [ -n "$NVIDIA_LIBS" ]; then export LD_LIBRARY_PATH="$NVIDIA_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi'
+    : "";
 
   const wrapper = [
     'unit="$1"; slice="$2"; script="$3"; shift 3',
@@ -149,8 +177,7 @@ export function buildIsolatedTranscribeLaunch(
     'if [ -z "$UV_BIN" ] && [ -x "$HOME/.local/bin/uv" ]; then UV_BIN="$HOME/.local/bin/uv"; fi',
     'if [ -z "$UV_BIN" ] && [ -x "$HOME/.cargo/bin/uv" ]; then UV_BIN="$HOME/.cargo/bin/uv"; fi',
     'if [ -z "$UV_BIN" ]; then echo "uv no está instalado en PATH ni en ~/.local/bin/uv" >&2; exit 127; fi',
-    'NVIDIA_LIBS="$("$UV_BIN" run --python 3.12 --with faster-whisper --with "av>=16,<17" --with nvidia-cublas-cu12 --with "nvidia-cudnn-cu12>=9" python "$script" --print-cuda-libs 2>/dev/null || true)"',
-    'if [ -n "$NVIDIA_LIBS" ]; then export LD_LIBRARY_PATH="$NVIDIA_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi',
+    ...(cudaEnvProbe ? [cudaEnvProbe] : []),
     'if command -v systemd-run >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/systemd/private" ]; then',
     '  exec systemd-run --user --scope --quiet --collect --slice="$slice" --unit="$unit" --description="Thiscloud Media Transcription (isolated from Herdr)" -- "$UV_BIN" "$@"',
     'fi',
@@ -360,13 +387,13 @@ export function listSessionTranscribeJobs(agentDir, sessionId) {
 
 function runCliIfMain() {
   const entry = process.argv[1] ? path.resolve(process.argv[1]) : "";
-  const self = path.resolve(new URL(import.meta.url).pathname);
+  const self = path.resolve(fileURLToPath(import.meta.url));
   if (!entry || entry !== self) return;
 
   const argv = process.argv.slice(2);
   const opts = {
     start: false,
-    agentDir: process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".gentle-shell", "agent"),
+    agentDir: resolveDefaultPiAgentDir(),
     sessionId: "global",
     inputPath: "",
     label: "",

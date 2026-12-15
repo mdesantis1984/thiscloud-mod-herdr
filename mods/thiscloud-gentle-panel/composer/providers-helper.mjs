@@ -85,6 +85,41 @@ export function resolveGentlePiRoots(env = process.env) {
       // Try next candidate.
     }
   }
+
+  // Fallback for vanilla Pi (`@earendil-works/pi-coding-agent` installed standalone without `gentle-pi`)
+  const standalonePiCandidates = [];
+  if (typeof env.PI_PACKAGE_ROOT === "string" && env.PI_PACKAGE_ROOT.trim()) {
+    standalonePiCandidates.push(env.PI_PACKAGE_ROOT.trim());
+  }
+  try {
+    const foundPi = execFileSync("which", ["pi"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (foundPi) {
+      let cur = path.dirname(fs.realpathSync(foundPi));
+      for (let i = 0; i < 4; i += 1) {
+        standalonePiCandidates.push(cur);
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+    }
+  } catch {
+    // Ignore when `pi` is not on PATH.
+  }
+  standalonePiCandidates.push(
+    path.join(homeDir, ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent"),
+    "/usr/local/lib/node_modules/@earendil-works/pi-coding-agent",
+    "/usr/lib/node_modules/@earendil-works/pi-coding-agent",
+  );
+  for (const dir of standalonePiCandidates) {
+    try {
+      const canonicalPi = fs.realpathSync(dir);
+      if (fs.existsSync(path.join(canonicalPi, "dist", "index.js"))) {
+        return { gentlePiRoot: null, piPkgDir: canonicalPi };
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
   return null;
 }
 
@@ -223,8 +258,8 @@ async function createRuntime(agentDir) {
     modelsPath: path.join(agentDir, "models.json"),
   });
 
-  // Register gentle-pi native providers (bounded to 3s, best effort).
-  if (typeof runtime.registerNativeProvider === "function") {
+  // Register gentle-pi native providers when installed (bounded to 3s, best effort; skipped cleanly in vanilla Pi).
+  if (gentlePiRoot && typeof runtime.registerNativeProvider === "function") {
     let timer;
     try {
       const modPath = path.join(gentlePiRoot, "runtime", "provider-configs.mjs");
