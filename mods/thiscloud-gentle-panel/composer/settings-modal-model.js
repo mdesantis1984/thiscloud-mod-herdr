@@ -1,0 +1,140 @@
+/**
+ * Pure navigation, search, and environment view-model helpers for the custom
+ * Gentle GPUI-style `Configuración` window in `Thiscloud Mod Herdr`.
+ */
+
+export const VOICE_WAVEFORM_SHARED_KEY = "thiscloud.composer.voiceWaveformStyle.v1";
+export const DEFAULT_SETTINGS_PAGE = "general.gentle-shell";
+
+export const SETTINGS_CATEGORIES = [
+  {
+    id: "general",
+    label: "General",
+    icon: "mods/thiscloud-gentle-panel/icons/settings.svg",
+    defaultOpen: true,
+    items: [
+      {
+        id: "general.gentle-shell",
+        label: "Gentle Shell",
+        subtitle: "Carpetas, lanzador, estado y la configuración activa",
+        keywords: ["general", "gentle", "shell", "carpetas", "lanzador", "persona", "modelos", "agent", "inicio"],
+      },
+    ],
+  },
+  {
+    id: "appearance",
+    label: "Apariencia",
+    icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+    defaultOpen: true,
+    items: [
+      {
+        id: "appearance.voice-wave",
+        label: "Dictado y onda de voz",
+        subtitle: "Elegí en vivo entre las 3 animaciones luminosas para el dictado por voz",
+        keywords: ["voz", "dictado", "onda", "waveform", "animacion", "spectrum", "ribbon", "aurora", "microfono", "audio"],
+      },
+      {
+        id: "appearance.typography",
+        label: "Tipografía y ventanas",
+        subtitle: "Fuentes nativas estilo Gentle GPUI (IBM Plex Sans + Lilex) y apariencia",
+        keywords: ["tipografia", "fuente", "font", "ibm plex", "lilex", "ventana", "tema", "apariencia"],
+      },
+    ],
+  },
+  {
+    id: "agents",
+    label: "Agentes",
+    icon: "mods/thiscloud-gentle-panel/icons/users.svg",
+    defaultOpen: true,
+    items: [
+      {
+        id: "agents.review",
+        label: "Modo de revisión",
+        subtitle: "Desarrollo guiado por recibos (RDD) para este repositorio o toda la máquina",
+        keywords: ["revision", "review", "rdd", "ojo", "repositorio", "global", "agentes"],
+      },
+    ],
+  },
+  {
+    id: "models",
+    label: "Modelos",
+    icon: "mods/thiscloud-gentle-panel/icons/sliders.svg",
+    defaultOpen: false,
+    items: [
+      {
+        id: "models.shortcuts",
+        label: "Perfiles, proveedores y uso",
+        subtitle: "Accesos directos a gestión de modelos, credenciales y cuotas",
+        keywords: ["modelos", "perfiles", "proveedores", "uso", "cuotas", "auth", "api"],
+      },
+    ],
+  },
+];
+
+export function filterSettingsCategories(query = "") {
+  const q = typeof query === "string" ? query.trim().toLowerCase() : "";
+  if (!q) return SETTINGS_CATEGORIES;
+  const out = [];
+  for (const group of SETTINGS_CATEGORIES) {
+    const groupMatch = group.label.toLowerCase().includes(q);
+    const items = group.items.filter((item) => {
+      if (groupMatch) return true;
+      if (item.label.toLowerCase().includes(q)) return true;
+      if (item.subtitle.toLowerCase().includes(q)) return true;
+      return Array.isArray(item.keywords) && item.keywords.some((kw) => kw.includes(q));
+    });
+    if (items.length > 0) {
+      out.push({ ...group, items, forceOpen: true });
+    }
+  }
+  return out;
+}
+
+export function findSettingsPageMeta(pageId = DEFAULT_SETTINGS_PAGE) {
+  for (const group of SETTINGS_CATEGORIES) {
+    for (const item of group.items) {
+      if (item.id === pageId) {
+        return {
+          group,
+          item,
+          breadcrumb: `${group.label} / ${item.label}`,
+        };
+      }
+    }
+  }
+  const fallbackGroup = SETTINGS_CATEGORIES[0];
+  const fallbackItem = fallbackGroup.items[0];
+  return {
+    group: fallbackGroup,
+    item: fallbackItem,
+    breadcrumb: `${fallbackGroup.label} / ${fallbackItem.label}`,
+  };
+}
+
+/**
+ * Builds the `General / Gentle Shell` key-value rows from real host paths & snapshot state.
+ */
+export function buildGentleShellInfoRows({
+  agentDir = "",
+  configDir = "",
+  launcherPath = "",
+  persona = "gentleman",
+  modelsPresent = false,
+  reviewSummary = "",
+  repoCwd = "",
+} = {}) {
+  return [
+    { label: "Inicio", value: agentDir ? `isolated ${agentDir}` : "—", mono: true },
+    { label: "Carpeta del agente", value: agentDir || "—", mono: true },
+    { label: "Carpeta de configuración", value: configDir || "—", mono: true },
+    { label: "Lanzador", value: launcherPath || "—", mono: true },
+    { label: "Repositorio activo", value: repoCwd || "Sin repositorio activo", mono: true },
+    { label: "Persona", value: persona || "gentleman", mono: true },
+    {
+      label: "Modelos",
+      value: modelsPresent ? "models.json presente · routing válido" : "Sin models.json detectado",
+      mono: true,
+    },
+    ...(reviewSummary ? [{ label: "Modo de revisión", value: reviewSummary, mono: false }] : []),
+  ];
+}
