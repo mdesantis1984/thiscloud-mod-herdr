@@ -12,6 +12,7 @@ const THEMES = ["rosefall-pink.json"];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js", "thiscloud-herdr-mcp.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
+export const BUNDLED_VOICE_DATA_SUBDIR = path.join("data", "thiscloud-herdr-voice");
 export const PI_BUILTIN_MCP_OPTOUT = "-builtin:mcp";
 export const HERDR_LAYOUT_KEY_SECTION = "layout:thiscloud-herdr";
 export const HERDR_VOICE_KEY = "f8";
@@ -299,6 +300,21 @@ function copyDirClean(src, dest) {
   });
 }
 
+function copyDirPreserveNodeModules(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(dest, { withFileTypes: true })) {
+    if (entry.name === "node_modules") continue;
+    fs.rmSync(path.join(dest, entry.name), { recursive: true, force: true });
+  }
+  fs.cpSync(src, dest, {
+    recursive: true,
+    filter: (sourcePath) => {
+      const base = path.basename(sourcePath);
+      return base !== "node_modules" && base !== "__pycache__";
+    },
+  });
+}
+
 function showStatus(target, agentDirs) {
   const manifestPath = path.join(target, MANIFEST_NAME);
   const layoutExists = LAYOUTS.every((f) => fs.existsSync(path.join(target, "layouts", f)));
@@ -319,6 +335,14 @@ function showStatus(target, agentDirs) {
   }
   console.log(
     `  keys.json ${HERDR_LAYOUT_KEY_SECTION}.${HERDR_VOICE_KEY}: ${hasManagedVoiceKeybinding(target) ? "ok" : "missing"}`,
+  );
+  const voiceDir = path.join(target, BUNDLED_VOICE_DATA_SUBDIR);
+  const voiceOk = fs.existsSync(path.join(voiceDir, "controller.mjs"));
+  const pvRecorderOk = fs.existsSync(
+    path.join(voiceDir, "node_modules", "@picovoice", "pvrecorder-node", "package.json"),
+  );
+  console.log(
+    `  voice runtime ${voiceDir}: ${voiceOk ? (pvRecorderOk ? "ok (pvrecorder ready)" : "ok (run npm run setup:voice)") : "missing"}`,
   );
   for (const agentDir of agentDirs) {
     for (const ext of PI_EXTENSIONS) {
@@ -350,6 +374,7 @@ function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
     ...LAYOUTS.map((f) => path.join(target, "layouts", f)),
     ...THEMES.map((f) => path.join(target, "themes", f)),
     ...MODS.map((m) => path.join(target, "mods", m)),
+    path.join(target, BUNDLED_VOICE_DATA_SUBDIR),
     ...uninstallAgentDirs.flatMap((agentDir) => [
       ...PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)),
       ...PI_EXTENSION_DIRS.map((dir) => path.join(agentDir, "extensions", dir)),
@@ -433,6 +458,11 @@ function install(target, agentDirs, dryRun) {
       src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-transcribe"),
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "transcribe"),
     },
+    {
+      kind: "dir-preserve-node-modules",
+      src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-voice"),
+      dest: path.join(target, BUNDLED_VOICE_DATA_SUBDIR),
+    },
     ...agentDirs.flatMap((agentDir) => [
       ...PI_EXTENSIONS.map((ext) => ({
         kind: "file",
@@ -458,6 +488,8 @@ function install(target, agentDirs, dryRun) {
     if (step.kind === "file") {
       fs.mkdirSync(path.dirname(step.dest), { recursive: true });
       fs.copyFileSync(step.src, step.dest);
+    } else if (step.kind === "dir-preserve-node-modules") {
+      copyDirPreserveNodeModules(step.src, step.dest);
     } else {
       copyDirClean(step.src, step.dest);
     }
