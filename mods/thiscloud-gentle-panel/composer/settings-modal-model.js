@@ -76,6 +76,20 @@ export const SETTINGS_CATEGORIES = [
     ],
   },
   {
+    id: "integrations",
+    label: "Integraciones",
+    icon: "mods/thiscloud-gentle-panel/icons/plug.svg",
+    defaultOpen: true,
+    items: [
+      {
+        id: "integrations.install",
+        label: "Instalación y módulos",
+        subtitle: "Componentes instalados, perfiles disponibles, voz offline y sesión de GitHub",
+        keywords: ["integraciones", "instalacion", "perfiles", "modulos", "pi", "gentle", "voz", "whisper", "parakeet", "github", "gh", "login"],
+      },
+    ],
+  },
+  {
     id: "updates",
     label: "Actualizaciones",
     icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
@@ -88,10 +102,16 @@ export const SETTINGS_CATEGORIES = [
         keywords: ["actualizaciones", "updates", "upgrade", "version", "versiones", "gentle", "shell", "gentle-ai", "engram", "pi", "main", "canal", "commit"],
       },
       {
+        id: "updates.herdr",
+        label: "Herdr y Thiscloud Mod",
+        subtitle: "Estado y actualización independiente de Herdr Desktop y Thiscloud Mod Herdr",
+        keywords: ["herdr", "thiscloud", "mod", "desktop", "actualizaciones", "version", "commit"],
+      },
+      {
         id: "updates.changelog",
         label: "Novedades y changelog",
         subtitle: "Qué cambió en cada versión de Thiscloud Mod y del stack oficial, organizado por módulo",
-        keywords: ["changelog", "novedades", "whats new", "versiones", "cambios", "releases", "historial", "notas"],
+        keywords: ["changelog", "novedades", "whats new", "versiones", "cambios", "releases", "historial", "notas", "github"],
       },
     ],
   },
