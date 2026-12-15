@@ -63,6 +63,7 @@ import {
   RAIL_SECTIONS,
   RAIL_UTILITY_ACTIONS,
   buildRailBadges,
+  formatRailZoomState,
   getRailSectionMeta,
   normalizeRailSection,
   resolveRailSectionClick,
@@ -94,14 +95,14 @@ test("layout thiscloud-herdr clones main default structure and adds gentle-shell
   assert.equal(rail?.content?.props?.view, "rail");
 });
 
-test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click toggle reducer, badges, and SVG icons", () => {
+test("rail-model maps all 8 Gentle Shell sections, 4 bottom utilities, click toggle reducer, badges, and SVG icons", () => {
   assert.deepEqual(
     RAIL_SECTIONS.map((s) => s.id),
     ["files", "changes", "todos", "agents", "stats", "integrations", "mcp", "sessions"],
   );
   assert.deepEqual(
     RAIL_UTILITY_ACTIONS.map((u) => u.id),
-    ["profiles", "providers", "usage"],
+    ["profiles", "providers", "usage", "settings"],
   );
   for (const item of [...RAIL_SECTIONS, ...RAIL_UTILITY_ACTIONS]) {
     assert.equal(fs.existsSync(path.join(REPO_ROOT, item.icon)), true, `missing icon ${item.icon}`);
@@ -163,6 +164,45 @@ test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click tog
     { state: "idle", activity: { active: [{ id: "call-1" }], recent: [] }, subagents: [] },
   );
   assert.deepEqual(activeToolBadges.agents, { count: 1, tone: "done" });
+});
+
+test("rail-model formats live Herdr zoom percentage and boundary flags for the Activity Rail", () => {
+  const z90 = formatRailZoomState(0.9);
+  assert.equal(z90.factor, 0.9);
+  assert.equal(z90.percent, 90);
+  assert.equal(z90.label, "90%");
+  assert.equal(z90.isDefault, false);
+  assert.equal(z90.canZoomIn, true);
+  assert.equal(z90.canZoomOut, true);
+  assert.match(z90.tooltip, /90%/);
+  assert.match(z90.tooltip, /100%/);
+
+  const z100 = formatRailZoomState(1);
+  assert.equal(z100.percent, 100);
+  assert.equal(z100.label, "100%");
+  assert.equal(z100.isDefault, true);
+  assert.equal(z100.canZoomIn, true);
+  assert.equal(z100.canZoomOut, true);
+
+  const zMin = formatRailZoomState(0.5);
+  assert.equal(zMin.percent, 50);
+  assert.equal(zMin.canZoomOut, false);
+  assert.equal(zMin.canZoomIn, true);
+
+  const zMax = formatRailZoomState(3);
+  assert.equal(zMax.percent, 300);
+  assert.equal(zMax.canZoomIn, false);
+  assert.equal(zMax.canZoomOut, true);
+
+  const fallback = formatRailZoomState(undefined);
+  assert.equal(fallback.percent, 100);
+  assert.equal(fallback.label, "100%");
+  assert.equal(fallback.isDefault, true);
+
+  const mainSource = fs.readFileSync(path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.match(mainSource, /app\.zoom_in/);
+  assert.match(mainSource, /app\.zoom_out/);
+  assert.match(mainSource, /app\.zoom_reset/);
 });
 
 test("resolveRoots returns default roots, expands ~/, ignores invalid entries and caps at 8", () => {

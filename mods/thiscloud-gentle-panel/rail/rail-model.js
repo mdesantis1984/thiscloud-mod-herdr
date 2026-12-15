@@ -77,6 +77,12 @@ export const RAIL_UTILITY_ACTIONS = [
     icon: "mods/thiscloud-gentle-panel/icons/chart-pie.svg",
     tooltip: "Uso de suscripción y estadísticas locales",
   },
+  {
+    id: "settings",
+    label: "Configuración",
+    icon: "mods/thiscloud-gentle-panel/icons/settings.svg",
+    tooltip: "Configuración de Gentle Shell y Thiscloud Herdr",
+  },
 ];
 
 const VALID_SECTION_IDS = new Set(RAIL_SECTIONS.map((s) => s.id));
@@ -153,5 +159,32 @@ export function buildRailBadges(snapshot, companion = null, fallbackMcp = []) {
     todos: activeTodosCount > 0 ? { count: activeTodosCount, tone: "accent" } : null,
     agents: runningAgentsTotal > 0 ? { count: runningAgentsTotal, tone: "done" } : null,
     mcp: activeMcpCount > 0 ? { count: activeMcpCount, tone: "done" } : null,
+  };
+}
+
+export const HERDR_ZOOM_MIN = 0.5;
+export const HERDR_ZOOM_MAX = 3;
+
+/**
+ * Normalizes Herdr's live `settings().zoom` scale factor into display percentage
+ * and zoom boundary flags for the right Activity Rail indicator.
+ */
+export function formatRailZoomState(rawZoom) {
+  const numeric = Number(rawZoom);
+  const factor = Number.isFinite(numeric) && numeric > 0
+    ? Math.min(HERDR_ZOOM_MAX, Math.max(HERDR_ZOOM_MIN, numeric))
+    : 1;
+  const percent = Math.round(factor * 100);
+  const isDefault = percent === 100;
+  return {
+    factor,
+    percent,
+    label: `${percent}%`,
+    isDefault,
+    canZoomIn: factor < HERDR_ZOOM_MAX - 0.005,
+    canZoomOut: factor > HERDR_ZOOM_MIN + 0.005,
+    tooltip: isDefault
+      ? "Zoom actual: 100% (proporción real 1:1)"
+      : `Zoom actual: ${percent}% — clic para restablecer a 100%`,
   };
 }
