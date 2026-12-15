@@ -1,29 +1,281 @@
-import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, Editor } from "gpui-base";
+import { div, image, svg } from "gpui-kit";
+import { h_flex, v_flex, Editor, TextView } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { resolveFileIcon } from "./file-icons.js";
 import { FILE_VIEWER_SIZE_LIMITS } from "./files-model.js";
+import {
+  classifyViewerFile,
+  computeFittedImageSize,
+} from "./file-viewer-model.js";
+import { GENTLE_UI_FONT_STACK } from "../ui/gentle-window-kit.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
 }
 
+function withAlphaHex(color, alphaHex) {
+  if (typeof color !== "string") return `#f4a8b8${alphaHex}`;
+  const clean = color.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) return `${clean}${alphaHex}`;
+  if (/^#[0-9a-fA-F]{8}$/.test(clean)) return `${clean.slice(0, 7)}${alphaHex}`;
+  return clean;
+}
+
+function renderHeaderPill({ id, label, active = false, accentColor, tooltip, onClick }, t) {
+  const accent = accentColor ?? t.accent ?? "#f4a8b8";
+  return div()
+    .id(id)
+    .px(7)
+    .py(3)
+    .rounded(5)
+    .flex_none()
+    .cursor_pointer()
+    .text_size(10.8)
+    .font_medium()
+    .when(active, (el) =>
+      el
+        .bg(withAlphaHex(accent, "24"))
+        .border(1)
+        .border_color(withAlphaHex(accent, "88"))
+        .text_color(accent),
+    )
+    .when(!active, (el) =>
+      el
+        .border(1)
+        .border_color("#00000000")
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)),
+    )
+    .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
+    .on_mouse_down("left", stopMouseDown)
+    .on_click((e, cx) => onClick?.(e, cx))
+    .child(label);
+}
+
+function renderModeSwitch({ viewMode, onSetViewMode }, t) {
+  const accent = t.accent ?? "#f4a8b8";
+  const raisedBg = t.raised ?? t.hover ?? "#2b1d2b";
+  const isPreview = viewMode === "preview";
+  const tab = (id, label, active, targetMode) =>
+    div()
+      .id(id)
+      .px(8)
+      .py(2.5)
+      .rounded(5)
+      .cursor_pointer()
+      .text_size(10.6)
+      .font_medium()
+      .when(active, (el) =>
+        el
+          .bg(raisedBg)
+          .border(1)
+          .border_color(withAlphaHex(accent, "80"))
+          .text_color(t.foreground),
+      )
+      .when(!active, (el) =>
+        el
+          .border(1)
+          .border_color("#00000000")
+          .text_color(t.muted)
+          .hover((s) => s.text_color(t.foreground)),
+      )
+      .on_mouse_down("left", stopMouseDown)
+      .on_click((_e, cx) => onSetViewMode?.(targetMode, cx))
+      .child(label);
+
+  return h_flex()
+    .id("file-viewer-mode-switch")
+    .flex_none()
+    .p(2)
+    .gap(2)
+    .items_center()
+    .rounded(7)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.background)
+    .child(tab("file-viewer-mode-preview", "Vista previa", isPreview, "preview"))
+    .child(tab("file-viewer-mode-raw", "Crudo", !isPreview, "raw"));
+}
+
+function renderImageViewerBody({
+  imagePreview,
+  fileKind,
+  width,
+  height,
+  imageZoomMode,
+  imageZoomFactor,
+  imageBackdrop,
+  t,
+  onImageZoom,
+  onToggleImageBackdrop,
+}) {
+  const viewportW = Math.max(200, (Number(width) || 940) - 56);
+  const viewportH = Math.max(180, (Number(height) || 660) - 138);
+  const fitted = computeFittedImageSize({
+    imageWidth: imagePreview?.width,
+    imageHeight: imagePreview?.height,
+    viewportWidth: viewportW,
+    viewportHeight: viewportH,
+    zoomMode: imageZoomMode,
+    zoomFactor: imageZoomFactor,
+  });
+  const zoomPercent = Math.round((fitted.effectiveZoom || 1) * 100);
+  const isLightBackdrop = imageBackdrop === "light";
+  const canvasBg = isLightBackdrop ? "#f3f4f6" : (t.chrome ?? t.background);
+
+  const metaParts = [];
+  if (imagePreview?.width && imagePreview?.height) {
+    metaParts.push(`${imagePreview.width} × ${imagePreview.height}`);
+  }
+  if (imagePreview?.sizeLabel) metaParts.push(imagePreview.sizeLabel);
+  if (fileKind?.formatLabel) metaParts.push(fileKind.formatLabel);
+
+  return v_flex()
+    .id("file-viewer-image-container")
+    .flex_1()
+    .min_h(0)
+    .w_full()
+    .child(
+      div()
+        .id("file-viewer-image-scroll")
+        .flex_1()
+        .min_h(0)
+        .w_full()
+        .overflow_scroll()
+        .bg(canvasBg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(20)
+        .child(
+          div()
+            .id("file-viewer-image-frame")
+            .rounded(6)
+            .border(1)
+            .border_color(isLightBackdrop ? "#d1d5db" : t.border)
+            .overflow_hidden()
+            .shadow_md()
+            .child(image(imagePreview.relPath).w(fitted.width).h(fitted.height)),
+        ),
+    )
+    .child(
+      h_flex()
+        .id("file-viewer-image-toolbar")
+        .w_full()
+        .h(38)
+        .flex_none()
+        .px(14)
+        .gap(8)
+        .items_center()
+        .justify_between()
+        .border_t(1)
+        .border_color(t.border)
+        .bg(t.chrome ?? t.background)
+        .child(
+          div()
+            .text_size(11)
+            .text_color(t.muted)
+            .truncate()
+            .child(metaParts.join(" · ") || "Imagen"),
+        )
+        .child(
+          h_flex()
+            .gap(4)
+            .items_center()
+            .flex_none()
+            .child(
+              renderHeaderPill(
+                {
+                  id: "file-viewer-img-backdrop",
+                  label: isLightBackdrop ? "Fondo oscuro" : "Fondo claro",
+                  active: isLightBackdrop,
+                  tooltip: "Alternar fondo claro/oscuro para inspeccionar transparencias",
+                  onClick: (_e, cx) => onToggleImageBackdrop?.(cx),
+                },
+                t,
+              ),
+            )
+            .child(
+              div()
+                .id("file-viewer-img-zoom-out")
+                .size(24)
+                .rounded(5)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(13)
+                .font_semibold()
+                .text_color(t.muted)
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .tooltip("Alejar imagen")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onImageZoom?.("out", cx))
+                .child("\u2212"),
+            )
+            .child(
+              renderHeaderPill(
+                {
+                  id: "file-viewer-img-zoom-fit",
+                  label: imageZoomMode === "fit" ? `Ajustar (${zoomPercent}%)` : `${zoomPercent}%`,
+                  active: imageZoomMode !== "fit",
+                  tooltip: imageZoomMode === "fit" ? "Ver en tamaño real 100%" : "Ajustar a la ventana",
+                  onClick: (_e, cx) => onImageZoom?.(imageZoomMode === "fit" ? "actual" : "fit", cx),
+                },
+                t,
+              ),
+            )
+            .child(
+              div()
+                .id("file-viewer-img-zoom-in")
+                .size(24)
+                .rounded(5)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(13)
+                .font_semibold()
+                .text_color(t.muted)
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .tooltip("Acercar imagen")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onImageZoom?.("in", cx))
+                .child("+"),
+            ),
+        ),
+    );
+}
+
 /**
  * Renders the floating, draggable, resizable File Viewer & Editor window (`kind: "window"`):
- * native GPUI syntax-highlighted Editor with `Ctrl+S` save, unsaved indicator, copy path/content,
- * jump to Diff Inspector (when modified in Git), and open in external OS app.
+ * - Native GPUI preview for Markdown (`TextView.markdown`), HTML (`TextView.html`),
+ *   SVG (dual preview + raw XML), and raster images (`png`/`jpg`/`webp`/`gif`/`bmp`/`ico`)
+ * - Syntax-highlighted Editor with `Ctrl+S` save, live `Ajustar` soft-wrap toggle,
+ *   deterministic `Formatear` code/JSON/XML/Markdown indenter, copy path/content,
+ *   Diff Inspector shortcut, and open in external OS app.
  */
 export function renderFileViewer({
   relPath,
   absPath,
   language,
+  fileKind: rawFileKind = null,
+  viewMode = "raw",
+  softWrap = true,
   editorState,
+  previewText = "",
+  imagePreview = null,
+  imageZoomMode = "fit",
+  imageZoomFactor = 1,
+  imageBackdrop = "dark",
   font,
+  fonts = null,
   loading,
   error,
   dirty,
   saving,
   savedNotice,
+  formatNotice = null,
   hasGitChange,
   copiedKind,
   width = FILE_VIEWER_SIZE_LIMITS.defaultWidth,
@@ -32,6 +284,12 @@ export function renderFileViewer({
   isResizing = false,
   focusHandle,
   t,
+  onSetViewMode,
+  onToggleSoftWrap,
+  onFormatCode,
+  onImageZoom,
+  onToggleImageBackdrop,
+  onOpenLink,
   onSave,
   onOpenDiff,
   onCopyPath,
@@ -46,7 +304,34 @@ export function renderFileViewer({
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
+  const uiFont = fonts?.uiFont ?? GENTLE_UI_FONT_STACK[0];
 
+  const fileKind = rawFileKind ?? classifyViewerFile(relPath);
+  const effectiveMode = fileKind.canPreview && viewMode === "preview" ? "preview" : "raw";
+  const showingImage =
+    !loading &&
+    !error &&
+    Boolean(imagePreview?.relPath) &&
+    (fileKind.kind === "image" || (fileKind.kind === "svg" && effectiveMode === "preview"));
+  const showingMarkdown =
+    !loading &&
+    !error &&
+    fileKind.kind === "markdown" &&
+    effectiveMode === "preview";
+  const showingHtml =
+    !loading &&
+    !error &&
+    fileKind.kind === "html" &&
+    effectiveMode === "preview";
+  const showingEditor =
+    !loading &&
+    !error &&
+    !showingImage &&
+    !showingMarkdown &&
+    !showingHtml &&
+    Boolean(editorState);
+
+  const liveText = editorState?.value?.() ?? previewText ?? "";
   const fileName = relPath ? relPath.split("/").pop() || relPath : "Archivo";
   const iconInfo = resolveFileIcon(fileName, false, false);
 
@@ -88,6 +373,48 @@ export function renderFileViewer({
           .text_color(iconInfo.color)
           .flex_none()
           .child(iconInfo.badge),
+      ),
+    )
+    .when(!loading && !error && fileKind.canPreview && fileKind.canEdit, (el) =>
+      el.child(renderModeSwitch({ viewMode: effectiveMode, onSetViewMode }, t)),
+    )
+    .when(showingEditor, (el) =>
+      el
+        .child(
+          renderHeaderPill(
+            {
+              id: "file-viewer-soft-wrap",
+              label: "Ajustar",
+              active: Boolean(softWrap),
+              tooltip: softWrap
+                ? "Ajuste de línea activo — clic para vista horizontal"
+                : "Ajustar líneas largas al ancho de la ventana",
+              onClick: (_e, cx) => onToggleSoftWrap?.(cx),
+            },
+            t,
+          ),
+        )
+        .child(
+          renderHeaderPill(
+            {
+              id: "file-viewer-format",
+              label: "Formatear",
+              active: false,
+              tooltip: "Indentar y formatear el archivo (Ctrl+S para guardar)",
+              onClick: (_e, cx) => onFormatCode?.(cx),
+            },
+            t,
+          ),
+        ),
+    )
+    .when(Boolean(formatNotice?.text), (el) =>
+      el.child(
+        div()
+          .text_size(10.5)
+          .font_medium()
+          .text_color(formatNotice.tone === "error" ? failColor : doneColor)
+          .flex_none()
+          .child(formatNotice.text),
       ),
     )
     .when(Boolean(savedNotice), (el) =>
@@ -233,6 +560,7 @@ export function renderFileViewer({
     .border_color(isResizing ? (t.accent ?? t.border) : t.border)
     .shadow_2xl()
     .overflow_hidden()
+    .font_family(uiFont)
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();
@@ -260,11 +588,63 @@ export function renderFileViewer({
             v_flex()
               .p(18)
               .gap(4)
-              .child(div().text_size(12.5).font_semibold().text_color(failColor).child("No se pudo abrir en el editor"))
+              .child(div().text_size(12.5).font_semibold().text_color(failColor).child("No se pudo abrir el archivo"))
               .child(div().text_size(11.5).text_color(t.muted).child(error)),
           ),
         )
-        .when(!loading && !error && Boolean(editorState), (el) =>
+        .when(showingImage, (el) =>
+          el.child(
+            renderImageViewerBody({
+              imagePreview,
+              fileKind,
+              width,
+              height,
+              imageZoomMode,
+              imageZoomFactor,
+              imageBackdrop,
+              t,
+              onImageZoom,
+              onToggleImageBackdrop,
+            }),
+          ),
+        )
+        .when(showingMarkdown, (el) =>
+          el.child(
+            v_flex()
+              .id("file-viewer-markdown-scroll")
+              .flex_1()
+              .min_h(0)
+              .w_full()
+              .overflow_y_scrollbar()
+              .px(28)
+              .py(22)
+              .child(
+                TextView.markdown("file-viewer-markdown", liveText)
+                  .w_full()
+                  .selectable(true)
+                  .raw_html(false)
+                  .on_link_click((url, cx) => onOpenLink?.(url, cx)),
+              ),
+          ),
+        )
+        .when(showingHtml, (el) =>
+          el.child(
+            v_flex()
+              .id("file-viewer-html-scroll")
+              .flex_1()
+              .min_h(0)
+              .w_full()
+              .overflow_y_scrollbar()
+              .px(24)
+              .py(18)
+              .child(
+                TextView.html("file-viewer-html", liveText)
+                  .w_full()
+                  .selectable(true),
+              ),
+          ),
+        )
+        .when(showingEditor, (el) =>
           el.child(
             Editor.new(editorState)
               .font_family(font?.font_family ?? "monospace")
