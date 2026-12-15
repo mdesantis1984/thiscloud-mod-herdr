@@ -1,9 +1,25 @@
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 
+export function isTempSandboxPath(dirPath) {
+  if (typeof dirPath !== "string") return false;
+  const trimmed = dirPath.trim();
+  return /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(trimmed);
+}
+
 /**
  * Resolves the desktop state file paths read by Pi / Gentle Shell sessions.
+ *
+ * When `gentle-shell-roots.json` specifies `{ "exclusive": true, "roots": [...] }`,
+ * only those roots are returned (never writing into the real user home).
+ * Likewise, when `appHomeDir` lives under `/tmp` or `/var/tmp` (an isolated sandbox),
+ * default real-home roots are skipped automatically unless `exclusive: false` is explicit.
  */
-export function resolveHerdrPanelStatePaths(homeDir, rootsOverrideRaw = null, launcherConfigRaw = null) {
+export function resolveHerdrPanelStatePaths(
+  homeDir,
+  rootsOverrideRaw = null,
+  launcherConfigRaw = null,
+  appHomeDir = null,
+) {
   const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
   const roots = [];
   const expandRoot = (candidate) => {
@@ -20,14 +36,23 @@ export function resolveHerdrPanelStatePaths(homeDir, rootsOverrideRaw = null, la
     if (expanded && !roots.includes(expanded)) roots.push(expanded);
   };
 
+  let exclusiveOverride = null;
   if (typeof rootsOverrideRaw === "string" && rootsOverrideRaw.trim()) {
     try {
       const parsed = JSON.parse(rootsOverrideRaw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.exclusive === "boolean") {
+        exclusiveOverride = parsed.exclusive;
+      }
       const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.roots) ? parsed.roots : [];
       for (const item of list) pushRoot(item);
     } catch {
       // Ignore malformed override JSON and keep standard defaults.
     }
+  }
+
+  const sandboxAppHome = isTempSandboxPath(appHomeDir);
+  if (exclusiveOverride === true || (sandboxAppHome && exclusiveOverride !== false)) {
+    return roots.map((root) => `${root}/desktop/herdr-panel-state.json`);
   }
 
   if (cleanHome) {
@@ -75,6 +100,7 @@ export function buildHerdrPanelState({
   savedPanelsMap = {},
   composerActive = false,
   railVisible = false,
+  appHome = null,
   updatedAt = new Date().toISOString(),
 } = {}) {
   const tabToSpace = new Map();
@@ -122,8 +148,10 @@ export function buildHerdrPanelState({
   }
 
   const normalizedPanel = typeof activePanel === "string" && activePanel.trim() ? activePanel.trim() : null;
+  const normalizedAppHome = typeof appHome === "string" && appHome.trim() ? appHome.trim() : null;
   return {
     schema: HERDR_PANEL_STATE_SCHEMA,
+    ...(normalizedAppHome ? { appHome: normalizedAppHome } : {}),
     activePanel: normalizedPanel,
     gentleShellActive: normalizedPanel === "gentle-shell",
     composerActive: normalizedPanel === "gentle-shell" && Boolean(composerActive),
