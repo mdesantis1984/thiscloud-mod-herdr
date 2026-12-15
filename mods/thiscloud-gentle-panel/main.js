@@ -94,7 +94,7 @@ import {
   renderComposerBar,
   renderPermissionsPopover,
 } from "./composer/composer-view.js";
-import { resolveMascotState } from "./composer/mascot-model.js";
+import { MASCOT_ACTIVE_FRAME_INTERVAL_MS, resolveMascotState } from "./composer/mascot-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
@@ -3800,16 +3800,16 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
     if (!this.mascotTimer) {
-      this.mascotTimer = cx.timer.every(850, (cx) => {
+      this.mascotTimer = cx.timer.every(MASCOT_ACTIVE_FRAME_INTERVAL_MS, (cx) => {
         if (window()?.active === false) {
           this.mascotTimer?.cancel?.();
           this.mascotTimer = null;
           this.mascotFrame = 0;
           return;
         }
-        this.mascotFrame = (this.mascotFrame + 1) % 60;
+        this.mascotFrame = (this.mascotFrame + 1) % 120;
         this.mascotTick += 1;
-        if (this.mascotTick % 4 === 0) {
+        if (this.mascotTick % 36 === 0) {
           this.mascotRotation += 1;
         }
         cx.notify();

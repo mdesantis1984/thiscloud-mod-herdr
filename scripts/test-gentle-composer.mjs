@@ -175,8 +175,10 @@ import {
   resolveTranscribeScriptPath,
 } from "../extensions/thiscloud-herdr-transcribe/runner.mjs";
 import {
+  MASCOT_ACTIVE_FRAME_INTERVAL_MS,
   classifyMascotRole,
   collectActiveMascots,
+  getMascotRoleFrameCount,
   getOrchestratorWorkFrameCount,
   resolveMascotState,
 } from "../mods/thiscloud-gentle-panel/composer/mascot-model.js";
@@ -2318,4 +2320,68 @@ test("TMH-22 (S2): Tab and Escape are bound as GPUI composer actions so Tab auto
   assert.match(mainSrc, /handleComposerEscapeKey\(cx\)/);
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_tab"/);
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_escape"/);
+});
+
+test("TMH-23 (S3): borderless mascot ships 12 fluid RGBA orchestrator frames + 6-frame roles, removes box/border beam, and draws antenna electricity", () => {
+  assert.equal(getOrchestratorWorkFrameCount(), 12);
+  assert.ok(MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 120, `expected fluid interval <= 120ms, got ${MASCOT_ACTIVE_FRAME_INTERVAL_MS}`);
+  for (const role of ["explorer", "worker", "verifier", "tools"]) {
+    assert.equal(getMascotRoleFrameCount(role), 6, `expected 6 fluid frames for ${role}`);
+  }
+
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const assertRgbaPng = (relPath) => {
+    const abs = path.join(repoRoot, relPath);
+    assert.equal(fs.existsSync(abs), true, `missing ${relPath}`);
+    const buf = fs.readFileSync(abs);
+    // PNG signature + IHDR color type byte at offset 25 === 6 (RGBA with alpha)
+    assert.equal(buf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", `${relPath} must be PNG`);
+    assert.equal(buf[25], 6, `${relPath} must be RGBA (color_type=6), got ${buf[25]}`);
+  };
+
+  const idle = resolveMascotState({ activity: { working: false, streaming: false, state: "idle" } }, null);
+  assert.equal(idle.borderless, true);
+  assert.equal(idle.electricArc, false);
+  assertRgbaPng(idle.icon);
+
+  const thinkIcons = new Set();
+  for (let i = 0; i < 12; i += 1) {
+    const st = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: i });
+    assert.equal(st.active, true);
+    assert.equal(st.borderless, true);
+    assert.equal(st.electricArc, true);
+    assert.equal(st.frameIndex, i);
+    thinkIcons.add(st.icon);
+    assertRgbaPng(st.icon);
+  }
+  assert.equal(thinkIcons.size, 12);
+
+  // Check role frames are all distinct transparent RGBA PNGs
+  for (const [agent, expectedKind] of [
+    [{ role: "research" }, "explorer"],
+    [{ name: "worker-1" }, "worker"],
+    [{ name: "jd-judge-a" }, "verifier"],
+    [{ name: "codemode" }, "tools"],
+  ]) {
+    const roleIcons = new Set();
+    for (let i = 0; i < 6; i += 1) {
+      const st = resolveMascotState({ agents: [{ ...agent, status: "running" }] }, null, { frameIndex: i });
+      assert.equal(st.kind, expectedKind);
+      roleIcons.add(st.icon);
+      assertRgbaPng(st.icon);
+    }
+    assert.equal(roleIcons.size, 6);
+  }
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  const mascotFn = viewSrc.match(/function renderMascotAvatar[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.ok(mascotFn.length > 0, "renderMascotAvatar not found");
+  assert.doesNotMatch(mascotFn, /composer-mascot-border-beam/);
+  assert.doesNotMatch(mascotFn, /avatar-border-beam\.svg/);
+  assert.doesNotMatch(mascotFn, /#201420/);
+  assert.match(mascotFn, /buildAntennaElectricPath\(/);
+  assert.match(mascotFn, /paint_path\(/);
 });
