@@ -123,6 +123,17 @@ import {
   serializePermissionModePolicy,
 } from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
 import {
+  STACK_UPDATES_SHARED_KEY,
+  buildStackUpdatesViewModel,
+  buildStackUpgradeScript,
+  compareCommitSha,
+  formatUtcTimestamp,
+  isStackUpdatesCacheFresh,
+  parseChannelStateJson,
+  parseCliVersionLine,
+  parseGentleShellVersionJson,
+} from "../mods/thiscloud-gentle-panel/composer/stack-updates-model.js";
+import {
   FLOATING_WINDOW_PRESETS,
   clampFloatingWindowSize,
   computeAnchoredPopupAt,
@@ -2072,12 +2083,18 @@ test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionProm
     "/var/lib/thiscloud-test/agent/desktop/thiscloud-history/sess-42.json",
   );
   assert.match(mainSrc, /bind_keys\(/);
-  assert.match(mainSrc, /ThiscloudComposerInput && Input/);
+  assert.match(mainSrc, /ThiscloudComposerInput > Input/);
+  assert.doesNotMatch(mainSrc, /ThiscloudComposerInput && Input/);
+  assert.match(mainSrc, /ThiscloudComposerAcOpen > Input/);
+  assert.match(mainSrc, /ThiscloudComposerEscActive > Input/);
   assert.match(mainSrc, /thiscloud_composer_up/);
   assert.match(mainSrc, /thiscloud_composer_down/);
   assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
+  assert.match(mainSrc, /writeTextFile\(historyPath,\s*payload,\s*existingRaw\)/);
   assert.match(mainSrc, /exec\("tail",\s*\["-c"/);
-  assert.match(viewSrc, /\.key_context\("ThiscloudComposerInput"\)/);
+  assert.match(viewSrc, /\.key_context\(composerKeyContext\)/);
+  assert.match(viewSrc, /"ThiscloudComposerAcOpen"/);
+  assert.match(viewSrc, /"ThiscloudComposerEscActive"/);
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_up"/);
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_down"/);
 });
@@ -2119,7 +2136,7 @@ test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multili
   assert.match(viewSrc, /id\("thiscloud-composer-card"\)[\s\S]*?\.overflow_hidden\(\)/);
   assert.match(
     viewSrc,
-    /\.flex_1\(\)\s*\.w_full\(\)\s*\.min_w\(0\)\s*\.min_h\(0\)\s*\.overflow_hidden\(\)\s*\.key_context\("ThiscloudComposerInput"\)/,
+    /\.flex_1\(\)\s*\.w_full\(\)\s*\.min_w\(0\)\s*\.min_h\(0\)\s*\.overflow_hidden\(\)\s*\.key_context\(composerKeyContext\)/,
   );
   assert.match(
     viewSrc,
@@ -2548,7 +2565,7 @@ test("TMH-24 (S4): voice bridge emits 8-band FFT + untruncated live spokenText, 
     "utf8",
   );
   assert.match(mainSrc, /const baseTextSnapshot = this\.composerInput\?\.value\?\.\(\)/);
-  assert.match(mainSrc, /applyComposerVoiceStreamText\(v\.baseText,\s*spoken\)/);
+  assert.match(mainSrc, /applyComposerVoiceStreamText\(v\.baseText,\s*spoken,\s*innerCx\)/);
   assert.match(mainSrc, /mergeVoiceTranscript\(baseTextSnapshot,\s*parsed\.text\)/);
   assert.match(mainSrc, /setVoiceWaveformStyle\(nextStyle/);
   assert.match(waveViewSrc, /function appendRoundedPill/);
@@ -2679,4 +2696,111 @@ test("TMH-27 (S3): Activity Rail gear button opens custom Configuración window 
   assert.match(mainSrc, /handleComposerOpenSettingsModal/);
   assert.match(mainSrc, /setShared\(VOICE_WAVEFORM_SHARED_KEY,\s*saved\)/);
   assert.match(mainSrc, /shared\(VOICE_WAVEFORM_SHARED_KEY\)/);
+});
+
+test("Voice dictation streaming auto-scrolls Textarea to EOF after GPUI soft-wrap layout", () => {
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /applyComposerVoiceStreamText\(baseText,\s*spokenText,\s*cx\s*=\s*null\)/);
+  assert.match(mainSrc, /this\.moveComposerCursorToEnd\(cx,\s*nextValue\)/);
+  assert.match(mainSrc, /this\.applyComposerVoiceStreamText\(v\.baseText,\s*spoken,\s*innerCx\)/);
+  assert.match(mainSrc, /set_selected_range\?\.\(\{\s*start:\s*end\s*-\s*1,\s*end:\s*end\s*-\s*1\s*\}\)/);
+  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(3\)/);
+  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(4\)/);
+});
+
+test("TMH-28 (1/2): stack-updates-model parses live versions/channel, detects newer main commits, and builds safe main upgrade script", () => {
+  const shellVer = parseGentleShellVersionJson(
+    '{"schema":"gentle-shell.version/v1","gentleShell":"5.2.1-main.25e0b0df1f88","pi":"1.10.0","home":{"mode":"isolated","dir":"/home/u/.gentle-shell/agent"}}\n',
+  );
+  assert.equal(shellVer.gentleShell, "5.2.1-main.25e0b0df1f88");
+  assert.equal(shellVer.pi, "1.10.0");
+  assert.equal(shellVer.commit, "25e0b0df1f88");
+
+  const chan = parseChannelStateJson(
+    '{"schema":"gentle-shell.channel/v1","channel":"main","shellCommit":"25e0b0df1f88d913ac459dd9c297b962eecb5369","gentleAiCommit":"450e10feaf35db8dc1828c3e126d5dc923b5dd8e"}',
+  );
+  assert.equal(chan.channel, "main");
+  assert.equal(chan.shellCommit.slice(0, 12), "25e0b0df1f88");
+
+  const engram = parseCliVersionLine("engram 3.7.3-main.11521f4\n", "engram");
+  assert.equal(engram.version, "3.7.3-main.11521f4");
+  assert.equal(engram.commit, "11521f4");
+
+  assert.equal(compareCommitSha("11521f4", "11521f4abcde1234567890").hasUpdate, false);
+  assert.equal(compareCommitSha("11521f4", "b5356a1b0679abcdef1234").hasUpdate, true);
+  assert.equal(formatUtcTimestamp(Date.UTC(2026, 11, 14, 23, 49)), "2026-12-14 23:49 UTC");
+  assert.equal(isStackUpdatesCacheFresh({ checkedAt: Date.now() - 1000 }), true);
+  assert.equal(isStackUpdatesCacheFresh({ checkedAt: Date.now() - 40 * 60 * 1000 }), false);
+
+  const vmOutdated = buildStackUpdatesViewModel({
+    channel: "main",
+    gentleShellVersion: "5.2.1-main.25e0b0df1f88",
+    piVersion: "1.10.0",
+    gentleAiVersion: "5.1.0",
+    engramVersion: "3.7.3-main.11521f4",
+    shellCommit: "25e0b0df1f88d913ac459dd9c297b962eecb5369",
+    gentleAiCommit: "450e10feaf35db8dc1828c3e126d5dc923b5dd8e",
+    engramCommit: "11521f4",
+    latestShellSha: "06493d3ba1320000000000000000000000000000",
+    latestGentleAiSha: "16285a75b0050000000000000000000000000000",
+    latestEngramSha: "b5356a1b06790000000000000000000000000000",
+    checkedAt: Date.UTC(2026, 11, 14, 23, 49),
+  });
+  assert.equal(vmOutdated.hasUpdates, true);
+  assert.equal(vmOutdated.updateCount, 3);
+  assert.equal(vmOutdated.railBadge.visible, true);
+  assert.equal(vmOutdated.railBadge.count, 3);
+  assert.match(vmOutdated.headline, /06493d3ba132/);
+
+  const vmUpToDate = buildStackUpdatesViewModel({
+    channel: "main",
+    gentleShellVersion: "5.2.1-main.06493d3ba132",
+    piVersion: "1.10.0",
+    engramVersion: "3.7.3-main.b5356a1",
+    shellCommit: "06493d3ba1320000000000000000000000000000",
+    gentleAiCommit: "16285a75b0050000000000000000000000000000",
+    engramCommit: "b5356a1",
+    latestShellSha: "06493d3ba1320000000000000000000000000000",
+    latestGentleAiSha: "16285a75b0050000000000000000000000000000",
+    latestEngramSha: "b5356a1b06790000000000000000000000000000",
+    checkedAt: Date.UTC(2026, 11, 14, 23, 49),
+  });
+  assert.equal(vmUpToDate.hasUpdates, false);
+  assert.equal(vmUpToDate.railBadge.visible, false);
+
+  const scriptAll = buildStackUpgradeScript({ scope: "all", extraHomes: ["/home/u/.gentle-shell-work/agent"] });
+  assert.match(scriptAll, /gentle-shell upgrade --channel main/);
+  assert.match(scriptAll, /PRAGMA integrity_check/);
+  assert.match(scriptAll, /gentle-shell --home '\/home\/u\/\.gentle-shell-work\/agent' setup/);
+  assert.match(scriptAll, /gentle-ai sync/);
+  assert.match(scriptAll, /\.cache\/pi-tmp\/jiti/);
+
+  const updatesMatches = filterSettingsCategories("engram");
+  assert.equal(updatesMatches.length, 1);
+  assert.equal(updatesMatches[0].items[0].id, "updates.stack");
+  assert.equal(findSettingsPageMeta("updates.stack").breadcrumb, "Actualizaciones / Gentle Shell y Engram");
+  assert.equal(STACK_UPDATES_SHARED_KEY, "thiscloud.stackUpdates.status.v1");
+});
+
+test("TMH-28 (2/2): Activity Rail renders updates badge above zoom and Settings modal wires Actualizaciones actions", () => {
+  const railSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/rail/rail-view.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(railSrc, /id\("rail-updates-badge"\)[\s\S]*id\("rail-zoom-control"\)/);
+  assert.match(viewSrc, /id:\s*"settings-stack-updates-card"/);
+  assert.match(viewSrc, /id:\s*"settings-updates-run-all-btn"/);
+  assert.match(mainSrc, /checkStackUpdates\(/);
+  assert.match(mainSrc, /launchStackUpgrade\(/);
 });

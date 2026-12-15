@@ -1064,6 +1064,45 @@ export function writeSessionPromptHistory(desktopDir, sessionId, ctx) {
     const dir = path.join(desktopDir, "thiscloud-history");
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const target = path.join(dir, `${slug}.json`);
+    let existingPrompts = [];
+    try {
+      const prevRaw = fs.readFileSync(target, "utf8");
+      const prevParsed = JSON.parse(prevRaw);
+      if (
+        prevParsed
+        && typeof prevParsed === "object"
+        && (!prevParsed.schema || prevParsed.schema === THISCLOUD_PROMPT_HISTORY_SCHEMA)
+        && Array.isArray(prevParsed.prompts)
+      ) {
+        for (const item of prevParsed.prompts) {
+          const clean = stripPromptHistoryHeaders(item);
+          if (!clean) continue;
+          if (existingPrompts.length > 0 && existingPrompts[existingPrompts.length - 1] === clean) continue;
+          existingPrompts.push(clean);
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable previous history file.
+    }
+    if (existingPrompts.length > 0) {
+      const existingSet = new Set(existingPrompts);
+      let lastKnownIdx = -1;
+      for (let i = payload.prompts.length - 1; i >= 0; i -= 1) {
+        if (existingSet.has(payload.prompts[i])) {
+          lastKnownIdx = i;
+          break;
+        }
+      }
+      const tail = lastKnownIdx >= 0 ? payload.prompts.slice(lastKnownIdx + 1) : payload.prompts;
+      const merged = existingPrompts.slice();
+      for (const item of tail) {
+        if (merged.length > 0 && merged[merged.length - 1] === item) continue;
+        merged.push(item);
+      }
+      payload.prompts = merged.length > MAX_PROMPT_HISTORY_ITEMS
+        ? merged.slice(merged.length - MAX_PROMPT_HISTORY_ITEMS)
+        : merged;
+    }
     const tmp = `${target}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, target);

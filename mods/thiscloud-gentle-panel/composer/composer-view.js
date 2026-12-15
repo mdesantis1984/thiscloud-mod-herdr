@@ -825,6 +825,12 @@ export function renderComposerBar(
   const isShellMode = liveText.startsWith("!");
   const voiceActive = Boolean(voice && voice.state && voice.state !== "idle" && voice.state !== "error");
   const acOpen = Boolean(autocomplete?.open && Array.isArray(autocomplete.items) && autocomplete.items.length > 0);
+  const escActive = acOpen || Boolean(permissionsMenuOpen) || Boolean(attachMenuOpen) || voiceActive;
+  const composerKeyContext = [
+    "ThiscloudComposerInput",
+    acOpen ? "ThiscloudComposerAcOpen" : "",
+    escActive ? "ThiscloudComposerEscActive" : "",
+  ].filter(Boolean).join(" ");
   const hasTranscriptionBanner = Boolean(transcriptionBanner?.hasVisible);
   const hasAboveContent = acOpen || hasAttachments || hasTranscriptionBanner;
 
@@ -863,7 +869,7 @@ export function renderComposerBar(
         .min_w(0)
         .min_h(0)
         .overflow_hidden()
-        .key_context("ThiscloudComposerInput")
+        .key_context(composerKeyContext)
         .on_action("thiscloud_composer_up", (_e, cx) => onVerticalKey?.("up", cx))
         .on_action("thiscloud_composer_down", (_e, cx) => onVerticalKey?.("down", cx))
         .on_action("thiscloud_composer_tab", (_e, cx) => onTabKey?.(cx))

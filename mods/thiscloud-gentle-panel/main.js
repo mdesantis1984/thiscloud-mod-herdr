@@ -121,6 +121,19 @@ import {
   VOICE_WAVEFORM_SHARED_KEY,
   buildGentleShellInfoRows,
 } from "./composer/settings-modal-model.js";
+import {
+  STACK_UPDATES_SHARED_KEY,
+  STACK_UPDATES_STORAGE_KEY,
+  STACK_UPDATES_TTL_MS,
+  STACK_UPDATE_REPOS,
+  buildStackUpdatesViewModel,
+  buildStackUpgradeScript,
+  isStackUpdatesCacheFresh,
+  normalizeFullSha,
+  parseChannelStateJson,
+  parseCliVersionLine,
+  parseGentleShellVersionJson,
+} from "./composer/stack-updates-model.js";
 import { renderSettingsModal } from "./composer/settings-modal-view.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
@@ -532,6 +545,21 @@ const SHARED_FEED_CACHE = {
 // Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
 // a pasted/picked thumbnail NEVER triggers Herdr's mod directory hot-reload!
 const COMPOSER_ATTACHMENTS_REL_DIR = "data/thiscloud-composer-attachments";
+function loadStackUpdatesCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STACK_UPDATES_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return null;
+}
+
+function saveStackUpdatesCache(state) {
+  if (checking() || !state || typeof state !== "object") return;
+  try {
+    localStorage.setItem(STACK_UPDATES_STORAGE_KEY, JSON.stringify(state));
+  } catch {}
+}
+
 let COMPOSER_ACTION_KEYS_BOUND = false;
 
 function makeAttachmentUid() {
@@ -1055,12 +1083,13 @@ export default class ThiscloudGentlePanel extends View {
       this.gentleFonts = this.resolveHostFonts();
       const searchInputState = InputState.new({ placeholder: "Buscar un ajuste…" });
       const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
+      const cachedUpdates = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       this.settingsModal = {
         agentDir: settingsModal.agentDir ?? `${home()}/.gentle-shell/agent`,
         cwd: settingsModal.cwd ?? null,
         snapshot: settingsModal.snapshot ?? null,
         activePage: settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE,
-        expandedGroups: { general: true, appearance: true, agents: true, models: false },
+        expandedGroups: { general: true, appearance: true, agents: true, models: false, updates: true },
         searchQuery: "",
         searchInputState,
         voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
@@ -1072,6 +1101,11 @@ export default class ThiscloudGentlePanel extends View {
         reviewBusy: false,
         reviewError: null,
         reviewPendingConfirm: null,
+        stackUpdatesState: cachedUpdates,
+        stackUpdatesChecking: false,
+        stackUpdatesError: null,
+        stackUpgradePending: null,
+        stackUpgradeLaunched: null,
         focus: cx.focus_handle(),
         ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.settings),
         restoreSize: null,
@@ -1113,6 +1147,12 @@ export default class ThiscloudGentlePanel extends View {
           if (window()?.active === false) return;
           this.scheduleRefresh(innerCx, false);
         });
+        cx.timer.after(2500, (innerCx) => {
+          this.checkStackUpdates(innerCx, { force: false });
+        });
+        cx.timer.every(STACK_UPDATES_TTL_MS, (innerCx) => {
+          this.checkStackUpdates(innerCx, { force: true });
+        });
       }
       return;
     }
@@ -1151,18 +1191,19 @@ export default class ThiscloudGentlePanel extends View {
       this.composerProgrammaticSet = false;
       this.composerPendingUpRecall = null;
       this.composerPreservedRemoval = null;
+      this.composerScrollTimer = null;
       this.composerLastRange = { start: 0, end: 0 };
       if (!checking() && !COMPOSER_ACTION_KEYS_BOUND && typeof cx?.bind_keys === "function") {
         try {
           cx.bind_keys([
-            { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput && Input" },
-            { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput && Input" },
-            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerInput && Input" },
-            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerInput && Input" },
+            { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput > Input" },
+            { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput > Input" },
+            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerAcOpen > Input" },
+            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerEscActive > Input" },
             { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput" },
             { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput" },
-            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerInput" },
-            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerInput" },
+            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerAcOpen" },
+            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerEscActive" },
           ]);
           COMPOSER_ACTION_KEYS_BOUND = true;
         } catch (err) {
@@ -2121,6 +2162,152 @@ export default class ThiscloudGentlePanel extends View {
         repoCwd: sm.cwd ?? "",
       });
       sm.healthOk = modelsPresent;
+      innerCx.notify();
+    });
+    this.checkStackUpdates(cx, { force: !isStackUpdatesCacheFresh(sm.stackUpdatesState) });
+  }
+
+  checkStackUpdates(cx, { force = false } = {}) {
+    if (checking() || this.stackUpdatesCheckInFlight) return;
+    const cached = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
+    if (!force && isStackUpdatesCacheFresh(cached)) {
+      if (this.settingsModal) {
+        this.settingsModal.stackUpdatesState = cached;
+        this.settingsModal.stackUpdatesChecking = false;
+        this.settingsModal.stackUpdatesError = null;
+        cx?.notify?.();
+      }
+      return;
+    }
+    this.stackUpdatesCheckInFlight = true;
+    if (this.settingsModal) {
+      this.settingsModal.stackUpdatesChecking = true;
+      this.settingsModal.stackUpdatesError = null;
+      cx?.notify?.();
+    }
+    const fetchMainSha = async (repo) => {
+      try {
+        const res = await exec(
+          "curl",
+          [
+            "-fsSL",
+            "-m",
+            "6",
+            "-H",
+            "Accept: application/vnd.github.sha",
+            "-H",
+            "User-Agent: thiscloud-mod-herdr",
+            `https://api.github.com/repos/${repo}/commits/main`,
+          ],
+          { timeout: 8000 },
+        );
+        if (res && res.code === 0) {
+          return normalizeFullSha(res.stdout);
+        }
+      } catch {
+        // Ignore network errors cleanly.
+      }
+      return null;
+    };
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const [
+          shellVerRes,
+          gentleAiVerRes,
+          engramVerRes,
+          channelRaw,
+          latestShellSha,
+          latestGentleAiSha,
+          latestEngramSha,
+        ] = await Promise.all([
+          exec("gentle-shell", ["--version", "--json"], { timeout: 5000 }).catch(() => null),
+          exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null),
+          exec("engram", ["--version"], { timeout: 4000 }).catch(() => null),
+          readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null),
+          fetchMainSha(STACK_UPDATE_REPOS.gentleShell),
+          fetchMainSha(STACK_UPDATE_REPOS.gentleAi),
+          fetchMainSha(STACK_UPDATE_REPOS.engram),
+        ]);
+
+        const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
+        const gentleAiInfo = gentleAiVerRes?.code === 0 ? parseCliVersionLine(gentleAiVerRes.stdout, "gentle-ai") : null;
+        const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
+        const channelInfo = parseChannelStateJson(channelRaw);
+
+        const nextState = {
+          channel: channelInfo.channel,
+          gentleShellVersion: shellInfo?.gentleShell ?? cached?.gentleShellVersion ?? null,
+          piVersion: shellInfo?.pi ?? cached?.piVersion ?? null,
+          gentleAiVersion: gentleAiInfo?.version ?? cached?.gentleAiVersion ?? null,
+          engramVersion: engramInfo?.version ?? cached?.engramVersion ?? null,
+          shellCommit: channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null,
+          gentleAiCommit: channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null,
+          engramCommit: engramInfo?.commit ?? cached?.engramCommit ?? null,
+          latestShellSha: latestShellSha ?? cached?.latestShellSha ?? null,
+          latestGentleAiSha: latestGentleAiSha ?? cached?.latestGentleAiSha ?? null,
+          latestEngramSha: latestEngramSha ?? cached?.latestEngramSha ?? null,
+          checkedAt: Date.now(),
+        };
+
+        const networkFailed = !latestShellSha && !latestGentleAiSha && !latestEngramSha;
+        saveStackUpdatesCache(nextState);
+        setShared(STACK_UPDATES_SHARED_KEY, nextState);
+        if (this.settingsModal) {
+          this.settingsModal.stackUpdatesState = nextState;
+          this.settingsModal.stackUpdatesError = networkFailed
+            ? "No se pudo consultar GitHub (sin red o límite de tasa)."
+            : null;
+        }
+      } catch (err) {
+        if (this.settingsModal) {
+          this.settingsModal.stackUpdatesError = String(err?.message ?? err ?? "Error al buscar actualizaciones");
+        }
+      } finally {
+        this.stackUpdatesCheckInFlight = false;
+        if (this.settingsModal) {
+          this.settingsModal.stackUpdatesChecking = false;
+        }
+        innerCx.notify();
+      }
+    });
+  }
+
+  launchStackUpgrade(scope, cx) {
+    if (checking()) return;
+    const sm = this.settingsModal;
+    if (sm) {
+      sm.stackUpgradePending = null;
+      sm.stackUpgradeLaunched = "Iniciando actualización del stack en una nueva pestaña de Herdr…";
+      cx.notify();
+    }
+    cx.spawn(async (innerCx) => {
+      const defaultAgentDir = `${home()}/.gentle-shell/agent`;
+      const extraHomes = [];
+      try {
+        const cfgRaw = await readTextFile(`${home()}/.gentle-shell/config.json`).catch(() => null);
+        if (cfgRaw) {
+          const parsed = JSON.parse(cfgRaw);
+          if (parsed?.provisioned && typeof parsed.provisioned === "object") {
+            for (const dir of Object.keys(parsed.provisioned)) {
+              if (typeof dir === "string" && dir.startsWith("/") && dir.replace(/\/+$/, "") !== defaultAgentDir) {
+                extraHomes.push(dir);
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed launcher config.
+      }
+      const script = buildStackUpgradeScript({ scope, extraHomes });
+      const title = scope === "gentle-shell" ? "Actualizar Gentle Shell (main)" : "Actualizar stack (main)";
+      run("tab.new", {
+        name: title,
+        argv: ["bash", "-lc", script],
+      });
+      if (this.settingsModal) {
+        this.settingsModal.stackUpgradeLaunched = `Pestaña «${title}» abierta en Herdr. Al finalizar, presioná «Buscar actualizaciones» para refrescar el estado.`;
+      }
       innerCx.notify();
     });
   }
@@ -3353,25 +3540,43 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  moveComposerCursorToEnd() {
+  moveComposerCursorToEnd(cx = null, expectedText = null) {
     if (!this.composerInput) return;
-    const text = this.composerInput.value?.() ?? this.composerText ?? "";
-    const end = text.length;
-    try {
-      this.composerInput.set_selected_range?.({ start: end, end });
-    } catch {
-      // Ignore unavailable textarea range.
+    const targetText = typeof expectedText === "string"
+      ? expectedText
+      : (this.composerInput.value?.() ?? this.composerText ?? "");
+    const end = targetText.length;
+    const applyEnd = (nudge = false) => {
+      if (!this.composerInput) return false;
+      const live = this.composerInput.value?.() ?? "";
+      if (live !== targetText) return false;
+      try {
+        if (nudge && end > 0) {
+          this.composerInput.set_selected_range?.({ start: end - 1, end: end - 1 });
+        }
+        this.composerInput.set_selected_range?.({ start: end, end });
+      } catch {
+        // Ignore unavailable textarea range.
+      }
+      this.composerLastRange = { start: end, end };
+      return true;
+    };
+    applyEnd(false);
+    if (cx?.timer?.after) {
+      this.composerScrollTimer?.cancel?.();
+      this.composerScrollTimer = cx.timer.after(24, (dCx) => {
+        this.composerScrollTimer = null;
+        if (applyEnd(true)) {
+          dCx?.notify?.();
+        }
+      });
     }
-    this.composerLastRange = { start: end, end };
   }
 
   focusComposerInputAtEnd(cx = null) {
     if (!this.composerInput) return;
     this.composerInput.focus?.();
-    this.moveComposerCursorToEnd();
-    cx?.timer?.after?.(15, () => {
-      if (this.composerFocused) this.moveComposerCursorToEnd();
-    });
+    this.moveComposerCursorToEnd(cx);
   }
 
   handleComposerRemoveAttachment(uid, cx) {
@@ -3469,9 +3674,7 @@ export default class ThiscloudGentlePanel extends View {
     const ac = this.composerAc;
     if (ac?.open && Array.isArray(ac.items) && ac.items.length > 0) {
       this.handleComposerAutocompleteKey("tab", cx);
-      return;
     }
-    cx?.propagate?.();
   }
 
   handleComposerEscapeKey(cx) {
@@ -3490,9 +3693,7 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (this.composerAc?.open) {
       this.handleComposerAutocompleteKey("escape", cx);
-      return;
     }
-    cx?.propagate?.();
   }
 
   handleComposerAutocompleteKey(key, cx) {
@@ -3547,7 +3748,7 @@ export default class ThiscloudGentlePanel extends View {
     return this.voiceWaveformStyle;
   }
 
-  applyComposerVoiceStreamText(baseText, spokenText) {
+  applyComposerVoiceStreamText(baseText, spokenText, cx = null) {
     if (!this.composerInput) return;
     const nextValue = mergeVoiceTranscript(baseText ?? "", spokenText ?? "");
     if (nextValue === (this.composerInput.value?.() ?? this.composerText ?? "")) return;
@@ -3558,7 +3759,7 @@ export default class ThiscloudGentlePanel extends View {
     } finally {
       this.composerProgrammaticSet = false;
     }
-    this.moveComposerCursorToEnd();
+    this.moveComposerCursorToEnd(cx, nextValue);
   }
 
   handleComposerVoiceCancel(cx) {
@@ -3585,6 +3786,7 @@ export default class ThiscloudGentlePanel extends View {
         this.composerProgrammaticSet = false;
       }
     }
+    this.composerInput?.set_rows?.(4);
     this.focusComposerInputAtEnd(cx);
     cx.notify();
     if (cancelFile) {
@@ -3648,6 +3850,7 @@ export default class ThiscloudGentlePanel extends View {
     v.stopFile = stopFile;
     v.cancelFile = cancelFile;
     v.resultFile = resultFile;
+    this.composerInput?.set_rows?.(3);
     this.focusComposerInputAtEnd(cx);
     cx.notify();
 
@@ -3675,7 +3878,7 @@ export default class ThiscloudGentlePanel extends View {
             const spoken = typeof parsed.spokenText === "string" ? parsed.spokenText.trim() : "";
             if (spoken && spoken !== v.lastStreamedText) {
               v.lastStreamedText = spoken;
-              this.applyComposerVoiceStreamText(v.baseText, spoken);
+              this.applyComposerVoiceStreamText(v.baseText, spoken, innerCx);
             }
             innerCx.notify();
           }
@@ -3755,6 +3958,8 @@ export default class ThiscloudGentlePanel extends View {
           v.stopFile = null;
           v.cancelFile = null;
           v.resultFile = null;
+          this.composerInput?.set_rows?.(4);
+          this.moveComposerCursorToEnd(innerCx);
           innerCx.notify();
         }
       }
@@ -3801,9 +4006,23 @@ export default class ThiscloudGentlePanel extends View {
     }
     const historyPath = buildThiscloudPromptHistoryPath(agentDir, sessionId);
     if (!historyPath) return;
-    const payload = `${serializeSessionPromptHistoryPayload(sessionId, hist.entries)}\n`;
+    const localEntries = hist.entries.slice();
     cx.spawn(async () => {
-      await writeTextFile(historyPath, payload, null).catch(() => {});
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const existingRaw = await readTextFile(historyPath).catch(() => null);
+        const existingPrompts = existingRaw ? parseSessionPromptHistoryPayload(existingRaw) : [];
+        const mergedHist = createPromptHistory(localEntries);
+        if (existingPrompts.length > 0) {
+          mergePromptHistory(mergedHist, existingPrompts);
+        }
+        const payload = `${serializeSessionPromptHistoryPayload(sessionId, mergedHist.entries)}\n`;
+        try {
+          await writeTextFile(historyPath, payload, existingRaw);
+          return;
+        } catch {
+          // Retry once on CAS conflict (e.g. concurrent TUI sync write).
+        }
+      }
     });
   }
 
@@ -3819,22 +4038,11 @@ export default class ThiscloudGentlePanel extends View {
     }
     const end = text.length;
     const browsingAfter = isBrowsingPromptHistory(hist);
-    try {
-      this.composerInput.set_selected_range?.({ start: end, end });
-    } catch {
-      // Ignore unavailable textarea range.
-    }
-    this.composerLastRange = { start: end, end };
+    this.moveComposerCursorToEnd(cx, text);
     this.composerHistoryCaretUntouched = browsingAfter;
-    cx?.timer?.after?.(15, () => {
-      if (this.composerInput && (this.composerInput.value?.() ?? "") === text) {
-        try {
-          this.composerInput.set_selected_range?.({ start: end, end });
-        } catch {
-          // Ignore unavailable textarea range.
-        }
-        this.composerLastRange = { start: end, end };
-        if (browsingAfter) this.composerHistoryCaretUntouched = true;
+    cx?.timer?.after?.(30, () => {
+      if (this.composerInput && (this.composerInput.value?.() ?? "") === text && browsingAfter) {
+        this.composerHistoryCaretUntouched = true;
       }
     });
     cx?.notify?.();
@@ -6922,6 +7130,11 @@ export default class ThiscloudGentlePanel extends View {
           reviewModeViewModel: reviewVm,
           reviewPendingConfirm: sm.reviewPendingConfirm,
           reviewBusy: sm.reviewBusy,
+          stackUpdatesState: shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState,
+          stackUpdatesChecking: sm.stackUpdatesChecking,
+          stackUpdatesError: sm.stackUpdatesError,
+          stackUpgradePending: sm.stackUpgradePending,
+          stackUpgradeLaunched: sm.stackUpgradeLaunched,
           width: sm.width,
           height: sm.height,
           isExpanded: isFloatingWindowExpanded(sm, FLOATING_WINDOW_PRESETS.settings),
@@ -6938,6 +7151,9 @@ export default class ThiscloudGentlePanel extends View {
             if (sm.reviewPendingConfirm) {
               sm.reviewPendingConfirm = null;
               innerCx.notify();
+            } else if (sm.stackUpgradePending) {
+              sm.stackUpgradePending = null;
+              innerCx.notify();
             } else {
               closeOverlay(props().overlay);
             }
@@ -6953,10 +7169,30 @@ export default class ThiscloudGentlePanel extends View {
           onSelectPage: (pageId, innerCx) => {
             sm.activePage = pageId;
             sm.reviewPendingConfirm = null;
+            sm.stackUpgradePending = null;
+            if (pageId === "updates.stack" && !isStackUpdatesCacheFresh(sm.stackUpdatesState)) {
+              this.checkStackUpdates(innerCx, { force: true });
+            }
             innerCx.notify();
           },
-          onRefresh: (_e, innerCx) => this.loadSettingsModalState(innerCx),
+          onRefresh: (_e, innerCx) => {
+            this.loadSettingsModalState(innerCx);
+            if (sm.activePage === "updates.stack") {
+              this.checkStackUpdates(innerCx, { force: true });
+            }
+          },
           onClose: () => closeOverlay(props().overlay),
+          onCheckStackUpdates: (innerCx) => this.checkStackUpdates(innerCx, { force: true }),
+          onRequestStackUpgrade: (scope, innerCx) => {
+            sm.stackUpgradePending = { scope };
+            sm.stackUpgradeLaunched = null;
+            innerCx.notify();
+          },
+          onCancelStackUpgrade: (innerCx) => {
+            sm.stackUpgradePending = null;
+            innerCx.notify();
+          },
+          onConfirmStackUpgrade: (scope, innerCx) => this.launchStackUpgrade(scope, innerCx),
           onSelectVoiceWaveformStyle: (styleId, innerCx) => {
             const saved = saveVoiceWaveformStyle(styleId);
             sm.voiceWaveformStyle = saved;
@@ -7072,11 +7308,14 @@ export default class ThiscloudGentlePanel extends View {
       const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
       const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers);
       const currentZoom = readHerdrZoom(settings());
+      const stackUpdatesState = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
+      const stackUpdateBadge = buildStackUpdatesViewModel(stackUpdatesState).railBadge;
 
       return renderActivityRail(
-        { activeSection, drawerOpen, badges, zoom: currentZoom },
+        { activeSection, drawerOpen, badges, zoom: currentZoom, stackUpdateBadge },
         t,
         {
+          onOpenUpdates: () => this.handleComposerOpenSettingsModal(snapshot, ctx, "updates.stack"),
           onToggleDrawer: () => {
             if (drawerOpen) {
               setShared(RAIL_STATE_SHARED_KEY, { section: activeSection, open: false, t: Date.now() });
