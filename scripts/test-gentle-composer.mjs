@@ -2784,3 +2784,23 @@ test("TMH-28 (1/2): stack-updates-model parses live versions/channel, detects ne
   assert.equal(findSettingsPageMeta("updates.stack").breadcrumb, "Actualizaciones / Gentle Shell y Engram");
   assert.equal(STACK_UPDATES_SHARED_KEY, "thiscloud.stackUpdates.status.v1");
 });
+
+test("TMH-28 (2/2): Activity Rail renders updates badge above zoom and Settings modal wires Actualizaciones actions", () => {
+  const railSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/rail/rail-view.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(railSrc, /id\("rail-updates-badge"\)[\s\S]*id\("rail-zoom-control"\)/);
+  assert.match(viewSrc, /id:\s*"settings-stack-updates-card"/);
+  assert.match(viewSrc, /id:\s*"settings-updates-run-all-btn"/);
+  assert.match(mainSrc, /checkStackUpdates\(/);
+  assert.match(mainSrc, /launchStackUpgrade\(/);
+});

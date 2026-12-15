@@ -32,12 +32,14 @@ export function renderActivityRail(
     drawerOpen = false,
     badges = {},
     zoom = 1,
+    stackUpdateBadge = null,
   },
   t,
   {
     onToggleDrawer,
     onSelectSection,
     onUtilityAction,
+    onOpenUpdates,
     onZoomIn,
     onZoomOut,
     onZoomReset,
@@ -119,8 +121,39 @@ export function renderActivityRail(
           );
       }),
     )
-    // Spacer pushing zoom control and utility actions cleanly to the bottom
+    // Spacer pushing update indicator, zoom control and utility actions cleanly to the bottom
     .child(div().flex_1().min_h(0))
+    // Stack update indicator right above zoom whenever newer commits exist on `main`
+    .when(Boolean(stackUpdateBadge?.visible), (col) =>
+      col.child(
+        v_flex()
+          .id("rail-updates-badge")
+          .relative()
+          .w(34)
+          .py(4)
+          .gap(1)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .rounded(8)
+          .cursor_pointer()
+          .bg(raisedBg)
+          .border_1()
+          .border_color(t.accent ?? "#f4a1b5")
+          .text_color(t.accent ?? "#f4a1b5")
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(stackUpdateBadge.tooltip || "Actualizaciones disponibles en main")
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onOpenUpdates?.(cx))
+          .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(13))
+          .child(
+            div()
+              .text_size(9)
+              .font_semibold()
+              .child(String(stackUpdateBadge.count ?? 1)),
+          ),
+      ),
+    )
     // Compact live zoom indicator & quick controls (+ / % / -)
     .child(
       v_flex()

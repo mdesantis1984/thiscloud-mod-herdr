@@ -20,6 +20,7 @@ import {
   filterSettingsCategories,
   findSettingsPageMeta,
 } from "./settings-modal-model.js";
+import { buildStackUpdatesViewModel } from "./stack-updates-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -495,6 +496,248 @@ function renderModelsShortcutsPage(t, fonts, { onOpenProfiles, onOpenProviders, 
     );
 }
 
+function renderStackUpdatesPage(
+  {
+    stackUpdatesState = null,
+    stackUpdatesChecking = false,
+    stackUpdatesError = null,
+    stackUpgradePending = null,
+    stackUpgradeLaunched = null,
+  },
+  t,
+  fonts,
+  { onCheckStackUpdates, onRequestStackUpgrade, onConfirmStackUpgrade, onCancelStackUpgrade },
+) {
+  const vm = buildStackUpdatesViewModel(stackUpdatesState, {
+    checking: stackUpdatesChecking,
+    error: stackUpdatesError,
+  });
+  const accent = t.accent ?? "#f4a1b5";
+  const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
+
+  return v_flex()
+    .w_full()
+    .gap(14)
+    .when(Boolean(vm.error), (col) =>
+      col.child(
+        div()
+          .w_full()
+          .px(14)
+          .py(10)
+          .rounded(10)
+          .border(1)
+          .border_color(dangerColor)
+          .bg(t.surface ?? t.chrome)
+          .text_size(12)
+          .text_color(dangerColor)
+          .child(`No se pudo consultar GitHub: ${vm.error}`),
+      ),
+    )
+    .when(Boolean(stackUpgradeLaunched), (col) =>
+      col.child(
+        div()
+          .id("settings-updates-launched-banner")
+          .w_full()
+          .px(14)
+          .py(10)
+          .rounded(10)
+          .border(1)
+          .border_color(doneColor)
+          .bg(t.surface ?? t.chrome)
+          .text_size(12)
+          .text_color(doneColor)
+          .child(stackUpgradeLaunched),
+      ),
+    )
+    .when(vm.hasUpdates, (col) =>
+      col.child(
+        v_flex()
+          .id("settings-updates-callout")
+          .w_full()
+          .p(16)
+          .gap(10)
+          .rounded(12)
+          .border(1)
+          .border_color(accent)
+          .bg(t.raised ?? t.surface ?? t.chrome)
+          .child(
+            h_flex()
+              .w_full()
+              .items_center()
+              .gap(8)
+              .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(15).text_color(accent))
+              .child(
+                div()
+                  .text_size(13.5)
+                  .font_semibold()
+                  .text_color(t.foreground)
+                  .child(vm.headline),
+              ),
+          )
+          .child(
+            div()
+              .text_size(12)
+              .text_color(t.muted)
+              .child(vm.description),
+          )
+          .when(Boolean(stackUpgradePending), (box) =>
+            box.child(
+              v_flex()
+                .id("settings-updates-confirm-box")
+                .w_full()
+                .mt(2)
+                .p(12)
+                .gap(10)
+                .rounded(10)
+                .border(1)
+                .border_color(t.border)
+                .bg(t.background ?? t.chrome)
+                .child(
+                  div()
+                    .text_size(12)
+                    .text_color(t.foreground)
+                    .child(
+                      stackUpgradePending.scope === "gentle-shell"
+                        ? "Se abrirá una pestaña dedicada en Herdr para correr gentle-shell upgrade --channel main, actualizar Pi/extensiones y sincronizar gentle-ai. ¿Confirmás?"
+                        : "Se abrirá una pestaña dedicada en Herdr para actualizar Engram (con backup SQLite verificado), Gentle Shell + Gentle AI en main, Pi y todos los homes configurados. ¿Confirmás?",
+                    ),
+                )
+                .child(
+                  h_flex()
+                    .gap(8)
+                    .child(
+                      renderGentlePillButton(
+                        {
+                          id: "settings-updates-confirm-btn",
+                          label: "Confirmar y actualizar",
+                          tone: "accent",
+                          onClick: (_e, cx) => onConfirmStackUpgrade?.(stackUpgradePending.scope, cx),
+                        },
+                        t,
+                      ),
+                    )
+                    .child(
+                      renderGentlePillButton(
+                        {
+                          id: "settings-updates-cancel-btn",
+                          label: "Cancelar",
+                          onClick: (_e, cx) => onCancelStackUpgrade?.(cx),
+                        },
+                        t,
+                      ),
+                    ),
+                ),
+            ),
+          )
+          .when(!stackUpgradePending, (box) =>
+            box.child(
+              h_flex()
+                .pt(2)
+                .gap(8)
+                .items_center()
+                .child(
+                  renderGentlePillButton(
+                    {
+                      id: "settings-updates-run-all-btn",
+                      label: "Actualizar ahora",
+                      tone: "accent",
+                      onClick: (_e, cx) => onRequestStackUpgrade?.("all", cx),
+                    },
+                    t,
+                  ),
+                )
+                .when(vm.hasShellOrAiUpdate && vm.hasEngramUpdate, (row) =>
+                  row.child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-updates-run-shell-btn",
+                        label: "Solo Gentle Shell (main)",
+                        onClick: (_e, cx) => onRequestStackUpgrade?.("gentle-shell", cx),
+                      },
+                      t,
+                    ),
+                  ),
+                )
+                .child(div().flex_1())
+                .child(
+                  renderGentlePillButton(
+                    {
+                      id: "settings-updates-check-btn",
+                      label: vm.checking ? "Buscando…" : "Buscar actualizaciones",
+                      icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                      disabled: vm.checking,
+                      onClick: (_e, cx) => onCheckStackUpdates?.(cx),
+                    },
+                    t,
+                  ),
+                ),
+            ),
+          ),
+      ),
+    )
+    .when(!vm.hasUpdates && Boolean(vm.checkedAt) && !vm.checking, (col) =>
+      col.child(
+        h_flex()
+          .id("settings-updates-uptodate-banner")
+          .w_full()
+          .px(14)
+          .py(12)
+          .gap(8)
+          .items_center()
+          .justify_between()
+          .rounded(12)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.surface ?? t.chrome)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(8)
+              .child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(15).text_color(doneColor))
+              .child(
+                div()
+                  .text_size(12.5)
+                  .text_color(t.foreground)
+                  .child("Todo el stack (Gentle Shell, Gentle AI y Engram) está actualizado en main."),
+              ),
+          )
+          .child(
+            renderGentlePillButton(
+              {
+                id: "settings-updates-check-btn",
+                label: vm.checking ? "Buscando…" : "Buscar actualizaciones",
+                icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                disabled: vm.checking,
+                onClick: (_e, cx) => onCheckStackUpdates?.(cx),
+              },
+              t,
+            ),
+          ),
+      ),
+    )
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-stack-updates-card",
+          icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+          title: "Gentle Shell, Gentle AI y Engram",
+          subtitle: "Estado del stack instalado respecto a la rama main en GitHub",
+          badge: vm.checking
+            ? { label: "Buscando…", tone: "muted" }
+            : vm.hasUpdates
+              ? { label: `${vm.updateCount} disponible${vm.updateCount === 1 ? "" : "s"}`, tone: "accent" }
+              : vm.checkedAt
+                ? { label: "Al día", tone: "done" }
+                : { label: "Sin revisar", tone: "muted" },
+          children: vm.rows.map((row, idx) => renderGentleKeyValueRow({ ...row, first: idx === 0 }, t, fonts)),
+        },
+        t,
+        fonts,
+      ),
+    );
+}
+
 /**
  * Renders the full Gentle GPUI-style custom `Configuración` window (`frame: "none"`).
  */
@@ -511,6 +754,10 @@ export function renderSettingsModal(
     onRequestReviewToggle,
     onConfirmReviewToggle,
     onCancelReviewConfirm,
+    onCheckStackUpdates,
+    onRequestStackUpgrade,
+    onConfirmStackUpgrade,
+    onCancelStackUpgrade,
     onOpenProfiles,
     onOpenProviders,
     onOpenUsage,
@@ -546,6 +793,19 @@ export function renderSettingsModal(
     );
   } else if (meta.item.id === "models.shortcuts") {
     pageBody = renderModelsShortcutsPage(t, fonts, { onOpenProfiles, onOpenProviders, onOpenUsage });
+  } else if (meta.item.id === "updates.stack") {
+    pageBody = renderStackUpdatesPage(
+      {
+        stackUpdatesState: state?.stackUpdatesState ?? null,
+        stackUpdatesChecking: Boolean(state?.stackUpdatesChecking),
+        stackUpdatesError: state?.stackUpdatesError ?? null,
+        stackUpgradePending: state?.stackUpgradePending ?? null,
+        stackUpgradeLaunched: state?.stackUpgradeLaunched ?? null,
+      },
+      t,
+      fonts,
+      { onCheckStackUpdates, onRequestStackUpgrade, onConfirmStackUpgrade, onCancelStackUpgrade },
+    );
   } else {
     pageBody = renderGentleShellPage(
       { infoRows: state?.infoRows ?? [], healthOk: state?.healthOk !== false },
