@@ -123,7 +123,11 @@ import {
   serializePermissionModePolicy,
 } from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
 import {
+  FLOATING_WINDOW_PRESETS,
+  clampFloatingWindowSize,
   computeAnchoredPopupAt,
+  computeResizedFloatingWindowSize,
+  computeToggledFloatingWindowSize,
   computeZoomAdjustedDelta,
   readHerdrZoom,
 } from "../mods/thiscloud-gentle-panel/overlay-geometry.js";
@@ -984,6 +988,54 @@ test("overlay-geometry scales anchored popups and floating resize deltas cleanly
   const delta = computeZoomAdjustedDelta({ x: 190, y: 245 }, { x: 100, y: 200 }, 0.9);
   assert.equal(Math.round(delta.dx), 100);
   assert.equal(Math.round(delta.dy), 50);
+});
+
+test("all modal windows use floating kind: window geometry presets, resize clamping, and unique Herdr window keys", () => {
+  const keys = new Set();
+  for (const name of ["settings", "usage", "providers", "profiles"]) {
+    const preset = FLOATING_WINDOW_PRESETS[name];
+    assert.ok(preset, `missing floating preset ${name}`);
+    assert.ok(preset.key.startsWith("thiscloud-"));
+    assert.equal(keys.has(preset.key), false, `duplicate window key ${preset.key}`);
+    keys.add(preset.key);
+    assert.ok(preset.minWidth <= preset.defaultWidth && preset.defaultWidth <= preset.expandedWidth);
+    assert.ok(preset.minHeight <= preset.defaultHeight && preset.defaultHeight <= preset.expandedHeight);
+  }
+
+  const p = FLOATING_WINDOW_PRESETS.settings;
+  assert.deepEqual(clampFloatingWindowSize(100, 100, p), { width: p.minWidth, height: p.minHeight });
+  assert.deepEqual(clampFloatingWindowSize(9999, 9999, p), { width: p.maxWidth, height: p.maxHeight });
+
+  assert.deepEqual(
+    computeResizedFloatingWindowSize({ width: 980, height: 680 }, 120, 80, "e", p),
+    { width: 1100, height: 680 },
+  );
+  assert.deepEqual(
+    computeResizedFloatingWindowSize({ width: 980, height: 680 }, 120, 80, "s", p),
+    { width: 980, height: 760 },
+  );
+  assert.deepEqual(
+    computeResizedFloatingWindowSize({ width: 980, height: 680 }, 120, 80, "se", p),
+    { width: 1100, height: 760 },
+  );
+
+  const expanded = computeToggledFloatingWindowSize({ width: 980, height: 680, restoreSize: null }, p);
+  assert.equal(expanded.width, p.expandedWidth);
+  assert.equal(expanded.height, p.expandedHeight);
+  assert.deepEqual(expanded.restoreSize, { width: 980, height: 680 });
+
+  const restored = computeToggledFloatingWindowSize(expanded, p);
+  assert.equal(restored.width, 980);
+  assert.equal(restored.height, 680);
+  assert.equal(restored.restoreSize, null);
+
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const mainSource = fs.readFileSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.doesNotMatch(mainSource, /kind:\s*"dialog"/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.settings\.key/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.usage\.key/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.providers\.key/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.profiles\.key/);
 });
 
 test("buildComposerModel extracts planLimits max usedPercent and reviewMode state for Gentle GPUI toolbar", () => {

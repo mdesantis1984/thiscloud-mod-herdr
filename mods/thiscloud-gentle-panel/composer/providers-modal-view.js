@@ -2,6 +2,10 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
 import { buildProviderGroups, providerInitial } from "./providers-modal-model.js";
+import {
+  renderFloatingWindowExpandButton,
+  renderFloatingWindowResizeHandles,
+} from "../ui/gentle-window-kit.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -89,6 +93,10 @@ export function renderProvidersModal(
     answerInputState = null,
     scrollHandle = null,
     focusHandle = null,
+    width = null,
+    height = null,
+    isExpanded = false,
+    isResizing = false,
   },
   t,
   {
@@ -104,6 +112,10 @@ export function renderProvidersModal(
     onBackToList,
     onRefresh,
     onKeyDown,
+    onToggleExpand,
+    onResizeStart,
+    onResizeMove,
+    onResizeEnd,
     onClose,
   } = {},
 ) {
@@ -114,6 +126,10 @@ export function renderProvidersModal(
   const surfaceBg = t.popover ?? t.chrome ?? t.background;
   const cardBg = t.chrome ?? t.background;
   const raisedBg = t.raised ?? t.hover ?? "#2b1d2b";
+  const isFloating = Number.isFinite(width) && Number.isFinite(height);
+  const resizeHandles = isFloating
+    ? renderFloatingWindowResizeHandles({ id: "thiscloud-providers-modal", onResizeStart }, t)
+    : [];
 
   // ── Header ────────────────────────────────────────────────────────
   const header = h_flex()
@@ -125,6 +141,7 @@ export function renderProvidersModal(
     .items_center()
     .border_b_1()
     .border_color(t.border)
+    .when(isFloating, (el) => el.cursor_grab())
     .child(
       div()
         .flex_none()
@@ -146,6 +163,9 @@ export function renderProvidersModal(
         .text_size(12)
         .text_color(t.muted)
         .child("Las credenciales van al auth.json de Gentle Shell, igual que con /login."),
+    )
+    .when(typeof onToggleExpand === "function", (el) =>
+      el.child(renderFloatingWindowExpandButton({ id: "providers-modal-expand", isExpanded, onToggleExpand }, t)),
     )
     .child(
       div()
@@ -182,6 +202,7 @@ export function renderProvidersModal(
       .overflow_y_scroll()
       .p(20)
       .gap(14)
+      .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
       // Flow top bar
       .child(
         h_flex()
@@ -499,17 +520,22 @@ export function renderProvidersModal(
 
     return v_flex()
       .id("thiscloud-providers-modal")
-      .size_full()
+      .relative()
+      .when(isFloating, (el) => el.w(width).h(height).min_h(0))
+      .when(!isFloating, (el) => el.size_full())
       .rounded(14)
       .border(1)
-      .border_color(t.border)
+      .border_color(isResizing ? accent : t.border)
       .bg(surfaceBg)
-      .shadow_md()
+      .shadow_2xl()
       .overflow_hidden()
       .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
       .on_key_down((e, cx) => onKeyDown?.(e, cx))
+      .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))
+      .when(typeof onResizeEnd === "function", (el) => el.on_window_mouse_up("left", (_e, cx) => onResizeEnd(cx)))
       .child(header)
-      .child(flowBody);
+      .child(flowBody)
+      .when(resizeHandles.length > 0, (el) => el.children(resizeHandles));
   }
 
   // ── Provider List View ────────────────────────────────────────────
@@ -775,59 +801,71 @@ export function renderProvidersModal(
 
   return v_flex()
     .id("thiscloud-providers-modal")
-    .size_full()
+    .relative()
+    .when(isFloating, (el) => el.w(width).h(height).min_h(0))
+    .when(!isFloating, (el) => el.size_full())
     .rounded(14)
     .border(1)
-    .border_color(t.border)
+    .border_color(isResizing ? accent : t.border)
     .bg(surfaceBg)
-    .shadow_md()
+    .shadow_2xl()
     .overflow_hidden()
     .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
     .on_key_down((e, cx) => onKeyDown?.(e, cx))
+    .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))
+    .when(typeof onResizeEnd === "function", (el) => el.on_window_mouse_up("left", (_e, cx) => onResizeEnd(cx)))
     .child(header)
-    // Search input row
     .child(
-      div()
+      v_flex()
+        .flex_1()
+        .min_h(0)
         .w_full()
-        .flex_none()
-        .px(18)
-        .pt(14)
-        .pb(10)
+        .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
+        // Search input row
         .child(
-          h_flex()
+          div()
             .w_full()
-            .h(38)
-            .px(12)
-            .gap(8)
-            .items_center()
-            .rounded(10)
-            .border(1)
-            .border_color(accent)
-            .bg(t.background)
+            .flex_none()
+            .px(18)
+            .pt(14)
+            .pb(10)
             .child(
-              div()
-                .flex_none()
-                .text_color(t.dim)
-                .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(15)),
-            )
-            .child(
-              searchInputState
-                ? Input.new(searchInputState).flex_1().h_full().text_size(13).text_color(t.foreground)
-                : div().flex_1().text_size(13).text_color(t.dim).child("Buscar proveedores"),
+              h_flex()
+                .w_full()
+                .h(38)
+                .px(12)
+                .gap(8)
+                .items_center()
+                .rounded(10)
+                .border(1)
+                .border_color(accent)
+                .bg(t.background)
+                .child(
+                  div()
+                    .flex_none()
+                    .text_color(t.dim)
+                    .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(15)),
+                )
+                .child(
+                  searchInputState
+                    ? Input.new(searchInputState).flex_1().h_full().text_size(13).text_color(t.foreground)
+                    : div().flex_1().text_size(13).text_color(t.dim).child("Buscar proveedores"),
+                ),
             ),
-        ),
+        )
+        .when(Boolean(statusMessage), (el) =>
+          el.child(
+            div()
+              .w_full()
+              .flex_none()
+              .px(20)
+              .pb(6)
+              .text_size(11.5)
+              .text_color(statusColor)
+              .child(statusMessage),
+          ),
+        )
+        .child(listScroll),
     )
-    .when(Boolean(statusMessage), (el) =>
-      el.child(
-        div()
-          .w_full()
-          .flex_none()
-          .px(20)
-          .pb(6)
-          .text_size(11.5)
-          .text_color(statusColor)
-          .child(statusMessage),
-      ),
-    )
-    .child(listScroll);
+    .when(resizeHandles.length > 0, (el) => el.children(resizeHandles));
 }

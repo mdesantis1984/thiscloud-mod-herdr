@@ -1,6 +1,10 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
+import {
+  renderFloatingWindowExpandButton,
+  renderFloatingWindowResizeHandles,
+} from "../ui/gentle-window-kit.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -595,16 +599,30 @@ export function renderUsageModal({
   statsLoading = false,
   refreshing = false,
   scrollHandle,
+  width = null,
+  height = null,
+  isExpanded = false,
+  isResizing = false,
+  focusHandle = null,
   t,
   onSetTab,
   onSetStatsRange,
   onSetChartMetric,
   onRefresh,
+  onKeyDown,
+  onToggleExpand,
+  onResizeStart,
+  onResizeMove,
+  onResizeEnd,
   onClose,
 }) {
   const doneColor = resolveDoneColor(t);
   const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
+  const isFloating = Number.isFinite(width) && Number.isFinite(height);
+  const resizeHandles = isFloating
+    ? renderFloatingWindowResizeHandles({ id: "thiscloud-usage-modal", onResizeStart }, t)
+    : [];
 
   const isSub = tab !== "stats";
   const subtitle = isSub
@@ -617,14 +635,30 @@ export function renderUsageModal({
 
   return v_flex()
     .id("thiscloud-usage-modal")
-    .size_full()
+    .relative()
+    .when(isFloating, (el) => el.w(width).h(height).min_h(0))
+    .when(!isFloating, (el) => el.size_full())
     .rounded(14)
     .border(1)
-    .border_color(t.border)
+    .border_color(isResizing ? (t.accent ?? t.border) : t.border)
     .bg(t.popover ?? t.chrome ?? t.background)
-    .shadow_md()
+    .shadow_2xl()
     .overflow_hidden()
-    // Header
+    .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
+    .on_key_down((e, cx) => {
+      if (typeof onKeyDown === "function") {
+        onKeyDown(e, cx);
+        return;
+      }
+      const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+      if (key === "escape") {
+        cx.stop_propagation();
+        onClose?.(cx);
+      }
+    })
+    .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))
+    .when(typeof onResizeEnd === "function", (el) => el.on_window_mouse_up("left", (_e, cx) => onResizeEnd(cx)))
+    // Header (draggable when floating)
     .child(
       h_flex()
         .w_full()
@@ -635,6 +669,7 @@ export function renderUsageModal({
         .items_center()
         .border_b_1()
         .border_color(t.border)
+        .when(isFloating, (el) => el.cursor_grab())
         .child(
           div()
             .flex_none()
@@ -711,6 +746,9 @@ export function renderUsageModal({
                 .child(div().text_size(12.5).font_medium().child("Estadísticas locales")),
             ),
         )
+        .when(typeof onToggleExpand === "function", (el) =>
+          el.child(renderFloatingWindowExpandButton({ id: "usage-modal-expand", isExpanded, onToggleExpand }, t)),
+        )
         .child(
           div()
             .id("usage-modal-close")
@@ -724,6 +762,7 @@ export function renderUsageModal({
             .text_color(t.muted)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("Cerrar (Esc)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onClose?.(cx))
             .child("×"),
@@ -741,6 +780,7 @@ export function renderUsageModal({
         .overflow_y_scrollbar()
         .mode("hover")
         .track_scroll(scrollHandle)
+        .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
         .when(isSub, (el) =>
           el
             .child(div().text_size(11).font_semibold().text_color(t.dim).child("SUSCRIPCIONES"))
@@ -789,6 +829,7 @@ export function renderUsageModal({
         .items_center()
         .border_t_1()
         .border_color(t.border)
+        .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
         .child(
           div()
             .flex_1()
@@ -823,5 +864,6 @@ export function renderUsageModal({
             )
             .child(div().text_size(12.5).font_semibold().child("Actualizar")),
         ),
-    );
+    )
+    .when(resizeHandles.length > 0, (el) => el.children(resizeHandles));
 }
