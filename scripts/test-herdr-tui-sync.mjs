@@ -1211,6 +1211,35 @@ test("writeSessionPromptHistory exporta historial compacto (0600) sin headers si
     const saved = JSON.parse(fs.readFileSync(outFile, "utf8"));
     assert.deepEqual(saved.prompts, ["primer prompt", "revisar layout"]);
 
+    // Preserves composer-only commands (!shell / /slash) already persisted in the file when TUI sync rewrites.
+    fs.writeFileSync(
+      outFile,
+      `${JSON.stringify({
+        schema: THISCLOUD_PROMPT_HISTORY_SCHEMA,
+        sessionId: "sess-hist-1",
+        updatedAt: new Date().toISOString(),
+        prompts: ["primer prompt", "!echo hola", "revisar layout", "!echo chao"],
+      })}\n`,
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const fakeCtxWithMore = {
+      sessionManager: {
+        getBranch: () => [
+          ...entries,
+          { type: "message", message: { role: "user", content: "ultimo prompt tui" } },
+        ],
+      },
+    };
+    assert.equal(writeSessionPromptHistory(tmp, "sess-hist-1", fakeCtxWithMore), true);
+    const mergedSaved = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.deepEqual(mergedSaved.prompts, [
+      "primer prompt",
+      "!echo hola",
+      "revisar layout",
+      "!echo chao",
+      "ultimo prompt tui",
+    ]);
+
     removeSessionPromptHistory(tmp, "sess-hist-1");
     assert.equal(fs.existsSync(outFile), false);
   } finally {

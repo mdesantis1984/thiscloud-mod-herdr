@@ -2072,12 +2072,18 @@ test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionProm
     "/var/lib/thiscloud-test/agent/desktop/thiscloud-history/sess-42.json",
   );
   assert.match(mainSrc, /bind_keys\(/);
-  assert.match(mainSrc, /ThiscloudComposerInput && Input/);
+  assert.match(mainSrc, /ThiscloudComposerInput > Input/);
+  assert.doesNotMatch(mainSrc, /ThiscloudComposerInput && Input/);
+  assert.match(mainSrc, /ThiscloudComposerAcOpen > Input/);
+  assert.match(mainSrc, /ThiscloudComposerEscActive > Input/);
   assert.match(mainSrc, /thiscloud_composer_up/);
   assert.match(mainSrc, /thiscloud_composer_down/);
   assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
+  assert.match(mainSrc, /writeTextFile\(historyPath,\s*payload,\s*existingRaw\)/);
   assert.match(mainSrc, /exec\("tail",\s*\["-c"/);
-  assert.match(viewSrc, /\.key_context\("ThiscloudComposerInput"\)/);
+  assert.match(viewSrc, /\.key_context\(composerKeyContext\)/);
+  assert.match(viewSrc, /"ThiscloudComposerAcOpen"/);
+  assert.match(viewSrc, /"ThiscloudComposerEscActive"/);
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_up"/);
   assert.match(viewSrc, /\.on_action\("thiscloud_composer_down"/);
 });
@@ -2119,7 +2125,7 @@ test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multili
   assert.match(viewSrc, /id\("thiscloud-composer-card"\)[\s\S]*?\.overflow_hidden\(\)/);
   assert.match(
     viewSrc,
-    /\.flex_1\(\)\s*\.w_full\(\)\s*\.min_w\(0\)\s*\.min_h\(0\)\s*\.overflow_hidden\(\)\s*\.key_context\("ThiscloudComposerInput"\)/,
+    /\.flex_1\(\)\s*\.w_full\(\)\s*\.min_w\(0\)\s*\.min_h\(0\)\s*\.overflow_hidden\(\)\s*\.key_context\(composerKeyContext\)/,
   );
   assert.match(
     viewSrc,
@@ -2548,7 +2554,7 @@ test("TMH-24 (S4): voice bridge emits 8-band FFT + untruncated live spokenText, 
     "utf8",
   );
   assert.match(mainSrc, /const baseTextSnapshot = this\.composerInput\?\.value\?\.\(\)/);
-  assert.match(mainSrc, /applyComposerVoiceStreamText\(v\.baseText,\s*spoken\)/);
+  assert.match(mainSrc, /applyComposerVoiceStreamText\(v\.baseText,\s*spoken,\s*innerCx\)/);
   assert.match(mainSrc, /mergeVoiceTranscript\(baseTextSnapshot,\s*parsed\.text\)/);
   assert.match(mainSrc, /setVoiceWaveformStyle\(nextStyle/);
   assert.match(waveViewSrc, /function appendRoundedPill/);
@@ -2679,4 +2685,17 @@ test("TMH-27 (S3): Activity Rail gear button opens custom Configuración window 
   assert.match(mainSrc, /handleComposerOpenSettingsModal/);
   assert.match(mainSrc, /setShared\(VOICE_WAVEFORM_SHARED_KEY,\s*saved\)/);
   assert.match(mainSrc, /shared\(VOICE_WAVEFORM_SHARED_KEY\)/);
+});
+
+test("Voice dictation streaming auto-scrolls Textarea to EOF after GPUI soft-wrap layout", () => {
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /applyComposerVoiceStreamText\(baseText,\s*spokenText,\s*cx\s*=\s*null\)/);
+  assert.match(mainSrc, /this\.moveComposerCursorToEnd\(cx,\s*nextValue\)/);
+  assert.match(mainSrc, /this\.applyComposerVoiceStreamText\(v\.baseText,\s*spoken,\s*innerCx\)/);
+  assert.match(mainSrc, /set_selected_range\?\.\(\{\s*start:\s*end\s*-\s*1,\s*end:\s*end\s*-\s*1\s*\}\)/);
+  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(3\)/);
+  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(4\)/);
 });
