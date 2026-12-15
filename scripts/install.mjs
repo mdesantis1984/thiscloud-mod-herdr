@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -464,6 +465,11 @@ function install(target, agentDirs, dryRun) {
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-stack-updater.mjs"),
     },
     {
+      kind: "file",
+      src: path.join(REPO_ROOT, "scripts", "bootstrap.mjs"),
+      dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-bootstrap.mjs"),
+    },
+    {
       kind: "dir",
       src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-transcribe"),
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "transcribe"),
@@ -539,8 +545,26 @@ function install(target, agentDirs, dryRun) {
   }
 
   if (!dryRun) {
+    let pkgVersion = "0.5.0";
+    try {
+      pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version || pkgVersion;
+    } catch {
+      // Keep default version.
+    }
+    let commit = null;
+    try {
+      commit = execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "--short", "HEAD"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || null;
+    } catch {
+      commit = null;
+    }
     const manifest = {
       name: "thiscloud-mod-herdr",
+      version: pkgVersion,
+      commit,
+      repoRoot: REPO_ROOT,
       installedAt: new Date().toISOString(),
       layouts: LAYOUTS,
       themes: THEMES,
