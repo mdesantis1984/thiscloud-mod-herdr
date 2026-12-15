@@ -28,6 +28,12 @@ export const SETTINGS_CATEGORIES = [
     defaultOpen: true,
     items: [
       {
+        id: "appearance.themes",
+        label: "Temas y colores",
+        subtitle: "Esquema de colores en vivo, presets estilo Gentle GPUI e importar/exportar JSON",
+        keywords: ["tema", "temas", "colores", "esquema", "paleta", "oscuro", "claro", "importar", "exportar", "json", "rosefall", "gentle", "studio", "clay"],
+      },
+      {
         id: "appearance.voice-wave",
         label: "Dictado y onda de voz",
         subtitle: "Elegí en vivo entre las 3 animaciones luminosas para el dictado por voz",
@@ -36,8 +42,8 @@ export const SETTINGS_CATEGORIES = [
       {
         id: "appearance.typography",
         label: "Tipografía y ventanas",
-        subtitle: "Fuentes nativas estilo Gentle GPUI (IBM Plex Sans + Lilex) y apariencia",
-        keywords: ["tipografia", "fuente", "font", "ibm plex", "lilex", "ventana", "tema", "apariencia"],
+        subtitle: "Tamaño de interfaz, Mesa de lectura en vivo y fuentes nativas (IBM Plex Sans + Lilex)",
+        keywords: ["tipografia", "fuente", "font", "zoom", "mesa de lectura", "ibm plex", "lilex", "ventana", "apariencia"],
       },
     ],
   },

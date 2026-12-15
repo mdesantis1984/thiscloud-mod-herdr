@@ -3242,3 +3242,58 @@ test("TMH-35 Unit 1: composer upward quick-actions menu defines Nueva sesión, R
   assert.match(mainSrc, /handleComposerPickQuickAction/);
   assert.match(mainSrc, /quickMenuPopover/);
 });
+
+test("TMH-35 Unit 2: live themes catalog ships all 9 JSON presets, filters by mode/query, and imports/exports Herdr & Gentle GPUI JSON", async () => {
+  const {
+    THEME_PRESETS,
+    filterThemePresets,
+    parseImportedThemeJson,
+    applyThemeColorOverrides,
+    serializeThemeForExport,
+  } = await import("../mods/thiscloud-gentle-panel/composer/themes-model.js");
+  const { SETTINGS_CATEGORIES, filterSettingsCategories } = await import(
+    "../mods/thiscloud-gentle-panel/composer/settings-modal-model.js"
+  );
+
+  assert.equal(THEME_PRESETS.length, 9);
+  for (const preset of THEME_PRESETS) {
+    const file = path.resolve(import.meta.dirname, "..", "themes", `${preset.id}.json`);
+    assert.equal(fs.existsSync(file), true, `Missing theme file themes/${preset.id}.json`);
+    const parsed = parseImportedThemeJson(fs.readFileSync(file, "utf8"));
+    assert.equal(parsed.ok, true, `Theme ${preset.id} failed validation: ${parsed.error}`);
+    assert.equal(parsed.format, "herdr");
+  }
+
+  assert.equal(filterThemePresets(THEME_PRESETS, { mode: "light" }).length, 3);
+  assert.equal(filterThemePresets(THEME_PRESETS, { mode: "dark" }).length, 6);
+  assert.equal(filterThemePresets(THEME_PRESETS, { query: "gentleman" }).length, 2);
+
+  // Import Gentle GPUI / Pi vars JSON format
+  const gentleParsed = parseImportedThemeJson(
+    JSON.stringify({
+      name: "Gentleman-Custom",
+      vars: { bg: "#060407", bgPanel: "#100a0f", text: "#f6eff3", accent: "#ff4f9a", border: "#563040" },
+      colors: { accent: "accent", border: "border" },
+    }),
+  );
+  assert.equal(gentleParsed.ok, true);
+  assert.equal(gentleParsed.format, "gentle-gpui");
+  assert.equal(gentleParsed.theme.colors.accent, "#ff4f9a");
+
+  // Reject invalid JSON safely
+  assert.equal(parseImportedThemeJson("{broken").ok, false);
+  assert.equal(parseImportedThemeJson("{}").ok, false);
+
+  // Live accent override + export round-trip
+  const overridden = applyThemeColorOverrides(gentleParsed.theme, { accent: "#6aa9ff" });
+  assert.equal(overridden.colors.accent, "#6aa9ff");
+  const exported = serializeThemeForExport(overridden, "Exported");
+  const roundTrip = parseImportedThemeJson(exported);
+  assert.equal(roundTrip.ok, true);
+  assert.equal(roundTrip.theme.colors.accent, "#6aa9ff");
+
+  // Settings navigation exposes `appearance.themes`
+  const appearanceGroup = SETTINGS_CATEGORIES.find((g) => g.id === "appearance");
+  assert.equal(appearanceGroup.items.some((i) => i.id === "appearance.themes"), true);
+  assert.equal(filterSettingsCategories("paleta").length, 1);
+});

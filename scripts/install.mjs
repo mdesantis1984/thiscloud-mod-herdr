@@ -8,7 +8,17 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MANIFEST_NAME = ".thiscloud-mod-herdr-manifest.json";
 
 const LAYOUTS = ["thiscloud-herdr.json"];
-const THEMES = ["rosefall-pink.json"];
+const THEMES = [
+  "rosefall-pink.json",
+  "gentleman-cute.json",
+  "gentleman-sexy.json",
+  "gentle.json",
+  "gentle-light.json",
+  "studio.json",
+  "studio-light.json",
+  "clay.json",
+  "clay-light.json",
+];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js", "thiscloud-herdr-mcp.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
