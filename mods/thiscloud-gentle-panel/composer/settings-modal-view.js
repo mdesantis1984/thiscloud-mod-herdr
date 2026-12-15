@@ -26,6 +26,10 @@ import {
   buildStackUpdatesViewModel,
 } from "./stack-updates-model.js";
 import {
+  CHANGELOG_PRODUCTS,
+  buildChangelogViewModel,
+} from "./changelog-model.js";
+import {
   CUSTOM_THEME_ID,
   THEME_ACCENT_SWATCHES,
   THEME_MODE_FILTERS,
@@ -1783,6 +1787,284 @@ function renderStackUpdatesPage(
     );
 }
 
+function renderChangelogPage(
+  {
+    changelogProductId = "thiscloud-mod",
+    installedVersions = {},
+    remoteChangelogs = {},
+    changelogLoading = false,
+    changelogError = null,
+  },
+  t,
+  fonts,
+  { onSelectChangelogProduct, onRefreshChangelog, onOpenHerdrWhatsNew, onGoToUpdates },
+) {
+  const vm = buildChangelogViewModel({
+    productId: changelogProductId,
+    installedVersions,
+    remoteByProduct: remoteChangelogs,
+    loading: changelogLoading,
+    error: changelogError,
+  });
+  const accent = t.accent ?? "#f4a1b5";
+  const doneColor = t.done ?? "#8ccf7e";
+  const warnColor = t.working ?? "#e5c07b";
+  const dangerColor = t.blocked ?? "#e06c75";
+  const monoFont = fonts?.monoFont ?? "Lilex";
+
+  const kindColor = (kind) => {
+    if (kind === "added") return doneColor;
+    if (kind === "fixed") return warnColor;
+    if (kind === "security" || kind === "removed") return dangerColor;
+    return t.muted;
+  };
+
+  return v_flex()
+    .id("settings-changelog-page")
+    .w_full()
+    .gap(14)
+    // Product switcher bar (Thiscloud Mod + official stack repos)
+    .child(
+      h_flex()
+        .w_full()
+        .gap(6)
+        .flex_wrap()
+        .items_center()
+        .children(
+          CHANGELOG_PRODUCTS.map((prod) => {
+            const active = vm.product.id === prod.id;
+            return div()
+              .id(`settings-changelog-tab-${prod.id}`)
+              .px(10)
+              .py(5.5)
+              .rounded(8)
+              .border(1)
+              .border_color(active ? accent : t.border)
+              .bg(active ? (t.selected ?? t.raised) : (t.chrome ?? t.background))
+              .cursor_pointer()
+              .text_size(11.5)
+              .font_medium()
+              .text_color(active ? t.foreground : t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onSelectChangelogProduct?.(prod.id, cx))
+              .child(prod.label);
+          }),
+        ),
+    )
+    // Top running-version status banner matching Thiscloud Center's `.running`
+    .child(
+      h_flex()
+        .id("settings-changelog-running-banner")
+        .w_full()
+        .px(14)
+        .py(11)
+        .gap(10)
+        .rounded(11)
+        .border(1)
+        .border_color(vm.newerVersion ? accent : t.border)
+        .bg(t.raised ?? t.chrome)
+        .items_center()
+        .justify_between()
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(2)
+            .child(
+              div()
+                .text_size(12.5)
+                .font_medium()
+                .text_color(t.foreground)
+                .child(
+                  vm.newerVersion
+                    ? `Estás usando ${vm.product.label} ${vm.runningVersion}. La versión ${vm.newerVersion} ya está publicada.`
+                    : `Estás viendo ${vm.product.label} (${vm.runningVersion}).`,
+                ),
+            )
+            .child(
+              div()
+                .text_size(11)
+                .text_color(t.muted)
+                .child(`Fuente: ${vm.product.sourceLabel}`),
+            ),
+        )
+        .child(
+          h_flex()
+            .gap(6)
+            .flex_none()
+            .when(vm.product.id === "herdr", (el) =>
+              el.child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-changelog-herdr-native",
+                    label: "Abrir What's New de Herdr",
+                    tone: "accent",
+                    onClick: (_e, cx) => onOpenHerdrWhatsNew?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              ),
+            )
+            .when(Boolean(vm.newerVersion), (el) =>
+              el.child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-changelog-go-updates",
+                    label: "Actualizar ahora",
+                    tone: "accent",
+                    onClick: (_e, cx) => onGoToUpdates?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              ),
+            )
+            .when(vm.product.apiKind === "github-releases-or-commits", (el) =>
+              el.child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-changelog-refresh",
+                    label: vm.loading ? "Cargando…" : "Refrescar",
+                    disabled: vm.loading,
+                    onClick: (_e, cx) => onRefreshChangelog?.(vm.product.id, cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              ),
+            ),
+        ),
+    )
+    .when(vm.loading && vm.releases.length === 0, (el) =>
+      el.child(
+        div()
+          .py(18)
+          .text_size(12.5)
+          .text_color(t.muted)
+          .child(`Consultando novedades oficiales de ${vm.product.label} en GitHub…`),
+      ),
+    )
+    .when(Boolean(vm.error), (el) =>
+      el.child(
+        div()
+          .px(12)
+          .py(10)
+          .rounded(9)
+          .border(1)
+          .border_color(dangerColor)
+          .bg(t.raised ?? t.chrome)
+          .text_size(12)
+          .text_color(dangerColor)
+          .child(vm.error),
+      ),
+    )
+    // 2-column editorial timeline matching Thiscloud Center's `WhatsNewPage` (.release)
+    .child(
+      v_flex()
+        .id("settings-changelog-releases")
+        .w_full()
+        .children(
+          vm.releases.map((release, rIdx) =>
+            h_flex()
+              .id(`settings-changelog-rel-${rIdx}`)
+              .w_full()
+              .py(16)
+              .gap(18)
+              .items_start()
+              .when(rIdx > 0, (el) => el.border_t_1().border_color(t.border))
+              // Left version rail (large version number + date + running/newer pill)
+              .child(
+                v_flex()
+                  .w(128)
+                  .flex_none()
+                  .gap(5)
+                  .child(
+                    div()
+                      .font_family(monoFont)
+                      .text_size(20)
+                      .font_bold()
+                      .text_color(t.foreground)
+                      .truncate()
+                      .child(release.version),
+                  )
+                  .when(Boolean(release.dateLabel), (el) =>
+                    el.child(div().text_size(11.5).text_color(t.muted).child(release.dateLabel)),
+                  )
+                  .when(release.mark === "running", (el) =>
+                    el.child(renderGentleBadge({ label: "✓ En uso", tone: "done" }, t, fonts)),
+                  )
+                  .when(release.mark === "newer", (el) =>
+                    el.child(renderGentleBadge({ label: "↑ Nueva", tone: "accent" }, t, fonts)),
+                  ),
+              )
+              // Right editorial column (release title + module sections + aligned kind badges)
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .gap(10)
+                  .child(
+                    div()
+                      .text_size(14)
+                      .font_semibold()
+                      .text_color(t.foreground)
+                      .child(release.title),
+                  )
+                  .children(
+                    release.modules.map((mod, mIdx) =>
+                      v_flex()
+                        .id(`settings-changelog-mod-${rIdx}-${mIdx}`)
+                        .w_full()
+                        .gap(6)
+                        .child(
+                          div()
+                            .text_size(12)
+                            .font_semibold()
+                            .text_color(t.muted)
+                            .child(mod.label),
+                        )
+                        .children(
+                          mod.items.map((item, iIdx) =>
+                            h_flex()
+                              .id(`settings-changelog-item-${rIdx}-${mIdx}-${iIdx}`)
+                              .w_full()
+                              .gap(8)
+                              .items_start()
+                              .child(
+                                div()
+                                  .w(74)
+                                  .flex_none()
+                                  .px(4)
+                                  .py(1)
+                                  .rounded(5)
+                                  .border(1)
+                                  .border_color(t.border)
+                                  .bg(t.chrome ?? t.background)
+                                  .text_size(10)
+                                  .font_semibold()
+                                  .text_color(kindColor(item.kind))
+                                  .child(item.kindLabel),
+                              )
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .text_size(12)
+                                  .text_color(t.foreground)
+                                  .child(item.text),
+                              ),
+                          ),
+                        ),
+                    ),
+                  ),
+              ),
+          ),
+        ),
+    );
+}
+
 /**
  * Renders the full Gentle GPUI-style custom `Configuración` window (`frame: "none"`).
  */
@@ -1818,6 +2100,10 @@ export function renderSettingsModal(
     onRetryStackUpgrade,
     onOpenUpdateLog,
     onToggleUpdateLog,
+    onSelectChangelogProduct,
+    onRefreshChangelog,
+    onOpenHerdrWhatsNew,
+    onGoToUpdates,
     onOpenProfiles,
     onOpenProviders,
     onOpenUsage,
@@ -1906,6 +2192,24 @@ export function renderSettingsModal(
         onRetryStackUpgrade,
         onOpenUpdateLog,
         onToggleUpdateLog,
+      },
+    );
+  } else if (meta.item.id === "updates.changelog") {
+    pageBody = renderChangelogPage(
+      {
+        changelogProductId: state?.changelogProductId ?? "thiscloud-mod",
+        installedVersions: state?.installedVersions ?? {},
+        remoteChangelogs: state?.remoteChangelogs ?? {},
+        changelogLoading: Boolean(state?.changelogLoading),
+        changelogError: state?.changelogError ?? null,
+      },
+      t,
+      fonts,
+      {
+        onSelectChangelogProduct,
+        onRefreshChangelog,
+        onOpenHerdrWhatsNew,
+        onGoToUpdates,
       },
     );
   } else {

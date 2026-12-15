@@ -3297,3 +3297,64 @@ test("TMH-35 Unit 2: live themes catalog ships all 9 JSON presets, filters by mo
   assert.equal(appearanceGroup.items.some((i) => i.id === "appearance.themes"), true);
   assert.equal(filterSettingsCategories("paleta").length, 1);
 });
+
+test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style changelog-model parse bundled & GitHub releases", async () => {
+  const {
+    CHANGELOG_PRODUCTS,
+    THISCLOUD_MOD_CHANGELOG,
+    parseGitHubReleasesToChangelog,
+    buildChangelogViewModel,
+  } = await import("../mods/thiscloud-gentle-panel/composer/changelog-model.js");
+  const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
+
+  const changelogMd = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, /## \[0\.6\.0-next\]/);
+  assert.match(changelogMd, /## \[0\.5\.0\]/);
+  assert.match(changelogMd, /## \[0\.1\.0\]/);
+  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 6, true);
+  assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("thiscloud-mod"), true);
+  assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("pi"), true);
+
+  // Bundled Thiscloud Mod view model marks current running release and maps kind labels
+  const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
+  assert.equal(modVm.releases[0].mark, "running");
+  assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Nuevo");
+
+  // GitHub releases parser + newer mark detection
+  const parsedReleases = parseGitHubReleasesToChangelog(
+    [
+      {
+        tag_name: "v1.11.0",
+        name: "Pi 1.11.0",
+        published_at: "2026-12-15T12:00:00Z",
+        body: "- feat: add new streaming API\n- fix: prevent memory leak on reconnect\n",
+      },
+    ],
+    "Pi",
+  );
+  assert.equal(parsedReleases.length, 1);
+  assert.equal(parsedReleases[0].version, "1.11.0");
+  assert.equal(parsedReleases[0].modules[0].items[0].kind, "added");
+  assert.equal(parsedReleases[0].modules[0].items[1].kind, "fixed");
+
+  const piVm = buildChangelogViewModel({
+    productId: "pi",
+    installedVersions: { pi: "1.10.0" },
+    remoteByProduct: { pi: parsedReleases },
+  });
+  assert.equal(piVm.newerVersion, "1.11.0");
+  assert.equal(piVm.releases[0].mark, "newer");
+
+  // GitHub commits fallback parser
+  const parsedCommits = parseGitHubReleasesToChangelog(
+    [
+      { sha: "abcdef123456", commit: { message: "security: tighten token handling", author: { date: "2026-12-15T10:00:00Z" } } },
+    ],
+    "Gentle Shell",
+  );
+  assert.equal(parsedCommits.length, 1);
+  assert.equal(parsedCommits[0].modules[0].items[0].kind, "security");
+
+  const updatesGroup = SETTINGS_CATEGORIES.find((g) => g.id === "updates");
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.changelog"), true);
+});

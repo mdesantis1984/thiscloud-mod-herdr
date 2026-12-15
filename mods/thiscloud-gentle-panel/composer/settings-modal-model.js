@@ -87,6 +87,12 @@ export const SETTINGS_CATEGORIES = [
         subtitle: "Actualizaciones de Gentle Shell, Gentle AI, Pi y Engram en rama main",
         keywords: ["actualizaciones", "updates", "upgrade", "version", "versiones", "gentle", "shell", "gentle-ai", "engram", "pi", "main", "canal", "commit"],
       },
+      {
+        id: "updates.changelog",
+        label: "Novedades y changelog",
+        subtitle: "Qué cambió en cada versión de Thiscloud Mod y del stack oficial, organizado por módulo",
+        keywords: ["changelog", "novedades", "whats new", "versiones", "cambios", "releases", "historial", "notas"],
+      },
     ],
   },
 ];
