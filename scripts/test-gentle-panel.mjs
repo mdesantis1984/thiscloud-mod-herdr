@@ -1626,7 +1626,7 @@ test("parseMcpStateSnapshot, buildThiscloudMcpAction, buildMcpServersCardModel (
 
   const act = buildThiscloudMcpAction("sess_live_1", "set_server", { name: "jira-work", patch: { enabled: true } });
   assert.equal(act.schema, THISCLOUD_MCP_ACTION_SCHEMA);
-  assert.match(buildMcpInboxPath("/tmp/agent", "sess_live_1", act.id), /thiscloud-mcp-inbox\/sess_live_1\//);
+  assert.match(buildMcpInboxPath("/home/tester/.gentle-shell/agent", "sess_live_1", act.id), /thiscloud-mcp-inbox\/sess_live_1\//);
 
   const badges = buildRailBadges({}, null, [], live);
   assert.deepEqual(badges.mcp, { count: 1, tone: "done" });
