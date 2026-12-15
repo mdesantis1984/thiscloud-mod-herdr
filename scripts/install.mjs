@@ -10,8 +10,9 @@ const MANIFEST_NAME = ".thiscloud-mod-herdr-manifest.json";
 const LAYOUTS = ["thiscloud-herdr.json"];
 const THEMES = ["rosefall-pink.json"];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
-const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js"];
+const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js", "thiscloud-herdr-mcp.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
+export const PI_BUILTIN_MCP_OPTOUT = "-builtin:mcp";
 export const HERDR_LAYOUT_KEY_SECTION = "layout:thiscloud-herdr";
 export const HERDR_VOICE_KEY = "f8";
 export const HERDR_VOICE_ACTION = "thiscloud-gentle-panel.voice-toggle";
@@ -54,6 +55,56 @@ export function mergeHerdrKeysConfig(existingRaw, { remove = false } = {}) {
     content: `${JSON.stringify(doc, null, 2)}\n`,
     doc,
   };
+}
+
+/**
+ * Safely adds or removes `-builtin:mcp` in a Pi `settings.json` `extensions` array
+ * (silencing Pi's replaceable-builtin startup warning when `thiscloud-herdr-mcp.js`
+ * wraps `createMcpExtension`). Never overwrites an explicit `+builtin:mcp` or `!builtin:mcp`
+ * entry, never creates a missing `settings.json`, and preserves indentation & trailing newline.
+ */
+export function mergePiBuiltinMcpOptOut(existingRaw, { remove = false } = {}) {
+  if (typeof existingRaw !== "string" || !existingRaw.trim()) {
+    return { changed: false, content: existingRaw ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(existingRaw);
+  } catch {
+    return { changed: false, content: existingRaw };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { changed: false, content: existingRaw };
+  }
+  const hasExtensionsKey = Object.prototype.hasOwnProperty.call(parsed, "extensions");
+  const extensions = hasExtensionsKey ? parsed.extensions : [];
+  if (!Array.isArray(extensions)) {
+    return { changed: false, content: existingRaw };
+  }
+  const indent = existingRaw.match(/\{\r?\n([ \t]+)/)?.[1] ?? "  ";
+  const trailingNewline = existingRaw.endsWith("\n");
+
+  if (remove) {
+    if (!extensions.includes(PI_BUILTIN_MCP_OPTOUT)) {
+      return { changed: false, content: existingRaw };
+    }
+    const nextExt = extensions.filter((item) => item !== PI_BUILTIN_MCP_OPTOUT);
+    const nextDoc = { ...parsed };
+    if (nextExt.length > 0) nextDoc.extensions = nextExt;
+    else delete nextDoc.extensions;
+    const serialized = JSON.stringify(nextDoc, null, indent);
+    return { changed: true, content: trailingNewline ? `${serialized}\n` : serialized };
+  }
+
+  const hasExplicitEntry = extensions.some(
+    (entry) => typeof entry === "string" && entry.replace(/^[+!-]/, "") === "builtin:mcp",
+  );
+  if (hasExplicitEntry) {
+    return { changed: false, content: existingRaw };
+  }
+  const nextDoc = { ...parsed, extensions: [...extensions, PI_BUILTIN_MCP_OPTOUT] };
+  const serialized = JSON.stringify(nextDoc, null, indent);
+  return { changed: true, content: trailingNewline ? `${serialized}\n` : serialized };
 }
 
 function hasManagedVoiceKeybinding(target) {
@@ -307,6 +358,24 @@ function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
       console.log(`removed ${p}`);
     }
   }
+  for (const agentDir of uninstallAgentDirs) {
+    const settingsPath = path.join(agentDir, "settings.json");
+    if (!fs.existsSync(settingsPath)) continue;
+    try {
+      const existing = fs.readFileSync(settingsPath, "utf8");
+      const merged = mergePiBuiltinMcpOptOut(existing, { remove: true });
+      if (merged.changed) {
+        if (dryRun) {
+          console.log(`[dry-run] remove ${PI_BUILTIN_MCP_OPTOUT} from ${settingsPath}`);
+        } else {
+          fs.writeFileSync(settingsPath, merged.content, "utf8");
+          console.log(`updated ${settingsPath}`);
+        }
+      }
+    } catch {
+      // Never corrupt user-owned settings.json.
+    }
+  }
   const keysPath = path.join(target, "keys.json");
   if (fs.existsSync(keysPath)) {
     try {
@@ -382,6 +451,25 @@ function install(target, agentDirs, dryRun) {
       copyDirClean(step.src, step.dest);
     }
     console.log(`installed ${step.dest}`);
+  }
+
+  for (const agentDir of agentDirs) {
+    const settingsPath = path.join(agentDir, "settings.json");
+    if (!fs.existsSync(settingsPath)) continue;
+    try {
+      const existing = fs.readFileSync(settingsPath, "utf8");
+      const merged = mergePiBuiltinMcpOptOut(existing, { remove: false });
+      if (merged.changed) {
+        if (dryRun) {
+          console.log(`[dry-run] add ${PI_BUILTIN_MCP_OPTOUT} -> ${settingsPath}`);
+        } else {
+          fs.writeFileSync(settingsPath, merged.content, "utf8");
+          console.log(`updated ${settingsPath}`);
+        }
+      }
+    } catch {
+      // Never corrupt user-owned settings.json.
+    }
   }
 
   const keysPath = path.join(target, "keys.json");
