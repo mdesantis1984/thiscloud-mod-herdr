@@ -8,6 +8,7 @@ import {
   computeFittedImageSize,
 } from "./file-viewer-model.js";
 import { GENTLE_UI_FONT_STACK } from "../ui/gentle-window-kit.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -21,7 +22,7 @@ function withAlphaHex(color, alphaHex) {
   return clean;
 }
 
-function renderHeaderPill({ id, label, active = false, accentColor, tooltip, onClick }, t) {
+function renderHeaderPill({ id, label, active = false, accentColor, tooltip, onClick }, t, sz) {
   const accent = accentColor ?? t.accent ?? "#f4a8b8";
   return div()
     .id(id)
@@ -30,7 +31,7 @@ function renderHeaderPill({ id, label, active = false, accentColor, tooltip, onC
     .rounded(5)
     .flex_none()
     .cursor_pointer()
-    .text_size(10.8)
+    .text_size(sz(10.8))
     .font_medium()
     .when(active, (el) =>
       el
@@ -52,7 +53,7 @@ function renderHeaderPill({ id, label, active = false, accentColor, tooltip, onC
     .child(label);
 }
 
-function renderModeSwitch({ viewMode, onSetViewMode }, t) {
+function renderModeSwitch({ viewMode, onSetViewMode }, t, sz) {
   const accent = t.accent ?? "#f4a8b8";
   const raisedBg = t.raised ?? t.hover ?? "#2b1d2b";
   const isPreview = viewMode === "preview";
@@ -63,7 +64,7 @@ function renderModeSwitch({ viewMode, onSetViewMode }, t) {
       .py(2.5)
       .rounded(5)
       .cursor_pointer()
-      .text_size(10.6)
+      .text_size(sz(10.6))
       .font_medium()
       .when(active, (el) =>
         el
@@ -106,6 +107,7 @@ function renderImageViewerBody({
   imageZoomFactor,
   imageBackdrop,
   t,
+  sz,
   onImageZoom,
   onToggleImageBackdrop,
 }) {
@@ -162,7 +164,8 @@ function renderImageViewerBody({
       h_flex()
         .id("file-viewer-image-toolbar")
         .w_full()
-        .h(38)
+        .min_h(38)
+        .py(5)
         .flex_none()
         .px(14)
         .gap(8)
@@ -173,7 +176,7 @@ function renderImageViewerBody({
         .bg(t.chrome ?? t.background)
         .child(
           div()
-            .text_size(11)
+            .text_size(sz(11))
             .text_color(t.muted)
             .truncate()
             .child(metaParts.join(" · ") || "Imagen"),
@@ -193,6 +196,7 @@ function renderImageViewerBody({
                   onClick: (_e, cx) => onToggleImageBackdrop?.(cx),
                 },
                 t,
+                sz,
               ),
             )
             .child(
@@ -204,7 +208,7 @@ function renderImageViewerBody({
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_size(13)
+                .text_size(sz(13))
                 .font_semibold()
                 .text_color(t.muted)
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -223,6 +227,7 @@ function renderImageViewerBody({
                   onClick: (_e, cx) => onImageZoom?.(imageZoomMode === "fit" ? "actual" : "fit", cx),
                 },
                 t,
+                sz,
               ),
             )
             .child(
@@ -234,7 +239,7 @@ function renderImageViewerBody({
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_size(13)
+                .text_size(sz(13))
                 .font_semibold()
                 .text_color(t.muted)
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -306,6 +311,7 @@ export function renderFileViewer({
   onResizeEnd,
   onClose,
 }) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -343,6 +349,8 @@ export function renderFileViewer({
 
   const safeLogLines = Array.isArray(logLines) ? logLines : [];
   const monoFont = fonts?.monoFont ?? font?.font_family ?? "monospace";
+  const monoSize = font?.font_size ?? fonts?.monoFontSize ?? sz(12);
+  const monoGutterSize = Math.max(9, monoSize - 1);
   const liveText = editorState?.value?.() ?? previewText ?? "";
   const fileName = relPath ? relPath.split("/").pop() || relPath : "Archivo";
   const iconInfo = resolveFileIcon(fileName, false, false);
@@ -364,7 +372,7 @@ export function renderFileViewer({
         .flex_1()
         .min_w(0)
         .truncate()
-        .text_size(13)
+        .text_size(sz(13))
         .font_semibold()
         .text_color(t.foreground)
         .tooltip(absPath || relPath || "")
@@ -380,7 +388,7 @@ export function renderFileViewer({
           .py(1)
           .rounded(4)
           .bg(t.selected)
-          .text_size(10)
+          .text_size(sz(10))
           .font_semibold()
           .text_color(iconInfo.color)
           .flex_none()
@@ -396,7 +404,7 @@ export function renderFileViewer({
             .py(1.5)
             .rounded(5)
             .bg(t.selected)
-            .text_size(10)
+            .text_size(sz(10))
             .font_medium()
             .text_color(t.muted)
             .flex_none()
@@ -414,11 +422,12 @@ export function renderFileViewer({
               onClick: (_e, cx) => onToggleFollowTail?.(cx),
             },
             t,
+            sz,
           ),
         ),
     )
     .when(!loading && !error && !showingLogStream && fileKind.canPreview && fileKind.canEdit, (el) =>
-      el.child(renderModeSwitch({ viewMode: effectiveMode, onSetViewMode }, t)),
+      el.child(renderModeSwitch({ viewMode: effectiveMode, onSetViewMode }, t, sz)),
     )
     .when(showingEditor, (el) =>
       el
@@ -434,6 +443,7 @@ export function renderFileViewer({
               onClick: (_e, cx) => onToggleSoftWrap?.(cx),
             },
             t,
+            sz,
           ),
         )
         .child(
@@ -446,13 +456,14 @@ export function renderFileViewer({
               onClick: (_e, cx) => onFormatCode?.(cx),
             },
             t,
+            sz,
           ),
         ),
     )
     .when(Boolean(formatNotice?.text), (el) =>
       el.child(
         div()
-          .text_size(10.5)
+          .text_size(sz(10.5))
           .font_medium()
           .text_color(formatNotice.tone === "error" ? failColor : doneColor)
           .flex_none()
@@ -460,7 +471,7 @@ export function renderFileViewer({
       ),
     )
     .when(Boolean(savedNotice), (el) =>
-      el.child(div().text_size(10.5).font_medium().text_color(doneColor).flex_none().child("Guardado ✓")),
+      el.child(div().text_size(sz(10.5)).font_medium().text_color(doneColor).flex_none().child("Guardado ✓")),
     )
     .when(Boolean(editorState) && dirty, (el) =>
       el.child(
@@ -471,7 +482,7 @@ export function renderFileViewer({
           .rounded(5)
           .bg(t.selected)
           .cursor_pointer()
-          .text_size(10.8)
+          .text_size(sz(10.8))
           .font_semibold()
           .text_color(doneColor)
           .hover((s) => s.bg(t.hover))
@@ -490,7 +501,7 @@ export function renderFileViewer({
           .py(3)
           .rounded(5)
           .cursor_pointer()
-          .text_size(10.8)
+          .text_size(sz(10.8))
           .font_medium()
           .text_color(activeColor)
           .hover((s) => s.bg(t.hover))
@@ -544,7 +555,7 @@ export function renderFileViewer({
         .py(3)
         .rounded(5)
         .cursor_pointer()
-        .text_size(10.5)
+        .text_size(sz(10.5))
         .font_medium()
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -629,15 +640,15 @@ export function renderFileViewer({
         .w_full()
         .on_mouse_down("left", stopMouseDown)
         .when(Boolean(loading), (el) =>
-          el.child(div().p(16).text_size(12).text_color(t.dim).child("Cargando archivo…")),
+          el.child(div().p(16).text_size(sz(12)).text_color(t.dim).child("Cargando archivo…")),
         )
         .when(!loading && Boolean(error), (el) =>
           el.child(
             v_flex()
               .p(18)
               .gap(4)
-              .child(div().text_size(12.5).font_semibold().text_color(failColor).child("No se pudo abrir el archivo"))
-              .child(div().text_size(11.5).text_color(t.muted).child(error)),
+              .child(div().text_size(sz(12.5)).font_semibold().text_color(failColor).child("No se pudo abrir el archivo"))
+              .child(div().text_size(sz(11.5)).text_color(t.muted).child(error)),
           ),
         )
         .when(showingImage, (el) =>
@@ -651,6 +662,7 @@ export function renderFileViewer({
               imageZoomFactor,
               imageBackdrop,
               t,
+              sz,
               onImageZoom,
               onToggleImageBackdrop,
             }),
@@ -708,7 +720,7 @@ export function renderFileViewer({
             return el.child(
               lineStream.child(
                 div()
-                  .text_size(11.5)
+                  .text_size(monoSize)
                   .text_color(t.dim)
                   .font_family(monoFont)
                   .child("Esperando salida en el log…"),
@@ -735,10 +747,10 @@ export function renderFileViewer({
                   .items_start()
                   .child(
                     div()
-                      .w(38)
+                      .min_w(38)
                       .flex_none()
                       .text_right()
-                      .text_size(11)
+                      .text_size(monoGutterSize)
                       .text_color(t.dim)
                       .font_family(monoFont)
                       .child(String(idx + 1)),
@@ -747,7 +759,7 @@ export function renderFileViewer({
                     div()
                       .flex_1()
                       .min_w(0)
-                      .text_size(11.5)
+                      .text_size(monoSize)
                       .when(isSection, (tx) => tx.font_semibold())
                       .text_color(lineColor)
                       .font_family(monoFont)
@@ -760,8 +772,8 @@ export function renderFileViewer({
         .when(showingEditor, (el) =>
           el.child(
             Editor.new(editorState)
-              .font_family(font?.font_family ?? "monospace")
-              .text_size(font?.font_size ?? 12.5)
+              .font_family(monoFont)
+              .text_size(monoSize)
               .flex_1()
               .min_h(0),
           ),

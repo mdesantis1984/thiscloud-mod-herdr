@@ -5,6 +5,7 @@ import {
   renderFloatingWindowExpandButton,
   renderFloatingWindowResizeHandles,
 } from "../ui/gentle-window-kit.js";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -17,7 +18,7 @@ function withAlphaHex(color, alphaHex) {
   return color;
 }
 
-function renderChip(label, color, t) {
+function renderChip(label, color, t, sz) {
   return div()
     .flex_none()
     .px(7)
@@ -26,7 +27,7 @@ function renderChip(label, color, t) {
     .border(1)
     .border_color(withAlphaHex(color, "44"))
     .bg(withAlphaHex(color, "1c"))
-    .text_size(11)
+    .text_size(sz(11))
     .font_medium()
     .text_color(color ?? t.muted)
     .child(label);
@@ -39,7 +40,7 @@ function resolveBarColor(tone, t, doneColor, warnColor, dangerColor) {
   return doneColor;
 }
 
-function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
+function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor, sz) {
   const statusColor =
     card.statusChip?.tone === "danger"
       ? dangerColor
@@ -65,20 +66,20 @@ function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
         .child(
           div()
             .flex_none()
-            .text_size(14.5)
+            .text_size(sz(14.5))
             .font_semibold()
             .text_color(warnColor)
             .child(card.title),
         )
-        .when(card.inUse, (el) => el.child(renderChip("in use", doneColor, t)))
-        .when(Boolean(card.plan), (el) => el.child(renderChip(card.plan, t.accent ?? t.foreground, t)))
-        .when(Boolean(card.statusChip), (el) => el.child(renderChip(card.statusChip.label, statusColor, t)))
+        .when(card.inUse, (el) => el.child(renderChip("in use", doneColor, t, sz)))
+        .when(Boolean(card.plan), (el) => el.child(renderChip(card.plan, t.accent ?? t.foreground, t, sz)))
+        .when(Boolean(card.statusChip), (el) => el.child(renderChip(card.statusChip.label, statusColor, t, sz)))
         .child(div().flex_1().min_w(0))
         .when(Boolean(card.updatedText), (el) =>
           el.child(
             div()
               .flex_none()
-              .text_size(11)
+              .text_size(sz(11))
               .text_color(t.dim)
               .child(card.updatedText),
           ),
@@ -100,12 +101,12 @@ function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
                     .items_center()
                     .child(
                       div()
-                        .text_size(12.5)
+                        .text_size(sz(12.5))
                         .font_medium()
                         .text_color(t.muted)
                         .child(limit.name),
                     )
-                    .when(limit.limitReached, (row) => row.child(renderChip("límite alcanzado", dangerColor, t))),
+                    .when(limit.limitReached, (row) => row.child(renderChip("límite alcanzado", dangerColor, t, sz))),
                 )
                 .children(
                   limit.windows.map((win) => {
@@ -123,7 +124,7 @@ function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
                           .w(58)
                           .flex_none()
                           .truncate()
-                          .text_size(12.5)
+                          .text_size(sz(12.5))
                           .text_color(t.muted)
                           .child(win.label),
                       )
@@ -146,7 +147,7 @@ function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
                           .w(40)
                           .flex_none()
                           .text_right()
-                          .text_size(12.5)
+                          .text_size(sz(12.5))
                           .font_medium()
                           .text_color(color)
                           .child(win.percentLabel),
@@ -156,7 +157,7 @@ function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
                           .w(108)
                           .flex_none()
                           .truncate()
-                          .text_size(11.5)
+                          .text_size(sz(11.5))
                           .text_color(t.dim)
                           .child(win.resetText || ""),
                       );
@@ -169,14 +170,14 @@ function renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor) {
     .when(Boolean(card.emptyMessage), (el) =>
       el.child(
         div()
-          .text_size(12.5)
+          .text_size(sz(12.5))
           .text_color(t.muted)
           .child(card.emptyMessage),
       ),
     );
 }
 
-function renderMetricTile(label, value, valueColor, t) {
+function renderMetricTile(label, value, valueColor, t, sz) {
   return v_flex()
     .flex_1()
     .min_w(104)
@@ -187,11 +188,11 @@ function renderMetricTile(label, value, valueColor, t) {
     .border(1)
     .border_color(t.border)
     .bg(t.chrome ?? t.background)
-    .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(label))
-    .child(div().truncate().text_size(17.5).font_semibold().text_color(valueColor ?? t.foreground).child(String(value)));
+    .child(div().text_size(sz(10.5)).font_semibold().text_color(t.dim).child(label))
+    .child(div().truncate().text_size(sz(17.5)).font_semibold().text_color(valueColor ?? t.foreground).child(String(value)));
 }
 
-function renderLast30DaysChart(last30, chartMetric, t, onSetChartMetric) {
+function renderLast30DaysChart(last30, chartMetric, t, onSetChartMetric, sz) {
   const days = Array.isArray(last30?.days) ? last30.days : [];
   const isCost = chartMetric === "cost";
   const peakVal = isCost ? (last30?.peakCost || 0) : (last30?.peakTokens || 0);
@@ -214,7 +215,7 @@ function renderLast30DaysChart(last30, chartMetric, t, onSetChartMetric) {
         .w_full()
         .items_center()
         .justify_between()
-        .child(div().text_size(11).font_semibold().text_color(t.dim).child("LAST 30 DAYS"))
+        .child(div().text_size(sz(11)).font_semibold().text_color(t.dim).child("LAST 30 DAYS"))
         .child(
           h_flex()
             .p(2)
@@ -236,7 +237,7 @@ function renderLast30DaysChart(last30, chartMetric, t, onSetChartMetric) {
                     .border(1)
                     .border_color(withAlphaHex(t.accent ?? t.border, "88")),
                 )
-                .text_size(11.5)
+                .text_size(sz(11.5))
                 .font_medium()
                 .text_color(!isCost ? t.foreground : t.muted)
                 .on_mouse_down("left", stopMouseDown)
@@ -256,7 +257,7 @@ function renderLast30DaysChart(last30, chartMetric, t, onSetChartMetric) {
                     .border(1)
                     .border_color(withAlphaHex(t.accent ?? t.border, "88")),
                 )
-                .text_size(11.5)
+                .text_size(sz(11.5))
                 .font_medium()
                 .text_color(isCost ? t.foreground : t.muted)
                 .on_mouse_down("left", stopMouseDown)
@@ -301,9 +302,9 @@ function renderLast30DaysChart(last30, chartMetric, t, onSetChartMetric) {
         .items_center()
         .justify_between()
         .px(2)
-        .child(div().text_size(11).text_color(t.dim).child(last30?.startLabel || ""))
-        .child(div().text_size(11).text_color(t.muted).child(peakLabel))
-        .child(div().text_size(11).text_color(t.dim).child(last30?.endLabel || "")),
+        .child(div().text_size(sz(11)).text_color(t.dim).child(last30?.startLabel || ""))
+        .child(div().text_size(sz(11)).text_color(t.muted).child(peakLabel))
+        .child(div().text_size(sz(11)).text_color(t.dim).child(last30?.endLabel || "")),
     );
 }
 
@@ -316,6 +317,7 @@ function renderLocalStatsTab({
   warnColor,
   onSetRange,
   onSetChartMetric,
+  sz,
 }) {
   if (loading) {
     return h_flex()
@@ -330,7 +332,7 @@ function renderLocalStatsTab({
       )
       .child(
         div()
-          .text_size(13)
+          .text_size(sz(13))
           .text_color(t.muted)
           .child("Leyendo el historial de sesiones..."),
       );
@@ -367,7 +369,7 @@ function renderLocalStatsTab({
         .w_full()
         .items_center()
         .justify_between()
-        .child(div().text_size(11).font_semibold().text_color(t.dim).child("PERÍODO"))
+        .child(div().text_size(sz(11)).font_semibold().text_color(t.dim).child("PERÍODO"))
         .child(
           h_flex()
             .p(2)
@@ -391,7 +393,7 @@ function renderLocalStatsTab({
                       .border(1)
                       .border_color(withAlphaHex(t.accent ?? t.border, "88")),
                   )
-                  .text_size(12)
+                  .text_size(sz(12))
                   .font_medium()
                   .text_color(active ? t.foreground : t.muted)
                   .on_mouse_down("left", stopMouseDown)
@@ -406,11 +408,11 @@ function renderLocalStatsTab({
       h_flex()
         .w_full()
         .gap(10)
-        .child(renderMetricTile("TOKENS", s.totalTokensLabel, t.foreground, t))
-        .child(renderMetricTile("COSTO", s.costLabel, warnColor, t))
-        .child(renderMetricTile("SESIONES", String(s.sessions), t.foreground, t))
-        .child(renderMetricTile("MENSAJES", String(s.messages), t.foreground, t))
-        .child(renderMetricTile("DÍAS ACTIVOS", String(s.activeDays ?? 0), t.foreground, t)),
+        .child(renderMetricTile("TOKENS", s.totalTokensLabel, t.foreground, t, sz))
+        .child(renderMetricTile("COSTO", s.costLabel, warnColor, t, sz))
+        .child(renderMetricTile("SESIONES", String(s.sessions), t.foreground, t, sz))
+        .child(renderMetricTile("MENSAJES", String(s.messages), t.foreground, t, sz))
+        .child(renderMetricTile("DÍAS ACTIVOS", String(s.activeDays ?? 0), t.foreground, t, sz)),
     )
     // Token breakdown line
     .child(
@@ -421,31 +423,31 @@ function renderLocalStatsTab({
         .child(
           h_flex()
             .gap(5)
-            .child(div().text_size(11.5).text_color(t.dim).child("entrada"))
-            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.inputLabel)),
+            .child(div().text_size(sz(11.5)).text_color(t.dim).child("entrada"))
+            .child(div().text_size(sz(11.5)).font_medium().text_color(t.muted).child(s.inputLabel)),
         )
         .child(
           h_flex()
             .gap(5)
-            .child(div().text_size(11.5).text_color(t.dim).child("salida"))
-            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.outputLabel)),
+            .child(div().text_size(sz(11.5)).text_color(t.dim).child("salida"))
+            .child(div().text_size(sz(11.5)).font_medium().text_color(t.muted).child(s.outputLabel)),
         )
         .child(
           h_flex()
             .gap(5)
-            .child(div().text_size(11.5).text_color(t.dim).child("lectura de caché"))
-            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.cacheReadLabel)),
+            .child(div().text_size(sz(11.5)).text_color(t.dim).child("lectura de caché"))
+            .child(div().text_size(sz(11.5)).font_medium().text_color(t.muted).child(s.cacheReadLabel)),
         )
         .child(
           h_flex()
             .gap(5)
-            .child(div().text_size(11.5).text_color(t.dim).child("escritura de caché"))
-            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(s.cacheWriteLabel)),
+            .child(div().text_size(sz(11.5)).text_color(t.dim).child("escritura de caché"))
+            .child(div().text_size(sz(11.5)).font_medium().text_color(t.muted).child(s.cacheWriteLabel)),
         ),
     )
     // LAST 30 DAYS bar chart
     .when((s.last30Days?.days?.length ?? 0) > 0, (el) =>
-      el.child(renderLast30DaysChart(s.last30Days, chartMetric, t, onSetChartMetric)),
+      el.child(renderLast30DaysChart(s.last30Days, chartMetric, t, onSetChartMetric, sz)),
     )
     // MODELS table
     .when((s.models?.length ?? 0) > 0, (el) =>
@@ -458,7 +460,7 @@ function renderLocalStatsTab({
           .border(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().pb(4).text_size(11).font_semibold().text_color(t.dim).child("MODELS"))
+          .child(div().pb(4).text_size(sz(11)).font_semibold().text_color(t.dim).child("MODELS"))
           .child(
             h_flex()
               .w_full()
@@ -467,11 +469,11 @@ function renderLocalStatsTab({
               .gap(10)
               .border_b_1()
               .border_color(t.border)
-              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Model"))
-              .child(div().w(68).text_right().text_size(11.5).text_color(t.dim).child("Messages"))
-              .child(div().w(82).text_right().text_size(11.5).text_color(t.dim).child("Tokens"))
-              .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child("Cost"))
-              .child(div().w(44).text_right().text_size(11.5).text_color(t.dim).child("Share")),
+              .child(div().flex_1().min_w(0).text_size(sz(11.5)).text_color(t.dim).child("Model"))
+              .child(div().w(68).text_right().text_size(sz(11.5)).text_color(t.dim).child("Messages"))
+              .child(div().w(82).text_right().text_size(sz(11.5)).text_color(t.dim).child("Tokens"))
+              .child(div().w(78).text_right().text_size(sz(11.5)).text_color(t.dim).child("Cost"))
+              .child(div().w(44).text_right().text_size(sz(11.5)).text_color(t.dim).child("Share")),
           )
           .children(
             s.models.map((m) =>
@@ -483,11 +485,11 @@ function renderLocalStatsTab({
                 .rounded(7)
                 .items_center()
                 .hover((row) => row.bg(t.hover))
-                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(m.model || m.label))
-                .child(div().w(68).text_right().text_size(12).text_color(t.muted).child(String(m.messages ?? 0)))
-                .child(div().w(82).text_right().text_size(12).text_color(t.foreground).child(m.tokensLabel))
-                .child(div().w(78).text_right().text_size(12).text_color(t.muted).child(m.costLabel))
-                .child(div().w(44).text_right().text_size(12).text_color(t.dim).child(m.shareLabel ?? `${m.share ?? 0}%`)),
+                .child(div().flex_1().min_w(0).truncate().text_size(sz(12.5)).text_color(t.foreground).child(m.model || m.label))
+                .child(div().w(68).text_right().text_size(sz(12)).text_color(t.muted).child(String(m.messages ?? 0)))
+                .child(div().w(82).text_right().text_size(sz(12)).text_color(t.foreground).child(m.tokensLabel))
+                .child(div().w(78).text_right().text_size(sz(12)).text_color(t.muted).child(m.costLabel))
+                .child(div().w(44).text_right().text_size(sz(12)).text_color(t.dim).child(m.shareLabel ?? `${m.share ?? 0}%`)),
             ),
           ),
       ),
@@ -503,7 +505,7 @@ function renderLocalStatsTab({
           .border(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().pb(4).text_size(11).font_semibold().text_color(t.dim).child("PROVIDERS"))
+          .child(div().pb(4).text_size(sz(11)).font_semibold().text_color(t.dim).child("PROVIDERS"))
           .child(
             h_flex()
               .w_full()
@@ -512,11 +514,11 @@ function renderLocalStatsTab({
               .gap(10)
               .border_b_1()
               .border_color(t.border)
-              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Provider"))
-              .child(div().w(68).text_right().text_size(11.5).text_color(t.dim).child("Messages"))
-              .child(div().w(82).text_right().text_size(11.5).text_color(t.dim).child("Tokens"))
-              .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child("Cost"))
-              .child(div().w(44).text_right().text_size(11.5).text_color(t.dim).child("Share")),
+              .child(div().flex_1().min_w(0).text_size(sz(11.5)).text_color(t.dim).child("Provider"))
+              .child(div().w(68).text_right().text_size(sz(11.5)).text_color(t.dim).child("Messages"))
+              .child(div().w(82).text_right().text_size(sz(11.5)).text_color(t.dim).child("Tokens"))
+              .child(div().w(78).text_right().text_size(sz(11.5)).text_color(t.dim).child("Cost"))
+              .child(div().w(44).text_right().text_size(sz(11.5)).text_color(t.dim).child("Share")),
           )
           .children(
             s.providers.map((p) =>
@@ -528,11 +530,11 @@ function renderLocalStatsTab({
                 .rounded(7)
                 .items_center()
                 .hover((row) => row.bg(t.hover))
-                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(p.provider))
-                .child(div().w(68).text_right().text_size(12).text_color(t.muted).child(String(p.messages ?? 0)))
-                .child(div().w(82).text_right().text_size(12).text_color(t.foreground).child(p.tokensLabel))
-                .child(div().w(78).text_right().text_size(12).text_color(t.muted).child(p.costLabel))
-                .child(div().w(44).text_right().text_size(12).text_color(t.dim).child(p.shareLabel ?? `${p.share ?? 0}%`)),
+                .child(div().flex_1().min_w(0).truncate().text_size(sz(12.5)).text_color(t.foreground).child(p.provider))
+                .child(div().w(68).text_right().text_size(sz(12)).text_color(t.muted).child(String(p.messages ?? 0)))
+                .child(div().w(82).text_right().text_size(sz(12)).text_color(t.foreground).child(p.tokensLabel))
+                .child(div().w(78).text_right().text_size(sz(12)).text_color(t.muted).child(p.costLabel))
+                .child(div().w(44).text_right().text_size(sz(12)).text_color(t.dim).child(p.shareLabel ?? `${p.share ?? 0}%`)),
             ),
           ),
       ),
@@ -548,7 +550,7 @@ function renderLocalStatsTab({
           .border(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().pb(4).text_size(11).font_semibold().text_color(t.dim).child("PROJECTS"))
+          .child(div().pb(4).text_size(sz(11)).font_semibold().text_color(t.dim).child("PROJECTS"))
           .child(
             h_flex()
               .w_full()
@@ -557,11 +559,11 @@ function renderLocalStatsTab({
               .gap(10)
               .border_b_1()
               .border_color(t.border)
-              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Project"))
-              .child(div().w(68).text_right().text_size(11.5).text_color(t.dim).child("Sessions"))
-              .child(div().w(72).text_right().text_size(11.5).text_color(t.dim).child("Messages"))
-              .child(div().w(82).text_right().text_size(11.5).text_color(t.dim).child("Tokens"))
-              .child(div().w(78).text_right().text_size(11.5).text_color(t.dim).child("Cost")),
+              .child(div().flex_1().min_w(0).text_size(sz(11.5)).text_color(t.dim).child("Project"))
+              .child(div().w(68).text_right().text_size(sz(11.5)).text_color(t.dim).child("Sessions"))
+              .child(div().w(72).text_right().text_size(sz(11.5)).text_color(t.dim).child("Messages"))
+              .child(div().w(82).text_right().text_size(sz(11.5)).text_color(t.dim).child("Tokens"))
+              .child(div().w(78).text_right().text_size(sz(11.5)).text_color(t.dim).child("Cost")),
           )
           .children(
             s.projects.map((p) =>
@@ -574,11 +576,11 @@ function renderLocalStatsTab({
                 .items_center()
                 .hover((row) => row.bg(t.hover))
                 .tooltip(p.cwd || p.project)
-                .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(p.project || p.label))
-                .child(div().w(68).text_right().text_size(12).text_color(t.muted).child(String(p.sessions ?? 0)))
-                .child(div().w(72).text_right().text_size(12).text_color(t.muted).child(String(p.messages ?? 0)))
-                .child(div().w(82).text_right().text_size(12).text_color(t.foreground).child(p.tokensLabel))
-                .child(div().w(78).text_right().text_size(12).text_color(t.muted).child(p.costLabel)),
+                .child(div().flex_1().min_w(0).truncate().text_size(sz(12.5)).text_color(t.foreground).child(p.project || p.label))
+                .child(div().w(68).text_right().text_size(sz(12)).text_color(t.muted).child(String(p.sessions ?? 0)))
+                .child(div().w(72).text_right().text_size(sz(12)).text_color(t.muted).child(String(p.messages ?? 0)))
+                .child(div().w(82).text_right().text_size(sz(12)).text_color(t.foreground).child(p.tokensLabel))
+                .child(div().w(78).text_right().text_size(sz(12)).text_color(t.muted).child(p.costLabel)),
             ),
           ),
       ),
@@ -605,6 +607,7 @@ export function renderUsageModal({
   isResizing = false,
   focusHandle = null,
   t,
+  fonts = null,
   onSetTab,
   onSetStatsRange,
   onSetChartMetric,
@@ -616,6 +619,7 @@ export function renderUsageModal({
   onResizeEnd,
   onClose,
 }) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
@@ -644,6 +648,7 @@ export function renderUsageModal({
     .bg(t.popover ?? t.chrome ?? t.background)
     .shadow_2xl()
     .overflow_hidden()
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
     .on_key_down((e, cx) => {
       if (typeof onKeyDown === "function") {
@@ -679,7 +684,7 @@ export function renderUsageModal({
         .child(
           div()
             .flex_none()
-            .text_size(15)
+            .text_size(sz(15))
             .font_semibold()
             .text_color(t.foreground)
             .child("Uso"),
@@ -689,7 +694,7 @@ export function renderUsageModal({
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(12.5)
+            .text_size(sz(12.5))
             .text_color(t.muted)
             .child(subtitle),
         )
@@ -722,7 +727,7 @@ export function renderUsageModal({
                 .on_mouse_down("left", stopMouseDown)
                 .on_click((_e, cx) => onSetTab?.("subscription", cx))
                 .child(svg("mods/thiscloud-gentle-panel/icons/zap.svg").size(14))
-                .child(div().text_size(12.5).font_medium().child("Suscripción")),
+                .child(div().text_size(sz(12.5)).font_medium().child("Suscripción")),
             )
             .child(
               h_flex()
@@ -743,7 +748,7 @@ export function renderUsageModal({
                 .on_mouse_down("left", stopMouseDown)
                 .on_click((_e, cx) => onSetTab?.("stats", cx))
                 .child(svg("mods/thiscloud-gentle-panel/icons/chart-pie.svg").size(14))
-                .child(div().text_size(12.5).font_medium().child("Estadísticas locales")),
+                .child(div().text_size(sz(12.5)).font_medium().child("Estadísticas locales")),
             ),
         )
         .when(typeof onToggleExpand === "function", (el) =>
@@ -758,7 +763,7 @@ export function renderUsageModal({
             .items_center()
             .justify_center()
             .rounded(7)
-            .text_size(16)
+            .text_size(sz(16))
             .text_color(t.muted)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -783,7 +788,7 @@ export function renderUsageModal({
         .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
         .when(isSub, (el) =>
           el
-            .child(div().text_size(11).font_semibold().text_color(t.dim).child("SUSCRIPCIONES"))
+            .child(div().text_size(sz(11)).font_semibold().text_color(t.dim).child("SUSCRIPCIONES"))
             .when((subscription?.cards?.length ?? 0) === 0, (emptyEl) =>
               emptyEl.child(
                 div()
@@ -792,14 +797,14 @@ export function renderUsageModal({
                   .border(1)
                   .border_color(t.border)
                   .bg(t.chrome ?? t.background)
-                  .text_size(12.5)
+                  .text_size(sz(12.5))
                   .text_color(t.muted)
                   .child("No se encontraron proveedores de suscripción activos en las sesiones actuales."),
               ),
             )
             .children(
               (subscription?.cards ?? []).map((card) =>
-                renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor),
+                renderSubscriptionCard(card, t, doneColor, warnColor, dangerColor, sz),
               ),
             ),
         )
@@ -814,6 +819,7 @@ export function renderUsageModal({
               warnColor,
               onSetRange: onSetStatsRange,
               onSetChartMetric,
+              sz,
             }),
           ),
         ),
@@ -835,7 +841,7 @@ export function renderUsageModal({
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.dim)
             .child(footerLeft),
         )
@@ -862,7 +868,7 @@ export function renderUsageModal({
                 ? svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14).spin(1200)
                 : svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14),
             )
-            .child(div().text_size(12.5).font_semibold().child("Actualizar")),
+            .child(div().text_size(sz(12.5)).font_semibold().child("Actualizar")),
         ),
     )
     .when(resizeHandles.length > 0, (el) => el.children(resizeHandles));

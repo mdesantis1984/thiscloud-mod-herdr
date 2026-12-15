@@ -14,6 +14,7 @@ import {
   renderGentleSurfaceCard,
   renderGentleWindowShell,
 } from "../ui/gentle-window-kit.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 const MAX_RENDERED_TOOLS = 120;
 
@@ -41,8 +42,9 @@ function stateBadgeProps(state) {
  * exact/glob rules manager, searchable tools list with 1-click per-tool
  * overrides, reconnect, and OAuth login/logout.
  */
-export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
+export function renderMcpInspectorWindow(modal, allServers, t, callbacks = {}) {
   const {
+    fonts = null,
     onSelectServer,
     onToggleEnabled,
     onSelectExposure,
@@ -63,11 +65,13 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
     onClose,
   } = callbacks;
 
+  const activeFonts = fonts ?? modal?.fonts ?? null;
+  const sz = resolveUiFontScaler(activeFonts);
   const doneColor = resolveDoneColor(t);
   const warnColor = t.working ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
   const accentColor = t.accent ?? t.foreground;
-  const monoFont = modal.fonts?.monoFont ?? GENTLE_MONO_FONT_STACK[0];
+  const monoFont = activeFonts?.monoFont ?? GENTLE_MONO_FONT_STACK[0];
   const stop = (_e, cx) => cx.stop_propagation();
 
   const selectedServer = allServers.find((s) => s.name === modal.serverName) ?? allServers[0] ?? null;
@@ -87,7 +91,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
       div()
         .px(6)
         .py(2)
-        .text_size(10)
+        .text_size(sz(10))
         .font_semibold()
         .text_color(t.dim)
         .child(`SERVIDORES (${allServers.length})`),
@@ -129,7 +133,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
               .child(
                 div()
                   .truncate()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .font_medium()
                   .text_color(srv.enabled ? t.foreground : t.dim)
                   .child(srv.name),
@@ -137,7 +141,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
               .child(
                 div()
                   .truncate()
-                  .text_size(9.5)
+                  .text_size(sz(9.5))
                   .text_color(t.dim)
                   .child(`${srv.exposure}${srv.hasSessionOverride ? " · sesión" : ""}`),
               ),
@@ -151,7 +155,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
         .items_center()
         .justify_center()
         .p(24)
-        .child(div().text_size(13).text_color(t.muted).child("No hay servidores MCP disponibles en esta sesión."))
+        .child(div().text_size(sz(13)).text_color(t.muted).child("No hay servidores MCP disponibles en esta sesión."))
     : (() => {
         const srv = inspector.server;
         const badge = stateBadgeProps(srv.state);
@@ -185,17 +189,17 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                       .items_center()
                       .gap(8)
                       .flex_wrap()
-                      .child(div().text_size(17).font_semibold().text_color(t.foreground).child(srv.name))
-                      .child(renderGentleBadge(badge, t, modal.fonts))
-                      .child(renderGentleBadge({ label: srv.sourceLabel, tone: "muted" }, t, modal.fonts))
+                      .child(div().text_size(sz(17)).font_semibold().text_color(t.foreground).child(srv.name))
+                      .child(renderGentleBadge(badge, t, activeFonts))
+                      .child(renderGentleBadge({ label: srv.sourceLabel, tone: "muted" }, t, activeFonts))
                       .when(Boolean(srv.transport), (el) =>
-                        el.child(renderGentleBadge({ label: srv.transport, tone: "muted", mono: true }, t, modal.fonts)),
+                        el.child(renderGentleBadge({ label: srv.transport, tone: "muted", mono: true }, t, activeFonts)),
                       )
                       .when(srv.hasSessionOverride, (el) =>
-                        el.child(renderGentleBadge({ label: "Override de sesión", tone: "accent" }, t, modal.fonts)),
+                        el.child(renderGentleBadge({ label: "Override de sesión", tone: "accent" }, t, activeFonts)),
                       )
                       .when(srv.hasResources, (el) =>
-                        el.child(renderGentleBadge({ label: "Recursos MCP", tone: "done" }, t, modal.fonts)),
+                        el.child(renderGentleBadge({ label: "Recursos MCP", tone: "done" }, t, activeFonts)),
                       ),
                   )
                   .child(
@@ -212,6 +216,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               onClick: (_e, cx) => onReconnect(srv, cx),
                             },
                             t,
+                            activeFonts,
                           ),
                         ),
                       )
@@ -226,6 +231,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               onClick: (_e, cx) => onLogin(srv, cx),
                             },
                             t,
+                            activeFonts,
                           ),
                         ),
                       )
@@ -239,6 +245,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               onClick: (_e, cx) => onLogout(srv, cx),
                             },
                             t,
+                            activeFonts,
                           ),
                         ),
                       )
@@ -252,6 +259,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               onClick: (_e, cx) => onResetServer(srv, cx),
                             },
                             t,
+                            activeFonts,
                           ),
                         ),
                       ),
@@ -267,7 +275,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .border(1)
                     .border_color(withAlpha(failColor, "66"))
                     .bg(withAlpha(failColor, "16"))
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .text_color(failColor)
                     .child(modal.errorMessage),
                 ),
@@ -280,7 +288,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .py(6)
                     .rounded(7)
                     .bg(withAlpha(doneColor, "18"))
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .text_color(doneColor)
                     .child(modal.statusMessage),
                 ),
@@ -295,7 +303,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .border(1)
                     .border_color(withAlpha(failColor, "55"))
                     .bg(withAlpha(failColor, "14"))
-                    .text_size(11)
+                    .text_size(sz(11))
                     .text_color(failColor)
                     .child(`Último error de conexión: ${srv.error}`),
                 ),
@@ -310,7 +318,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .border(1)
                     .border_color(t.border)
                     .bg(t.chrome ?? t.background)
-                    .text_size(11)
+                    .text_size(sz(11))
                     .text_color(t.muted)
                     .child(`Instrucciones del servidor: ${srv.instructions}`),
                 ),
@@ -333,10 +341,10 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .child(
                       v_flex()
                         .gap(2)
-                        .child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Habilitar servidor en esta sesión"))
+                        .child(div().text_size(sz(12.5)).font_medium().text_color(t.foreground).child("Habilitar servidor en esta sesión"))
                         .child(
                           div()
-                            .text_size(11)
+                            .text_size(sz(11))
                             .text_color(t.muted)
                             .child(
                               srv.defaultEnabled
@@ -355,13 +363,14 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                           onClick: (_e, cx) => onToggleEnabled(srv, !srv.enabled, cx),
                         },
                         t,
+                        activeFonts,
                       ),
                     ),
                   v_flex()
                     .w_full()
                     .gap(6)
                     .pt(6)
-                    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child("Modo de exposición por defecto (`exposure`)"))
+                    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).child("Modo de exposición por defecto (`exposure`)"))
                     .child(
                       v_flex()
                         .w_full()
@@ -407,11 +416,11 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                     h_flex()
                                       .gap(6)
                                       .items_center()
-                                      .child(div().text_size(12).font_semibold().text_color(t.foreground).child(opt.label))
-                                      .child(div().font_family(monoFont).text_size(10.5).text_color(t.dim).child(opt.id))
-                                      .when(isDefault, (el) => el.child(renderGentleBadge({ label: "default", tone: "muted" }, t, modal.fonts))),
+                                      .child(div().text_size(sz(12)).font_semibold().text_color(t.foreground).child(opt.label))
+                                      .child(div().font_family(monoFont).text_size(sz(10.5)).text_color(t.dim).child(opt.id))
+                                      .when(isDefault, (el) => el.child(renderGentleBadge({ label: "default", tone: "muted" }, t, activeFonts))),
                                   )
-                                  .child(div().text_size(11).text_color(t.muted).child(opt.description)),
+                                  .child(div().text_size(sz(11)).text_color(t.muted).child(opt.description)),
                               );
                           }),
                         ),
@@ -419,6 +428,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                 ],
               },
               t,
+              activeFonts,
             ),
           )
           // Card 2: Protocol, Timeout & Description
@@ -432,7 +442,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                   v_flex()
                     .w_full()
                     .gap(5)
-                    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child("Revisión de protocolo MCP (`protocol`)"))
+                    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).child("Revisión de protocolo MCP (`protocol`)"))
                     .child(
                       h_flex()
                         .w_full()
@@ -458,8 +468,8 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                   onSelectProtocol(srv, opt.id, cx);
                                 }
                               })
-                              .child(div().text_size(12).font_semibold().text_color(t.foreground).child(opt.label))
-                              .child(div().text_size(10.5).text_color(t.muted).child(opt.description));
+                              .child(div().text_size(sz(12)).font_semibold().text_color(t.foreground).child(opt.label))
+                              .child(div().text_size(sz(10.5)).text_color(t.muted).child(opt.description));
                           }),
                         ),
                     ),
@@ -472,7 +482,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .border_color(t.border)
                     .child(
                       div()
-                        .text_size(11.5)
+                        .text_size(sz(11.5))
                         .font_semibold()
                         .text_color(t.foreground)
                         .child(`Timeout por request (\`timeout\`) — actual: ${srv.timeout}s`),
@@ -494,7 +504,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               .border(1)
                               .border_color(selected ? accentColor : t.border)
                               .bg(selected ? withAlpha(accentColor, "22") : t.background)
-                              .text_size(11)
+                              .text_size(sz(11))
                               .font_medium()
                               .text_color(selected ? t.foreground : t.muted)
                               .when(canEdit && !modal.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
@@ -509,7 +519,8 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                         .child(
                           h_flex()
                             .w(88)
-                            .h(26)
+                            .min_h(26)
+                            .py(2)
                             .px(7)
                             .items_center()
                             .rounded(6)
@@ -517,7 +528,14 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                             .border_color(t.border)
                             .bg(t.background)
                             .on_mouse_down("left", stop)
-                            .child(Input.new(modal.timeoutInput).flex_1().min_w(0).h_full().text_size(11.5).text_color(t.foreground)),
+                            .child(
+                              Input.new(modal.timeoutInput)
+                                .flex_1()
+                                .min_w(0)
+                                .text_size(sz(11.5))
+                                .text_color(t.foreground)
+                                .when(Boolean(activeFonts?.uiFont), (inp) => inp.font_family(activeFonts.uiFont)),
+                            ),
                         )
                         .child(
                           renderGentlePillButton(
@@ -528,6 +546,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               onClick: (_e, cx) => onApplyTimeout(srv, modal.timeoutInput.value(), cx),
                             },
                             t,
+                            activeFonts,
                           ),
                         ),
                     ),
@@ -540,7 +559,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .border_color(t.border)
                     .child(
                       div()
-                        .text_size(11.5)
+                        .text_size(sz(11.5))
                         .font_semibold()
                         .text_color(t.foreground)
                         .child("Descripción (`description`, usada en prompt, tool_search y describeNamespace)"),
@@ -553,7 +572,8 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                         .child(
                           h_flex()
                             .flex_1()
-                            .h(28)
+                            .min_h(28)
+                            .py(2)
                             .px(8)
                             .items_center()
                             .rounded(6)
@@ -561,7 +581,14 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                             .border_color(t.border)
                             .bg(t.background)
                             .on_mouse_down("left", stop)
-                            .child(Input.new(modal.descriptionInput).flex_1().min_w(0).h_full().text_size(11.5).text_color(t.foreground)),
+                            .child(
+                              Input.new(modal.descriptionInput)
+                                .flex_1()
+                                .min_w(0)
+                                .text_size(sz(11.5))
+                                .text_color(t.foreground)
+                                .when(Boolean(activeFonts?.uiFont), (inp) => inp.font_family(activeFonts.uiFont)),
+                            ),
                         )
                         .child(
                           renderGentlePillButton(
@@ -572,12 +599,14 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               onClick: (_e, cx) => onApplyDescription(srv, modal.descriptionInput.value(), cx),
                             },
                             t,
+                            activeFonts,
                           ),
                         ),
                     ),
                 ],
               },
               t,
+              activeFonts,
             ),
           )
           // Card 3: toolExposure rules (exact names and * glob patterns)
@@ -589,7 +618,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                 children: [
                   // Existing rules
                   inspector.rules.length === 0
-                    ? div().text_size(11).text_color(t.dim).child("Sin reglas individuales: todas las herramientas heredan la exposición del servidor.")
+                    ? div().text_size(sz(11)).text_color(t.dim).child("Sin reglas individuales: todas las herramientas heredan la exposición del servidor.")
                     : v_flex()
                         .w_full()
                         .gap(5)
@@ -612,7 +641,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                   .min_w(0)
                                   .truncate()
                                   .font_family(monoFont)
-                                  .text_size(11.5)
+                                  .text_size(sz(11.5))
                                   .text_color(t.foreground)
                                   .child(rule.pattern),
                               )
@@ -630,7 +659,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                         .border(1)
                                         .border_color(sel ? accentColor : t.border)
                                         .bg(sel ? withAlpha(accentColor, "24") : "#00000000")
-                                        .text_size(9.5)
+                                        .text_size(sz(9.5))
                                         .font_medium()
                                         .text_color(sel ? t.foreground : t.muted)
                                         .when(canEdit && !modal.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
@@ -653,7 +682,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                     .py(2)
                                     .rounded(4)
                                     .cursor_pointer()
-                                    .text_size(11)
+                                    .text_size(sz(11))
                                     .text_color(t.muted)
                                     .hover((s) => s.bg(withAlpha(failColor, "22")).text_color(failColor))
                                     .tooltip("Eliminar regla")
@@ -681,7 +710,8 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                           h_flex()
                             .flex_1()
                             .min_w(160)
-                            .h(28)
+                            .min_h(28)
+                            .py(2)
                             .px(8)
                             .items_center()
                             .rounded(6)
@@ -689,7 +719,14 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                             .border_color(t.border)
                             .bg(t.background)
                             .on_mouse_down("left", stop)
-                            .child(Input.new(modal.rulePatternInput).flex_1().min_w(0).h_full().text_size(11.5).text_color(t.foreground)),
+                            .child(
+                              Input.new(modal.rulePatternInput)
+                                .flex_1()
+                                .min_w(0)
+                                .text_size(sz(11.5))
+                                .text_color(t.foreground)
+                                .when(Boolean(activeFonts?.uiFont), (inp) => inp.font_family(activeFonts.uiFont)),
+                            ),
                         )
                         .child(
                           h_flex()
@@ -706,7 +743,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                   .border(1)
                                   .border_color(sel ? accentColor : t.border)
                                   .bg(sel ? withAlpha(accentColor, "24") : t.background)
-                                  .text_size(10)
+                                  .text_size(sz(10))
                                   .font_medium()
                                   .text_color(sel ? t.foreground : t.muted)
                                   .hover((s) => s.bg(t.hover))
@@ -729,12 +766,14 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                               onClick: (_e, cx) => onAddToolRule(srv, modal.rulePatternInput.value(), modal.newRuleExposure, cx),
                             },
                             t,
+                            activeFonts,
                           ),
                         )
                     : div(),
                 ],
               },
               t,
+              activeFonts,
             ),
           )
           // Card 4: Searchable Tools catalog with 1-click per-tool exposure override
@@ -746,7 +785,8 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                 children: [
                   h_flex()
                     .w_full()
-                    .h(28)
+                    .min_h(28)
+                    .py(2)
                     .px(8)
                     .items_center()
                     .rounded(6)
@@ -754,11 +794,18 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                     .border_color(t.border)
                     .bg(t.background)
                     .on_mouse_down("left", stop)
-                    .child(Input.new(modal.toolSearchInput).flex_1().min_w(0).h_full().text_size(11.5).text_color(t.foreground)),
+                    .child(
+                      Input.new(modal.toolSearchInput)
+                        .flex_1()
+                        .min_w(0)
+                        .text_size(sz(11.5))
+                        .text_color(t.foreground)
+                        .when(Boolean(activeFonts?.uiFont), (inp) => inp.font_family(activeFonts.uiFont)),
+                    ),
                   !inspector.hasTools
                     ? div()
                         .py(6)
-                        .text_size(11.5)
+                        .text_size(sz(11.5))
                         .text_color(t.dim)
                         .child(
                           srv.enabled
@@ -766,7 +813,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                             : "Habilitá el servidor en esta sesión para conectar e inspeccionar sus herramientas.",
                         )
                     : inspector.filteredTools.length === 0
-                      ? div().py(6).text_size(11.5).text_color(t.dim).child("Ninguna herramienta coincide con la búsqueda.")
+                      ? div().py(6).text_size(sz(11.5)).text_color(t.dim).child("Ninguna herramienta coincide con la búsqueda.")
                       : v_flex()
                           .w_full()
                           .gap(5)
@@ -798,22 +845,22 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                         .child(
                                           div()
                                             .font_family(monoFont)
-                                            .text_size(11.5)
+                                            .text_size(sz(11.5))
                                             .font_semibold()
                                             .text_color(t.foreground)
                                             .child(tool.name),
                                         )
                                         .when(tool.demoted, (el) =>
-                                          el.child(renderGentleBadge({ label: "demoted→codemode", tone: "warning" }, t, modal.fonts)),
+                                          el.child(renderGentleBadge({ label: "demoted→codemode", tone: "warning" }, t, activeFonts)),
                                         )
                                         .when(tool.annotations?.readOnly, (el) =>
-                                          el.child(renderGentleBadge({ label: "read-only", tone: "done" }, t, modal.fonts)),
+                                          el.child(renderGentleBadge({ label: "read-only", tone: "done" }, t, activeFonts)),
                                         )
                                         .when(tool.annotations?.destructive, (el) =>
-                                          el.child(renderGentleBadge({ label: "destructiva", tone: "danger" }, t, modal.fonts)),
+                                          el.child(renderGentleBadge({ label: "destructiva", tone: "danger" }, t, activeFonts)),
                                         )
                                         .when(tool.isToolOverride && tool.matchedPattern && tool.matchedPattern !== tool.name, (el) =>
-                                          el.child(renderGentleBadge({ label: `patrón ${tool.matchedPattern}`, tone: "accent", mono: true }, t, modal.fonts)),
+                                          el.child(renderGentleBadge({ label: `patrón ${tool.matchedPattern}`, tone: "accent", mono: true }, t, activeFonts)),
                                         ),
                                     )
                                     .child(
@@ -829,7 +876,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                               .border(1)
                                               .border_color(!hasExactOverride ? accentColor : t.border)
                                               .bg(!hasExactOverride ? withAlpha(accentColor, "20") : "#00000000")
-                                              .text_size(9.5)
+                                              .text_size(sz(9.5))
                                               .text_color(!hasExactOverride ? t.foreground : t.muted)
                                               .cursor_pointer()
                                               .hover((s) => s.bg(t.hover))
@@ -856,7 +903,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                               .border(1)
                                               .border_color(isExact ? accentColor : (isActive ? withAlpha(doneColor, "66") : t.border))
                                               .bg(isExact ? withAlpha(accentColor, "28") : (isActive ? withAlpha(doneColor, "18") : "#00000000"))
-                                              .text_size(9.5)
+                                              .text_size(sz(9.5))
                                               .font_medium()
                                               .text_color(isExact || isActive ? t.foreground : t.muted)
                                               .when(canEdit && !modal.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
@@ -873,7 +920,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                     ),
                                 )
                                 .when(Boolean(tool.description), (el) =>
-                                  el.child(div().text_size(10.5).text_color(t.muted).child(tool.description)),
+                                  el.child(div().text_size(sz(10.5)).text_color(t.muted).child(tool.description)),
                                 );
                             }),
                           )
@@ -881,7 +928,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                             el.child(
                               div()
                                 .pt(4)
-                                .text_size(10.5)
+                                .text_size(sz(10.5))
                                 .text_color(t.dim)
                                 .child(`Mostrando ${visibleTools.length} de ${inspector.filteredTools.length} herramientas. Usá el buscador para filtrar.`),
                             ),
@@ -889,6 +936,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                 ],
               },
               t,
+              activeFonts,
             ),
           );
       })();
@@ -903,6 +951,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
           onClick: (_e, cx) => onToggleAutoCodemode(!modal.autoEnableCodemode, cx),
         },
         t,
+        activeFonts,
       )
     : null;
 
@@ -911,7 +960,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
       id: "thiscloud-mcp-inspector-window",
       title: "Configuración MCP por sesión",
       subtitle: selectedServer ? `${selectedServer.name} · Pi MCP` : "Servidores MCP",
-      fonts: modal.fonts,
+      fonts: activeFonts,
       sidebar,
       sidebarWidth: 214,
       headerActions,

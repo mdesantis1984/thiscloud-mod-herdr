@@ -8,6 +8,7 @@ import {
   renderGentleIcon,
 } from "../ui/gentle-window-kit.js";
 import { resolveBrandIcon } from "../ui/brand-icons-model.js";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -21,7 +22,7 @@ function withAlphaHex(color, alphaHex) {
   return clean;
 }
 
-function renderProviderBadge(providerId, name, signedIn, t, doneColor) {
+function renderProviderBadge(providerId, name, signedIn, t, doneColor, sz) {
   const accent = t.accent ?? "#f4a8b8";
   const tone = signedIn ? doneColor : accent;
   const brand = resolveBrandIcon(providerId) ?? resolveBrandIcon(name);
@@ -35,13 +36,13 @@ function renderProviderBadge(providerId, name, signedIn, t, doneColor) {
     .border(1)
     .border_color(withAlphaHex(tone, "55"))
     .bg(withAlphaHex(tone, "1e"))
-    .text_size(12.5)
+    .text_size(sz(12.5))
     .font_semibold()
     .text_color(tone)
     .child(brand ? renderGentleIcon(brand.path, 16, 20) : providerInitial(name));
 }
 
-function renderActionPill({ id, icon, label, tooltip, onClick }, t, raisedBg) {
+function renderActionPill({ id, icon, label, tooltip, onClick }, t, raisedBg, sz) {
   return h_flex()
     .id(id)
     .flex_none()
@@ -69,7 +70,7 @@ function renderActionPill({ id, icon, label, tooltip, onClick }, t, raisedBg) {
     .when(Boolean(label), (el) =>
       el.child(
         div()
-          .text_size(12)
+          .text_size(sz(12))
           .font_medium()
           .text_color(t.foreground)
           .child(label),
@@ -100,6 +101,7 @@ export function renderProvidersModal(
     height = null,
     isExpanded = false,
     isResizing = false,
+    fonts = null,
   },
   t,
   {
@@ -122,6 +124,7 @@ export function renderProvidersModal(
     onClose,
   } = {},
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a8b8";
   const doneColor = resolveDoneColor(t);
   const infoColor = t.ansi6 ?? "#38bdf8";
@@ -138,7 +141,8 @@ export function renderProvidersModal(
   // ── Header ────────────────────────────────────────────────────────
   const header = h_flex()
     .w_full()
-    .h(54)
+    .min_h(54)
+    .py(8)
     .flex_none()
     .px(18)
     .gap(10)
@@ -154,7 +158,7 @@ export function renderProvidersModal(
     )
     .child(
       div()
-        .text_size(15)
+        .text_size(sz(15))
         .font_semibold()
         .text_color(t.foreground)
         .child("Proveedores"),
@@ -164,7 +168,7 @@ export function renderProvidersModal(
         .flex_1()
         .min_w(0)
         .truncate()
-        .text_size(12)
+        .text_size(sz(12))
         .text_color(t.muted)
         .child("Las credenciales van al auth.json de Gentle Shell, igual que con /login."),
     )
@@ -181,7 +185,7 @@ export function renderProvidersModal(
         .justify_center()
         .rounded(7)
         .cursor_pointer()
-        .text_size(16)
+        .text_size(sz(16))
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Cerrar (Esc)")
@@ -213,7 +217,7 @@ export function renderProvidersModal(
           .w_full()
           .gap(10)
           .items_center()
-          .child(renderProviderBadge(flow.provider, flow.providerName || flow.provider, Boolean(flow.ok), t, doneColor))
+          .child(renderProviderBadge(flow.provider, flow.providerName || flow.provider, Boolean(flow.ok), t, doneColor, sz))
           .child(
             v_flex()
               .flex_1()
@@ -221,14 +225,14 @@ export function renderProvidersModal(
               .gap(2)
               .child(
                 div()
-                  .text_size(14.5)
+                  .text_size(sz(14.5))
                   .font_semibold()
                   .text_color(t.foreground)
                   .child(flow.providerName || flow.provider),
               )
               .child(
                 div()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .text_color(t.muted)
                   .child(
                     flow.authType === "api_key"
@@ -248,7 +252,7 @@ export function renderProvidersModal(
               .border(1)
               .border_color(t.border)
               .cursor_pointer()
-              .text_size(12)
+              .text_size(sz(12))
               .text_color(t.muted)
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", stopMouseDown)
@@ -269,7 +273,7 @@ export function renderProvidersModal(
             .bg(cardBg)
             .child(
               div()
-                .text_size(12.5)
+                .text_size(sz(12.5))
                 .text_color(t.foreground)
                 .child(
                   flow.authUrl.instructions
@@ -289,6 +293,7 @@ export function renderProvidersModal(
                     },
                     t,
                     raisedBg,
+                    sz,
                   ),
                 ),
             ),
@@ -307,7 +312,7 @@ export function renderProvidersModal(
             .bg(cardBg)
             .child(
               div()
-                .text_size(12)
+                .text_size(sz(12))
                 .text_color(t.muted)
                 .child("Ingresá este código de verificación en el navegador:"),
             )
@@ -320,7 +325,7 @@ export function renderProvidersModal(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(22)
+                .text_size(sz(22))
                 .font_semibold()
                 .text_color(accent)
                 .child(flow.device.userCode),
@@ -338,6 +343,7 @@ export function renderProvidersModal(
                     },
                     t,
                     raisedBg,
+                    sz,
                   ),
                 )
                 .when(Boolean(flow.device.verificationUri), (row) =>
@@ -351,6 +357,7 @@ export function renderProvidersModal(
                       },
                       t,
                       raisedBg,
+                      sz,
                     ),
                   ),
                 ),
@@ -370,7 +377,7 @@ export function renderProvidersModal(
             .bg(cardBg)
             .child(
               div()
-                .text_size(13)
+                .text_size(sz(13))
                 .font_medium()
                 .text_color(t.foreground)
                 .child(prompt.message || "Elegí una opción"),
@@ -393,13 +400,13 @@ export function renderProvidersModal(
                   .child(
                     div()
                       .flex_1()
-                      .text_size(12.5)
+                      .text_size(sz(12.5))
                       .font_medium()
                       .text_color(t.foreground)
                       .child(opt.label),
                   )
                   .when(Boolean(opt.description), (row) =>
-                    row.child(div().text_size(11).text_color(t.muted).child(opt.description)),
+                    row.child(div().text_size(sz(11)).text_color(t.muted).child(opt.description)),
                   ),
               ),
             ),
@@ -418,7 +425,7 @@ export function renderProvidersModal(
             .bg(cardBg)
             .child(
               div()
-                .text_size(13)
+                .text_size(sz(13))
                 .font_medium()
                 .text_color(t.foreground)
                 .child(prompt.message || (isSecret ? "Ingresá tu Clave de API:" : "Ingresá el código:")),
@@ -426,7 +433,8 @@ export function renderProvidersModal(
             .child(
               div()
                 .w_full()
-                .h(36)
+                .min_h(36)
+                .py(3)
                 .px(10)
                 .flex()
                 .items_center()
@@ -436,8 +444,13 @@ export function renderProvidersModal(
                 .bg(t.background)
                 .child(
                   answerInputState
-                    ? Input.new(answerInputState).flex_1().h_full().text_size(12.5).text_color(t.foreground)
-                    : div().text_size(12).text_color(t.dim).child(prompt.placeholder || ""),
+                    ? Input.new(answerInputState)
+                        .flex_1()
+                        .min_w(0)
+                        .text_size(sz(12.5))
+                        .text_color(t.foreground)
+                        .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                    : div().text_size(sz(12)).text_color(t.dim).child(prompt.placeholder || ""),
                 ),
             )
             .child(
@@ -452,7 +465,7 @@ export function renderProvidersModal(
                     .rounded(8)
                     .bg(accent)
                     .cursor_pointer()
-                    .text_size(12)
+                    .text_size(sz(12))
                     .font_semibold()
                     .text_color(t.background)
                     .hover((s) => s.opacity(0.9))
@@ -477,7 +490,7 @@ export function renderProvidersModal(
               recentLogs.map((line, idx) =>
                 div()
                   .id(`providers-flow-log-${idx}`)
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .text_color(t.muted)
                   .child(line),
               ),
@@ -492,7 +505,7 @@ export function renderProvidersModal(
             .py(10)
             .rounded(10)
             .bg(cardBg)
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.muted)
             .child(
               flow.authType === "cli_bridge"
@@ -516,7 +529,7 @@ export function renderProvidersModal(
             .child(
               div()
                 .flex_1()
-                .text_size(12.5)
+                .text_size(sz(12.5))
                 .font_medium()
                 .text_color(flow.ok ? doneColor : dangerColor)
                 .child(
@@ -541,6 +554,7 @@ export function renderProvidersModal(
       .bg(surfaceBg)
       .shadow_2xl()
       .overflow_hidden()
+      .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
       .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
       .on_key_down((e, cx) => onKeyDown?.(e, cx))
       .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))
@@ -572,7 +586,7 @@ export function renderProvidersModal(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(12.5)
+        .text_size(sz(12.5))
         .text_color(t.muted)
         .child("Cargando proveedores desde Gentle Shell…"),
     );
@@ -582,8 +596,8 @@ export function renderProvidersModal(
         .py(28)
         .items_center()
         .gap(8)
-        .child(div().text_size(13).font_semibold().text_color(dangerColor).child("No se pudieron cargar los proveedores"))
-        .child(div().text_size(11.5).text_color(t.muted).child(errorMessage))
+        .child(div().text_size(sz(13)).font_semibold().text_color(dangerColor).child("No se pudieron cargar los proveedores"))
+        .child(div().text_size(sz(11.5)).text_color(t.muted).child(errorMessage))
         .child(
           renderActionPill(
             {
@@ -594,6 +608,7 @@ export function renderProvidersModal(
             },
             t,
             raisedBg,
+            sz,
           ),
         ),
     );
@@ -603,8 +618,8 @@ export function renderProvidersModal(
         .py(36)
         .items_center()
         .gap(4)
-        .child(div().text_size(13).font_medium().text_color(t.muted).child("Ningún proveedor coincide con la búsqueda"))
-        .child(div().text_size(11.5).text_color(t.dim).child("Probá otro nombre o identificador")),
+        .child(div().text_size(sz(13)).font_medium().text_color(t.muted).child("Ningún proveedor coincide con la búsqueda"))
+        .child(div().text_size(sz(11.5)).text_color(t.dim).child("Probá otro nombre o identificador")),
     );
   } else {
     for (const group of groups) {
@@ -643,7 +658,7 @@ export function renderProvidersModal(
                 .items_center()
                 .rounded(9)
                 .hover((s) => s.bg(t.hover))
-                .child(renderProviderBadge(provider.id, provider.name, provider.configured, t, doneColor))
+                .child(renderProviderBadge(provider.id, provider.name, provider.configured, t, doneColor, sz))
                 .child(
                   v_flex()
                     .flex_1()
@@ -656,7 +671,7 @@ export function renderProvidersModal(
                         .child(
                           div()
                             .truncate()
-                            .text_size(13.5)
+                            .text_size(sz(13.5))
                             .font_medium()
                             .text_color(t.foreground)
                             .child(provider.name),
@@ -671,7 +686,7 @@ export function renderProvidersModal(
                               .border(1)
                               .border_color(withAlphaHex(badgeColor, "55"))
                               .bg(withAlphaHex(badgeColor, "1e"))
-                              .text_size(10.5)
+                              .text_size(sz(10.5))
                               .font_medium()
                               .text_color(badgeColor)
                               .child(provider.statusLabel),
@@ -682,7 +697,7 @@ export function renderProvidersModal(
                       col.child(
                         div()
                           .truncate()
-                          .text_size(11.5)
+                          .text_size(sz(11.5))
                           .text_color(t.muted)
                           .child(provider.detail),
                       ),
@@ -699,6 +714,7 @@ export function renderProvidersModal(
                       },
                       t,
                       raisedBg,
+                      sz,
                     ),
                   ),
                 )
@@ -713,6 +729,7 @@ export function renderProvidersModal(
                       },
                       t,
                       raisedBg,
+                      sz,
                     ),
                   ),
                 )
@@ -728,6 +745,7 @@ export function renderProvidersModal(
                       },
                       t,
                       raisedBg,
+                      sz,
                     ),
                   ),
                 )
@@ -743,6 +761,7 @@ export function renderProvidersModal(
                       },
                       t,
                       raisedBg,
+                      sz,
                     ),
                   ),
                 )
@@ -766,7 +785,7 @@ export function renderProvidersModal(
                   ),
                 )
                 .when(isBusy, (row) =>
-                  row.child(div().text_size(11.5).text_color(t.muted).child("Procesando…")),
+                  row.child(div().text_size(sz(11.5)).text_color(t.muted).child("Procesando…")),
                 ),
             )
             // Inline logout confirmation strip
@@ -786,7 +805,7 @@ export function renderProvidersModal(
                   .child(
                     div()
                       .flex_1()
-                      .text_size(11.5)
+                      .text_size(sz(11.5))
                       .text_color(dangerColor)
                       .child(
                         isCliBridge
@@ -801,7 +820,7 @@ export function renderProvidersModal(
                       .py(4)
                       .rounded(6)
                       .cursor_pointer()
-                      .text_size(11)
+                      .text_size(sz(11))
                       .text_color(t.foreground)
                       .hover((s) => s.bg(t.hover))
                       .on_mouse_down("left", stopMouseDown)
@@ -816,7 +835,7 @@ export function renderProvidersModal(
                       .rounded(6)
                       .bg(dangerColor)
                       .cursor_pointer()
-                      .text_size(11)
+                      .text_size(sz(11))
                       .font_semibold()
                       .text_color(t.background)
                       .hover((s) => s.opacity(0.9))
@@ -842,13 +861,13 @@ export function renderProvidersModal(
                 h_flex()
                   .gap(7)
                   .items_center()
-                  .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(group.title))
-                  .child(div().text_size(10.5).text_color(t.dim).child(String(group.count))),
+                  .child(div().text_size(sz(10.5)).font_semibold().text_color(t.dim).child(group.title))
+                  .child(div().text_size(sz(10.5)).text_color(t.dim).child(String(group.count))),
               )
               .when(Boolean(group.subtitle), (col) =>
                 col.child(
                   div()
-                    .text_size(11)
+                    .text_size(sz(11))
                     .text_color(t.muted)
                     .child(group.subtitle),
                 ),
@@ -876,6 +895,7 @@ export function renderProvidersModal(
     .bg(surfaceBg)
     .shadow_2xl()
     .overflow_hidden()
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
     .on_key_down((e, cx) => onKeyDown?.(e, cx))
     .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))
@@ -898,7 +918,8 @@ export function renderProvidersModal(
             .child(
               h_flex()
                 .w_full()
-                .h(38)
+                .min_h(38)
+                .py(3)
                 .px(12)
                 .gap(8)
                 .items_center()
@@ -914,8 +935,13 @@ export function renderProvidersModal(
                 )
                 .child(
                   searchInputState
-                    ? Input.new(searchInputState).flex_1().h_full().text_size(13).text_color(t.foreground)
-                    : div().flex_1().text_size(13).text_color(t.dim).child("Buscar proveedores"),
+                    ? Input.new(searchInputState)
+                        .flex_1()
+                        .min_w(0)
+                        .text_size(sz(13))
+                        .text_color(t.foreground)
+                        .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                    : div().flex_1().text_size(sz(13)).text_color(t.dim).child("Buscar proveedores"),
                 ),
             ),
         )
@@ -926,7 +952,7 @@ export function renderProvidersModal(
               .flex_none()
               .px(20)
               .pb(6)
-              .text_size(11.5)
+              .text_size(sz(11.5))
               .text_color(statusColor)
               .child(statusMessage),
           ),

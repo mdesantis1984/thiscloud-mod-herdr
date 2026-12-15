@@ -3839,13 +3839,23 @@ test("TMH-44: live UI font scaling helpers, tabs typography resolver, and zero h
   assert.equal(tabsFallback.uiFontSize, 15);
   assert.equal(tabsFallback.sz(13), 15);
 
-  // Static guard: core shells must not hardcode raw numeric `.text_size(12)` literals
-  for (const rel of [
-    "../mods/thiscloud-gentle-panel/main.js",
-    "../mods/thiscloud-gentle-panel/rail/rail-view.js",
-    "../mods/thiscloud-tabs/main.js",
-  ]) {
-    const src = fs.readFileSync(new URL(rel, import.meta.url), "utf8");
-    assert.doesNotMatch(src, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/, `${rel} must scale text_size via sz(...)`);
+  // Static guard: NO mod view anywhere may hardcode raw numeric `.text_size(12)` literals
+  const walkModJs = (dir) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkModJs(full));
+      else if (ent.isFile() && ent.name.endsWith(".js")) out.push(full);
+    }
+    return out;
+  };
+  const { fileURLToPath } = await import("node:url");
+  const modsRoot = fileURLToPath(new URL("../mods", import.meta.url));
+  const modJsFiles = walkModJs(modsRoot);
+  assert.ok(modJsFiles.length >= 25, "expected full mod JS surface to be audited");
+  for (const absPath of modJsFiles) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const rel = path.relative(modsRoot, absPath);
+    assert.doesNotMatch(src, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/, `mods/${rel} must scale text_size via sz(...) or typeScale`);
   }
 });
