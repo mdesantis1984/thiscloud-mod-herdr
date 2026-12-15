@@ -67,12 +67,14 @@ import {
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
   leavePromptHistory,
+  mergePromptHistory,
   moveCaretByLine,
   parseSessionPromptHistoryPayload,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
   seedPromptHistoryOnce,
+  serializeSessionPromptHistoryPayload,
   shouldTriggerHistoryNavigation,
   stripSyntheticPromptHeaders,
 } from "../mods/thiscloud-gentle-panel/composer/prompt-history-model.js";
@@ -2208,4 +2210,112 @@ test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidde
   // is not yet PID/pane-exact, and resolveComposerSnapshot excludes other terminals' PIDs.
   assert.match(mainSrc, /\bcollectOtherTerminalPids\(/);
   assert.match(submitSrc, /await this\.fetchTerminalMeta\(ctx\.terminal\)/);
+});
+
+test("TMH-21 (S1): mergePromptHistory avoids seed lockout, preserves local tail & browsing index, and interceptedBeforeInput triggers at Home/End with EOF cursor", () => {
+  const hist = createPromptHistory();
+  // User submits one prompt before async disk seed arrives
+  recordPrompt(hist, "prompt nuevo local");
+  // Disk history arrives later with older session prompts
+  const changed = mergePromptHistory(hist, ["prompt 1", "prompt 2"]);
+  assert.equal(changed, true);
+  assert.deepEqual(hist.entries, ["prompt 1", "prompt 2", "prompt nuevo local"]);
+
+  // User starts browsing at "prompt 2"
+  assert.deepEqual(recallOlderPrompt(hist, "borrador"), { handled: true, text: "prompt nuevo local" });
+  assert.deepEqual(recallOlderPrompt(hist, "prompt nuevo local"), { handled: true, text: "prompt 2" });
+  assert.equal(hist.index, 1);
+
+  // Disk updates with a new prompt sent in TUI -> active browsing index remains anchored to "prompt 2"
+  mergePromptHistory(hist, ["prompt 1", "prompt 2", "prompt nuevo local", "prompt desde tui"]);
+  assert.deepEqual(hist.entries, ["prompt 1", "prompt 2", "prompt nuevo local", "prompt desde tui"]);
+  assert.equal(hist.entries[hist.index], "prompt 2");
+
+  // Serialize round-trip matches parseSessionPromptHistoryPayload
+  const json = serializeSessionPromptHistoryPayload("sess-42", hist.entries);
+  assert.deepEqual(parseSessionPromptHistoryPayload(json), hist.entries);
+
+  // With GPUI on_action (interceptedBeforeInput: true), stale prevRange on line 2 does not block
+  // Up when caret is actually on line 1 (e.g. after pressing Home/Left)
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "primera linea\nsegunda linea",
+      prevRange: { start: 25, end: 25 },
+      currRange: { start: 0, end: 0 },
+      browsing: false,
+      interceptedBeforeInput: true,
+    }),
+    true,
+  );
+  // Still does NOT trigger on line 2 so Up walks line-by-line first
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "primera linea\nsegunda linea",
+      prevRange: { start: 25, end: 25 },
+      currRange: { start: 20, end: 20 },
+      browsing: false,
+      interceptedBeforeInput: true,
+    }),
+    false,
+  );
+  // Down triggers on last line (End boundary) when browsing with moved caret
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "down",
+      value: "primera linea\nsegunda linea",
+      prevRange: { start: 2, end: 2 },
+      currRange: { start: 27, end: 27 },
+      browsing: true,
+      caretUntouchedInHistory: false,
+      interceptedBeforeInput: true,
+    }),
+    true,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /mergePromptHistory\(hist,\s*prompts\)/);
+  assert.match(mainSrc, /persistComposerPromptHistory\(snapshot,\s*hist/);
+  assert.match(mainSrc, /applyComposerHistoryText\(/);
+  assert.match(mainSrc, /composerProgrammaticSet = true/);
+  assert.match(mainSrc, /interceptedBeforeInput:\s*true/);
+  assert.match(viewSrc, /\.id\("thiscloud-composer-input-wrap"\)/);
+});
+
+test("TMH-22 (S2): Tab and Escape are bound as GPUI composer actions so Tab autocompletes selected slash command", () => {
+  const trigger = detectAutocompleteTrigger("/qui");
+  assert.ok(trigger);
+  assert.equal(trigger.mode, "command");
+  const items = buildAutocompleteSuggestions(trigger, {
+    commands: [
+      { name: "quit", description: "Salir de la sesión", source: "builtin" },
+      { name: "skill:dotnet-architect", description: "Arquitecto", source: "skill" },
+    ],
+  });
+  assert.equal(items[0].label, "/quit");
+  const applied = applyAutocompleteSuggestion("/qui", trigger, items[0]);
+  assert.equal(applied, "/quit ");
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /keystroke:\s*"tab",\s*action:\s*"thiscloud_composer_tab"/);
+  assert.match(mainSrc, /keystroke:\s*"escape",\s*action:\s*"thiscloud_composer_escape"/);
+  assert.match(mainSrc, /handleComposerTabKey\(cx\)/);
+  assert.match(mainSrc, /handleComposerEscapeKey\(cx\)/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_tab"/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_escape"/);
 });

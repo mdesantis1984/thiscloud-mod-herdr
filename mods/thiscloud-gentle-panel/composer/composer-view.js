@@ -736,6 +736,8 @@ export function renderComposerBar(
     isBrowsingHistory = false,
     onHistoryKey,
     onVerticalKey,
+    onTabKey,
+    onEscapeKey,
     onSyncCursorRange,
   },
 ) {
@@ -789,6 +791,7 @@ export function renderComposerBar(
     })
     .child(
       div()
+        .id("thiscloud-composer-input-wrap")
         .flex_1()
         .w_full()
         .min_w(0)
@@ -797,11 +800,17 @@ export function renderComposerBar(
         .key_context("ThiscloudComposerInput")
         .on_action("thiscloud_composer_up", (_e, cx) => onVerticalKey?.("up", cx))
         .on_action("thiscloud_composer_down", (_e, cx) => onVerticalKey?.("down", cx))
+        .on_action("thiscloud_composer_tab", (_e, cx) => onTabKey?.(cx))
+        .on_action("thiscloud_composer_escape", (_e, cx) => onEscapeKey?.(cx))
         .on_mouse_down("left", stopMouseDown)
         .on_mouse_up("left", (_e, cx) => onSyncCursorRange?.(cx, { userNavigated: true }))
         .on_key_up((e, cx) => {
           const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
-          const userNavigated = key !== "up" && key !== "down";
+          const userNavigated = key !== "up"
+            && key !== "down"
+            && key !== "arrowup"
+            && key !== "arrowdown"
+            && key !== "tab";
           onSyncCursorRange?.(cx, { userNavigated });
         })
         .on_key_down((e, cx) => {
