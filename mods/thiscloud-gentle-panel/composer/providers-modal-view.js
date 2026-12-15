@@ -5,7 +5,9 @@ import { buildProviderGroups, providerInitial } from "./providers-modal-model.js
 import {
   renderFloatingWindowExpandButton,
   renderFloatingWindowResizeHandles,
+  renderGentleIcon,
 } from "../ui/gentle-window-kit.js";
+import { resolveBrandIcon } from "../ui/brand-icons-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -19,9 +21,10 @@ function withAlphaHex(color, alphaHex) {
   return clean;
 }
 
-function renderProviderBadge(name, signedIn, t, doneColor) {
+function renderProviderBadge(providerId, name, signedIn, t, doneColor) {
   const accent = t.accent ?? "#f4a8b8";
   const tone = signedIn ? doneColor : accent;
+  const brand = resolveBrandIcon(providerId) ?? resolveBrandIcon(name);
   return div()
     .size(30)
     .flex_none()
@@ -35,7 +38,7 @@ function renderProviderBadge(name, signedIn, t, doneColor) {
     .text_size(12.5)
     .font_semibold()
     .text_color(tone)
-    .child(providerInitial(name));
+    .child(brand ? renderGentleIcon(brand.path, 16, 20) : providerInitial(name));
 }
 
 function renderActionPill({ id, icon, label, tooltip, onClick }, t, raisedBg) {
@@ -210,7 +213,7 @@ export function renderProvidersModal(
           .w_full()
           .gap(10)
           .items_center()
-          .child(renderProviderBadge(flow.providerName || flow.provider, Boolean(flow.ok), t, doneColor))
+          .child(renderProviderBadge(flow.provider, flow.providerName || flow.provider, Boolean(flow.ok), t, doneColor))
           .child(
             v_flex()
               .flex_1()
@@ -640,7 +643,7 @@ export function renderProvidersModal(
                 .items_center()
                 .rounded(9)
                 .hover((s) => s.bg(t.hover))
-                .child(renderProviderBadge(provider.name, provider.configured, t, doneColor))
+                .child(renderProviderBadge(provider.id, provider.name, provider.configured, t, doneColor))
                 .child(
                   v_flex()
                     .flex_1()
