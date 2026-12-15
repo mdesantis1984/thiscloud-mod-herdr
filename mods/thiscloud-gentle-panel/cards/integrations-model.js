@@ -182,8 +182,9 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
       continue;
     }
 
-    // Enrich generic provider placeholder with live usage plan (e.g. "Google AI Ultra") when available
-    if (kind === "account" && usagePlan && (!detail || detail === "agy-cli" || detail === "Antigravity CLI")) {
+    const state = typeof entry.state === "string" ? entry.state.trim().toLowerCase() : "ready";
+    // Enrich generic provider placeholder with live usage plan (e.g. "Google AI Ultra") when ready
+    if (state !== "degraded" && kind === "account" && usagePlan && (!detail || detail === "agy-cli" || detail === "Antigravity CLI")) {
       detail = usagePlan;
     }
 
@@ -191,16 +192,27 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
     if (seenSignatures.has(sig)) continue;
     seenSignatures.add(sig);
 
-    const state = typeof entry.state === "string" ? entry.state.trim().toLowerCase() : "ready";
+    const entryId = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `int-${items.length}`;
     const tone = state === "degraded" ? "working" : state === "disabled" ? "muted" : "done";
+    const quickAction = entryId === "agy-account" && state === "degraded"
+      ? {
+          id: "agy-login",
+          label: "Iniciar sesión",
+          providerId: "agy-cli",
+          providerName: label || "Antigravity CLI",
+          authType: "cli_bridge",
+        }
+      : null;
 
     items.push({
-      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `int-${items.length}`,
+      id: entryId,
       kind,
       label: label || kind,
       badge: null,
       detail,
+      state,
       tone,
+      quickAction,
     });
     seenKinds.add(kind);
   }
