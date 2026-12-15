@@ -1,0 +1,566 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+import {
+  enginePolicy,
+  engineRuntime,
+  transportOptions,
+  sharedServerDir,
+  guardEvent,
+  FallbackTransport,
+} from "../extensions/thiscloud-herdr-voice/engines.mjs";
+import {
+  Controller,
+  LineDecoder,
+  MAX_PCM_BUFFER_BYTES,
+} from "../extensions/thiscloud-herdr-voice/controller.mjs";
+import {
+  BAND_EDGES,
+  pcmBands,
+  LevelMeter,
+} from "../extensions/thiscloud-herdr-voice/level-meter.mjs";
+import {
+  gpuUnavailableMessage,
+  gpuStatus,
+  nvidiaLibraryPath,
+  Transport,
+  OUT_OF_MEMORY_MESSAGE,
+  BUSY_MESSAGE,
+} from "../extensions/thiscloud-herdr-voice/transport.mjs";
+import {
+  PVRECORDER_VERSION,
+  INSTALL_COMMAND,
+  resolvePvRecorder,
+} from "../extensions/thiscloud-herdr-voice/pvrecorder-resolve.mjs";
+import { capture } from "../extensions/thiscloud-herdr-voice/capture.mjs";
+import {
+  stateDir,
+  appendRecord,
+  readRecords,
+  summarize,
+} from "../extensions/thiscloud-herdr-voice/telemetry.mjs";
+
+const VOICE_DIR = fileURLToPath(new URL("../extensions/thiscloud-herdr-voice", import.meta.url));
+
+function makeMockChild() {
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.killed = false;
+  child.sent = [];
+  let pendingBuf = "";
+  child.stdin.on("data", (chunk) => {
+    pendingBuf += chunk.toString("utf8");
+    const lines = pendingBuf.split("\n");
+    pendingBuf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line.trim()) child.sent.push(JSON.parse(line));
+    }
+  });
+  child.kill = () => {
+    child.killed = true;
+    queueMicrotask(() => child.emit("exit", 0, null));
+    return true;
+  };
+  return child;
+}
+
+test("voice engines: enginePolicy, engineRuntime, transportOptions, sharedServerDir, and guardEvent", () => {
+  assert.deepEqual(enginePolicy({}), { policy: "auto", candidates: ["parakeet", "whisper-npu", "moonshine"] });
+  assert.deepEqual(enginePolicy({ PI_VOICE_ENGINE: "whisper" }), {
+    policy: "whisper",
+    candidates: ["whisper", "parakeet", "whisper-npu", "moonshine"],
+  });
+  assert.deepEqual(enginePolicy({ PI_VOICE_ENGINE: "parakeet" }), {
+    policy: "parakeet",
+    candidates: ["parakeet", "whisper-npu", "moonshine"],
+  });
+  assert.deepEqual(enginePolicy({ PI_VOICE_ENGINE: "whisper-npu" }), {
+    policy: "whisper-npu",
+    candidates: ["whisper-npu", "moonshine"],
+  });
+  assert.deepEqual(enginePolicy({ PI_VOICE_ENGINE: "moonshine" }), { policy: "moonshine", candidates: ["moonshine"] });
+  assert.deepEqual(enginePolicy({ PI_MOONSHINE_HOME: "/custom/moon" }), { policy: "moonshine", candidates: ["moonshine"] });
+
+  const parakeet = engineRuntime("parakeet", {}, "/home/tester");
+  assert.equal(parakeet.gpu, false);
+  assert.equal(parakeet.python, "/home/tester/.gentle-shell/voice-parakeet/.venv/bin/python");
+  assert.equal(parakeet.model, "/home/tester/.gentle-shell/voice-parakeet/models/parakeet-tdt-0.6b-v3-int8");
+  assert.equal(transportOptions(parakeet).readyTimeout, 30000);
+
+  const npu = engineRuntime("whisper-npu", { PI_VOICE_NPU_HOME: "/opt/npu" }, "/home/tester");
+  const npuOpts = transportOptions(npu);
+  assert.equal(npuOpts.readyTimeout, 180000);
+  assert.equal(npuOpts.env.OCL_ICD_VENDORS, "/opt/npu/icd");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-voice-eng-"));
+  try {
+    assert.equal(sharedServerDir({ XDG_RUNTIME_DIR: tmp }, "parakeet"), path.join(tmp, "pi-voice-parakeet"));
+    assert.equal(sharedServerDir({ XDG_RUNTIME_DIR: tmp }, "whisper-npu"), path.join(tmp, "pi-voice"));
+    assert.equal(sharedServerDir({ XDG_RUNTIME_DIR: "relative/dir" }, "parakeet"), undefined);
+    assert.equal(sharedServerDir({}, "parakeet"), undefined);
+
+    const guardFile = path.join(tmp, "last-event");
+    fs.writeFileSync(guardFile, "\x1b[31mNVIDIA\x1b[0m recovered\x07\nsecond line\n", "utf8");
+    assert.equal(guardEvent(guardFile), "NVIDIA recovered");
+    assert.equal(guardEvent(path.join(tmp, "missing")), "");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("voice engines: FallbackTransport skips unavailable GPU and falls back when a candidate fails before ready", async () => {
+  const notices = [];
+  const created = [];
+  let nowMs = 1000;
+
+  const ft = new FallbackTransport({
+    candidates: ["whisper", "parakeet", "moonshine"],
+    bridge: "/tmp/bridge.py",
+    kernel: "6.14.0-test",
+    gpuReady: () => false,
+    now: () => nowMs,
+    env: {},
+    notify: (text, meta) => notices.push({ text, meta }),
+    event: () => {},
+    failure: () => {
+      throw new Error("should not reach terminal failure while fallback remains");
+    },
+    create: (opts) => {
+      created.push(opts.engine);
+      if (opts.engine === "parakeet") {
+        return {
+          booted: false,
+          closed: false,
+          async send() {
+            opts.failure("OOM", "out-of-memory");
+            throw new Error("OOM");
+          },
+          async close() {
+            this.closed = true;
+          },
+        };
+      }
+      return {
+        booted: true,
+        closed: false,
+        async send(msg) {
+          return { ok: true, op: msg.op, engine: opts.engine };
+        },
+        async close() {
+          this.closed = true;
+        },
+      };
+    },
+  });
+
+  const res = await ft.send({ op: "START", id: "take-1" });
+  assert.deepEqual(created, ["parakeet", "moonshine"]);
+  assert.equal(res.engine, "moonshine");
+  assert.equal(notices.length, 2);
+  assert.match(notices[0].text, /GPU no disponible/);
+  assert.match(notices[1].text, /sin memoria/);
+  await ft.close();
+  assert.equal(ft.closed, true);
+});
+
+test("voice controller: full take lifecycle, pre-ready PCM buffering, line sanitization, cancel, and LineDecoder limits", async () => {
+  const states = [];
+  const previews = [];
+  const pasted = [];
+  const errors = [];
+  const sent = [];
+  let releaseStart;
+  let pushFrame;
+  let micClosed = 0;
+
+  const ctrl = new Controller({
+    label: "Parakeet CPU",
+    state: (s) => states.push(s),
+    preview: (p) => previews.push(p),
+    paste: (t) => pasted.push(t),
+    error: (e) => errors.push(e),
+    send: async (msg) => {
+      sent.push(msg);
+      if (msg.op === "START") {
+        await new Promise((resolve) => {
+          releaseStart = resolve;
+        });
+      }
+    },
+    capture: (onFrame) => {
+      pushFrame = onFrame;
+      return {
+        close() {
+          micClosed += 1;
+        },
+      };
+    },
+  });
+
+  const startPromise = ctrl.toggle();
+  assert.equal(ctrl.state, "starting");
+  await pushFrame("AAAA");
+  await pushFrame("BBBB");
+  assert.equal(sent.filter((m) => m.op === "AUDIO").length, 0, "frames stay buffered until START settles");
+
+  releaseStart();
+  await startPromise;
+  assert.equal(ctrl.state, "recording");
+  assert.deepEqual(
+    sent.filter((m) => m.op === "AUDIO").map((m) => m.pcm),
+    ["AAAA", "BBBB"],
+  );
+
+  const takeId = sent[0].id;
+  ctrl.receive({ id: takeId, kind: "partial", line: 0, text: "hola\x00mundo" });
+  assert.equal(previews.at(-1), "hola mundo");
+  ctrl.receive({ id: takeId, kind: "final", line: 0, text: "Hola mundo" });
+  ctrl.receive({ id: takeId, kind: "final", line: "1", text: "desde Herdr" });
+
+  await ctrl.toggle();
+  assert.equal(ctrl.state, "stopping");
+  assert.equal(micClosed, 1);
+  assert.equal(sent.at(-1).op, "STOP");
+
+  ctrl.receive({ id: takeId, kind: "stopped" });
+  // Duplicate STOP after clear must be ignored cleanly
+  ctrl.receive({ id: takeId, kind: "stopped" });
+  assert.equal(ctrl.state, "idle");
+  assert.deepEqual(pasted, ["Hola mundo desde Herdr"]);
+  assert.deepEqual(errors, []);
+  assert.equal(MAX_PCM_BUFFER_BYTES, 16000 * 2 * 60);
+
+  // LineDecoder handles split chunks and rejects oversized/non-object payloads
+  const decoded = [];
+  const dec = new LineDecoder((m) => decoded.push(m));
+  dec.push(Buffer.from('{"kind":"par'));
+  dec.push(Buffer.from('tial","text":"ok"}\n{"kind":"stopped"}\n'));
+  assert.deepEqual(decoded, [{ kind: "partial", text: "ok" }, { kind: "stopped" }]);
+  assert.throws(() => new LineDecoder(() => {}).push(Buffer.from("[1,2]\n")), /Invalid NDJSON/);
+  assert.throws(() => new LineDecoder(() => {}).push(Buffer.alloc(65537, 65)), /NDJSON line limit/);
+});
+
+test("voice level-meter & capture: 8-band FFT accuracy, LevelMeter fading, and PvRecorder lifecycle", async () => {
+  assert.equal(BAND_EDGES.length, 9);
+  assert.deepEqual(pcmBands(new Int16Array(512)), [0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.throws(() => pcmBands(new Int16Array(513)), /PCM frame limit/);
+
+  // Pure 1500 Hz tone at 16 kHz must concentrate energy in band 4 ([1000, 2000) Hz)
+  const tone = new Int16Array(512);
+  for (let i = 0; i < tone.length; i += 1) {
+    tone[i] = Math.round(Math.sin((2 * Math.PI * 1500 * i) / 16000) * 20000);
+  }
+  const bands = pcmBands(tone);
+  assert.equal(bands.length, 8);
+  const peakIdx = bands.indexOf(Math.max(...bands));
+  assert.equal(peakIdx, 4, `expected 1500 Hz peak in band 4, got ${peakIdx} (${bands.join(",")})`);
+  for (const b of bands) assert.ok(b >= 0 && b <= 1);
+
+  // LevelMeter freezes into fading on recording -> stopping and clears cleanly
+  const shown = [];
+  let tick = 100;
+  const meter = new LevelMeter({
+    show: (v) => shown.push(v),
+    now: () => tick,
+    schedule: () => 42,
+    unschedule: () => {},
+  });
+  meter.state("recording");
+  assert.equal(meter.mode, "recording");
+  tick += 100;
+  meter.state("stopping");
+  assert.equal(meter.mode, "fading");
+  meter.clear();
+  assert.equal(meter.mode, "idle");
+  assert.equal(shown.at(-1), undefined);
+
+  // capture() rejects bad sample rate and releases handle, or streams frames and cleans up
+  let releasedBad = 0;
+  class BadRateRecorder {
+    sampleRate = 48000;
+    release() {
+      releasedBad += 1;
+    }
+  }
+  assert.throws(() => capture(BadRateRecorder, () => {}, () => {}), /16000 Hz/);
+  assert.equal(releasedBad, 1);
+
+  const frames = [];
+  const levels = [];
+  let stopped = 0;
+  let released = 0;
+  let doneFrame;
+  const firstFrame = new Promise((r) => {
+    doneFrame = r;
+  });
+  class MockRecorder {
+    sampleRate = 16000;
+    start() {}
+    readSync() {
+      return Int16Array.from([0, 1000, -1000, 500]);
+    }
+    stop() {
+      stopped += 1;
+    }
+    release() {
+      released += 1;
+    }
+  }
+  const mic = capture(
+    MockRecorder,
+    async (b64) => {
+      frames.push(b64);
+      doneFrame();
+    },
+    () => {
+      throw new Error("unexpected capture error");
+    },
+    (lvl) => levels.push(lvl),
+  );
+  await firstFrame;
+  mic.close();
+  assert.equal(frames.length >= 1, true);
+  assert.equal(Buffer.from(frames[0], "base64").readInt16LE(2), 1000);
+  assert.equal(levels[0].length, 8);
+  assert.equal(stopped, 1);
+  assert.equal(released, 1);
+});
+
+test("voice transport, pvrecorder-resolve, and telemetry contracts", async () => {
+  assert.match(gpuUnavailableMessage("6.14.0"), /6\.14\.0/);
+  assert.match(gpuStatus("moonshine", () => false), /Moonshine CPU/);
+  assert.match(gpuStatus("whisper-npu", () => false), /NPU/);
+  assert.match(gpuStatus("whisper", () => true), /driver NVIDIA cargado/);
+  assert.match(gpuStatus("whisper", () => false, "6.14.0"), /sin driver NVIDIA/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-voice-misc-"));
+  try {
+    // nvidiaLibraryPath collects sorted nvidia/*/lib directories
+    const libA = path.join(tmp, ".venv", "lib", "python3.12", "site-packages", "nvidia", "cublas", "lib");
+    const libB = path.join(tmp, ".venv", "lib", "python3.12", "site-packages", "nvidia", "cudnn", "lib");
+    fs.mkdirSync(libA, { recursive: true });
+    fs.mkdirSync(libB, { recursive: true });
+    assert.equal(nvidiaLibraryPath(tmp), `${libA}:${libB}`);
+
+    // Transport protocol round-trip with mock child + busy/OOM mapping
+    const child = makeMockChild();
+    const events = [];
+    const failures = [];
+    const tr = new Transport({
+      python: "python3",
+      bridge: "/tmp/bridge.py",
+      model: "/tmp/model",
+      engine: "parakeet",
+      spawnChild: () => child,
+      event: (m) => events.push(m),
+      failure: (msg, reason) => failures.push({ msg, reason }),
+    });
+    const startP = tr.send({ op: "START", id: "t1" });
+    child.stdout.write('{"kind":"ready"}\n');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(child.sent[0].op, "START");
+    child.stdout.write('{"kind":"started","id":"t1"}\n');
+    await startP;
+    child.stdout.write('{"kind":"final","id":"t1","line":0,"text":"hola"}\n');
+    const stopP = tr.send({ op: "STOP", id: "t1" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(child.sent.at(-1).op, "STOP");
+    child.stdout.write('{"kind":"stopped","id":"t1"}\n');
+    await stopP;
+    assert.equal(events.some((e) => e.kind === "final" && e.text === "hola"), true);
+
+    child.stdout.write('{"kind":"busy"}\n');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(failures.at(-1).msg, BUSY_MESSAGE);
+    assert.equal(OUT_OF_MEMORY_MESSAGE.includes("Sin memoria"), true);
+    await tr.close();
+
+    // pvrecorder-resolve finds exact version in pluginDir and falls back to agentDir/npm
+    const pluginDir = path.join(tmp, "plugin");
+    const agentDir = path.join(tmp, "agent");
+    const fakePkg = path.join(agentDir, "npm", "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.mkdirSync(fakePkg, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, "package.json"), "{}");
+    fs.writeFileSync(path.join(agentDir, "npm", "package.json"), "{}");
+    fs.writeFileSync(path.join(fakePkg, "package.json"), JSON.stringify({ name: "@picovoice/pvrecorder-node", version: PVRECORDER_VERSION, main: "index.cjs" }));
+    fs.writeFileSync(path.join(fakePkg, "index.cjs"), "module.exports = { PvRecorder: function MockPv() {} };\n");
+    const resolved = resolvePvRecorder({ pluginDir, agentDir });
+    assert.equal(typeof resolved.PvRecorder, "function");
+    assert.equal(resolved.root, path.join(agentDir, "npm"));
+
+    // Mismatched version in a separate root (avoids Node require.cache) reports actionable error
+    const badAgentDir = path.join(tmp, "agent-bad");
+    const badPkg = path.join(badAgentDir, "npm", "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(badPkg, { recursive: true });
+    fs.writeFileSync(path.join(badAgentDir, "npm", "package.json"), "{}");
+    fs.writeFileSync(path.join(badPkg, "package.json"), JSON.stringify({ name: "@picovoice/pvrecorder-node", version: "9.9.9", main: "index.cjs" }));
+    fs.writeFileSync(path.join(badPkg, "index.cjs"), "module.exports = { PvRecorder: function BadPv() {} };\n");
+    assert.throws(() => resolvePvRecorder({ pluginDir, agentDir: badAgentDir }), (err) => {
+      assert.match(err.message, /found 9\.9\.9/);
+      assert.equal(err.message.includes(INSTALL_COMMAND), true);
+      return true;
+    });
+
+    // telemetry stateDir, appendRecord rotation, readRecords torn-line tolerance, summarize
+    assert.equal(stateDir({ XDG_STATE_HOME: tmp }, "/home/x"), path.join(tmp, "pi-voice"));
+    assert.equal(stateDir({}, "/home/x"), "/home/x/.local/state/pi-voice");
+    const logPath = path.join(tmp, "state", "starts.jsonl");
+    for (let i = 0; i < 20; i += 1) {
+      appendRecord(logPath, { ok: true, wait_s: 0.2 + i * 0.1 }, { maxBytes: 120, keep: 5 });
+    }
+    fs.appendFileSync(logPath, "{torn json\n");
+    const recs = readRecords(logPath, 10);
+    assert.equal(recs.length <= 6, true);
+    const summary = summarize(
+      [{ ok: true, wait_s: 0.4 }, { ok: true, wait_s: 0.8 }, { ok: true, wait_s: 1.2 }],
+      [{ ok: true, total_s: 2.5, import_s: 0.5, partial_load_s: 1.0, partial_warmup_s: 0.2, commit_load_s: 0.7, commit_warmup_s: 0.1, partial_cache: "hit", commit_cache: "miss" }],
+    );
+    assert.equal(summary.length, 2);
+    assert.match(summary[0], /mediana 0,8 s/);
+    assert.match(summary[1], /caché small sí, turbo no/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("voice Python runtime: postprocess.py, parakeet_engine.py, and voice_server.py socket protocol", (t) => {
+  const probe = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  if (probe.status !== 0) {
+    t.skip("python3 not available");
+    return;
+  }
+
+  const pyScript = `
+import json, os, socket, sys, tempfile, threading, time
+sys.path.insert(0, sys.argv[1])
+
+import postprocess
+import parakeet_engine
+import voice_server
+
+# 1. postprocess.py: voseo restoration + case preservation + TSV rules
+assert postprocess.restore_voseo("tenes que ver si PODES y Proba esto") == "tenés que ver si PODÉS y Probá esto"
+rules = postprocess.load_rules("# comment\\n\\nherder\\tHerdr\\nmalformed_without_tab\\nthis cloud\\tThiscloud\\n")
+assert postprocess.polish("tenes herder en this cloud", rules) == "tenés Herdr en Thiscloud"
+
+# 2. parakeet_engine.py: thread parsing & missing model guard
+assert parakeet_engine._parse_threads({}) == parakeet_engine.DEFAULT_THREADS
+assert parakeet_engine._parse_threads({"PI_VOICE_PARAKEET_THREADS": "6"}) == 6
+assert parakeet_engine._parse_threads({"PI_VOICE_PARAKEET_THREADS": "-2"}) == parakeet_engine.DEFAULT_THREADS
+assert parakeet_engine._parse_threads({"PI_VOICE_PARAKEET_THREADS": "abc"}) == parakeet_engine.DEFAULT_THREADS
+with tempfile.TemporaryDirectory() as empty_dir:
+    try:
+        parakeet_engine.load_parakeet(empty_dir)
+        raise AssertionError("expected ValueError for missing model")
+    except ValueError as err:
+        assert "Missing predownloaded model" in str(err)
+
+# 3. voice_server.py: meminfo parser, idle policy, flock exclusion, and Unix socket session
+with tempfile.TemporaryDirectory() as tmp:
+    meminfo = os.path.join(tmp, "meminfo")
+    with open(meminfo, "w", encoding="utf-8") as fh:
+        fh.write("MemTotal:       32000000 kB\\nMemAvailable:   20971520 kB\\n")
+    gib = voice_server.mem_available_gib(meminfo)
+    assert abs(gib - 20.0) < 0.01
+    assert voice_server.idle_seconds({"PI_VOICE_IDLE_MINUTES": "2"}, mem_gib=4.0) == 120.0
+    assert voice_server.idle_seconds({}, mem_gib=20.0) == voice_server.COMFORTABLE_IDLE_MINUTES * 60
+    assert voice_server.idle_seconds({}, mem_gib=3.0) == voice_server.PRESSURE_IDLE_MINUTES * 60
+
+    calls = [0]
+    def reader():
+        calls[0] += 1
+        return 20.0
+    pol = voice_server.idle_policy({}, mem_reader=reader, interval=60.0)
+    assert pol() == voice_server.COMFORTABLE_IDLE_MINUTES * 60
+    assert pol() == voice_server.COMFORTABLE_IDLE_MINUTES * 60
+    assert calls[0] == 1
+
+    lock_path = os.path.join(tmp, "server.lock")
+    fd1 = voice_server.acquire(lock_path)
+    assert fd1 is not None
+    assert voice_server.acquire(lock_path) is None
+    os.close(fd1)
+
+    # Socket protocol: ready -> START/started -> AUDIO -> STOP/final/stopped + busy for 2nd client
+    from types import SimpleNamespace
+    class StubStream:
+        def __init__(self):
+            self._listeners = []
+            self.samples = 0
+        def add_listener(self, fn):
+            self._listeners.append(fn)
+        def start(self):
+            pass
+        def add_audio(self, audio, rate):
+            assert rate == 16000
+            self.samples += len(audio)
+        def stop(self):
+            return SimpleNamespace(lines=[SimpleNamespace(line_id=0, text="probando listo")])
+        def close(self):
+            pass
+
+    class StubEngine:
+        def create_stream(self, update_interval=0.5):
+            return StubStream()
+        def close(self):
+            pass
+
+    sock_path = os.path.join(tmp, "server.sock")
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(sock_path)
+    listener.listen(16)
+    server = voice_server.Server(listener, lambda: StubEngine(), idle=5.0)
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+
+    def read_msg(sock_file):
+        line = sock_file.readline()
+        assert line, "unexpected EOF from voice_server"
+        return json.loads(line)
+
+    c1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c1.settimeout(3.0)
+    c1.connect(sock_path)
+    f1 = c1.makefile("r", encoding="utf-8")
+    assert read_msg(f1)["kind"] == "ready"
+    c1.sendall(b'{"op":"START","id":"s1"}\\n')
+    assert read_msg(f1) == {"kind": "started", "id": "s1"}
+
+    # Second concurrent client gets busy
+    c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c2.settimeout(3.0)
+    c2.connect(sock_path)
+    f2 = c2.makefile("r", encoding="utf-8")
+    assert read_msg(f2)["kind"] == "ready"
+    c2.sendall(b'{"op":"START","id":"s2"}\\n')
+    assert read_msg(f2)["kind"] == "busy"
+    f2.close()
+    c2.close()
+
+    c1.sendall(b'{"op":"STOP","id":"s1"}\\n')
+    m_final = read_msg(f1)
+    m_stopped = read_msg(f1)
+    assert m_final["kind"] == "final" and m_final["text"] == "probando listo"
+    assert m_stopped == {"kind": "stopped", "id": "s1"}
+    f1.close()
+    c1.close()
+    server.stopping.set()
+    listener.close()
+    thread.join(timeout=3.0)
+
+print("PY_VOICE_TESTS_OK")
+`;
+
+  const res = spawnSync("python3", ["-c", pyScript, VOICE_DIR], { encoding: "utf8", timeout: 15000 });
+  assert.equal(res.status, 0, `python voice tests failed:\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`);
+  assert.match(res.stdout, /PY_VOICE_TESTS_OK/);
+});
