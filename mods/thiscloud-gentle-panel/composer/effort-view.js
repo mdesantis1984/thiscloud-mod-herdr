@@ -7,6 +7,7 @@ import {
   EFFORT_TRACK_W,
   effortStopX,
 } from "./effort-model.js";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -50,8 +51,9 @@ const GRADIENT_STEPS = 24;
 export function renderEffortPopover(
   effortModel,
   t,
-  { focusHandle = null, onSelectLevel, onStepLevel, onToggleThinkingShown, onClose },
+  { fonts = null, focusHandle = null, onSelectLevel, onStepLevel, onToggleThinkingShown, onClose } = {},
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const em = effortModel ?? {};
   const levels = Array.isArray(em.levels) ? em.levels : [];
   const count = levels.length;
@@ -153,21 +155,23 @@ export function renderEffortPopover(
     .child(knob)
     .children(hitZones);
 
+  const stopLabelH = Math.max(18, Math.ceil(sz(11) * 1.45));
+  const stopLabelW = Math.max(44, Math.round(sz(11) * 3.6));
   const stopLabels = div()
     .relative()
     .w(EFFORT_TRACK_W)
-    .h(18)
+    .h(stopLabelH)
     .children(
       levels.map((lv) =>
         div()
           .id(`effort-label-${lv.id}`)
           .absolute()
           .top(0)
-          .left(Math.round(lv.stopX - 22))
-          .w(44)
+          .left(Math.round(lv.stopX - stopLabelW / 2))
+          .w(stopLabelW)
           .flex()
           .justify_center()
-          .text_size(11)
+          .text_size(sz(11))
           .font_medium()
           .cursor_pointer()
           .text_color(lv.active ? accent : t.dim)
@@ -182,6 +186,7 @@ export function renderEffortPopover(
 
   let card = v_flex()
     .id("thiscloud-composer-effort-popover")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .p(16)
     .gap(12)
@@ -218,7 +223,7 @@ export function renderEffortPopover(
         .child(
           div()
             .flex_1()
-            .text_size(11)
+            .text_size(sz(11))
             .font_semibold()
             .text_color(t.dim)
             .child("ESFUERZO"),
@@ -226,7 +231,7 @@ export function renderEffortPopover(
         .child(
           div()
             .flex_none()
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.muted)
             .child(em.name || "medium"),
         ),
@@ -240,7 +245,7 @@ export function renderEffortPopover(
         .child(
           div()
             .text_center()
-            .text_size(17)
+            .text_size(sz(17))
             .font_semibold()
             .text_color(accent)
             .child(em.title || "Equilibrado"),
@@ -248,7 +253,7 @@ export function renderEffortPopover(
         .child(
           div()
             .text_center()
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.muted)
             .child(em.detail || "Lo piensa bien sin tardar"),
         ),
@@ -276,14 +281,14 @@ export function renderEffortPopover(
             .gap(3)
             .child(
               div()
-                .text_size(12.5)
+                .text_size(sz(12.5))
                 .font_medium()
                 .text_color(t.foreground)
                 .child("Pensamiento en el chat"),
             )
             .child(
               div()
-                .text_size(11.5)
+                .text_size(sz(11.5))
                 .text_color(t.dim)
                 .child("Solo cambia lo que ves; el esfuerzo se mantiene."),
             ),
@@ -310,7 +315,7 @@ export function renderEffortPopover(
                     .border(1)
                     .border_color(withAlphaHex(accent, "88")),
                 )
-                .text_size(12)
+                .text_size(sz(12))
                 .font_medium()
                 .text_color(!thinkingShown ? t.foreground : t.muted)
                 .on_mouse_down("left", stopMouseDown)
@@ -330,7 +335,7 @@ export function renderEffortPopover(
                     .border(1)
                     .border_color(withAlphaHex(accent, "88")),
                 )
-                .text_size(12)
+                .text_size(sz(12))
                 .font_medium()
                 .text_color(thinkingShown ? t.foreground : t.muted)
                 .on_mouse_down("left", stopMouseDown)
