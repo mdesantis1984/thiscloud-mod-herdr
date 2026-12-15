@@ -60,6 +60,30 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.6.1",
+    date: "2026-12-15",
+    dateLabel: "15 dic 2026",
+    title: "Escalado tipográfico live total y suite unitaria offline de voz",
+    modules: [
+      {
+        section: "themes",
+        label: "Apariencia y Tipografía",
+        items: [
+          { kind: "added", text: "Escalador tipográfico proporcional en vivo (scaleUiFontSize/resolveUiFontScaler) sincronizado con thiscloud-tabs y guard estático repo-wide." },
+          { kind: "fixed", text: "Todas las cards laterales, el composer (Textarea + 7 popovers), modales, inspectores, rail y pestañas escalan en vivo con uiFontSize y uiFont/monoFont." },
+          { kind: "fixed", text: "Selector de modelo del composer usa flex_initial() para preservar siempre visibles costo, contexto y botón enviar al aumentar la tipografía." },
+        ],
+      },
+      {
+        section: "voice",
+        label: "Motor de voz y Pruebas",
+        items: [
+          { kind: "added", text: "Suite unitaria offline scripts/test-herdr-voice.mjs cubriendo el runtime JS y Python de extensions/thiscloud-herdr-voice/ (169 tests en 9 suites)." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.6.0",
     date: "2026-12-15",
     dateLabel: "15 dic 2026",
@@ -406,7 +430,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.0" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.1" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
