@@ -4,6 +4,7 @@ import { resolveDoneColor } from "../cards/todos-model.js";
 import {
   RAIL_SECTIONS,
   RAIL_UTILITY_ACTIONS,
+  formatRailZoomState,
   normalizeRailSection,
 } from "./rail-model.js";
 
@@ -30,18 +31,24 @@ export function renderActivityRail(
     activeSection = "files",
     drawerOpen = false,
     badges = {},
+    zoom = 1,
   },
   t,
   {
     onToggleDrawer,
     onSelectSection,
     onUtilityAction,
+    onZoomIn,
+    onZoomOut,
+    onZoomReset,
   } = {},
 ) {
   const current = normalizeRailSection(activeSection);
   const doneColor = resolveDoneColor(t);
   const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
   const raisedBg = t.raised ?? t.hover ?? "#2b1d2b";
+  const surfaceBg = t.surface ?? raisedBg;
+  const zoomState = formatRailZoomState(zoom);
 
   return v_flex()
     .id("thiscloud-activity-rail")
@@ -112,8 +119,90 @@ export function renderActivityRail(
           );
       }),
     )
-    // Spacer pushing utility actions cleanly to the bottom
+    // Spacer pushing zoom control and utility actions cleanly to the bottom
     .child(div().flex_1().min_h(0))
+    // Compact live zoom indicator & quick controls (+ / % / -)
+    .child(
+      v_flex()
+        .id("rail-zoom-control")
+        .w(34)
+        .flex_none()
+        .py(3)
+        .gap(1)
+        .items_center()
+        .rounded(8)
+        .bg(surfaceBg)
+        .border_1()
+        .border_color(zoomState.isDefault ? t.border : (t.accent ?? t.border))
+        .child(
+          div()
+            .id("rail-zoom-in")
+            .w(28)
+            .h(18)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .text_size(12)
+            .font_semibold()
+            .text_color(t.muted)
+            .when(zoomState.canZoomIn, (el) =>
+              el
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onZoomIn?.(cx)),
+            )
+            .when(!zoomState.canZoomIn, (el) => el.opacity(0.35))
+            .tooltip("Acercar zoom (Ctrl++)")
+            .child("+"),
+        )
+        .child(
+          div()
+            .id("rail-zoom-reset")
+            .w(32)
+            .h(18)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .text_size(9)
+            .font_semibold()
+            .text_color(zoomState.isDefault ? t.muted : (t.accent ?? t.foreground))
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(zoomState.tooltip)
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, cx) => onZoomReset?.(cx))
+            .child(zoomState.label),
+        )
+        .child(
+          div()
+            .id("rail-zoom-out")
+            .w(28)
+            .h(18)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .text_size(12)
+            .font_semibold()
+            .text_color(t.muted)
+            .when(zoomState.canZoomOut, (el) =>
+              el
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onZoomOut?.(cx)),
+            )
+            .when(!zoomState.canZoomOut, (el) => el.opacity(0.35))
+            .tooltip("Alejar zoom (Ctrl+-)")
+            .child("\u2212"),
+        ),
+    )
     .child(div().w(24).h(1).flex_none().my(3).bg(t.border))
     // Bottom utility actions (Perfiles, Proveedores, Uso)
     .children(

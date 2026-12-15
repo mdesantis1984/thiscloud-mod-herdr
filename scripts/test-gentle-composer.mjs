@@ -67,12 +67,14 @@ import {
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
   leavePromptHistory,
+  mergePromptHistory,
   moveCaretByLine,
   parseSessionPromptHistoryPayload,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
   seedPromptHistoryOnce,
+  serializeSessionPromptHistoryPayload,
   shouldTriggerHistoryNavigation,
   stripSyntheticPromptHeaders,
 } from "../mods/thiscloud-gentle-panel/composer/prompt-history-model.js";
@@ -121,7 +123,11 @@ import {
   serializePermissionModePolicy,
 } from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
 import {
+  FLOATING_WINDOW_PRESETS,
+  clampFloatingWindowSize,
   computeAnchoredPopupAt,
+  computeResizedFloatingWindowSize,
+  computeToggledFloatingWindowSize,
   computeZoomAdjustedDelta,
   readHerdrZoom,
 } from "../mods/thiscloud-gentle-panel/overlay-geometry.js";
@@ -173,8 +179,10 @@ import {
   resolveTranscribeScriptPath,
 } from "../extensions/thiscloud-herdr-transcribe/runner.mjs";
 import {
+  MASCOT_ACTIVE_FRAME_INTERVAL_MS,
   classifyMascotRole,
   collectActiveMascots,
+  getMascotRoleFrameCount,
   getOrchestratorWorkFrameCount,
   resolveMascotState,
 } from "../mods/thiscloud-gentle-panel/composer/mascot-model.js";
@@ -187,11 +195,43 @@ import {
   shouldSubmitSlashOnEnter,
 } from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
 import {
+  accumulateVoiceStreamLines,
   isStatusVoicePreview,
   loadVoicePluginModules,
+  normalizeVoiceLevelPayload,
   resolveVoiceBridgeTranscript,
   resolveVoicePluginDir,
 } from "../scripts/herdr-voice-bridge.mjs";
+import {
+  DEFAULT_VOICE_WAVEFORM_STYLE,
+  VOICE_WAVEFORM_STYLES,
+  VOICE_WAVEFORM_STYLE_OPTIONS,
+  VOICE_WAVEFORM_STYLE_STORAGE_KEY,
+  buildWaveSamplePoints,
+  expandSpectrumBars,
+  loadVoiceWaveformStyle,
+  normalizeAudioBands,
+  normalizeVoiceWaveformStyle,
+  perceptualBandEnergy,
+  saveVoiceWaveformStyle,
+  smoothAudioBands,
+  updateVoiceAgcPeak,
+} from "../mods/thiscloud-gentle-panel/composer/voice-waveform-model.js";
+import {
+  buildReviewConfirmationPrompt,
+  buildReviewModeCliArgs,
+  buildReviewModeViewModel,
+  parseReviewModeCliOutput,
+} from "../mods/thiscloud-gentle-panel/composer/review-mode-model.js";
+import {
+  DEFAULT_SETTINGS_PAGE,
+  SETTINGS_CATEGORIES,
+  VOICE_WAVEFORM_SHARED_KEY,
+  buildGentleShellInfoRows,
+  filterSettingsCategories,
+  findSettingsPageMeta,
+} from "../mods/thiscloud-gentle-panel/composer/settings-modal-model.js";
+import { RAIL_UTILITY_ACTIONS } from "../mods/thiscloud-gentle-panel/rail/rail-model.js";
 import {
   DEFAULT_VOICE_SLICE,
   buildIsolatedVoiceLaunch,
@@ -948,6 +988,54 @@ test("overlay-geometry scales anchored popups and floating resize deltas cleanly
   const delta = computeZoomAdjustedDelta({ x: 190, y: 245 }, { x: 100, y: 200 }, 0.9);
   assert.equal(Math.round(delta.dx), 100);
   assert.equal(Math.round(delta.dy), 50);
+});
+
+test("all modal windows use floating kind: window geometry presets, resize clamping, and unique Herdr window keys", () => {
+  const keys = new Set();
+  for (const name of ["settings", "usage", "providers", "profiles"]) {
+    const preset = FLOATING_WINDOW_PRESETS[name];
+    assert.ok(preset, `missing floating preset ${name}`);
+    assert.ok(preset.key.startsWith("thiscloud-"));
+    assert.equal(keys.has(preset.key), false, `duplicate window key ${preset.key}`);
+    keys.add(preset.key);
+    assert.ok(preset.minWidth <= preset.defaultWidth && preset.defaultWidth <= preset.expandedWidth);
+    assert.ok(preset.minHeight <= preset.defaultHeight && preset.defaultHeight <= preset.expandedHeight);
+  }
+
+  const p = FLOATING_WINDOW_PRESETS.settings;
+  assert.deepEqual(clampFloatingWindowSize(100, 100, p), { width: p.minWidth, height: p.minHeight });
+  assert.deepEqual(clampFloatingWindowSize(9999, 9999, p), { width: p.maxWidth, height: p.maxHeight });
+
+  assert.deepEqual(
+    computeResizedFloatingWindowSize({ width: 980, height: 680 }, 120, 80, "e", p),
+    { width: 1100, height: 680 },
+  );
+  assert.deepEqual(
+    computeResizedFloatingWindowSize({ width: 980, height: 680 }, 120, 80, "s", p),
+    { width: 980, height: 760 },
+  );
+  assert.deepEqual(
+    computeResizedFloatingWindowSize({ width: 980, height: 680 }, 120, 80, "se", p),
+    { width: 1100, height: 760 },
+  );
+
+  const expanded = computeToggledFloatingWindowSize({ width: 980, height: 680, restoreSize: null }, p);
+  assert.equal(expanded.width, p.expandedWidth);
+  assert.equal(expanded.height, p.expandedHeight);
+  assert.deepEqual(expanded.restoreSize, { width: 980, height: 680 });
+
+  const restored = computeToggledFloatingWindowSize(expanded, p);
+  assert.equal(restored.width, 980);
+  assert.equal(restored.height, 680);
+  assert.equal(restored.restoreSize, null);
+
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const mainSource = fs.readFileSync(path.join(repoRoot, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.doesNotMatch(mainSource, /kind:\s*"dialog"/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.settings\.key/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.usage\.key/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.providers\.key/);
+  assert.match(mainSource, /key:\s*FLOATING_WINDOW_PRESETS\.profiles\.key/);
 });
 
 test("buildComposerModel extracts planLimits max usedPercent and reviewMode state for Gentle GPUI toolbar", () => {
@@ -2086,7 +2174,7 @@ test("TMH-19 T3 (S3, S4): cursor moves to end on voice dictation/focus return an
   // Focus event moves cursor to end when returning focus
   assert.match(mainSrc, /composerInput\.on\("focus",[\s\S]*?moveComposerCursorToEnd\(\)/);
   // Voice dictation start and completion both place cursor at end
-  assert.match(mainSrc, /mergeVoiceTranscript\(existing,\s*parsed\.text\);[\s\S]*?focusComposerInputAtEnd\(/);
+  assert.match(mainSrc, /mergeVoiceTranscript\((?:existing|baseTextSnapshot),\s*parsed\.text\);[\s\S]*?focusComposerInputAtEnd\(/);
   // Attachment removal snapshots/preserves text and refocuses at end
   assert.match(
     mainSrc,
@@ -2208,4 +2296,387 @@ test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidde
   // is not yet PID/pane-exact, and resolveComposerSnapshot excludes other terminals' PIDs.
   assert.match(mainSrc, /\bcollectOtherTerminalPids\(/);
   assert.match(submitSrc, /await this\.fetchTerminalMeta\(ctx\.terminal\)/);
+});
+
+test("TMH-21 (S1): mergePromptHistory avoids seed lockout, preserves local tail & browsing index, and interceptedBeforeInput triggers at Home/End with EOF cursor", () => {
+  const hist = createPromptHistory();
+  // User submits one prompt before async disk seed arrives
+  recordPrompt(hist, "prompt nuevo local");
+  // Disk history arrives later with older session prompts
+  const changed = mergePromptHistory(hist, ["prompt 1", "prompt 2"]);
+  assert.equal(changed, true);
+  assert.deepEqual(hist.entries, ["prompt 1", "prompt 2", "prompt nuevo local"]);
+
+  // User starts browsing at "prompt 2"
+  assert.deepEqual(recallOlderPrompt(hist, "borrador"), { handled: true, text: "prompt nuevo local" });
+  assert.deepEqual(recallOlderPrompt(hist, "prompt nuevo local"), { handled: true, text: "prompt 2" });
+  assert.equal(hist.index, 1);
+
+  // Disk updates with a new prompt sent in TUI -> active browsing index remains anchored to "prompt 2"
+  mergePromptHistory(hist, ["prompt 1", "prompt 2", "prompt nuevo local", "prompt desde tui"]);
+  assert.deepEqual(hist.entries, ["prompt 1", "prompt 2", "prompt nuevo local", "prompt desde tui"]);
+  assert.equal(hist.entries[hist.index], "prompt 2");
+
+  // Serialize round-trip matches parseSessionPromptHistoryPayload
+  const json = serializeSessionPromptHistoryPayload("sess-42", hist.entries);
+  assert.deepEqual(parseSessionPromptHistoryPayload(json), hist.entries);
+
+  // With GPUI on_action (interceptedBeforeInput: true), stale prevRange on line 2 does not block
+  // Up when caret is actually on line 1 (e.g. after pressing Home/Left)
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "primera linea\nsegunda linea",
+      prevRange: { start: 25, end: 25 },
+      currRange: { start: 0, end: 0 },
+      browsing: false,
+      interceptedBeforeInput: true,
+    }),
+    true,
+  );
+  // Still does NOT trigger on line 2 so Up walks line-by-line first
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "up",
+      value: "primera linea\nsegunda linea",
+      prevRange: { start: 25, end: 25 },
+      currRange: { start: 20, end: 20 },
+      browsing: false,
+      interceptedBeforeInput: true,
+    }),
+    false,
+  );
+  // Down triggers on last line (End boundary) when browsing with moved caret
+  assert.equal(
+    shouldTriggerHistoryNavigation({
+      direction: "down",
+      value: "primera linea\nsegunda linea",
+      prevRange: { start: 2, end: 2 },
+      currRange: { start: 27, end: 27 },
+      browsing: true,
+      caretUntouchedInHistory: false,
+      interceptedBeforeInput: true,
+    }),
+    true,
+  );
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /mergePromptHistory\(hist,\s*prompts\)/);
+  assert.match(mainSrc, /persistComposerPromptHistory\(snapshot,\s*hist/);
+  assert.match(mainSrc, /applyComposerHistoryText\(/);
+  assert.match(mainSrc, /composerProgrammaticSet = true/);
+  assert.match(mainSrc, /interceptedBeforeInput:\s*true/);
+  assert.match(viewSrc, /\.id\("thiscloud-composer-input-wrap"\)/);
+});
+
+test("TMH-22 (S2): Tab and Escape are bound as GPUI composer actions so Tab autocompletes selected slash command", () => {
+  const trigger = detectAutocompleteTrigger("/qui");
+  assert.ok(trigger);
+  assert.equal(trigger.mode, "command");
+  const items = buildAutocompleteSuggestions(trigger, {
+    commands: [
+      { name: "quit", description: "Salir de la sesión", source: "builtin" },
+      { name: "skill:dotnet-architect", description: "Arquitecto", source: "skill" },
+    ],
+  });
+  assert.equal(items[0].label, "/quit");
+  const applied = applyAutocompleteSuggestion("/qui", trigger, items[0]);
+  assert.equal(applied, "/quit ");
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /keystroke:\s*"tab",\s*action:\s*"thiscloud_composer_tab"/);
+  assert.match(mainSrc, /keystroke:\s*"escape",\s*action:\s*"thiscloud_composer_escape"/);
+  assert.match(mainSrc, /handleComposerTabKey\(cx\)/);
+  assert.match(mainSrc, /handleComposerEscapeKey\(cx\)/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_tab"/);
+  assert.match(viewSrc, /\.on_action\("thiscloud_composer_escape"/);
+});
+
+test("TMH-23 (S3): borderless mascot ships 12 fluid RGBA orchestrator frames + 6-frame roles, removes box/border beam, and draws antenna electricity", () => {
+  assert.equal(getOrchestratorWorkFrameCount(), 12);
+  assert.ok(MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 120, `expected fluid interval <= 120ms, got ${MASCOT_ACTIVE_FRAME_INTERVAL_MS}`);
+  for (const role of ["explorer", "worker", "verifier", "tools"]) {
+    assert.equal(getMascotRoleFrameCount(role), 6, `expected 6 fluid frames for ${role}`);
+  }
+
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const assertRgbaPng = (relPath) => {
+    const abs = path.join(repoRoot, relPath);
+    assert.equal(fs.existsSync(abs), true, `missing ${relPath}`);
+    const buf = fs.readFileSync(abs);
+    // PNG signature + IHDR color type byte at offset 25 === 6 (RGBA with alpha)
+    assert.equal(buf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", `${relPath} must be PNG`);
+    assert.equal(buf[25], 6, `${relPath} must be RGBA (color_type=6), got ${buf[25]}`);
+  };
+
+  const idle = resolveMascotState({ activity: { working: false, streaming: false, state: "idle" } }, null);
+  assert.equal(idle.borderless, true);
+  assert.equal(idle.electricArc, false);
+  assertRgbaPng(idle.icon);
+
+  const thinkIcons = new Set();
+  for (let i = 0; i < 12; i += 1) {
+    const st = resolveMascotState({ activity: { working: true, phaseLabel: "Pensando…" } }, null, { frameIndex: i });
+    assert.equal(st.active, true);
+    assert.equal(st.borderless, true);
+    assert.equal(st.electricArc, true);
+    assert.equal(st.frameIndex, i);
+    thinkIcons.add(st.icon);
+    assertRgbaPng(st.icon);
+  }
+  assert.equal(thinkIcons.size, 12);
+
+  // Check role frames are all distinct transparent RGBA PNGs
+  for (const [agent, expectedKind] of [
+    [{ role: "research" }, "explorer"],
+    [{ name: "worker-1" }, "worker"],
+    [{ name: "jd-judge-a" }, "verifier"],
+    [{ name: "codemode" }, "tools"],
+  ]) {
+    const roleIcons = new Set();
+    for (let i = 0; i < 6; i += 1) {
+      const st = resolveMascotState({ agents: [{ ...agent, status: "running" }] }, null, { frameIndex: i });
+      assert.equal(st.kind, expectedKind);
+      roleIcons.add(st.icon);
+      assertRgbaPng(st.icon);
+    }
+    assert.equal(roleIcons.size, 6);
+  }
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  const mascotFn = viewSrc.match(/function renderMascotAvatar[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.ok(mascotFn.length > 0, "renderMascotAvatar not found");
+  assert.doesNotMatch(mascotFn, /composer-mascot-border-beam/);
+  assert.doesNotMatch(mascotFn, /avatar-border-beam\.svg/);
+  assert.doesNotMatch(mascotFn, /#201420/);
+  assert.match(mascotFn, /buildAntennaElectricPath\(/);
+  assert.match(mascotFn, /paint_path\(/);
+  // GPUI MotionEasing requires hyphenated values ("ease-in-out", never "ease_in_out")
+  assert.doesNotMatch(viewSrc, /easing:\s*["']ease_(?:in|out|in_out)["']/);
+  assert.match(mascotFn, /easing:\s*"ease-in-out"/);
+});
+
+test("TMH-24 (S4): voice bridge emits 8-band FFT + untruncated live spokenText, streams into input without duplication, and supports 3 configurable waveform styles with C (spectrum) default", () => {
+  const fft = normalizeVoiceLevelPayload([0.1, 0.25, 0.6, 0.85, 0.72, 0.48, 0.3, 0.15]);
+  assert.equal(fft.bands.length, 8);
+  assert.equal(fft.bands[3], 0.85);
+  assert.ok(fft.level > 0.6, `expected positive composite level, got ${fft.level}`);
+  const scalar = normalizeVoiceLevelPayload(0.5);
+  assert.equal(scalar.bands.length, 8);
+  assert.equal(scalar.level, 0.5);
+
+  const lines = new Map();
+  assert.equal(accumulateVoiceStreamLines(lines, { kind: "partial", line: 0, text: "hola" }), "hola");
+  assert.equal(accumulateVoiceStreamLines(lines, { kind: "final", line: 0, text: "hola mundo" }), "hola mundo");
+  const longLine = "palabra ".repeat(110).trim();
+  const full = accumulateVoiceStreamLines(lines, { kind: "partial", line: 1, text: longLine });
+  assert.ok(full.length > 700, `expected untruncated >700 chars, got ${full.length}`);
+  assert.equal(full.startsWith("hola mundo "), true);
+  assert.equal(accumulateVoiceStreamLines(lines, { kind: "stopped", line: 2, text: "ignored" }), null);
+
+  assert.equal(DEFAULT_VOICE_WAVEFORM_STYLE, "spectrum");
+  assert.deepEqual(VOICE_WAVEFORM_STYLES, ["spectrum", "ribbon", "aurora"]);
+  assert.equal(VOICE_WAVEFORM_STYLE_OPTIONS.length, 3);
+  assert.equal(normalizeVoiceWaveformStyle(null), "spectrum");
+  assert.equal(normalizeVoiceWaveformStyle("unknown"), "spectrum");
+  assert.equal(normalizeVoiceWaveformStyle("ribbon"), "ribbon");
+  assert.equal(normalizeVoiceWaveformStyle("AURORA"), "aurora");
+
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, v),
+  };
+  assert.equal(loadVoiceWaveformStyle(fakeStorage), "spectrum");
+  assert.equal(saveVoiceWaveformStyle("ribbon", fakeStorage), "ribbon");
+  assert.equal(mem.get(VOICE_WAVEFORM_STYLE_STORAGE_KEY), "ribbon");
+  assert.equal(loadVoiceWaveformStyle(fakeStorage), "ribbon");
+  assert.equal(saveVoiceWaveformStyle("aurora", fakeStorage), "aurora");
+  assert.equal(loadVoiceWaveformStyle(fakeStorage), "aurora");
+
+  // Realistic low-amplitude 16kHz speech FFT RMS (0.004..0.03) must map into vivid perceptual 0.25..0.95 range
+  assert.equal(perceptualBandEnergy(0.0005), 0);
+  assert.ok(perceptualBandEnergy(0.008) > 0.30, `expected speech RMS 0.008 > 0.30, got ${perceptualBandEnergy(0.008)}`);
+  assert.ok(perceptualBandEnergy(0.025) > 0.65, `expected speech RMS 0.025 > 0.65, got ${perceptualBandEnergy(0.025)}`);
+  const agc = updateVoiceAgcPeak(0.045, [0.004, 0.012, 0.022, 0.018, 0.010, 0.006, 0.004, 0.002]);
+  assert.ok(agc >= 0.025 && agc <= 0.05);
+
+  const smoothed = smoothAudioBands([0, 0, 0, 0, 0, 0, 0, 0], [0.004, 0.012, 0.028, 0.022, 0.015, 0.009, 0.006, 0.003], { agcPeak: agc });
+  assert.equal(smoothed.length, 8);
+  assert.ok(smoothed[2] > 0.45, `expected vivid perceptual speech bar > 0.45, got ${smoothed[2]}`);
+  const bars = expandSpectrumBars(smoothed, 56, 1.2, { recording: true });
+  assert.equal(bars.length, 56);
+  assert.ok(bars.every((v) => v >= 0 && v <= 1));
+  assert.ok(Math.max(...bars) > 0.5);
+
+  const ribbonPts = buildWaveSamplePoints(smoothed, { width: 620, height: 34, points: 46, phase: 0.9, bandBias: "balanced" });
+  const auroraBass = buildWaveSamplePoints(smoothed, { width: 620, height: 34, points: 44, phase: 0.9, bandBias: "bass" });
+  const auroraTreble = buildWaveSamplePoints(smoothed, { width: 620, height: 34, points: 44, phase: 0.9, phaseShift: 1.85, bandBias: "treble" });
+  assert.equal(ribbonPts.length, 46);
+  assert.equal(auroraBass.length, 44);
+  assert.equal(auroraTreble.length, 44);
+  assert.ok(ribbonPts.every((p) => p.y >= 2.5 && p.y <= 31.5));
+  assert.deepEqual(normalizeAudioBands(null, 0), [0, 0, 0, 0, 0, 0, 0, 0]);
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const waveViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/voice-waveform-view.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /const baseTextSnapshot = this\.composerInput\?\.value\?\.\(\)/);
+  assert.match(mainSrc, /applyComposerVoiceStreamText\(v\.baseText,\s*spoken\)/);
+  assert.match(mainSrc, /mergeVoiceTranscript\(baseTextSnapshot,\s*parsed\.text\)/);
+  assert.match(mainSrc, /setVoiceWaveformStyle\(nextStyle/);
+  assert.match(waveViewSrc, /function appendRoundedPill/);
+  assert.match(waveViewSrc, /function renderSpectrumGlow/);
+  assert.match(waveViewSrc, /function renderNeonRibbon/);
+  assert.match(waveViewSrc, /function renderAuroraDoble/);
+  assert.match(waveViewSrc, /on_size_change\(/);
+  assert.match(viewSrc, /renderVoiceWaveformStrip\(voice,\s*t,\s*\{[\s\S]*?style:\s*voiceWaveformStyle/);
+  // Bottom voice preview pill must NOT duplicate live streaming text during recording
+  assert.match(viewSrc, /\.when\(voiceActive && \(voice\?\.state === "starting" \|\| Boolean\(voice\?\.stopping\)\)/);
+});
+
+test("TMH-25 (S1): Gentle GPUI window kit & typography configure IBM Plex Sans + Lilex and ship required SVGs", () => {
+  const layout = JSON.parse(
+    fs.readFileSync(new URL("../layouts/thiscloud-herdr.json", import.meta.url), "utf8"),
+  );
+  assert.equal(layout.ui_font, "IBM Plex Sans");
+
+  const kitSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/ui/gentle-window-kit.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(kitSrc, /"IBM Plex Sans"/);
+  assert.match(kitSrc, /"Lilex"/);
+  assert.match(kitSrc, /export function resolveGentleFontStack/);
+  assert.match(kitSrc, /export function renderGentleWindowShell/);
+  assert.match(kitSrc, /export function renderGentlePopoverShell/);
+  assert.match(kitSrc, /export function renderGentleSurfaceCard/);
+  assert.match(kitSrc, /export function renderGentleKeyValueRow/);
+  assert.match(kitSrc, /export function renderGentleActionRow/);
+
+  for (const icon of ["settings.svg", "x.svg", "chevron-down.svg", "chevron-right.svg"]) {
+    const abs = path.resolve(import.meta.dirname, "../mods/thiscloud-gentle-panel/icons", icon);
+    assert.equal(fs.existsSync(abs), true, `missing icon ${icon}`);
+  }
+});
+
+test("TMH-26 (S2): Review Mode CLI args, parser, any-off-wins precedence, confirmation copy, and eye button popover wiring", () => {
+  // Explicit --scope clone and --scope global are mandatory on mutations
+  assert.deepEqual(
+    buildReviewModeCliArgs("status", { cwd: "/repo" }),
+    ["review", "mode", "status", "--cwd", "/repo", "--json"],
+  );
+  assert.deepEqual(
+    buildReviewModeCliArgs("enable", { cwd: "/repo", scope: "clone" }),
+    ["review", "mode", "enable", "--cwd", "/repo", "--scope", "clone", "--json"],
+  );
+  assert.deepEqual(
+    buildReviewModeCliArgs("disable", { cwd: "/repo", scope: "global" }),
+    ["review", "mode", "disable", "--cwd", "/repo", "--scope", "global", "--json"],
+  );
+  assert.deepEqual(
+    buildReviewModeCliArgs("status", { cwd: null }),
+    ["review", "mode", "status", "--global-only", "--json"],
+  );
+
+  // Parse real gentle-ai.review-mode/v1 JSON
+  const parsedCloneOff = parseReviewModeCliOutput(
+    JSON.stringify({
+      schema: "gentle-ai.review-mode/v1",
+      operation: "status",
+      scope: "both",
+      status: { global: "", clone_local: "off", effective: "off", source: "clone_local" },
+    }),
+  );
+  assert.equal(parsedCloneOff.effective, "disabled");
+  assert.equal(parsedCloneOff.clone, "disabled");
+  assert.equal(parsedCloneOff.global, "unset");
+  assert.equal(parsedCloneOff.source, "clone");
+
+  const vmOff = buildReviewModeViewModel(parsedCloneOff, { hasRepo: true });
+  assert.equal(vmOff.enabled, false);
+  assert.equal(vmOff.eyebrow, "MODO DE REVISIÓN");
+  assert.equal(vmOff.summary, "Desactivada para este repositorio.");
+  assert.equal(vmOff.repoRow.actionLabel, "Activar");
+  assert.equal(vmOff.repoRow.nextEnabled, true);
+  assert.equal(vmOff.hint, "Gentle Shell te pide que confirmes antes de que cambie algo.");
+
+  // Global off wins over clone enable
+  const parsedGlobalOff = parseReviewModeCliOutput(
+    JSON.stringify({
+      status: { global: "off", clone_local: "off", effective: "off", source: "global" },
+    }),
+  );
+  const vmGlobalOff = buildReviewModeViewModel(parsedGlobalOff, { hasRepo: true });
+  assert.equal(vmGlobalOff.repoRow.blockedByGlobal, true);
+  assert.match(buildReviewConfirmationPrompt("clone", true, { blockedByGlobal: true }), /prioridad/);
+  assert.match(buildReviewConfirmationPrompt("global", false), /todos los repositorios/);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /onReviewModeClick\?\.\(e,\s*cx\)/);
+});
+
+test("TMH-27 (S3): Activity Rail gear button opens custom Configuración window with search, Gentle Shell info, and live voice waveform switcher", () => {
+  const gear = RAIL_UTILITY_ACTIONS.find((a) => a.id === "settings");
+  assert.ok(gear, "Activity Rail must expose bottom settings gear button");
+  assert.equal(gear.icon, "mods/thiscloud-gentle-panel/icons/settings.svg");
+
+  assert.ok(SETTINGS_CATEGORIES.length >= 4);
+  const voiceSearch = filterSettingsCategories("onda");
+  assert.equal(voiceSearch.length, 1);
+  assert.equal(voiceSearch[0].items[0].id, "appearance.voice-wave");
+
+  const meta = findSettingsPageMeta(DEFAULT_SETTINGS_PAGE);
+  assert.equal(meta.breadcrumb, "General / Gentle Shell");
+
+  const rows = buildGentleShellInfoRows({
+    agentDir: "/home/u/.gentle-shell/agent",
+    configDir: "/home/u/.gentle-shell/gentle-ai",
+    launcherPath: "/home/u/.local/bin/gentle-shell",
+    persona: "gentleman",
+    modelsPresent: true,
+    reviewSummary: "Revisión activada",
+    repoCwd: "/repo",
+  });
+  assert.ok(rows.some((r) => r.label === "Inicio" && r.value.includes("/home/u/.gentle-shell/agent")));
+  assert.ok(rows.some((r) => r.label === "Modelos" && /models\.json presente/.test(r.value)));
+
+  assert.equal(VOICE_WAVEFORM_SHARED_KEY, "thiscloud.composer.voiceWaveformStyle.v1");
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /utilId === "settings"/);
+  assert.match(mainSrc, /handleComposerOpenSettingsModal/);
+  assert.match(mainSrc, /setShared\(VOICE_WAVEFORM_SHARED_KEY,\s*saved\)/);
+  assert.match(mainSrc, /shared\(VOICE_WAVEFORM_SHARED_KEY\)/);
 });

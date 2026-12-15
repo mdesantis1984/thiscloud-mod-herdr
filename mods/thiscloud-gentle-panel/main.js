@@ -8,6 +8,7 @@ import {
   closeOverlay,
   exec,
   focused,
+  fonts,
   hc,
   home,
   layout,
@@ -94,7 +95,33 @@ import {
   renderComposerBar,
   renderPermissionsPopover,
 } from "./composer/composer-view.js";
-import { resolveMascotState } from "./composer/mascot-model.js";
+import { MASCOT_ACTIVE_FRAME_INTERVAL_MS, resolveMascotState } from "./composer/mascot-model.js";
+import {
+  DEFAULT_VOICE_WAVEFORM_STYLE,
+  loadVoiceWaveformStyle,
+  normalizeAudioBands,
+  normalizeVoiceWaveformStyle,
+  saveVoiceWaveformStyle,
+  smoothAudioBands,
+  updateVoiceAgcPeak,
+} from "./composer/voice-waveform-model.js";
+import {
+  GENTLE_WINDOW_SIZES,
+  resolveGentleFontStack,
+} from "./ui/gentle-window-kit.js";
+import {
+  REVIEW_MODE_SHARED_KEY,
+  buildReviewModeCliArgs,
+  buildReviewModeViewModel,
+  parseReviewModeCliOutput,
+} from "./composer/review-mode-model.js";
+import { renderReviewModePopover } from "./composer/review-mode-view.js";
+import {
+  DEFAULT_SETTINGS_PAGE,
+  VOICE_WAVEFORM_SHARED_KEY,
+  buildGentleShellInfoRows,
+} from "./composer/settings-modal-model.js";
+import { renderSettingsModal } from "./composer/settings-modal-view.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
@@ -159,12 +186,14 @@ import {
   extractUserPromptsFromSessionJsonl,
   isBrowsingPromptHistory,
   leavePromptHistory,
+  mergePromptHistory,
   moveCaretByLine,
   parseSessionPromptHistoryPayload,
   recallNewerPrompt,
   recallOlderPrompt,
   recordPrompt,
   seedPromptHistoryOnce,
+  serializeSessionPromptHistoryPayload,
   shouldTriggerHistoryNavigation,
 } from "./composer/prompt-history-model.js";
 import {
@@ -240,8 +269,20 @@ import {
 } from "./cards/diff-parser.js";
 import { renderDiffInspector } from "./cards/diff-inspector-view.js";
 import {
+  FILE_VIEWER_SOFT_WRAP_STORAGE_KEY,
+  MAX_VIEWER_IMAGE_BYTES,
+  classifyViewerFile,
+  formatSourceText,
+  nextImageZoomFactor,
+} from "./cards/file-viewer-model.js";
+import {
+  FLOATING_WINDOW_PRESETS,
+  clampFloatingWindowSize,
   computeAnchoredPopupAt,
+  computeResizedFloatingWindowSize,
+  computeToggledFloatingWindowSize,
   computeZoomAdjustedDelta,
+  isFloatingWindowExpanded,
   readHerdrZoom,
 } from "./overlay-geometry.js";
 
@@ -260,6 +301,21 @@ const SESSIONS_PAGE_SIZE = 50;
 const MAX_VIEWER_FILE_BYTES = 512 * 1024;
 const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
 const COMPOSER_POPUP_ACTION_KEY = "thiscloud.composer.popupAction.v1";
+
+function loadFloatingWindowSize(preset) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(preset.storageKey) ?? "null");
+    if (raw && typeof raw === "object") return clampFloatingWindowSize(raw.width, raw.height, preset);
+  } catch {}
+  return { width: preset.defaultWidth, height: preset.defaultHeight };
+}
+
+function saveFloatingWindowSize(preset, width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(preset.storageKey, JSON.stringify(clampFloatingWindowSize(width, height, preset)));
+  } catch {}
+}
 
 function loadSessionsModalSize() {
   try {
@@ -290,6 +346,80 @@ function saveFileViewerSize(width, height) {
     localStorage.setItem(FILE_VIEWER_SIZE_STORAGE_KEY, JSON.stringify(clampFileViewerSize(width, height)));
   } catch {}
 }
+
+function loadFileViewerSoftWrap() {
+  try {
+    const raw = localStorage.getItem(FILE_VIEWER_SOFT_WRAP_STORAGE_KEY);
+    if (raw === "false") return false;
+    if (raw === "true") return true;
+  } catch {}
+  return true;
+}
+
+function saveFileViewerSoftWrap(enabled) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(FILE_VIEWER_SOFT_WRAP_STORAGE_KEY, enabled ? "true" : "false");
+  } catch {}
+}
+
+const FILE_VIEWER_PREVIEWS_REL_DIR = "mods/thiscloud-gentle-panel/.viewer-previews";
+const STAGE_IMAGE_PREVIEW_SCRIPT = [
+  "const fs = require('fs');",
+  "const path = require('path');",
+  "const [src, destDir, relDir, maxBytesRaw] = process.argv.slice(1);",
+  "const maxBytes = Number(maxBytesRaw) || 26214400;",
+  "try {",
+  "  const st = fs.statSync(src);",
+  "  if (!st.isFile()) { console.log(JSON.stringify({ ok: false, error: 'La ruta no es un archivo regular.' })); process.exit(0); }",
+  "  if (st.size > maxBytes) { console.log(JSON.stringify({ ok: false, error: 'Imagen demasiado grande (supera 25 MiB). Usá «Externo ↗» para abrirla.' })); process.exit(0); }",
+  "  fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });",
+  "  const cutoff = Date.now() - 3600000;",
+  "  for (const name of fs.readdirSync(destDir)) {",
+  "    try { const p = path.join(destDir, name); if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p); } catch {}",
+  "  }",
+  "  const rawExt = path.extname(src).toLowerCase();",
+  "  const safeExt = /^\\.(png|jpe?g|webp|gif|bmp|ico|svg)$/.test(rawExt) ? rawExt : '.png';",
+  "  const fileName = 'fv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + safeExt;",
+  "  const dest = path.join(destDir, fileName);",
+  "  fs.copyFileSync(src, dest);",
+  "  try { fs.chmodSync(dest, 0o600); } catch {}",
+  "  const buf = fs.readFileSync(src);",
+  "  let width = 0, height = 0;",
+  "  if (safeExt === '.png' && buf.length >= 24 && buf.toString('ascii', 1, 4) === 'PNG') {",
+  "    width = buf.readUInt32BE(16); height = buf.readUInt32BE(20);",
+  "  } else if (safeExt === '.gif' && buf.length >= 10 && buf.toString('ascii', 0, 3) === 'GIF') {",
+  "    width = buf.readUInt16LE(6); height = buf.readUInt16LE(8);",
+  "  } else if (safeExt === '.bmp' && buf.length >= 26 && buf.toString('ascii', 0, 2) === 'BM') {",
+  "    width = Math.abs(buf.readInt32LE(18)); height = Math.abs(buf.readInt32LE(22));",
+  "  } else if ((safeExt === '.jpg' || safeExt === '.jpeg') && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {",
+  "    let o = 2;",
+  "    while (o + 9 < buf.length) {",
+  "      if (buf[o] !== 0xff) { o += 1; continue; }",
+  "      const m = buf[o + 1];",
+  "      if (m === 0xc0 || m === 0xc1 || m === 0xc2) { height = buf.readUInt16BE(o + 5); width = buf.readUInt16BE(o + 7); break; }",
+  "      if (m === 0xd8 || m === 0xd9 || m === 0x01) { o += 2; continue; }",
+  "      const len = buf.readUInt16BE(o + 2); if (len < 2) break; o += 2 + len;",
+  "    }",
+  "  } else if (safeExt === '.webp' && buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {",
+  "    const chunk = buf.toString('ascii', 12, 16);",
+  "    if (chunk === 'VP8X') { width = 1 + buf.readUIntLE(24, 3); height = 1 + buf.readUIntLE(27, 3); }",
+  "    else if (chunk === 'VP8 ') { width = buf.readUInt16LE(26) & 0x3fff; height = buf.readUInt16LE(28) & 0x3fff; }",
+  "    else if (chunk === 'VP8L') { const bits = buf.readUInt32LE(21); width = (bits & 0x3fff) + 1; height = ((bits >> 14) & 0x3fff) + 1; }",
+  "  } else if (safeExt === '.ico' && buf.length >= 8) {",
+  "    width = buf[6] || 256; height = buf[7] || 256;",
+  "  } else if (safeExt === '.svg') {",
+  "    const head = buf.toString('utf8', 0, Math.min(buf.length, 4096));",
+  "    const vb = head.match(/viewBox\\s*=\\s*[\"']\\s*[\\d.-]+\\s+[\\d.-]+\\s+([\\d.]+)\\s+([\\d.]+)/i);",
+  "    const mw = head.match(/\\bwidth\\s*=\\s*[\"']\\s*([\\d.]+)/i);",
+  "    const mh = head.match(/\\bheight\\s*=\\s*[\"']\\s*([\\d.]+)/i);",
+  "    width = Math.round(Number(mw?.[1] || vb?.[1] || 0)); height = Math.round(Number(mh?.[1] || vb?.[2] || 0));",
+  "  }",
+  "  console.log(JSON.stringify({ ok: true, stagedAbsPath: dest, relPath: relDir + '/' + fileName, byteSize: st.size, width, height }));",
+  "} catch (e) {",
+  "  console.log(JSON.stringify({ ok: false, error: String(e && e.message || e) }));",
+  "}",
+].join("\n");
 
 function loadShowIgnoredState() {
   try {
@@ -535,7 +665,12 @@ export default class ThiscloudGentlePanel extends View {
         statsLoading: false,
         refreshing: false,
         scroll: ScrollHandle.new(),
+        focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.usage),
+        restoreSize: null,
+        resize: null,
       };
+      this.usageModal.focus.focus();
       if (!checking()) {
         this.reloadUsageModalSnapshots(cx);
       }
@@ -629,6 +764,9 @@ export default class ThiscloudGentlePanel extends View {
         sidebarScroll: ScrollHandle.new(),
         tableScroll: ScrollHandle.new(),
         focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.profiles),
+        restoreSize: null,
+        resize: null,
       };
       this.profilesModal.focus.focus();
       modelFilterInput.on("change", (_e, innerCx) => {
@@ -672,6 +810,9 @@ export default class ThiscloudGentlePanel extends View {
         answerInput,
         scroll: ScrollHandle.new(),
         focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.providers),
+        restoreSize: null,
+        resize: null,
       };
       searchInput.on("change", (_e, innerCx) => {
         if (!this.providersModal) return;
@@ -791,7 +932,9 @@ export default class ThiscloudGentlePanel extends View {
 
     const inspectFile = props()?.inspectFile ?? null;
     if (inspectFile) {
+      this.gentleFonts = this.resolveHostFonts();
       const initialSize = loadFileViewerSize();
+      const fileKind = classifyViewerFile(inspectFile.relPath ?? "");
       this.fileViewer = {
         cwd: inspectFile.cwd ?? null,
         relPath: inspectFile.relPath ?? "",
@@ -800,12 +943,21 @@ export default class ThiscloudGentlePanel extends View {
         changeFiles: Array.isArray(inspectFile.changeFiles) ? inspectFile.changeFiles : [],
         hasGitChange: Boolean(inspectFile.hasGitChange),
         language: resolveEditorLanguage(inspectFile.relPath ?? ""),
+        fileKind,
+        viewMode: fileKind.defaultMode,
+        softWrap: loadFileViewerSoftWrap(),
         editorState: null,
         originalText: "",
+        imagePreview: null,
+        imageZoomMode: "fit",
+        imageZoomFactor: 1,
+        imageBackdrop: "dark",
         dirty: false,
         saving: false,
         savedNotice: false,
         savedTimer: null,
+        formatNotice: null,
+        formatTimer: null,
         loading: true,
         error: null,
         copiedKind: null,
@@ -881,6 +1033,64 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    const reviewModePopup = props()?.reviewModePopup ?? null;
+    if (reviewModePopup) {
+      this.gentleFonts = this.resolveHostFonts();
+      this.reviewModePopup = {
+        cwd: reviewModePopup.cwd ?? null,
+        state: reviewModePopup.initialState ?? null,
+        loading: !reviewModePopup.initialState,
+        busy: false,
+        error: null,
+        pendingConfirm: null,
+      };
+      if (!checking()) {
+        this.refreshReviewModePopup(cx);
+      }
+      return;
+    }
+
+    const settingsModal = props()?.settingsModal ?? null;
+    if (settingsModal) {
+      this.gentleFonts = this.resolveHostFonts();
+      const searchInputState = InputState.new({ placeholder: "Buscar un ajuste…" });
+      const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
+      this.settingsModal = {
+        agentDir: settingsModal.agentDir ?? `${home()}/.gentle-shell/agent`,
+        cwd: settingsModal.cwd ?? null,
+        snapshot: settingsModal.snapshot ?? null,
+        activePage: settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE,
+        expandedGroups: { general: true, appearance: true, agents: true, models: false },
+        searchQuery: "",
+        searchInputState,
+        voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
+        previewPhase: 1.4,
+        infoRows: [],
+        healthOk: true,
+        reviewState: settingsModal.initialReviewState ?? null,
+        reviewLoading: !settingsModal.initialReviewState,
+        reviewBusy: false,
+        reviewError: null,
+        reviewPendingConfirm: null,
+        focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.settings),
+        restoreSize: null,
+        resize: null,
+      };
+      this.settingsModal.focus.focus();
+      searchInputState.on("change", (_e, innerCx) => {
+        const next = searchInputState.value() ?? "";
+        if (next !== this.settingsModal.searchQuery) {
+          this.settingsModal.searchQuery = next;
+          innerCx.notify();
+        }
+      });
+      if (!checking()) {
+        this.loadSettingsModalState(cx);
+      }
+      return;
+    }
+
     this.railMode = props()?.view === "rail";
     if (this.railMode) {
       this.snapshots = SHARED_FEED_CACHE.snapshots;
@@ -936,7 +1146,10 @@ export default class ThiscloudGentlePanel extends View {
       this.composerPromptHistoryBySession = new Map();
       this.composerHistorySeededFiles = new Set();
       this.composerHistorySeedingKeys = new Set();
+      this.composerHistoryLastSyncAt = new Map();
       this.composerHistoryCaretUntouched = false;
+      this.composerProgrammaticSet = false;
+      this.composerPendingUpRecall = null;
       this.composerPreservedRemoval = null;
       this.composerLastRange = { start: 0, end: 0 };
       if (!checking() && !COMPOSER_ACTION_KEYS_BOUND && typeof cx?.bind_keys === "function") {
@@ -944,19 +1157,36 @@ export default class ThiscloudGentlePanel extends View {
           cx.bind_keys([
             { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput && Input" },
             { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput && Input" },
+            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerInput && Input" },
+            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerInput && Input" },
+            { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput" },
+            { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput" },
+            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerInput" },
+            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerInput" },
           ]);
           COMPOSER_ACTION_KEYS_BOUND = true;
-        } catch {
-          // Keep bubble-phase keydown fallback if keymap binding is unavailable.
+        } catch (err) {
+          console.error("[thiscloud-gentle-panel] bind_keys failed:", err);
         }
       }
       this.composerFilesRoot = null;
       this.composerFilesList = [];
       this.composerFilesLoading = false;
+      this.voiceWaveformStyle = loadVoiceWaveformStyle();
+      this.voiceWaveformWidth = 620;
+      this.reviewModeByCwd = new Map();
+      this.reviewModeLoadingCwds = new Set();
+      this.lastReviewModeSyncAtByCwd = new Map();
+      this.gentleFonts = this.resolveHostFonts();
       this.voice = {
         state: "idle",
         level: 0,
+        bands: [0, 0, 0, 0, 0, 0, 0, 0],
+        agcPeak: 0.045,
+        phase: 0,
         preview: "",
+        baseText: "",
+        lastStreamedText: "",
         error: null,
         takeId: null,
         stopFile: null,
@@ -981,7 +1211,9 @@ export default class ThiscloudGentlePanel extends View {
       this.composerInput = TextareaState.new({ placeholder: "¿Qué cocinamos?", rows: 4 });
       this.composerInput.set_soft_wrap(true);
       this.composerInput.on("change", (_e, cx) => {
+        if (this.composerProgrammaticSet) return;
         const next = this.composerInput.value() ?? "";
+        this.composerPendingUpRecall = null;
         if (
           this.composerPreservedRemoval
           && shouldRestoreClearedComposerText({
@@ -1692,15 +1924,215 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  resolveHostFonts() {
+    try {
+      return resolveGentleFontStack(typeof fonts === "function" ? fonts() : []);
+    } catch {
+      return resolveGentleFontStack([]);
+    }
+  }
+
+  async queryGentleAiReviewMode(operation, { cwd = null, scope = null } = {}) {
+    const args = buildReviewModeCliArgs(operation, { cwd, scope });
+    const res = await exec("gentle-ai", args, {
+      ...(cwd ? { cwd } : {}),
+      timeout: 15_000,
+    });
+    const parsed = parseReviewModeCliOutput(res?.stdout ?? "");
+    if (!parsed) {
+      const errText = (res?.stderr || res?.stdout || "").trim().slice(0, 180);
+      throw new Error(errText || `gentle-ai review mode ${operation} falló (código ${res?.code ?? "?"})`);
+    }
+    return parsed;
+  }
+
+  ensureComposerReviewModeLoaded(cwd, cx, { force = false } = {}) {
+    if (checking() || !cx) return;
+    const key = cwd || "__global__";
+    const last = this.lastReviewModeSyncAtByCwd?.get(key) ?? 0;
+    if (!force && last > 0 && Date.now() - last < 12_000) return;
+    if (this.reviewModeLoadingCwds?.has(key)) return;
+    this.reviewModeLoadingCwds?.add(key);
+    cx.spawn(async (innerCx) => {
+      try {
+        const state = await this.queryGentleAiReviewMode("status", { cwd: cwd || null });
+        this.reviewModeByCwd?.set(key, state);
+        this.lastReviewModeSyncAtByCwd?.set(key, Date.now());
+        innerCx.notify();
+      } catch {
+        this.lastReviewModeSyncAtByCwd?.set(key, Date.now());
+      } finally {
+        this.reviewModeLoadingCwds?.delete(key);
+      }
+    });
+  }
+
+  resolveEffectiveReviewState(cwd) {
+    const key = cwd || "__global__";
+    const local = this.reviewModeByCwd?.get(key) ?? null;
+    const sharedEntry = shared(REVIEW_MODE_SHARED_KEY);
+    if (
+      sharedEntry
+      && sharedEntry.state
+      && (sharedEntry.cwd === (cwd || null) || sharedEntry.scope === "global")
+      && (!local || (sharedEntry.t ?? 0) >= (local.updatedAt ?? 0))
+    ) {
+      return sharedEntry.state;
+    }
+    return local;
+  }
+
+  handleComposerReviewModeClick(snapshot, ctx, event) {
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx?.cwd ?? null;
+    const initialState = this.resolveEffectiveReviewState(cwd);
+    const { width, height } = GENTLE_WINDOW_SIZES.reviewPopover;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        reviewModePopup: {
+          cwd,
+          initialState,
+        },
+      },
+    });
+  }
+
+  refreshReviewModePopup(cx) {
+    const rp = this.reviewModePopup;
+    if (!rp || checking()) return;
+    rp.loading = true;
+    rp.error = null;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const state = await this.queryGentleAiReviewMode("status", { cwd: rp.cwd });
+        rp.state = state;
+        rp.error = null;
+        setShared(REVIEW_MODE_SHARED_KEY, { cwd: rp.cwd, scope: "status", state, t: Date.now() });
+      } catch (err) {
+        rp.error = String(err?.message ?? err ?? "No se pudo consultar gentle-ai");
+      } finally {
+        rp.loading = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  applyReviewModeToggle(targetObj, scope, nextEnabled, cx) {
+    if (!targetObj || targetObj.busy || checking()) return;
+    targetObj.busy = true;
+    targetObj.error = null;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const op = nextEnabled ? "enable" : "disable";
+        const state = await this.queryGentleAiReviewMode(op, { cwd: targetObj.cwd, scope });
+        targetObj.state = state;
+        targetObj.pendingConfirm = null;
+        targetObj.error = null;
+        setShared(REVIEW_MODE_SHARED_KEY, { cwd: targetObj.cwd, scope, state, t: Date.now() });
+      } catch (err) {
+        targetObj.error = String(err?.message ?? err ?? "Error al actualizar modo de revisión");
+      } finally {
+        targetObj.busy = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerOpenSettingsModal(snapshot, ctx = null, initialPage = DEFAULT_SETTINGS_PAGE) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(ctx ?? readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const cwd = activeSnap?.project?.cwd ?? activeSnap?.identity?.realCwd ?? ctx?.cwd ?? readFocusedContext()?.cwd ?? null;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: FLOATING_WINDOW_PRESETS.settings.key,
+      props: {
+        settingsModal: {
+          agentDir,
+          cwd,
+          snapshot: activeSnap ?? null,
+          initialPage,
+          initialReviewState: this.resolveEffectiveReviewState(cwd),
+        },
+      },
+    });
+  }
+
+  loadSettingsModalState(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    sm.reviewLoading = true;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      const baseHome = sm.agentDir.replace(/\/agent\/?$/, "");
+      const configDir = `${baseHome}/gentle-ai`;
+      const launcherPath = `${home()}/.local/bin/gentle-shell`;
+      let modelsPresent = false;
+      let persona = "gentleman";
+      try {
+        const modelsRaw = await readTextFile(`${sm.agentDir}/models.json`).catch(() => null);
+        modelsPresent = Boolean(modelsRaw && modelsRaw.trim().startsWith("{"));
+      } catch {}
+      try {
+        const gentleCfgRaw = await readTextFile(`${configDir}/config.json`).catch(() => null);
+        if (gentleCfgRaw) {
+          const parsedCfg = JSON.parse(gentleCfgRaw);
+          if (typeof parsedCfg?.persona === "string" && parsedCfg.persona.trim()) {
+            persona = parsedCfg.persona.trim();
+          }
+        }
+      } catch {}
+      let reviewState = sm.reviewState;
+      try {
+        reviewState = await this.queryGentleAiReviewMode("status", { cwd: sm.cwd });
+        sm.reviewState = reviewState;
+        sm.reviewError = null;
+        setShared(REVIEW_MODE_SHARED_KEY, { cwd: sm.cwd, scope: "status", state: reviewState, t: Date.now() });
+      } catch (err) {
+        sm.reviewError = String(err?.message ?? err ?? "No se pudo leer modo de revisión");
+      } finally {
+        sm.reviewLoading = false;
+      }
+      const reviewVm = buildReviewModeViewModel(reviewState, { hasRepo: Boolean(sm.cwd) });
+      sm.infoRows = buildGentleShellInfoRows({
+        agentDir: sm.agentDir,
+        configDir,
+        launcherPath,
+        persona,
+        modelsPresent,
+        reviewSummary: reviewVm.chipLabel,
+        repoCwd: sm.cwd ?? "",
+      });
+      sm.healthOk = modelsPresent;
+      innerCx.notify();
+    });
+  }
+
   handleComposerOpenUsageModal(snapshot, tab = "subscription") {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
+      kind: "window",
       frame: "none",
-      width: 760,
-      height: 640,
+      key: FLOATING_WINDOW_PRESETS.usage.key,
       props: {
         usageModal: {
           tab: tab === "stats" ? "stats" : "subscription",
@@ -1856,11 +2288,9 @@ export default class ThiscloudGentlePanel extends View {
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
-      modal: true,
+      kind: "window",
       frame: "none",
-      width: 760,
-      height: 640,
+      key: FLOATING_WINDOW_PRESETS.providers.key,
       props: {
         providersModal: {
           snapshot: activeSnap ?? null,
@@ -2143,10 +2573,9 @@ export default class ThiscloudGentlePanel extends View {
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
+      kind: "window",
       frame: "none",
-      width: 980,
-      height: 640,
+      key: FLOATING_WINDOW_PRESETS.profiles.key,
       props: {
         profilesModal: {
           snapshot: activeSnap ?? null,
@@ -3025,10 +3454,45 @@ export default class ThiscloudGentlePanel extends View {
     }
     const nextText = applyAutocompleteSuggestion(this.composerInput.value(), this.composerAc.trigger, item);
     this.closeComposerAutocomplete();
-    this.composerText = nextText;
-    this.composerInput.set_value(nextText);
+    this.composerProgrammaticSet = true;
+    try {
+      this.composerText = nextText;
+      this.composerInput.set_value(nextText);
+    } finally {
+      this.composerProgrammaticSet = false;
+    }
     this.focusComposerInputAtEnd(cx);
     cx?.notify?.();
+  }
+
+  handleComposerTabKey(cx) {
+    const ac = this.composerAc;
+    if (ac?.open && Array.isArray(ac.items) && ac.items.length > 0) {
+      this.handleComposerAutocompleteKey("tab", cx);
+      return;
+    }
+    cx?.propagate?.();
+  }
+
+  handleComposerEscapeKey(cx) {
+    if (this.composerPermissionsMenuOpen) {
+      this.handleComposerClosePermissionsMenu(cx);
+      return;
+    }
+    if (this.composerAttachMenuOpen) {
+      this.handleComposerCloseAttachMenu(cx);
+      return;
+    }
+    const voiceActive = Boolean(this.voice && this.voice.state && this.voice.state !== "idle" && this.voice.state !== "error");
+    if (voiceActive) {
+      this.handleComposerVoiceCancel(cx);
+      return;
+    }
+    if (this.composerAc?.open) {
+      this.handleComposerAutocompleteKey("escape", cx);
+      return;
+    }
+    cx?.propagate?.();
   }
 
   handleComposerAutocompleteKey(key, cx) {
@@ -3077,15 +3541,50 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
+  setVoiceWaveformStyle(nextStyle, cx = null) {
+    this.voiceWaveformStyle = saveVoiceWaveformStyle(nextStyle);
+    cx?.notify?.();
+    return this.voiceWaveformStyle;
+  }
+
+  applyComposerVoiceStreamText(baseText, spokenText) {
+    if (!this.composerInput) return;
+    const nextValue = mergeVoiceTranscript(baseText ?? "", spokenText ?? "");
+    if (nextValue === (this.composerInput.value?.() ?? this.composerText ?? "")) return;
+    this.composerProgrammaticSet = true;
+    try {
+      this.composerText = nextValue;
+      this.composerInput.set_value(nextValue);
+    } finally {
+      this.composerProgrammaticSet = false;
+    }
+    this.moveComposerCursorToEnd();
+  }
+
   handleComposerVoiceCancel(cx) {
     const v = this.voice;
     if (!v || v.state === "idle") return;
     const cancelFile = v.cancelFile;
+    const baseText = typeof v.baseText === "string" ? v.baseText : null;
     this.stopVoiceStatePolling();
     v.state = "idle";
     v.stopping = false;
     v.preview = "";
     v.level = 0;
+    v.bands = [0, 0, 0, 0, 0, 0, 0, 0];
+    v.agcPeak = 0.045;
+    v.phase = 0;
+    v.lastStreamedText = "";
+    v.baseText = "";
+    if (baseText !== null && this.composerInput) {
+      this.composerProgrammaticSet = true;
+      try {
+        this.composerText = baseText;
+        this.composerInput.set_value(baseText);
+      } finally {
+        this.composerProgrammaticSet = false;
+      }
+    }
     this.focusComposerInputAtEnd(cx);
     cx.notify();
     if (cancelFile) {
@@ -3130,10 +3629,16 @@ export default class ThiscloudGentlePanel extends View {
     const resultFile = `${desktopDir}/herdr-voice-result-${takeId}.json`;
     const bridgeScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs`;
 
+    const baseTextSnapshot = this.composerInput?.value?.() ?? this.composerText ?? "";
     v.state = "starting";
     v.stopping = false;
     v.justCompletedAt = 0;
     v.level = 0;
+    v.bands = [0, 0, 0, 0, 0, 0, 0, 0];
+    v.agcPeak = 0.045;
+    v.phase = 0;
+    v.baseText = baseTextSnapshot;
+    v.lastStreamedText = "";
     v.preview = "Preparando micrófono…";
     v.error = null;
     v.errorTimer?.cancel?.();
@@ -3147,11 +3652,12 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
 
     this.stopVoiceStatePolling();
-    v.pollTimer = cx.timer.every(180, (pollCx) => {
+    v.pollTimer = cx.timer.every(40, (pollCx) => {
       if (v.takeId !== takeId || v.state === "idle") {
         this.stopVoiceStatePolling();
         return;
       }
+      v.phase = (v.phase + 0.34) % 1000;
       pollCx.spawn(async (innerCx) => {
         const raw = await readTextFile(stateFile).catch(() => null);
         if (!raw || v.takeId !== takeId) return;
@@ -3160,7 +3666,17 @@ export default class ThiscloudGentlePanel extends View {
           if (parsed && typeof parsed === "object") {
             if (typeof parsed.state === "string" && parsed.state !== "idle") v.state = parsed.state;
             if (typeof parsed.level === "number") v.level = parsed.level;
+            const rawBands = Array.isArray(parsed.bands)
+              ? parsed.bands
+              : normalizeAudioBands(null, typeof parsed.level === "number" ? parsed.level : 0);
+            v.agcPeak = updateVoiceAgcPeak(v.agcPeak, rawBands);
+            v.bands = smoothAudioBands(v.bands, rawBands, { agcPeak: v.agcPeak });
             if (typeof parsed.preview === "string" && parsed.preview) v.preview = parsed.preview;
+            const spoken = typeof parsed.spokenText === "string" ? parsed.spokenText.trim() : "";
+            if (spoken && spoken !== v.lastStreamedText) {
+              v.lastStreamedText = spoken;
+              this.applyComposerVoiceStreamText(v.baseText, spoken);
+            }
             innerCx.notify();
           }
         } catch {
@@ -3204,10 +3720,14 @@ export default class ThiscloudGentlePanel extends View {
         await exec("rm", ["-f", resultFile], { timeout: 2000 }).catch(() => {});
         const parsed = parseVoiceBridgeResult(res?.stdout, resultRaw);
         if (parsed.ok && parsed.text && this.composerInput) {
-          const existing = this.composerInput.value() || this.composerText || "";
-          const nextValue = mergeVoiceTranscript(existing, parsed.text);
-          this.composerText = nextValue;
-          this.composerInput.set_value(nextValue);
+          const nextValue = mergeVoiceTranscript(baseTextSnapshot, parsed.text);
+          this.composerProgrammaticSet = true;
+          try {
+            this.composerText = nextValue;
+            this.composerInput.set_value(nextValue);
+          } finally {
+            this.composerProgrammaticSet = false;
+          }
           v.error = null;
           v.justCompletedAt = Date.now();
           this.focusComposerInputAtEnd(innerCx);
@@ -3226,7 +3746,11 @@ export default class ThiscloudGentlePanel extends View {
           v.state = "idle";
           v.stopping = false;
           v.level = 0;
+          v.bands = [0, 0, 0, 0, 0, 0, 0, 0];
+          v.phase = 0;
           v.preview = "";
+          v.baseText = "";
+          v.lastStreamedText = "";
           v.takeId = null;
           v.stopFile = null;
           v.cancelFile = null;
@@ -3269,25 +3793,70 @@ export default class ThiscloudGentlePanel extends View {
     return hist;
   }
 
-  ensureComposerHistorySeeded(snapshot, cx) {
+  persistComposerPromptHistory(snapshot, hist, cx) {
+    const sessionId = snapshot?.identity?.sessionId ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? null;
+    if (!sessionId || !agentDir || !hist || !Array.isArray(hist.entries) || hist.entries.length === 0 || !cx || checking()) {
+      return;
+    }
+    const historyPath = buildThiscloudPromptHistoryPath(agentDir, sessionId);
+    if (!historyPath) return;
+    const payload = `${serializeSessionPromptHistoryPayload(sessionId, hist.entries)}\n`;
+    cx.spawn(async () => {
+      await writeTextFile(historyPath, payload, null).catch(() => {});
+    });
+  }
+
+  applyComposerHistoryText(text, hist, cx) {
+    if (!this.composerInput || typeof text !== "string") return;
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    this.composerProgrammaticSet = true;
+    try {
+      this.composerText = text;
+      this.composerInput.set_value(text);
+    } finally {
+      this.composerProgrammaticSet = false;
+    }
+    const end = text.length;
+    const browsingAfter = isBrowsingPromptHistory(hist);
+    try {
+      this.composerInput.set_selected_range?.({ start: end, end });
+    } catch {
+      // Ignore unavailable textarea range.
+    }
+    this.composerLastRange = { start: end, end };
+    this.composerHistoryCaretUntouched = browsingAfter;
+    cx?.timer?.after?.(15, () => {
+      if (this.composerInput && (this.composerInput.value?.() ?? "") === text) {
+        try {
+          this.composerInput.set_selected_range?.({ start: end, end });
+        } catch {
+          // Ignore unavailable textarea range.
+        }
+        this.composerLastRange = { start: end, end };
+        if (browsingAfter) this.composerHistoryCaretUntouched = true;
+      }
+    });
+    cx?.notify?.();
+  }
+
+  ensureComposerHistorySeeded(snapshot, cx, { force = false, recallOnLoad = false } = {}) {
     const sessionFile = snapshot?.identity?.sessionFile ?? null;
     const sessionId = snapshot?.identity?.sessionId ?? null;
     const agentDir = snapshot?.identity?.agentDir ?? null;
     if ((!sessionFile && !sessionId) || !cx || checking()) return;
     const key = this.getComposerHistoryKey(snapshot);
     const seedKey = `${key}::${sessionFile ?? ""}`;
-    if (this.composerHistorySeededFiles?.has(seedKey)) return;
+    const now = Date.now();
+    const lastSyncAt = this.composerHistoryLastSyncAt?.get(seedKey) ?? 0;
+    if (!force && lastSyncAt > 0 && now - lastSyncAt < 2500) return;
     if (this.composerHistorySeedingKeys?.has(seedKey)) return;
     const hist = this.getComposerPromptHistory(snapshot);
-    if (hist.seeded || hist.entries.length > 0) {
-      this.composerHistorySeededFiles?.add(seedKey);
-      return;
-    }
     this.composerHistorySeedingKeys?.add(seedKey);
     const historyPath = agentDir && sessionId
       ? buildThiscloudPromptHistoryPath(agentDir, sessionId)
       : null;
-    cx.spawn(async () => {
+    cx.spawn(async (innerCx) => {
       try {
         let prompts = [];
         if (historyPath) {
@@ -3310,9 +3879,24 @@ export default class ThiscloudGentlePanel extends View {
             prompts = extractUserPromptsFromSessionJsonl(raw);
           }
         }
+        this.composerHistoryLastSyncAt?.set(seedKey, Date.now());
         if (prompts.length > 0) {
-          seedPromptHistoryOnce(hist, prompts);
+          mergePromptHistory(hist, prompts);
           this.composerHistorySeededFiles?.add(seedKey);
+          const pending = this.composerPendingUpRecall;
+          if (
+            recallOnLoad
+            && pending
+            && pending.key === key
+            && Date.now() - pending.at < 2000
+            && (this.composerInput?.value?.() ?? this.composerText ?? "") === pending.value
+          ) {
+            this.composerPendingUpRecall = null;
+            const recalled = recallOlderPrompt(hist, pending.value);
+            if (recalled.handled && typeof recalled.text === "string") {
+              this.applyComposerHistoryText(recalled.text, hist, innerCx);
+            }
+          }
         }
       } finally {
         this.composerHistorySeedingKeys?.delete(seedKey);
@@ -3332,7 +3916,7 @@ export default class ThiscloudGentlePanel extends View {
       this.handleComposerAutocompleteKey(direction, cx);
       return;
     }
-    if (this.handleComposerHistoryKey(direction, {}, cx)) {
+    if (this.handleComposerHistoryKey(direction, {}, cx, { interceptedBeforeInput: true })) {
       return;
     }
     const value = this.composerInput.value() ?? this.composerText ?? "";
@@ -3354,12 +3938,12 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
-  handleComposerHistoryKey(direction, modifiers, cx) {
+  handleComposerHistoryKey(direction, modifiers, cx, options = {}) {
     if (!this.composerInput) return false;
     const ctx = readFocusedContext();
     const snapshot = this.resolveComposerSnapshot(ctx, cx);
-    this.ensureComposerHistorySeeded(snapshot, cx);
     const hist = this.getComposerPromptHistory(snapshot);
+    const key = this.getComposerHistoryKey(snapshot);
     const browsing = isBrowsingPromptHistory(hist);
     const value = this.composerInput.value() ?? this.composerText ?? "";
     let currRange = this.composerLastRange;
@@ -3378,6 +3962,7 @@ export default class ThiscloudGentlePanel extends View {
       currRange,
       browsing,
       caretUntouchedInHistory: Boolean(this.composerHistoryCaretUntouched),
+      interceptedBeforeInput: Boolean(options?.interceptedBeforeInput),
       acOpen: Boolean(this.composerAc?.open),
       acMode: this.composerAc?.trigger?.mode ?? null,
       hasAttachments: Array.isArray(this.composerAttachments) && this.composerAttachments.length > 0,
@@ -3387,6 +3972,13 @@ export default class ThiscloudGentlePanel extends View {
       this.composerLastRange = currRange;
       return false;
     }
+    if (direction === "up" && hist.entries.length === 0) {
+      this.composerPendingUpRecall = { key, value, at: Date.now() };
+      this.ensureComposerHistorySeeded(snapshot, cx, { force: true, recallOnLoad: true });
+      this.composerLastRange = currRange;
+      return false;
+    }
+    this.ensureComposerHistorySeeded(snapshot, cx);
     const res = direction === "up"
       ? recallOlderPrompt(hist, value)
       : recallNewerPrompt(hist);
@@ -3395,17 +3987,7 @@ export default class ThiscloudGentlePanel extends View {
       return false;
     }
     if (typeof res.text === "string") {
-      if (this.composerAc?.open) this.closeComposerAutocomplete();
-      // Set composerText BEFORE set_value so sync or async change events from
-      // programmatic recall see `next === this.composerText` and never reopen
-      // autocomplete or prematurely leave history browsing.
-      this.composerText = res.text;
-      this.composerInput.set_value(res.text);
-      const end = res.text.length;
-      this.composerInput.set_selected_range?.({ start: end, end });
-      this.composerLastRange = { start: end, end };
-      this.composerHistoryCaretUntouched = isBrowsingPromptHistory(hist);
-      cx.notify();
+      this.applyComposerHistoryText(res.text, hist, cx);
     }
     return true;
   }
@@ -3502,7 +4084,9 @@ export default class ThiscloudGentlePanel extends View {
     let snapshot = initialMatch.snapshot ?? this.resolveComposerSnapshot(ctx, cx);
     let matchBy = initialMatch.matchBy;
     if (prompt) {
-      recordPrompt(this.getComposerPromptHistory(snapshot), prompt);
+      const hist = this.getComposerPromptHistory(snapshot);
+      recordPrompt(hist, prompt);
+      this.persistComposerPromptHistory(snapshot, hist, cx);
     }
     const terminal = this.resolveComposerTerminal(ctx, snapshot);
     const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
@@ -3538,6 +4122,11 @@ export default class ThiscloudGentlePanel extends View {
           if (refreshed.snapshot) {
             snapshot = refreshed.snapshot;
             matchBy = refreshed.matchBy;
+            if (prompt) {
+              const refreshedHist = this.getComposerPromptHistory(snapshot);
+              recordPrompt(refreshedHist, prompt);
+              this.persistComposerPromptHistory(snapshot, refreshedHist, innerCx);
+            }
           }
         }
         const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
@@ -3687,16 +4276,16 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
     if (!this.mascotTimer) {
-      this.mascotTimer = cx.timer.every(850, (cx) => {
+      this.mascotTimer = cx.timer.every(MASCOT_ACTIVE_FRAME_INTERVAL_MS, (cx) => {
         if (window()?.active === false) {
           this.mascotTimer?.cancel?.();
           this.mascotTimer = null;
           this.mascotFrame = 0;
           return;
         }
-        this.mascotFrame = (this.mascotFrame + 1) % 60;
+        this.mascotFrame = (this.mascotFrame + 1) % 120;
         this.mascotTick += 1;
-        if (this.mascotTick % 4 === 0) {
+        if (this.mascotTick % 36 === 0) {
           this.mascotRotation += 1;
         }
         cx.notify();
@@ -4201,11 +4790,59 @@ export default class ThiscloudGentlePanel extends View {
 
   // ---- Floating File Viewer & Editor methods ----
 
+  async stageFileViewerImagePreview(absPath) {
+    const destDir = `${appHome().replace(/\/+$/, "")}/${FILE_VIEWER_PREVIEWS_REL_DIR}`;
+    const res = await exec(
+      "node",
+      ["-e", STAGE_IMAGE_PREVIEW_SCRIPT, absPath, destDir, FILE_VIEWER_PREVIEWS_REL_DIR, String(MAX_VIEWER_IMAGE_BYTES)],
+      { timeout: 6000 },
+    ).catch(() => null);
+    if (!res || res.code !== 0 || typeof res.stdout !== "string") {
+      return { ok: false, error: "No se pudo preparar la vista previa de la imagen." };
+    }
+    try {
+      const parsed = JSON.parse(res.stdout.trim());
+      if (parsed?.ok) {
+        return {
+          ok: true,
+          stagedAbsPath: parsed.stagedAbsPath,
+          relPath: parsed.relPath,
+          width: parsed.width || 0,
+          height: parsed.height || 0,
+          byteSize: parsed.byteSize || 0,
+          sizeLabel: formatByteSize(parsed.byteSize || 0),
+        };
+      }
+      return { ok: false, error: parsed?.error || "No se pudo cargar la imagen." };
+    } catch {
+      return { ok: false, error: "Error al leer los metadatos de la imagen." };
+    }
+  }
+
+  cleanupFileViewerPreview(fv) {
+    const staged = fv?.imagePreview?.stagedAbsPath;
+    if (!staged) return;
+    fv.imagePreview = null;
+    exec("rm", ["-f", "--", staged], { timeout: 2000 }).catch(() => {});
+  }
+
   loadFileViewerContent(cx) {
     const fv = this.fileViewer;
     if (!fv || !fv.absPath) return;
+    const fileKind = fv.fileKind ?? classifyViewerFile(fv.relPath ?? "");
+    fv.fileKind = fileKind;
     cx.spawn(async (cx) => {
       try {
+        if (fileKind.kind === "image") {
+          const staged = await this.stageFileViewerImagePreview(fv.absPath);
+          if (!staged.ok) {
+            fv.error = staged.error;
+            return;
+          }
+          fv.imagePreview = staged;
+          return;
+        }
+
         const sizeRes = await exec("stat", ["-c", "%s", fv.absPath], { timeout: 2000 }).catch(() => null);
         const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
         if (Number.isFinite(byteSize) && byteSize > MAX_VIEWER_FILE_BYTES) {
@@ -4221,12 +4858,23 @@ export default class ThiscloudGentlePanel extends View {
           fv.error = "Archivo binario detectado. Usá «Externo ↗» para abrirlo con la app del sistema.";
           return;
         }
+
+        if (fileKind.kind === "svg") {
+          const staged = await this.stageFileViewerImagePreview(fv.absPath);
+          if (staged.ok) {
+            fv.imagePreview = staged;
+          } else {
+            fv.viewMode = "raw";
+          }
+        }
+
         const t = theme();
         fv.originalText = text;
         fv.editorState?.release?.();
         fv.editorState = EditorState.new({
           language: fv.language,
           readonly: false,
+          soft_wrap: Boolean(fv.softWrap),
           value: text,
           syntax: {
             keyword: t.ansi5,
@@ -4236,6 +4884,13 @@ export default class ThiscloudGentlePanel extends View {
             type: t.ansi3,
             number: t.ansi1,
             constant: t.ansi6,
+            heading: t.accent ?? t.ansi5,
+            strong: t.foreground,
+            emphasis: t.ansi3,
+            code: t.ansi2,
+            quote: t.muted,
+            list: t.accent ?? t.ansi5,
+            link: t.ansi4,
           },
         });
         fv.editorState.on("change", (_e, cx) => {
@@ -4254,6 +4909,63 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  showFileViewerFormatNotice(text, tone, cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    fv.formatNotice = { text, tone };
+    fv.formatTimer?.cancel?.();
+    fv.formatTimer = cx.timer.after(2400, (innerCx) => {
+      fv.formatNotice = null;
+      fv.formatTimer = null;
+      innerCx.notify();
+    });
+    cx.notify();
+  }
+
+  handleFileViewerToggleSoftWrap(cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    fv.softWrap = !fv.softWrap;
+    saveFileViewerSoftWrap(fv.softWrap);
+    fv.editorState?.set_soft_wrap?.(fv.softWrap);
+    cx.notify();
+  }
+
+  handleFileViewerFormatCode(cx) {
+    const fv = this.fileViewer;
+    if (!fv?.editorState) return;
+    const current = fv.editorState.value();
+    const res = formatSourceText(current, fv.language, fv.relPath);
+    if (!res.ok) {
+      this.showFileViewerFormatNotice(res.error || "No se pudo formatear", "error", cx);
+      return;
+    }
+    if (!res.changed) {
+      this.showFileViewerFormatNotice("Ya formateado", "ok", cx);
+      return;
+    }
+    fv.editorState.set_value(res.text);
+    fv.dirty = res.text !== fv.originalText;
+    this.showFileViewerFormatNotice("Formateado ✓", "ok", cx);
+  }
+
+  handleFileViewerImageZoom(action, cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    if (action === "fit") {
+      fv.imageZoomMode = "fit";
+      fv.imageZoomFactor = 1;
+    } else if (action === "actual") {
+      fv.imageZoomMode = "custom";
+      fv.imageZoomFactor = 1;
+    } else if (action === "in" || action === "out") {
+      const base = fv.imageZoomMode === "fit" ? 1 : fv.imageZoomFactor;
+      fv.imageZoomMode = "custom";
+      fv.imageZoomFactor = nextImageZoomFactor(base, action);
+    }
+    cx.notify();
+  }
+
   handleFileViewerSave(cx) {
     const fv = this.fileViewer;
     if (!fv || !fv.editorState || fv.saving || !fv.dirty) return;
@@ -4265,6 +4977,16 @@ export default class ThiscloudGentlePanel extends View {
         await writeTextFile(fv.absPath, nextValue, null);
         fv.originalText = nextValue;
         fv.dirty = false;
+        if (fv.fileKind?.kind === "svg") {
+          const prevStaged = fv.imagePreview?.stagedAbsPath;
+          const restaged = await this.stageFileViewerImagePreview(fv.absPath);
+          if (restaged.ok) {
+            fv.imagePreview = restaged;
+            if (prevStaged && prevStaged !== restaged.stagedAbsPath) {
+              exec("rm", ["-f", "--", prevStaged], { timeout: 2000 }).catch(() => {});
+            }
+          }
+        }
         fv.savedNotice = true;
         fv.savedTimer?.cancel?.();
         fv.savedTimer = cx.timer.after(1800, (cx) => {
@@ -4957,6 +5679,57 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  handleFloatingWindowToggleExpand(winState, preset, cx) {
+    if (!winState || !preset) return;
+    const next = computeToggledFloatingWindowSize(winState, preset);
+    winState.width = next.width;
+    winState.height = next.height;
+    winState.restoreSize = next.restoreSize;
+    saveFloatingWindowSize(preset, winState.width, winState.height);
+    cx.notify();
+  }
+
+  handleFloatingWindowResizeStart(winState, axis, event, cx) {
+    if (!winState || !event?.position) return;
+    winState.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: winState.width,
+      startHeight: winState.height,
+    };
+    winState.restoreSize = null;
+    cx.notify();
+  }
+
+  handleFloatingWindowResizeMove(winState, preset, event, cx) {
+    if (!winState?.resize || !preset || !event?.position) return;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: winState.resize.startX, y: winState.resize.startY },
+      readHerdrZoom(settings()),
+    );
+    const next = computeResizedFloatingWindowSize(
+      { width: winState.resize.startWidth, height: winState.resize.startHeight },
+      dx,
+      dy,
+      winState.resize.axis,
+      preset,
+    );
+    if (next.width !== winState.width || next.height !== winState.height) {
+      winState.width = next.width;
+      winState.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleFloatingWindowResizeEnd(winState, preset, cx) {
+    if (!winState?.resize || !preset) return;
+    winState.resize = null;
+    saveFloatingWindowSize(preset, winState.width, winState.height);
+    cx.notify();
+  }
+
   handleSessionsModalToggleExpand(cx) {
     const sm = this.sessionsModal;
     if (!sm) return;
@@ -5629,6 +6402,11 @@ export default class ThiscloudGentlePanel extends View {
         statsLoading: Boolean(um.statsLoading),
         refreshing: Boolean(um.refreshing),
         scrollHandle: um.scroll,
+        width: um.width,
+        height: um.height,
+        isExpanded: isFloatingWindowExpanded(um, FLOATING_WINDOW_PRESETS.usage),
+        isResizing: Boolean(um.resize),
+        focusHandle: um.focus,
         t,
         onSetTab: (nextTab, innerCx) => {
           if (um.tab === nextTab) return;
@@ -5649,6 +6427,10 @@ export default class ThiscloudGentlePanel extends View {
           innerCx.notify();
         },
         onRefresh: (innerCx) => this.handleUsageModalRefresh(innerCx),
+        onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(um, FLOATING_WINDOW_PRESETS.usage, innerCx),
+        onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(um, axis, e, innerCx),
+        onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(um, FLOATING_WINDOW_PRESETS.usage, e, innerCx),
+        onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(um, FLOATING_WINDOW_PRESETS.usage, innerCx),
         onClose: () => closeOverlay(props().overlay),
       });
     }
@@ -5770,6 +6552,10 @@ export default class ThiscloudGentlePanel extends View {
           sidebarScrollHandle: pm.sidebarScroll,
           tableScrollHandle: pm.tableScroll,
           focusHandle: pm.focus,
+          width: pm.width,
+          height: pm.height,
+          isExpanded: isFloatingWindowExpanded(pm, FLOATING_WINDOW_PRESETS.profiles),
+          isResizing: Boolean(pm.resize),
         },
         t,
         {
@@ -5911,8 +6697,15 @@ export default class ThiscloudGentlePanel extends View {
               innerCx.stop_propagation();
               pm.pendingConfirmation = null;
               innerCx.notify();
+            } else {
+              innerCx.stop_propagation();
+              closeOverlay(props().overlay);
             }
           },
+          onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
+          onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(pm, axis, e, innerCx),
+          onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pm, FLOATING_WINDOW_PRESETS.profiles, e, innerCx),
+          onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
           onClose: () => closeOverlay(props().overlay),
         },
       );
@@ -5935,6 +6728,10 @@ export default class ThiscloudGentlePanel extends View {
           answerInputState: pv.answerInput,
           scrollHandle: pv.scroll,
           focusHandle: pv.focus,
+          width: pv.width,
+          height: pv.height,
+          isExpanded: isFloatingWindowExpanded(pv, FLOATING_WINDOW_PRESETS.providers),
+          isResizing: Boolean(pv.resize),
         },
         t,
         {
@@ -5982,8 +6779,15 @@ export default class ThiscloudGentlePanel extends View {
               innerCx.stop_propagation();
               pv.confirmLogoutProvider = null;
               innerCx.notify();
+            } else {
+              innerCx.stop_propagation();
+              closeOverlay(props().overlay);
             }
           },
+          onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(pv, FLOATING_WINDOW_PRESETS.providers, innerCx),
+          onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(pv, axis, e, innerCx),
+          onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pv, FLOATING_WINDOW_PRESETS.providers, e, innerCx),
+          onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pv, FLOATING_WINDOW_PRESETS.providers, innerCx),
           onClose: (innerCx) => {
             if (pv.flow && !pv.flow.finished) this.cancelProvidersModalFlow(innerCx);
             else {
@@ -6073,6 +6877,133 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.reviewModePopup) {
+      const rp = this.reviewModePopup;
+      const vm = buildReviewModeViewModel(rp.state, {
+        hasRepo: Boolean(rp.cwd),
+        loading: rp.loading,
+        error: rp.error,
+      });
+      return renderReviewModePopover(vm, t, {
+        fonts: this.gentleFonts,
+        pendingConfirm: rp.pendingConfirm,
+        busy: rp.busy,
+        onRequestToggle: (scope, nextEnabled, blockedByGlobal, innerCx) => {
+          rp.pendingConfirm = { scope, nextEnabled, blockedByGlobal };
+          innerCx.notify();
+        },
+        onCancelConfirm: (innerCx) => {
+          rp.pendingConfirm = null;
+          innerCx.notify();
+        },
+        onConfirmToggle: (scope, nextEnabled, innerCx) => {
+          this.applyReviewModeToggle(rp, scope, nextEnabled, innerCx);
+        },
+      });
+    }
+
+    if (this.settingsModal) {
+      const sm = this.settingsModal;
+      const reviewVm = buildReviewModeViewModel(sm.reviewState, {
+        hasRepo: Boolean(sm.cwd),
+        loading: sm.reviewLoading,
+        error: sm.reviewError,
+      });
+      return renderSettingsModal(
+        {
+          activePage: sm.activePage,
+          expandedGroups: sm.expandedGroups,
+          searchQuery: sm.searchQuery,
+          searchInputState: sm.searchInputState,
+          voiceWaveformStyle: sm.voiceWaveformStyle,
+          previewPhase: sm.previewPhase,
+          infoRows: sm.infoRows,
+          healthOk: sm.healthOk,
+          reviewModeViewModel: reviewVm,
+          reviewPendingConfirm: sm.reviewPendingConfirm,
+          reviewBusy: sm.reviewBusy,
+          width: sm.width,
+          height: sm.height,
+          isExpanded: isFloatingWindowExpanded(sm, FLOATING_WINDOW_PRESETS.settings),
+          isResizing: Boolean(sm.resize),
+          focusHandle: sm.focus,
+        },
+        t,
+        {
+          fonts: this.gentleFonts,
+          onKeyDown: (e, innerCx) => {
+            const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+            if (key !== "escape") return;
+            innerCx.stop_propagation();
+            if (sm.reviewPendingConfirm) {
+              sm.reviewPendingConfirm = null;
+              innerCx.notify();
+            } else {
+              closeOverlay(props().overlay);
+            }
+          },
+          onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(sm, FLOATING_WINDOW_PRESETS.settings, innerCx),
+          onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(sm, axis, e, innerCx),
+          onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(sm, FLOATING_WINDOW_PRESETS.settings, e, innerCx),
+          onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(sm, FLOATING_WINDOW_PRESETS.settings, innerCx),
+          onToggleGroup: (groupId, innerCx) => {
+            sm.expandedGroups[groupId] = sm.expandedGroups[groupId] === false;
+            innerCx.notify();
+          },
+          onSelectPage: (pageId, innerCx) => {
+            sm.activePage = pageId;
+            sm.reviewPendingConfirm = null;
+            innerCx.notify();
+          },
+          onRefresh: (_e, innerCx) => this.loadSettingsModalState(innerCx),
+          onClose: () => closeOverlay(props().overlay),
+          onSelectVoiceWaveformStyle: (styleId, innerCx) => {
+            const saved = saveVoiceWaveformStyle(styleId);
+            sm.voiceWaveformStyle = saved;
+            setShared(VOICE_WAVEFORM_SHARED_KEY, saved);
+            innerCx.notify();
+          },
+          onRequestReviewToggle: (scope, nextEnabled, blockedByGlobal, innerCx) => {
+            sm.reviewPendingConfirm = { scope, nextEnabled, blockedByGlobal };
+            innerCx.notify();
+          },
+          onCancelReviewConfirm: (innerCx) => {
+            sm.reviewPendingConfirm = null;
+            innerCx.notify();
+          },
+          onConfirmReviewToggle: (scope, nextEnabled, innerCx) => {
+            const proxy = {
+              cwd: sm.cwd,
+              get state() { return sm.reviewState; },
+              set state(v) { sm.reviewState = v; },
+              get busy() { return sm.reviewBusy; },
+              set busy(v) { sm.reviewBusy = v; },
+              get error() { return sm.reviewError; },
+              set error(v) { sm.reviewError = v; },
+              get pendingConfirm() { return sm.reviewPendingConfirm; },
+              set pendingConfirm(v) { sm.reviewPendingConfirm = v; },
+            };
+            this.applyReviewModeToggle(proxy, scope, nextEnabled, innerCx);
+          },
+          onOpenProfiles: () => {
+            const ov = props()?.overlay;
+            this.handleComposerOpenProfilesModal(sm.snapshot);
+            if (ov) closeOverlay(ov);
+          },
+          onOpenProviders: () => {
+            const ov = props()?.overlay;
+            this.handleComposerOpenProvidersModal(sm.snapshot);
+            if (ov) closeOverlay(ov);
+          },
+          onOpenUsage: () => {
+            const ov = props()?.overlay;
+            this.handleComposerOpenUsageModal(sm.snapshot);
+            if (ov) closeOverlay(ov);
+          },
+        },
+      );
+    }
+
     if (this.usagePopover) {
       const up = this.usagePopover;
       const usageModel = buildUsagePopoverModel(up.snapshot, { lastUsage: up.lastUsage });
@@ -6140,9 +7071,10 @@ export default class ThiscloudGentlePanel extends View {
       const railShared = shared(RAIL_STATE_SHARED_KEY);
       const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
       const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers);
+      const currentZoom = readHerdrZoom(settings());
 
       return renderActivityRail(
-        { activeSection, drawerOpen, badges },
+        { activeSection, drawerOpen, badges, zoom: currentZoom },
         t,
         {
           onToggleDrawer: () => {
@@ -6174,8 +7106,13 @@ export default class ThiscloudGentlePanel extends View {
               this.handleComposerOpenProvidersModal(snapshot);
             } else if (utilId === "usage") {
               this.handleComposerOpenUsageModal(snapshot);
+            } else if (utilId === "settings") {
+              this.handleComposerOpenSettingsModal(snapshot, ctx);
             }
           },
+          onZoomIn: () => run("app.zoom_in"),
+          onZoomOut: () => run("app.zoom_out"),
+          onZoomReset: () => run("app.zoom_reset"),
         },
       );
     }
@@ -6303,15 +7240,37 @@ export default class ThiscloudGentlePanel extends View {
         levelOverride: effectiveEffortLevel,
         thinkingShown: this.composerThinkingShown !== false,
       });
+      const activeRepoCwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx?.cwd ?? null;
+      this.ensureComposerReviewModeLoaded(activeRepoCwd, cx);
+      const reviewModeState = this.resolveEffectiveReviewState(activeRepoCwd);
+      const reviewModeModel = buildReviewModeViewModel(reviewModeState, {
+        hasRepo: Boolean(activeRepoCwd),
+        loading: !reviewModeState,
+      });
+      const sharedWaveStyle = shared(VOICE_WAVEFORM_SHARED_KEY);
+      const effectiveVoiceWaveStyle = sharedWaveStyle
+        ? normalizeVoiceWaveformStyle(sharedWaveStyle)
+        : (this.voiceWaveformStyle ?? DEFAULT_VOICE_WAVEFORM_STYLE);
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
+        voiceWaveformStyle: effectiveVoiceWaveStyle,
+        voiceWaveformWidth: this.voiceWaveformWidth ?? 620,
+        onVoiceWaveformWidthChange: (winWidth, innerCx) => {
+          const zoom = readHerdrZoom(settings);
+          const innerW = Math.max(180, Math.round(winWidth / zoom) - 126);
+          if (Math.abs(innerW - (this.voiceWaveformWidth ?? 620)) >= 4) {
+            this.voiceWaveformWidth = innerW;
+            innerCx?.notify?.();
+          }
+        },
         autocomplete: this.composerAc,
         autocompleteScroll: this.composerAcScroll,
         attachments: this.composerAttachments,
         attachMenuOpen: this.composerAttachMenuOpen,
         permissionsModel,
         permissionsMenuOpen: this.composerPermissionsMenuOpen,
+        reviewModeModel,
         effortModel,
         transcriptionBanner,
         textareaState: this.composerInput,
@@ -6359,6 +7318,7 @@ export default class ThiscloudGentlePanel extends View {
         onPermissionsClick: (e) => this.handleComposerPermissionsClick(snapshot, e),
         onPickPermissionMode: (modeId, cx) => this.handleComposerPickPermissionMode(modeId, cx),
         onClosePermissionsMenu: (cx) => this.handleComposerClosePermissionsMenu(cx),
+        onReviewModeClick: (e) => this.handleComposerReviewModeClick(snapshot, ctx, e),
         onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
         onTranscribeAttachment: (item, cx) => this.handleTranscribeAttachment(item, cx),
         onDismissTranscribe: (jobId, cx) => this.handleDismissTranscribeJob(jobId, cx),
@@ -6372,6 +7332,8 @@ export default class ThiscloudGentlePanel extends View {
         isBrowsingHistory: isBrowsingPromptHistory(this.getComposerPromptHistory(snapshot)),
         onHistoryKey: (dir, mod, cx) => this.handleComposerHistoryKey(dir, mod, cx),
         onVerticalKey: (dir, cx) => this.handleComposerVerticalKey(dir, cx),
+        onTabKey: (cx) => this.handleComposerTabKey(cx),
+        onEscapeKey: (cx) => this.handleComposerEscapeKey(cx),
         onSyncCursorRange: (_cx, opts) => this.syncComposerCursorRange(opts),
       });
     }
@@ -6490,13 +7452,23 @@ export default class ThiscloudGentlePanel extends View {
         relPath: fv.relPath,
         absPath: fv.absPath,
         language: fv.language,
+        fileKind: fv.fileKind,
+        viewMode: fv.viewMode,
+        softWrap: fv.softWrap,
         editorState: fv.editorState,
+        previewText: fv.originalText,
+        imagePreview: fv.imagePreview,
+        imageZoomMode: fv.imageZoomMode,
+        imageZoomFactor: fv.imageZoomFactor,
+        imageBackdrop: fv.imageBackdrop,
         font,
+        fonts: this.gentleFonts,
         loading: fv.loading,
         error: fv.error,
         dirty: fv.dirty,
         saving: fv.saving,
         savedNotice: fv.savedNotice,
+        formatNotice: fv.formatNotice,
         hasGitChange: fv.hasGitChange,
         copiedKind: fv.copiedKind,
         width: fv.width,
@@ -6505,6 +7477,21 @@ export default class ThiscloudGentlePanel extends View {
         isResizing: Boolean(fv.resize),
         focusHandle: fv.focus,
         t,
+        onSetViewMode: (nextMode, innerCx) => {
+          if (fv.viewMode === nextMode) return;
+          fv.viewMode = nextMode;
+          innerCx.notify();
+        },
+        onToggleSoftWrap: (innerCx) => this.handleFileViewerToggleSoftWrap(innerCx),
+        onFormatCode: (innerCx) => this.handleFileViewerFormatCode(innerCx),
+        onImageZoom: (action, innerCx) => this.handleFileViewerImageZoom(action, innerCx),
+        onToggleImageBackdrop: (innerCx) => {
+          fv.imageBackdrop = fv.imageBackdrop === "light" ? "dark" : "light";
+          innerCx.notify();
+        },
+        onOpenLink: (url, innerCx) => {
+          if (typeof url === "string" && /^https?:\/\//i.test(url)) innerCx.open_url(url);
+        },
         onSave: (_e, cx) => this.handleFileViewerSave(cx),
         onOpenDiff: () => {
           openOverlay({
@@ -6535,6 +7522,7 @@ export default class ThiscloudGentlePanel extends View {
         onResizeMove: (e, cx) => this.handleFileViewerResizeMove(e, cx),
         onResizeEnd: (cx) => this.handleFileViewerResizeEnd(cx),
         onClose: () => {
+          this.cleanupFileViewerPreview(fv);
           fv.editorState?.release?.();
           closeOverlay(props().overlay);
         },

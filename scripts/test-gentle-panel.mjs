@@ -63,10 +63,17 @@ import {
   RAIL_SECTIONS,
   RAIL_UTILITY_ACTIONS,
   buildRailBadges,
+  formatRailZoomState,
   getRailSectionMeta,
   normalizeRailSection,
   resolveRailSectionClick,
 } from "../mods/thiscloud-gentle-panel/rail/rail-model.js";
+import {
+  classifyViewerFile,
+  computeFittedImageSize,
+  formatSourceText,
+  nextImageZoomFactor,
+} from "../mods/thiscloud-gentle-panel/cards/file-viewer-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -94,14 +101,14 @@ test("layout thiscloud-herdr clones main default structure and adds gentle-shell
   assert.equal(rail?.content?.props?.view, "rail");
 });
 
-test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click toggle reducer, badges, and SVG icons", () => {
+test("rail-model maps all 8 Gentle Shell sections, 4 bottom utilities, click toggle reducer, badges, and SVG icons", () => {
   assert.deepEqual(
     RAIL_SECTIONS.map((s) => s.id),
     ["files", "changes", "todos", "agents", "stats", "integrations", "mcp", "sessions"],
   );
   assert.deepEqual(
     RAIL_UTILITY_ACTIONS.map((u) => u.id),
-    ["profiles", "providers", "usage"],
+    ["profiles", "providers", "usage", "settings"],
   );
   for (const item of [...RAIL_SECTIONS, ...RAIL_UTILITY_ACTIONS]) {
     assert.equal(fs.existsSync(path.join(REPO_ROOT, item.icon)), true, `missing icon ${item.icon}`);
@@ -163,6 +170,45 @@ test("rail-model maps all 8 Gentle Shell sections, 3 bottom utilities, click tog
     { state: "idle", activity: { active: [{ id: "call-1" }], recent: [] }, subagents: [] },
   );
   assert.deepEqual(activeToolBadges.agents, { count: 1, tone: "done" });
+});
+
+test("rail-model formats live Herdr zoom percentage and boundary flags for the Activity Rail", () => {
+  const z90 = formatRailZoomState(0.9);
+  assert.equal(z90.factor, 0.9);
+  assert.equal(z90.percent, 90);
+  assert.equal(z90.label, "90%");
+  assert.equal(z90.isDefault, false);
+  assert.equal(z90.canZoomIn, true);
+  assert.equal(z90.canZoomOut, true);
+  assert.match(z90.tooltip, /90%/);
+  assert.match(z90.tooltip, /100%/);
+
+  const z100 = formatRailZoomState(1);
+  assert.equal(z100.percent, 100);
+  assert.equal(z100.label, "100%");
+  assert.equal(z100.isDefault, true);
+  assert.equal(z100.canZoomIn, true);
+  assert.equal(z100.canZoomOut, true);
+
+  const zMin = formatRailZoomState(0.5);
+  assert.equal(zMin.percent, 50);
+  assert.equal(zMin.canZoomOut, false);
+  assert.equal(zMin.canZoomIn, true);
+
+  const zMax = formatRailZoomState(3);
+  assert.equal(zMax.percent, 300);
+  assert.equal(zMax.canZoomIn, false);
+  assert.equal(zMax.canZoomOut, true);
+
+  const fallback = formatRailZoomState(undefined);
+  assert.equal(fallback.percent, 100);
+  assert.equal(fallback.label, "100%");
+  assert.equal(fallback.isDefault, true);
+
+  const mainSource = fs.readFileSync(path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.match(mainSource, /app\.zoom_in/);
+  assert.match(mainSource, /app\.zoom_out/);
+  assert.match(mainSource, /app\.zoom_reset/);
 });
 
 test("resolveRoots returns default roots, expands ~/, ignores invalid entries and caps at 8", () => {
@@ -1383,4 +1429,105 @@ test("sessions-model.js skips synthetic <hc>/reload prompts, guards live session
 
   assert.deepEqual(clampSessionsModalSize(300, 200), { width: 620, height: 420 });
   assert.deepEqual(computeResizedSessionsModalSize({ width: 820, height: 620 }, 80, 40, "se"), { width: 900, height: 660 });
+});
+
+test("file-viewer-model classifies images/svg/markdown/html/code, fits image aspect ratio, and formats JSON/XML/JS/Markdown/Python", () => {
+  // Classification & default view mode
+  const md = classifyViewerFile("docs/AGENTS.md");
+  assert.equal(md.kind, "markdown");
+  assert.equal(md.canPreview, true);
+  assert.equal(md.canEdit, true);
+  assert.equal(md.defaultMode, "preview");
+
+  const png = classifyViewerFile("assets/hero.PNG");
+  assert.equal(png.kind, "image");
+  assert.equal(png.canPreview, true);
+  assert.equal(png.canEdit, false);
+  assert.equal(png.defaultMode, "preview");
+
+  const svgFile = classifyViewerFile("icons/logo.svg");
+  assert.equal(svgFile.kind, "svg");
+  assert.equal(svgFile.canPreview, true);
+  assert.equal(svgFile.canEdit, true);
+  assert.equal(svgFile.defaultMode, "preview");
+
+  const html = classifyViewerFile("index.html");
+  assert.equal(html.kind, "html");
+  assert.equal(html.canPreview, true);
+  assert.equal(html.canEdit, true);
+  assert.equal(html.defaultMode, "raw");
+
+  const js = classifyViewerFile("src/app.ts");
+  assert.equal(js.kind, "code");
+  assert.equal(js.canPreview, false);
+  assert.equal(js.canEdit, true);
+  assert.equal(js.defaultMode, "raw");
+
+  // Aspect-ratio-accurate image fitting & zoom stepping
+  const fitLandscape = computeFittedImageSize({
+    imageWidth: 1600,
+    imageHeight: 800,
+    viewportWidth: 800,
+    viewportHeight: 600,
+    zoomMode: "fit",
+  });
+  assert.equal(fitLandscape.width, 800);
+  assert.equal(fitLandscape.height, 400);
+
+  const fitSmall = computeFittedImageSize({
+    imageWidth: 200,
+    imageHeight: 100,
+    viewportWidth: 800,
+    viewportHeight: 600,
+    zoomMode: "fit",
+  });
+  assert.equal(fitSmall.width, 200);
+  assert.equal(fitSmall.height, 100);
+
+  const scaled = computeFittedImageSize({
+    imageWidth: 400,
+    imageHeight: 200,
+    viewportWidth: 800,
+    viewportHeight: 600,
+    zoomMode: "custom",
+    zoomFactor: 1.5,
+  });
+  assert.equal(scaled.width, 600);
+  assert.equal(scaled.height, 300);
+
+  assert.equal(nextImageZoomFactor(1, "in"), 1.25);
+  assert.equal(nextImageZoomFactor(1, "out"), 0.75);
+
+  // JSON formatting & invalid JSON safety
+  const jsonOk = formatSourceText('{"b":1,"a":[2,3]}', "json", "cfg.json");
+  assert.equal(jsonOk.ok, true);
+  assert.equal(jsonOk.changed, true);
+  assert.equal(jsonOk.text, '{\n  "b": 1,\n  "a": [\n    2,\n    3\n  ]\n}\n');
+
+  const jsonBad = formatSourceText("{bad json", "json", "cfg.json");
+  assert.equal(jsonBad.ok, false);
+  assert.match(jsonBad.error, /JSON/i);
+
+  // Brace language indentation (JS/TS/CSS)
+  const jsFmt = formatSourceText("function hi() {\nconst x = '{not a brace}';\nif (x) {\nreturn x;\n}\n}", "javascript", "a.js");
+  assert.equal(jsFmt.ok, true);
+  assert.equal(
+    jsFmt.text,
+    "function hi() {\n  const x = '{not a brace}';\n  if (x) {\n    return x;\n  }\n}\n",
+  );
+
+  // XML / HTML / SVG indentation
+  const xmlFmt = formatSourceText("<root><item id=\"1\"><name>A</name></item></root>", "xml", "doc.xml");
+  assert.equal(xmlFmt.ok, true);
+  assert.equal(xmlFmt.text, "<root>\n  <item id=\"1\">\n    <name>A</name>\n  </item>\n</root>\n");
+
+  // Markdown normalization (heading spacing, blank line collapse, trailing spaces)
+  const mdFmt = formatSourceText("##Title   \r\n\r\n\r\n\r\nLine 1  \r\nLine 2   \r\n", "markdown", "README.md");
+  assert.equal(mdFmt.ok, true);
+  assert.equal(mdFmt.text, "## Title\n\nLine 1  \nLine 2\n");
+
+  // Python preserves semantic indentation while stripping trailing spaces & CRLF
+  const pyFmt = formatSourceText("def f():  \r\n    return 1   \r\n", "python", "a.py");
+  assert.equal(pyFmt.ok, true);
+  assert.equal(pyFmt.text, "def f():\n    return 1\n");
 });
