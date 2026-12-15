@@ -274,3 +274,39 @@ test("TMH-33: install.mjs deploys bundled voice runtime preserving node_modules 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-35 Unit 4: bootstrap.mjs supports dual profiles (pi / gentle), --status --json, and manifest tracks version/commit", async () => {
+  const { parseBootstrapArgs, buildBootstrapPlan, collectUnifiedVersionInventory } = await import("./bootstrap.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-bootstrap-"));
+  try {
+    const target = path.join(tmp, "herdr");
+    const agent = path.join(tmp, "agent");
+    fs.mkdirSync(agent, { recursive: true });
+    runInstall(["--target", target, "--agent-dir", agent]);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(target, ".thiscloud-mod-herdr-manifest.json"), "utf8"));
+    assert.equal(typeof manifest.version, "string");
+    assert.equal(manifest.themes.length, 9);
+    assert.equal(fs.existsSync(path.join(target, "mods", "thiscloud-gentle-panel", "herdr-bootstrap.mjs")), true);
+
+    const inv = collectUnifiedVersionInventory(target);
+    assert.equal(inv.schema, "thiscloud.version-inventory/v1");
+    assert.equal(inv.thiscloudMod.installed, true);
+
+    const piOpts = parseBootstrapArgs(["--profile", "pi", "--with-voice", "--dry-run", "--target", target], {}, tmp);
+    const piSteps = buildBootstrapPlan(piOpts, { herdr: { installed: true }, gentleShell: { installed: false } });
+    assert.equal(piSteps.some((s) => s.id === "install-pi"), true);
+    assert.equal(piSteps.some((s) => s.id === "install-thiscloud-mod"), true);
+    assert.equal(piSteps.some((s) => s.id === "setup-voice"), true);
+
+    const gentleOpts = parseBootstrapArgs(["--profile", "gentle", "--update-mod", "--dry-run", "--target", target], {}, tmp);
+    const gentleSteps = buildBootstrapPlan(gentleOpts, { herdr: { installed: false }, gentleShell: { installed: true } });
+    assert.equal(gentleSteps.some((s) => s.id === "herdr-check"), true);
+    assert.equal(gentleSteps.some((s) => s.id === "update-mod-git"), true);
+    assert.equal(gentleSteps.some((s) => s.id === "upgrade-gentle-stack"), true);
+
+    assert.throws(() => parseBootstrapArgs(["--profile", "invalid"], {}, tmp), /--profile must be/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -1520,6 +1520,8 @@ function renderStackUpdatesPage(
     stackUpgradeLaunched = null,
     stackUpdateRun = null,
     stackUpdateLogExpanded = null,
+    versionInventory = null,
+    profileActionNotice = null,
     modalWidth = 820,
   },
   t,
@@ -1532,6 +1534,9 @@ function renderStackUpdatesPage(
     onRetryStackUpgrade,
     onOpenUpdateLog,
     onToggleUpdateLog,
+    onLaunchInstallProfile,
+    onCheckHerdrUpdates,
+    onOpenChangelog,
   },
 ) {
   const vm = buildStackUpdatesViewModel(stackUpdatesState, {
@@ -1780,6 +1785,141 @@ function renderStackUpdatesPage(
                   ? { label: "Al día", tone: "done" }
                   : { label: "Sin revisar", tone: "muted" },
           children: vm.rows.map((row, idx) => renderGentleKeyValueRow({ ...row, first: idx === 0 }, t, fonts)),
+        },
+        t,
+        fonts,
+      ),
+    )
+    // Option 2 (inside Herdr): Unified version tracker & dual install profiles
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-dual-install-card",
+          icon: "mods/thiscloud-gentle-panel/icons/layers.svg",
+          title: "Thiscloud Mod, Herdr y Perfiles de instalación",
+          subtitle: "Track unificado de versiones e instalación/actualización directa desde Herdr (Opción 2).",
+          badge: {
+            label: versionInventory?.thiscloudMod?.commit
+              ? `v${versionInventory.thiscloudMod.version} (${versionInventory.thiscloudMod.commit})`
+              : "Track activo",
+            tone: "accent",
+            mono: true,
+          },
+          children: [
+            renderGentleKeyValueRow(
+              {
+                label: "Thiscloud Mod Herdr",
+                value: versionInventory?.thiscloudMod
+                  ? `${versionInventory.thiscloudMod.version}${versionInventory.thiscloudMod.commit ? ` · ${versionInventory.thiscloudMod.commit}` : ""}`
+                  : "Consultando…",
+                mono: true,
+                badge: { label: "Instalado", tone: "done" },
+                first: true,
+              },
+              t,
+              fonts,
+            ),
+            renderGentleKeyValueRow(
+              {
+                label: "Herdr Desktop",
+                value: versionInventory?.herdr?.version ?? "Detectando…",
+                mono: true,
+                badge: versionInventory?.herdr?.installed ? { label: "Activo", tone: "done" } : null,
+              },
+              t,
+              fonts,
+            ),
+            renderGentleKeyValueRow(
+              {
+                label: "Pi standalone",
+                value: versionInventory?.pi?.version ?? "No instalado",
+                mono: true,
+                badge: versionInventory?.pi?.installed
+                  ? { label: "Disponible", tone: "done" }
+                  : { label: "Opcional", tone: "muted" },
+              },
+              t,
+              fonts,
+            ),
+            renderGentleKeyValueRow(
+              {
+                label: "Voz offline integrada",
+                value: versionInventory?.thiscloudMod?.voiceReady
+                  ? "Parakeet CPU + PvRecorder listos"
+                  : "Ejecutá npm run setup:voice",
+                mono: false,
+                badge: versionInventory?.thiscloudMod?.voiceReady
+                  ? { label: "Lista", tone: "done" }
+                  : { label: "Pendiente", tone: "warning" },
+              },
+              t,
+              fonts,
+            ),
+            h_flex()
+              .w_full()
+              .pt(4)
+              .gap(8)
+              .flex_wrap()
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-install-profile-pi",
+                    label: "Instalar / actualizar: Thiscloud Mod + Pi",
+                    onClick: (_e, cx) => onLaunchInstallProfile?.("pi", cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-install-profile-gentle",
+                    label: "Instalar / actualizar: Thiscloud Mod + Gentle Stack",
+                    tone: "accent",
+                    onClick: (_e, cx) => onLaunchInstallProfile?.("gentle", cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-update-herdr-btn",
+                    label: "Actualizar Herdr",
+                    onClick: (_e, cx) => onCheckHerdrUpdates?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-open-changelog-btn",
+                    label: "Ver Novedades (Changelog)",
+                    onClick: (_e, cx) => onOpenChangelog?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              ),
+            ...(profileActionNotice
+              ? [
+                  div()
+                    .px(10)
+                    .py(7)
+                    .rounded(8)
+                    .border(1)
+                    .border_color(doneColor)
+                    .bg(t.raised ?? t.chrome)
+                    .text_size(11.5)
+                    .text_color(doneColor)
+                    .child(profileActionNotice),
+                ]
+              : []),
+          ],
         },
         t,
         fonts,
@@ -2100,6 +2240,9 @@ export function renderSettingsModal(
     onRetryStackUpgrade,
     onOpenUpdateLog,
     onToggleUpdateLog,
+    onLaunchInstallProfile,
+    onCheckHerdrUpdates,
+    onOpenChangelog,
     onSelectChangelogProduct,
     onRefreshChangelog,
     onOpenHerdrWhatsNew,
@@ -2180,6 +2323,8 @@ export function renderSettingsModal(
         stackUpgradeLaunched: state?.stackUpgradeLaunched ?? null,
         stackUpdateRun: state?.stackUpdateRun ?? null,
         stackUpdateLogExpanded: state?.stackUpdateLogExpanded ?? null,
+        versionInventory: state?.versionInventory ?? null,
+        profileActionNotice: state?.profileActionNotice ?? null,
         modalWidth: state?.width ?? 820,
       },
       t,
@@ -2192,6 +2337,9 @@ export function renderSettingsModal(
         onRetryStackUpgrade,
         onOpenUpdateLog,
         onToggleUpdateLog,
+        onLaunchInstallProfile,
+        onCheckHerdrUpdates,
+        onOpenChangelog,
       },
     );
   } else if (meta.item.id === "updates.changelog") {

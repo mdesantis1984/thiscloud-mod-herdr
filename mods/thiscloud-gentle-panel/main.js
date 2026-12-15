@@ -1216,6 +1216,8 @@ export default class ThiscloudGentlePanel extends View {
         changelogLoading: false,
         changelogError: null,
         herdrVersion: null,
+        versionInventory: null,
+        profileActionNotice: null,
         focus: cx.focus_handle(),
         ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.settings),
         restoreSize: null,
@@ -2442,6 +2444,42 @@ export default class ThiscloudGentlePanel extends View {
       }
       innerCx.notify();
     });
+  }
+
+  loadVersionInventory(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const scriptPath = `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
+        const res = await exec("node", [scriptPath, "--status", "--json", "--target", appHome()], { timeoutMs: 8000 }).catch(() => null);
+        if (res?.code === 0 && res.stdout && this.settingsModal) {
+          const inv = JSON.parse(res.stdout);
+          this.settingsModal.versionInventory = inv;
+          if (inv?.herdr?.version) this.settingsModal.herdrVersion = inv.herdr.version;
+          innerCx.notify();
+        }
+      } catch {
+        // Ignore probe failures cleanly.
+      }
+    });
+  }
+
+  handleLaunchInstallProfile(profile, cx) {
+    const sm = this.settingsModal;
+    if (!sm || (profile !== "pi" && profile !== "gentle")) return;
+    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
+    const scriptPath = repoRoot
+      ? `${repoRoot}/scripts/bootstrap.mjs`
+      : `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
+    const argv = ["node", scriptPath, "--profile", profile, "--update-mod", "--target", appHome()];
+    if (repoRoot) argv.push("--repo-root", repoRoot);
+    run("tab.new", {
+      name: profile === "pi" ? "Instalar Thiscloud + Pi" : "Instalar Thiscloud + Gentle",
+      argv,
+    });
+    sm.profileActionNotice = `Pestaña abierta para instalar/actualizar el perfil «${profile === "pi" ? "Thiscloud Mod + Pi" : "Thiscloud Mod + Gentle Stack"}».`;
+    cx.notify();
   }
 
   loadProductChangelog(productId, cx, { force = false } = {}) {
@@ -7967,14 +8005,16 @@ export default class ThiscloudGentlePanel extends View {
           stackUpgradeLaunched: sm.stackUpgradeLaunched,
           stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun,
           stackUpdateLogExpanded: sm.stackUpdateLogExpanded,
+          versionInventory: sm.versionInventory ?? null,
+          profileActionNotice: sm.profileActionNotice ?? null,
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           installedVersions: {
-            "thiscloud-mod": "0.6.0-next",
-            "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleShellVersion ?? null,
-            "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleAiVersion ?? null,
-            engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.engramVersion ?? null,
-            pi: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.piVersion ?? null,
-            herdr: sm.herdrVersion ?? null,
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.0-next",
+            "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
+            "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
+            engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
+            pi: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.piVersion ?? sm.versionInventory?.pi?.version ?? null,
+            herdr: sm.herdrVersion ?? sm.versionInventory?.herdr?.version ?? null,
           },
           remoteChangelogs: sm.remoteChangelogs ?? {},
           changelogLoading: Boolean(sm.changelogLoading),
@@ -8016,10 +8056,12 @@ export default class ThiscloudGentlePanel extends View {
             sm.stackUpgradePending = null;
             if (pageId === "updates.stack") {
               this.pollStackUpdateRun(innerCx);
+              this.loadVersionInventory(innerCx);
               if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
                 this.checkStackUpdates(innerCx, { force: true });
               }
             } else if (pageId === "updates.changelog") {
+              this.loadVersionInventory(innerCx);
               this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
             }
             innerCx.notify();
@@ -8053,7 +8095,18 @@ export default class ThiscloudGentlePanel extends View {
           onZoomIn: (innerCx) => { run("app.zoom_in"); innerCx.notify(); },
           onFontSizeDecrease: (innerCx) => this.handleAdjustTerminalFontSize(-1, innerCx),
           onFontSizeIncrease: (innerCx) => this.handleAdjustTerminalFontSize(1, innerCx),
-          onCheckStackUpdates: (innerCx) => this.checkStackUpdates(innerCx, { force: true }),
+          onCheckStackUpdates: (innerCx) => {
+            this.loadVersionInventory(innerCx);
+            this.checkStackUpdates(innerCx, { force: true });
+          },
+          onLaunchInstallProfile: (profile, innerCx) => this.handleLaunchInstallProfile(profile, innerCx),
+          onCheckHerdrUpdates: () => run("app.check_updates"),
+          onOpenChangelog: (innerCx) => {
+            sm.activePage = "updates.changelog";
+            this.loadVersionInventory(innerCx);
+            this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
+            innerCx.notify();
+          },
           onSelectChangelogProduct: (prodId, innerCx) => {
             sm.changelogProductId = prodId;
             this.loadProductChangelog(prodId, innerCx);

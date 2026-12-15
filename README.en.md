@@ -21,10 +21,10 @@ Running Pi coding agents in a terminal usually forces a tradeoff between TUI spe
 
 | Dimension | Current status |
 | --- | --- |
-| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel` and `thiscloud-tabs` mods, `rosefall-pink` theme, Gentle Shell Pi + vanilla Pi support, Pi extensions (`tui-sync`, `mcp`, `transcribe`, `voice`), structured Gentle stack updater, and `scripts/setup-voice.mjs`. |
-| **Verified** | `npm run check` (`146/146` unit tests + Markdown link validation), `herdr-app check` on both mods, live isolated `Xvfb` UI verification, and AppSec gate (LabSecurity: 0 blocking, 0 secrets). |
+| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel` and `thiscloud-tabs` mods, 9 live Gentle GPUI theme presets (`Import`/`Export JSON`), composer upward quick menu, Typography Reading Desk, Gentle Shell Pi + vanilla Pi support, Pi extensions (`tui-sync`, `mcp`, `transcribe`, `voice`), reconstructed changelog (`CHANGELOG.md` + Thiscloud Center style What's New UI), and dual installer (`bootstrap.mjs` + in-Herdr profiles). |
+| **Verified** | `npm run check` (`150+` unit tests + Markdown link validation), `herdr-app check` on both mods, live isolated `Xvfb` UI verification, and AppSec gate (LabSecurity: 0 blocking, 0 secrets). |
 | **Published** | Integration branch `develop` (`package.json` `0.5.0`). Promotion to `main` and public release tag pending final sign-off. |
-| **Planned** | Additional theme presets and an in-app theme switcher (currently ships `rosefall-pink` only). |
+| **Planned** | Official release promotion to `main` and flipping repository visibility to public. |
 
 ## Quick proof
 
@@ -37,9 +37,14 @@ cd thiscloud-mod-herdr
 # 1. Verify tests and local Markdown links
 npm run check
 
-# 2. Install mods, layout, theme, and Pi extensions (auto-discovers ~/.gentle-shell/* and ~/.pi/agent)
+# 2. Option 1 (full bootstrap): pick vanilla Pi or Gentle Stack
+npm run bootstrap -- --profile pi --with-voice      # Herdr + Thiscloud Mod + Pi
+npm run bootstrap -- --profile gentle --with-voice  # Herdr + Thiscloud Mod + Gentle Stack
+
+# Or install only the mod on an existing Herdr (Option 2 is also available inside Settings → Updates)
 npm run install:herdr
 node scripts/install.mjs --status
+npm run bootstrap -- --status
 
 # 3. Verify Herdr loads both mods cleanly
 herdr-app check ~/.config/herdr-app/mods/thiscloud-gentle-panel
@@ -116,9 +121,9 @@ Use the local skill at skill/thiscloud-mod-herdr/SKILL.md to install Thiscloud M
 
 ## Capabilities & limits
 
-- **Included**: native GPUI composer with animated 3D mascot + multi-agent rotation and count badge, persistent prompt history, `/`/`@`/`!` autocomplete, media attachments (`Image`, `Audio`, `Video`) with local `faster-whisper` transcription (auto CPU/GPU), right activity rail (`Files`, `Changes`, `To Do`, `Agents`, `Stats`, `Integrations`, `MCP Servers`, `Sessions`), floating modals (`Profiles`, `Providers`, `Usage`, `Settings`), and offline dictation with live spectral waveform.
+- **Included**: native GPUI composer with animated 3D mascot + multi-agent rotation and count badge, upward quick-actions dropdown (`Nueva sesión`, `Recargar`, `Configuración`, `Salir`), 9 live Gentle GPUI theme presets with live accent editor and JSON Import/Export, Typography Reading Desk, Thiscloud Center style Changelog ([`CHANGELOG.md`](CHANGELOG.md)), persistent prompt history, `/`/`@`/`!` autocomplete, media attachments (`Image`, `Audio`, `Video`) with local `faster-whisper` transcription, 8-section activity rail, floating modals, and offline dictation with live spectral waveform.
 - **Explicit limits**:
-  - Ships only the `rosefall-pink` theme today (no multi-theme picker yet).
+  - Live themes use native Herdr `app.theme` without GPU blur or 60fps animated scenes to keep memory and CPU usage minimal.
   - UI copy is written in Rioplatense Spanish; code identifiers and tests are in English.
   - ASR model weights (`Parakeet` ~641 MB, `faster-whisper`) are not stored in Git and are downloaded locally on demand via `npm run setup:voice` or attachment transcription.
   - Cgroup memory isolation (`systemd-run --slice=pi-voice.slice`) applies on Linux with `systemd --user`; non-systemd environments fall back cleanly to direct Node execution.

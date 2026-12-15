@@ -21,10 +21,10 @@ Usar agentes Pi en terminal suele obligarte a elegir entre productividad en TUI 
 
 | Dimensión | Estado actual |
 | --- | --- |
-| **Implementado** | Layout `thiscloud-herdr`, mods `thiscloud-gentle-panel` y `thiscloud-tabs`, tema `rosefall-pink`, soporte Gentle Shell Pi + Pi puro, extensiones Pi (`tui-sync`, `mcp`, `transcribe`, `voice`), actualizador estructurado del stack Gentle y `scripts/setup-voice.mjs`. |
-| **Verificado** | `npm run check` (`146/146` tests unitarios + validación de enlaces Markdown), `herdr-app check` sobre ambos mods, pruebas visuales en instancia aislada `Xvfb`, y gate AppSec (LabSecurity: 0 bloqueantes, 0 secretos). |
+| **Implementado** | Layout `thiscloud-herdr`, mods `thiscloud-gentle-panel` y `thiscloud-tabs`, 9 presets de temas live estilo Gentle GPUI (`Importar`/`Exportar JSON`), menú rápido del composer, Mesa de lectura, soporte Gentle Shell Pi + Pi puro, extensiones Pi (`tui-sync`, `mcp`, `transcribe`, `voice`), changelog reconstruido (`CHANGELOG.md` + Novedades estilo Thiscloud Center) e instalación dual (`bootstrap.mjs` + dentro de Herdr). |
+| **Verificado** | `npm run check` (`150+` tests unitarios + validación de enlaces Markdown), `herdr-app check` sobre ambos mods, pruebas visuales en instancia aislada `Xvfb`, y gate AppSec (LabSecurity: 0 bloqueantes, 0 secretos). |
 | **Publicado** | Rama de integración `develop` (`package.json` `0.5.0`). Promoción a `main` y tag de release público pendientes de confirmación final. |
-| **Pendiente** | Múltiples presets de tema adicionales y selector de tema dentro de la app (hoy se distribuye únicamente `rosefall-pink`). |
+| **Pendiente** | Publicación de release oficial en `main` y apertura de visibilidad pública del repositorio. |
 
 ## Prueba rápida
 
@@ -37,9 +37,14 @@ cd thiscloud-mod-herdr
 # 1. Validar tests y documentación
 npm run check
 
-# 2. Instalar mods, layout, tema y extensiones (multi-home: ~/.gentle-shell/* y ~/.pi/agent)
+# 2. Opción 1 (bootstrap completo): elegí Pi puro o Gentle Stack
+npm run bootstrap -- --profile pi --with-voice      # Herdr + Thiscloud Mod + Pi
+npm run bootstrap -- --profile gentle --with-voice  # Herdr + Thiscloud Mod + Gentle Stack
+
+# O instalá solo el mod sobre un Herdr existente (Opción 2 también disponible dentro de Configuración → Actualizaciones)
 npm run install:herdr
 node scripts/install.mjs --status
+npm run bootstrap -- --status
 
 # 3. Verificar carga y render en Herdr
 herdr-app check ~/.config/herdr-app/mods/thiscloud-gentle-panel
@@ -116,9 +121,9 @@ Usa el skill local en skill/thiscloud-mod-herdr/SKILL.md para instalar Thiscloud
 
 ## Capacidades y límites
 
-- **Incluye**: composer nativo con avatar animado y rotación multi-agente + contador numérico, historial persistente de prompts, autocompletado `/`/`@`/`!`, adjuntos (`Imagen`, `Audio`, `Video`) con transcripción local `faster-whisper` (CPU/GPU automático), panel lateral (`Archivos`, `Cambios`, `To Do`, `Agentes`, `Estadísticas`, `Integraciones`, `MCP Servers`, `Sesiones`), modales flotantes (`Perfiles`, `Proveedores`, `Uso`, `Configuración`) y dictado offline con onda espectral.
+- **Incluye**: composer nativo con avatar animado y rotación multi-agente + contador numérico, menú desplegable hacia arriba (`Nueva sesión`, `Recargar`, `Configuración`, `Salir`), 9 temas live estilo Gentle GPUI con editor de acento e Importar/Exportar JSON, Mesa de lectura en Tipografía, Novedades/Changelog estilo Thiscloud Center ([`CHANGELOG.md`](CHANGELOG.md)), historial persistente de prompts, autocompletado `/`/`@`/`!`, adjuntos (`Imagen`, `Audio`, `Video`) con transcripción local `faster-whisper`, panel lateral de 8 secciones, modales flotantes y dictado offline con onda espectral.
 - **Límites explícitos**:
-  - Solo incluye el tema `rosefall-pink` (no hay selector multi-tema todavía).
+  - Los temas en vivo usan `app.theme` nativo de Herdr sin blur GPU ni fondos animados 60 fps para preservar memoria y rendimiento.
   - La interfaz está escrita en español rioplatense; los archivos de código y tests están en inglés.
   - Los pesos de modelos ASR (`Parakeet` ~641 MB, `faster-whisper`) no se versionan en Git: se descargan localmente bajo demanda mediante `npm run setup:voice` o al transcribir un adjunto.
   - El aislamiento por cgroup (`systemd-run --slice=pi-voice.slice`) aplica en Linux con `systemd --user`; en otros entornos el bridge cae limpiamente a ejecución directa de Node.

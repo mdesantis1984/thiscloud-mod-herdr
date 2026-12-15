@@ -13,6 +13,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "bootstrap": "node scripts/bootstrap.mjs",
     "docs:check": "node scripts/check-docs.mjs",
     "install:herdr": "node scripts/install.mjs",
     "setup:voice": "node scripts/setup-voice.mjs",
