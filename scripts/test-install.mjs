@@ -37,6 +37,7 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/transcribe/herdr-transcribe.py")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/cards/todos-view.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-mcp.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-transcribe/herdr-transcribe.py")), true);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-transcribe/runner.mjs")), true);
     assert.equal(fs.readFileSync(path.join(tmp, "layouts/main.json"), "utf8"), '{"shipped":true}\n');
@@ -50,6 +51,7 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs")), false);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel")), false);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-tui-sync.js")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-mcp.js")), false);
     assert.equal(fs.existsSync(path.join(tmp, "agent/extensions/thiscloud-herdr-transcribe")), false);
     assert.equal(fs.readFileSync(path.join(tmp, "layouts/main.json"), "utf8"), '{"shipped":true}\n');
   } finally {
@@ -192,6 +194,34 @@ test("install.mjs merges layout:thiscloud-herdr F8 voice binding into keys.json 
     assert.equal(afterUninstall["layout:thiscloud-herdr"]?.f8, undefined);
     assert.equal(afterUninstall["layout:thiscloud-herdr"]["alt-x"], "custom.action");
     assert.equal(afterUninstall.global.f2, "tab.rename");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install.mjs safely adds -builtin:mcp to existing agent settings.json and removes it on --uninstall without overriding explicit +builtin:mcp", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-mcp-optout-"));
+  try {
+    const agentA = path.join(tmp, "agent-a");
+    const agentB = path.join(tmp, "agent-b");
+    fs.mkdirSync(agentA, { recursive: true });
+    fs.mkdirSync(agentB, { recursive: true });
+    const settingsA = path.join(agentA, "settings.json");
+    const settingsB = path.join(agentB, "settings.json");
+    fs.writeFileSync(settingsA, JSON.stringify({ extensions: ["-builtin:codemode"] }, null, 2) + "\n");
+    fs.writeFileSync(settingsB, JSON.stringify({ extensions: ["+builtin:mcp"] }, null, 2) + "\n");
+
+    runInstall(["--target", path.join(tmp, "herdr"), "--agent-dir", agentA, "--agent-dir", agentB]);
+    const parsedA = JSON.parse(fs.readFileSync(settingsA, "utf8"));
+    const parsedB = JSON.parse(fs.readFileSync(settingsB, "utf8"));
+    assert.deepEqual(parsedA.extensions, ["-builtin:codemode", "-builtin:mcp"]);
+    assert.deepEqual(parsedB.extensions, ["+builtin:mcp"]);
+
+    runInstall(["--uninstall", "--target", path.join(tmp, "herdr"), "--agent-dir", agentA, "--agent-dir", agentB]);
+    const afterA = JSON.parse(fs.readFileSync(settingsA, "utf8"));
+    const afterB = JSON.parse(fs.readFileSync(settingsB, "utf8"));
+    assert.deepEqual(afterA.extensions, ["-builtin:codemode"]);
+    assert.deepEqual(afterB.extensions, ["+builtin:mcp"]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

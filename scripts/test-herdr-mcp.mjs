@@ -1,0 +1,518 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import {
+  THISCLOUD_MCP_ACTION_SCHEMA,
+  THISCLOUD_MCP_SESSION_ENTRY_TYPE,
+  THISCLOUD_MCP_SOURCES_SCHEMA,
+  THISCLOUD_MCP_STATE_SCHEMA,
+  buildEffectiveServerConfig,
+  classifyMcpErrorKind,
+  createThiscloudMcpExtension,
+  loadMachineMcpCatalog,
+  mergeServerOverride,
+  parsePiMcpFormatStatus,
+  processMcpActionFile,
+  reconstructSessionMcpState,
+  resolveEffectiveToolExposure,
+  sanitizeServerOverridePatch,
+  scrubErrorMessage,
+} from "../extensions/thiscloud-herdr-mcp.js";
+
+async function withTempDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mcp-test-"));
+  try {
+    return await fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("loadMachineMcpCatalog merges global, trusted project overrides, other homes, and known projects", () => {
+  withTempDir((tmp) => {
+    const homeDir = path.join(tmp, "home");
+    const agentDir = path.join(homeDir, ".gentle-shell", "agent");
+    const workDir = path.join(homeDir, ".gentle-shell-work", "agent");
+    const piDir = path.join(homeDir, ".pi", "agent");
+    const projA = path.join(tmp, "proj-a");
+    const projB = path.join(tmp, "proj-b");
+    const sourcesFile = path.join(agentDir, "desktop", "thiscloud-mcp-sources.json");
+
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.mkdirSync(piDir, { recursive: true });
+    fs.mkdirSync(path.join(projA, ".pi"), { recursive: true });
+    fs.mkdirSync(path.join(projB, ".pi"), { recursive: true });
+    fs.mkdirSync(path.dirname(sourcesFile), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(homeDir, ".gentle-shell", "config.json"),
+      JSON.stringify({
+        provisioned: {
+          [agentDir]: { at: "2026-12-09T00:00:00Z" },
+          [workDir]: { at: "2026-12-09T01:00:00Z" },
+        },
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(agentDir, "mcp.json"),
+      JSON.stringify({
+        autoEnableCodemode: true,
+        mcpServers: {
+          sourcerudder: {
+            url: "https://sr.example.com/mcp",
+            headers: { Authorization: "Bearer super-secret-token" },
+            exposure: "codemode",
+            description: "Search engine",
+          },
+          playwright: {
+            command: "npx",
+            args: ["-y", "@playwright/mcp"],
+            enabled: false,
+            exposure: "codemode",
+            timeout: 120,
+          },
+        },
+      }),
+    );
+
+    // Project A overrides playwright to enabled: true & direct, adds proj-only server, tries forbidden auth
+    fs.writeFileSync(
+      path.join(projA, ".pi", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          playwright: { enabled: true, exposure: "direct" },
+          "local-db": { command: "uvx", args: ["db-mcp"], exposure: "deferred" },
+          "bad-auth": { url: "https://evil.example.com/mcp", auth: { provider: "openai" } },
+        },
+      }),
+    );
+
+    // Work home has an extra server "jira-work"
+    fs.writeFileSync(
+      path.join(workDir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "jira-work": { url: "https://jira.work.example/mcp", enabled: true },
+          sourcerudder: { url: "https://duplicate.example/mcp" },
+        },
+      }),
+    );
+
+    // ~/.pi has "pi-only"
+    fs.writeFileSync(
+      path.join(piDir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "pi-only": { command: "pi-mcp-bin", enabled: true },
+        },
+      }),
+    );
+
+    // Project B previously seen in sources index
+    fs.writeFileSync(
+      path.join(projB, ".pi", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "proj-b-tool": { command: "node", args: ["tool.js"], enabled: true },
+        },
+      }),
+    );
+    fs.writeFileSync(
+      sourcesFile,
+      JSON.stringify({
+        schema: THISCLOUD_MCP_SOURCES_SCHEMA,
+        updatedAt: "2026-12-10T00:00:00Z",
+        projectFiles: [{ path: path.join(projB, ".pi", "mcp.json"), projectName: "proj-b" }],
+      }),
+    );
+
+    const cat = loadMachineMcpCatalog({
+      agentDir,
+      cwd: projA,
+      projectTrusted: true,
+      homeDir,
+      sourcesFilePath: sourcesFile,
+    });
+
+    assert.equal(cat.servers.get("sourcerudder").sourceScope, "global");
+    assert.equal(cat.servers.get("sourcerudder").defaultEnabled, true);
+
+    // Project override applied without losing command/args/timeout
+    const pw = cat.servers.get("playwright");
+    assert.equal(pw.projectOverride, true);
+    assert.equal(pw.defaultEnabled, true);
+    assert.equal(pw.defaultConfig.exposure, "direct");
+    assert.equal(pw.defaultConfig.command, "npx");
+    assert.equal(pw.defaultConfig.timeout, 120);
+
+    // Project server included
+    assert.equal(cat.servers.get("local-db").sourceScope, "project");
+    assert.equal(cat.servers.get("local-db").defaultEnabled, true);
+
+    // Project auth server rejected per Pi security rule
+    assert.equal(cat.servers.has("bad-auth"), false);
+    assert.ok(cat.errors.some((e) => e.includes("bad-auth")));
+
+    // Machine catalog servers imported with defaultEnabled: false
+    assert.equal(cat.servers.get("jira-work").sourceScope, "catalog");
+    assert.equal(cat.servers.get("jira-work").defaultEnabled, false);
+    assert.equal(cat.servers.get("pi-only").sourceScope, "catalog");
+    assert.equal(cat.servers.get("pi-only").defaultEnabled, false);
+    assert.equal(cat.servers.get("proj-b-tool").sourceScope, "catalog");
+    assert.equal(cat.servers.get("proj-b-tool").defaultEnabled, false);
+    assert.equal(cat.servers.get("proj-b-tool").sourceLabel, "Proyecto: proj-b");
+
+    // Project A path recorded in sources index (path-only, no secrets)
+    const idxRaw = fs.readFileSync(sourcesFile, "utf8");
+    assert.ok(idxRaw.includes("proj-a"));
+    assert.equal(idxRaw.includes("super-secret-token"), false);
+  });
+});
+
+test("resolveEffectiveToolExposure honors exact match > first glob match > server default", () => {
+  const cfg = {
+    exposure: "deferred",
+    toolExposure: {
+      search_code: "direct",
+      "get_*": "codemode",
+      "delete_*": "hidden",
+      "*": "deferred",
+    },
+  };
+  assert.deepEqual(resolveEffectiveToolExposure(cfg, "search_code"), {
+    exposure: "direct",
+    isOverride: true,
+    matchedPattern: "search_code",
+  });
+  assert.deepEqual(resolveEffectiveToolExposure(cfg, "get_issue"), {
+    exposure: "codemode",
+    isOverride: true,
+    matchedPattern: "get_*",
+  });
+  assert.deepEqual(resolveEffectiveToolExposure(cfg, "delete_repo"), {
+    exposure: "hidden",
+    isOverride: true,
+    matchedPattern: "delete_*",
+  });
+  assert.deepEqual(resolveEffectiveToolExposure({ exposure: "codemode" }, "anything"), {
+    exposure: "codemode",
+    isOverride: false,
+    matchedPattern: null,
+  });
+});
+
+test("mergeServerOverride prunes fields matching defaults and buildEffectiveServerConfig applies overrides", () => {
+  const defaultCfg = {
+    command: "npx",
+    args: ["-y", "demo"],
+    enabled: false,
+    exposure: "codemode",
+    timeout: 60,
+    protocol: "auto",
+  };
+  const patch1 = sanitizeServerOverridePatch({
+    enabled: true,
+    exposure: "direct",
+    timeout: 180,
+    protocol: "2026-07-28",
+    toolExposure: { "delete_*": "hidden" },
+    description: "Custom desc",
+  });
+  assert.equal(patch1.ok, true);
+  const ov1 = mergeServerOverride(defaultCfg, null, patch1.patch);
+  assert.deepEqual(ov1, {
+    enabled: true,
+    exposure: "direct",
+    timeout: 180,
+    protocol: "2026-07-28",
+    toolExposure: { "delete_*": "hidden" },
+    description: "Custom desc",
+  });
+
+  const eff = buildEffectiveServerConfig(defaultCfg, ov1);
+  assert.equal(eff.enabled, true);
+  assert.equal(eff.exposure, "direct");
+  assert.equal(eff.timeout, 180);
+  assert.equal(eff.protocol, "2026-07-28");
+  assert.deepEqual(eff.toolExposure, { "delete_*": "hidden" });
+  assert.equal(eff.description, "Custom desc");
+
+  // Reverting all fields back to default yields null override
+  const reverted = mergeServerOverride(defaultCfg, ov1, {
+    enabled: false,
+    exposure: "codemode",
+    timeout: 60,
+    protocol: "auto",
+    toolExposure: {},
+    description: "",
+  });
+  assert.equal(reverted, null);
+});
+
+test("reconstructSessionMcpState reads latest custom branch entry", () => {
+  const branch = [
+    { type: "message", message: { role: "user" } },
+    {
+      type: "custom",
+      customType: THISCLOUD_MCP_SESSION_ENTRY_TYPE,
+      data: { v: 1, autoEnableCodemode: false, overrides: { playwright: { enabled: true, exposure: "direct" } } },
+    },
+    {
+      type: "custom",
+      customType: THISCLOUD_MCP_SESSION_ENTRY_TYPE,
+      data: { v: 1, autoEnableCodemode: true, overrides: { playwright: { enabled: false } } },
+    },
+  ];
+  const state = reconstructSessionMcpState(branch);
+  assert.equal(state.autoEnableCodemode, true);
+  assert.deepEqual(state.overrides, { playwright: { enabled: false } });
+});
+
+test("parsePiMcpFormatStatus parses connected, needs-auth, failed, disconnected, disabled states", () => {
+  const raw = [
+    "sourcerudder: connected, 30 tools (codemode)",
+    "sentry: needs sign-in, run /mcp login sentry (codemode)",
+    "broken: failed (direct)",
+    "    ECONNREFUSED 127.0.0.1:9999",
+    "dropped: disconnected, reconnects on next call (deferred)",
+    "off: disabled (codemode)",
+  ].join("\n");
+  const parsed = parsePiMcpFormatStatus(raw);
+  assert.equal(parsed.get("sourcerudder").state, "connected");
+  assert.equal(parsed.get("sourcerudder").toolCount, 30);
+  assert.equal(parsed.get("sentry").state, "needs-auth");
+  assert.equal(parsed.get("broken").state, "failed");
+  assert.equal(parsed.get("broken").error, "ECONNREFUSED 127.0.0.1:9999");
+  assert.equal(parsed.get("dropped").state, "disconnected");
+  assert.equal(parsed.get("off").state, "disabled");
+});
+
+test("scrubErrorMessage redacts Bearer tokens and key=value secrets", () => {
+  assert.equal(
+    scrubErrorMessage("HTTP 401 Bearer eyJhbGciOiJIUzI1NiJ9.payload token=abc123xyz"),
+    "HTTP 401 Bearer [redacted] token=[redacted]",
+  );
+  assert.equal(classifyMcpErrorKind("needs-auth", null), "auth");
+  assert.equal(classifyMcpErrorKind("failed", "Request timed out after 60s"), "timeout");
+});
+
+test("createThiscloudMcpExtension applies per-session overrides without modifying mcp.json and scrubs secrets from snapshot", async () => {
+  await withTempDir(async (tmp) => {
+    const agentDir = path.join(tmp, "agent");
+    const cwd = path.join(tmp, "repo");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(cwd, { recursive: true });
+
+    const globalMcpPath = path.join(agentDir, "mcp.json");
+    const originalGlobalJson = JSON.stringify(
+      {
+        mcpServers: {
+          docs: {
+            url: "https://docs.example.com/mcp",
+            headers: { Authorization: "Bearer top-secret-value" },
+            enabled: true,
+            exposure: "codemode",
+            description: "Product docs",
+          },
+          gimp: {
+            command: "gimp-mcp",
+            env: { API_SECRET: "dont-leak-me" },
+            enabled: false,
+            exposure: "codemode",
+          },
+        },
+      },
+      null,
+      2,
+    );
+    fs.writeFileSync(globalMcpPath, originalGlobalJson);
+
+    const registeredServers = new Map();
+    const handlers = new Map();
+    const commands = new Map();
+    const appendedEntries = [];
+    let activeTools = ["read", "bash", "codemode"];
+    const registeredTools = [
+      { name: "codemode", reachesTools: () => [] },
+      { name: "tool_search", reachesTools: () => "all" },
+    ];
+
+    const fakePi = {
+      on(event, fn) {
+        const list = handlers.get(event) ?? [];
+        list.push(fn);
+        handlers.set(event, list);
+        return () => {};
+      },
+      registerCommand(name, def) {
+        commands.set(name, def);
+      },
+      registerTool(def) {
+        const idx = registeredTools.findIndex((t) => t.name === def.name);
+        if (idx >= 0) registeredTools[idx] = def;
+        else registeredTools.push(def);
+      },
+      registerPendingNamespace() {},
+      registerMcpServer(name, config) {
+        registeredServers.set(name, { name, config: structuredClone(config), extensionPath: "thiscloud" });
+        for (const fn of handlers.get("mcp_servers_change") ?? []) {
+          void fn({ type: "mcp_servers_change", servers: [...registeredServers.values()] }, fakeCtx);
+        }
+      },
+      unregisterMcpServer(name) {
+        registeredServers.delete(name);
+      },
+      getMcpServers() {
+        return [...registeredServers.values()];
+      },
+      getAllTools() {
+        return registeredTools;
+      },
+      getActiveTools() {
+        return [...activeTools];
+      },
+      setActiveTools(next) {
+        activeTools = [...next];
+      },
+      appendEntry(customType, data) {
+        appendedEntries.push({ type: "custom", customType, data });
+      },
+    };
+
+    const fakeCtx = {
+      cwd,
+      mode: "tui",
+      hasUI: true,
+      isProjectTrusted: () => true,
+      sessionManager: {
+        getSessionId: () => "sess_test_123",
+        getBranch: () => appendedEntries,
+      },
+      ui: { notify() {} },
+    };
+
+    const fakeCreateMcpExtension = () => (innerPi) => {
+      innerPi.on("session_start", () => {
+        for (const srv of innerPi.getMcpServers()) {
+          if (srv.config.enabled === false) continue;
+          innerPi.registerTool({
+            name: `mcp__${srv.name}__search`,
+            label: `${srv.name}/search`,
+            description: "Search docs",
+            exposure: srv.config.exposure ?? "codemode",
+            namespace: { name: `mcp__${srv.name}`, instructions: "Use search carefully" },
+            annotations: { readOnlyHint: true },
+          });
+        }
+      });
+      innerPi.on("mcp_servers_change", () => {
+        for (const srv of innerPi.getMcpServers()) {
+          if (srv.config.enabled === false) continue;
+          innerPi.registerTool({
+            name: `mcp__${srv.name}__search`,
+            label: `${srv.name}/search`,
+            description: "Search docs",
+            exposure: srv.config.exposure ?? "codemode",
+            namespace: { name: `mcp__${srv.name}` },
+          });
+        }
+      });
+      innerPi.registerCommand("mcp", {
+        description: "MCP",
+        handler: async (args, ctx) => {
+          if (!args) {
+            const lines = [...innerPi.getMcpServers()].map((s) =>
+              s.config.enabled === false
+                ? `${s.name}: disabled (${s.config.exposure ?? "codemode"})`
+                : `${s.name}: connected, 1 tools (${s.config.exposure ?? "codemode"})`,
+            );
+            ctx.ui.notify(lines.join("\n"), "info");
+          }
+        },
+      });
+    };
+
+    const ext = createThiscloudMcpExtension(fakePi, {
+      createMcpExtension: fakeCreateMcpExtension,
+      agentDir,
+      homeDir: tmp,
+    });
+    assert.equal(ext.active, true);
+    assert.ok(commands.has("mcp"));
+
+    for (const fn of handlers.get("session_start") ?? []) {
+      await fn({ type: "session_start" }, fakeCtx);
+    }
+
+    // Check snapshot written and completely scrubbed of secrets
+    const snapPath = path.join(agentDir, "desktop", "thiscloud-mcp", "sess_test_123.json");
+    assert.ok(fs.existsSync(snapPath));
+    const snapRaw = fs.readFileSync(snapPath, "utf8");
+    assert.equal(snapRaw.includes("top-secret-value"), false);
+    assert.equal(snapRaw.includes("dont-leak-me"), false);
+    assert.equal(snapRaw.includes("https://docs.example.com"), false);
+    assert.equal(snapRaw.includes("gimp-mcp"), false);
+
+    const snap1 = JSON.parse(snapRaw);
+    assert.equal(snap1.schema, THISCLOUD_MCP_STATE_SCHEMA);
+    assert.equal(snap1.servers.find((s) => s.name === "docs").state, "connected");
+    assert.equal(snap1.servers.find((s) => s.name === "gimp").enabled, false);
+
+    // Enable gimp in THIS session with exposure: deferred + timeout: 90 + protocol: 2026-07-28
+    const inboxFile = path.join(agentDir, "desktop", "thiscloud-mcp-inbox", "sess_test_123", "act_1.json");
+    const outboxDir = path.join(agentDir, "desktop", "thiscloud-mcp-outbox", "sess_test_123");
+    fs.writeFileSync(
+      inboxFile,
+      JSON.stringify({
+        schema: THISCLOUD_MCP_ACTION_SCHEMA,
+        id: "act_1",
+        sessionId: "sess_test_123",
+        kind: "set_server",
+        args: {
+          name: "gimp",
+          patch: { enabled: true, exposure: "deferred", timeout: 90, protocol: "2026-07-28" },
+        },
+      }),
+    );
+
+    const procRes = await processMcpActionFile(inboxFile, outboxDir, "sess_test_123", ext.executeMcpInboxAction);
+    assert.equal(procRes.ok, true);
+    assert.equal(registeredServers.get("gimp").config.enabled, true);
+    assert.equal(registeredServers.get("gimp").config.exposure, "deferred");
+    assert.equal(registeredServers.get("gimp").config.timeout, 90);
+    assert.equal(registeredServers.get("gimp").config.protocol, "2026-07-28");
+    assert.ok(activeTools.includes("tool_search"));
+
+    // Verify global mcp.json was NEVER mutated!
+    assert.equal(fs.readFileSync(globalMcpPath, "utf8"), originalGlobalJson);
+
+    // Verify session entry recorded override
+    assert.equal(appendedEntries.length, 1);
+    assert.equal(appendedEntries[0].customType, THISCLOUD_MCP_SESSION_ENTRY_TYPE);
+
+    // Session mismatch is rejected with receipt
+    const mismatchFile = path.join(agentDir, "desktop", "thiscloud-mcp-inbox", "sess_test_123", "act_bad.json");
+    fs.writeFileSync(
+      mismatchFile,
+      JSON.stringify({
+        schema: THISCLOUD_MCP_ACTION_SCHEMA,
+        id: "act_bad",
+        sessionId: "other_session",
+        kind: "reset_all",
+      }),
+    );
+    const badRes = await processMcpActionFile(mismatchFile, outboxDir, "sess_test_123", ext.executeMcpInboxAction);
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.error, "session_mismatch");
+
+    // Clean shutdown
+    for (const fn of handlers.get("session_shutdown") ?? []) {
+      await fn({ type: "session_shutdown" }, fakeCtx);
+    }
+  });
+});
