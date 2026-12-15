@@ -132,14 +132,21 @@ import {
 } from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
 import {
   STACK_UPDATES_SHARED_KEY,
+  STACK_UPDATE_RUN_SCHEMA,
+  STACK_UPDATE_RUN_SHARED_KEY,
+  buildReleaseNotesViewModel,
+  buildStackUpdateRunViewModel,
   buildStackUpdatesViewModel,
   buildStackUpgradeScript,
   compareCommitSha,
+  formatElapsedDuration,
   formatUtcTimestamp,
   isStackUpdatesCacheFresh,
   parseChannelStateJson,
   parseCliVersionLine,
   parseGentleShellVersionJson,
+  parseGitHubCompareNotes,
+  parseStackUpdateRunState,
 } from "../mods/thiscloud-gentle-panel/composer/stack-updates-model.js";
 import {
   FLOATING_WINDOW_PRESETS,
@@ -2952,4 +2959,133 @@ test("TMH-31 (S1, S2, S4): Antigravity CLI bridge detection, status, login/logou
   assert.match(provViewSrc, /agy logout/);
   assert.match(mainSrc, /handleIntegrationQuickAction\(/);
   assert.match(mainSrc, /thiscloud\.bridgeAuth\.updated\.v1/);
+});
+
+test("TMH-30 (T2): stack-updates-model parses live run progress, errors, GitHub release notes, and rail updating state", () => {
+  assert.equal(STACK_UPDATE_RUN_SHARED_KEY, "thiscloud.stackUpdates.run.v1");
+  assert.equal(formatElapsedDuration(400), "<1s");
+  assert.equal(formatElapsedDuration(14200), "14s");
+  assert.equal(formatElapsedDuration(95000), "1m 35s");
+
+  const compareNotes = parseGitHubCompareNotes(
+    JSON.stringify({
+      ahead_by: 2,
+      commits: [
+        { sha: "1111111aaaaaaaa", commit: { message: "fix(tui): evita parpadeo\nmas detalle", author: { date: "2026-12-14T12:00:00Z" } } },
+        { sha: "2222222bbbbbbbb", commit: { message: "feat(mcp): modo codemode", author: { date: "2026-12-15T01:20:00Z" } } },
+      ],
+    }),
+    "Gentleman-Programming/gentle-shell",
+    "25e0b0df1f88",
+    "06493d3ba132",
+  );
+  assert.equal(compareNotes.isDiff, true);
+  assert.equal(compareNotes.aheadBy, 2);
+  assert.equal(compareNotes.commits.length, 2);
+  assert.equal(compareNotes.commits[0].sha, "2222222");
+  assert.equal(compareNotes.commits[0].subject, "feat(mcp): modo codemode");
+  assert.equal(compareNotes.commits[0].date, "2026-12-15");
+
+  const runRaw = JSON.stringify({
+    schema: STACK_UPDATE_RUN_SCHEMA,
+    runId: "upd_1",
+    pid: 1234,
+    scope: "all",
+    status: "running",
+    startedAt: "2026-12-15T01:44:58.000Z",
+    updatedAt: "2026-12-15T01:45:20.000Z",
+    percent: 55,
+    currentStepId: "gentle-shell-upgrade",
+    currentStepLabel: "Gentle Shell + Gentle AI (main)",
+    logPath: "/home/tester/.gentle-shell/update-logs/stack-update-test.log",
+    steps: [
+      { id: "engram-backup", label: "Engram: backup", component: "engram", status: "ok", durationMs: 2100 },
+      { id: "gentle-shell-upgrade", label: "Gentle Shell + Gentle AI (main)", component: "gentle-shell", status: "running" },
+      { id: "finalize-versions", label: "Verificar versiones", component: "pi", status: "pending" },
+    ],
+    recentLogLines: ["Backup SQLite OK", "Updating main..."],
+  });
+  const parsedRun = parseStackUpdateRunState(runRaw);
+  assert.equal(parsedRun.status, "running");
+  assert.equal(parsedRun.percent, 55);
+  assert.equal(parsedRun.steps.length, 3);
+
+  const runVm = buildStackUpdateRunViewModel(parsedRun, { now: Date.parse("2026-12-15T01:45:28.000Z") });
+  assert.equal(runVm.isRunning, true);
+  assert.equal(runVm.percent, 55);
+  assert.equal(runVm.elapsedLabel, "30s");
+  assert.equal(runVm.steps[0].durationLabel, "2s");
+
+  // Rail badge switches to running state even when no pending updates exist yet
+  const vmWhileRunning = buildStackUpdatesViewModel(null, { runState: parsedRun });
+  assert.equal(vmWhileRunning.isRunning, true);
+  assert.equal(vmWhileRunning.railBadge.visible, true);
+  assert.equal(vmWhileRunning.railBadge.running, true);
+  assert.equal(vmWhileRunning.railBadge.percent, 55);
+
+  // Completed with errors exposes failedSteps, tone=warning, versionDiffs, and installed release notes
+  const partialRun = parseStackUpdateRunState(
+    JSON.stringify({
+      schema: STACK_UPDATE_RUN_SCHEMA,
+      runId: "upd_2",
+      status: "completed_with_errors",
+      startedAt: "2026-12-15T01:44:58.000Z",
+      finishedAt: "2026-12-15T01:45:48.000Z",
+      percent: 100,
+      beforeVersions: { gentleShell: "5.2.1-main.25e0b0df1f88", pi: "1.10.0", engram: "3.7.3-main.11521f4" },
+      afterVersions: { gentleShell: "5.3.0-main.06493d3ba132", pi: "1.10.0", engram: "3.7.3-main.11521f4" },
+      packagesUpdated: [{ name: "npm:pi-btw", from: "0.8.1", to: "0.10.1", home: "work" }],
+      releaseNotes: { gentleShell: compareNotes },
+      steps: [
+        { id: "engram-backup", label: "Engram: backup", component: "engram", status: "failed", exitCode: 1, errorSnippet: "database is locked" },
+        { id: "gentle-shell-upgrade", label: "Gentle Shell", component: "gentle-shell", status: "ok", durationMs: 8000 },
+      ],
+    }),
+  );
+  const partialVm = buildStackUpdateRunViewModel(partialRun);
+  assert.equal(partialVm.tone, "warning");
+  assert.equal(partialVm.hasErrors, true);
+  assert.equal(partialVm.failedSteps.length, 1);
+  assert.equal(partialVm.versionDiffs.find((d) => d.label === "Gentle Shell").changed, true);
+  assert.equal(partialVm.versionDiffs.find((d) => d.label === "Pi").changed, false);
+
+  const notesVm = buildReleaseNotesViewModel({ releaseNotes: {} }, partialRun);
+  assert.equal(notesVm.hasNotes, true);
+  assert.equal(notesVm.sections[0].mode, "installed");
+  assert.equal(notesVm.sections[0].badgeLabel, "Instalado");
+  assert.equal(notesVm.sections[0].rangeLabel, "25e0b0df1f88 → 06493d3ba132");
+  assert.equal(notesVm.packagesUpdated.length, 1);
+
+  // Unchanged component with isDiff:false stays "Últimos cambios", never "Instalado"
+  const recentOnlyVm = buildReleaseNotesViewModel(
+    { releaseNotes: {} },
+    { releaseNotes: { gentleAi: { ...compareNotes, isDiff: false, fromSha: null } } },
+  );
+  assert.equal(recentOnlyVm.sections[0].mode, "recent");
+  assert.equal(recentOnlyVm.sections[0].badgeLabel, "Últimos cambios");
+
+  // T3 UI & controller wiring contracts
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const railSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/rail/rail-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /settings-updates-progress-card/);
+  assert.match(viewSrc, /settings-updates-progress-track/);
+  assert.match(viewSrc, /settings-updates-errors-box/);
+  assert.match(viewSrc, /settings-updates-retry-btn/);
+  assert.match(viewSrc, /settings-updates-open-log-btn/);
+  assert.match(viewSrc, /settings-updates-release-notes-card/);
+  assert.match(railSrc, /stackUpdateBadge\?\.running/);
+  assert.match(mainSrc, /pollStackUpdateRun\(/);
+  assert.match(mainSrc, /openStackUpdateLog\(/);
+  assert.match(mainSrc, /herdr-stack-updater\.mjs/);
+  assert.match(mainSrc, /parseGitHubCompareNotes\(/);
 });

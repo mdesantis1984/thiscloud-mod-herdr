@@ -123,9 +123,19 @@ export function renderActivityRail(
     )
     // Spacer pushing update indicator, zoom control and utility actions cleanly to the bottom
     .child(div().flex_1().min_h(0))
-    // Stack update indicator right above zoom whenever newer commits exist on `main`
-    .when(Boolean(stackUpdateBadge?.visible), (col) =>
-      col.child(
+    // Stack update indicator right above zoom whenever updating or newer commits exist on `main`
+    .when(Boolean(stackUpdateBadge?.visible), (col) => {
+      const isUpdating = Boolean(stackUpdateBadge?.running);
+      const badgeColor = isUpdating
+        ? (t.inProgress ?? t.ansi3 ?? t.accent ?? "#e5c07b")
+        : (t.accent ?? "#f4a1b5");
+      const badgeIcon = isUpdating
+        ? "mods/thiscloud-gentle-panel/icons/refresh-cw.svg"
+        : "mods/thiscloud-gentle-panel/icons/arrow-up.svg";
+      const badgeLabel = isUpdating
+        ? `${Math.max(0, Math.min(100, Number(stackUpdateBadge?.percent) || 0))}%`
+        : String(stackUpdateBadge.count ?? 1);
+      return col.child(
         v_flex()
           .id("rail-updates-badge")
           .relative()
@@ -139,21 +149,21 @@ export function renderActivityRail(
           .cursor_pointer()
           .bg(raisedBg)
           .border_1()
-          .border_color(t.accent ?? "#f4a1b5")
-          .text_color(t.accent ?? "#f4a1b5")
+          .border_color(badgeColor)
+          .text_color(badgeColor)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip(stackUpdateBadge.tooltip || "Actualizaciones disponibles en main")
           .on_mouse_down("left", stopMouseDown)
           .on_click((_e, cx) => onOpenUpdates?.(cx))
-          .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(13))
+          .child(svg(badgeIcon).size(13))
           .child(
             div()
-              .text_size(9)
+              .text_size(isUpdating ? 8.5 : 9)
               .font_semibold()
-              .child(String(stackUpdateBadge.count ?? 1)),
+              .child(badgeLabel),
           ),
-      ),
-    )
+      );
+    })
     // Compact live zoom indicator & quick controls (+ / % / -)
     .child(
       v_flex()

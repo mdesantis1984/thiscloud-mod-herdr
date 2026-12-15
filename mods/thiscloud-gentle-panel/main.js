@@ -127,13 +127,16 @@ import {
   STACK_UPDATES_STORAGE_KEY,
   STACK_UPDATES_TTL_MS,
   STACK_UPDATE_REPOS,
+  STACK_UPDATE_RUN_SHARED_KEY,
   buildStackUpdatesViewModel,
-  buildStackUpgradeScript,
+  compareCommitSha,
   isStackUpdatesCacheFresh,
   normalizeFullSha,
   parseChannelStateJson,
   parseCliVersionLine,
   parseGentleShellVersionJson,
+  parseGitHubCompareNotes,
+  parseStackUpdateRunState,
 } from "./composer/stack-updates-model.js";
 import { renderSettingsModal } from "./composer/settings-modal-view.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
@@ -1172,6 +1175,8 @@ export default class ThiscloudGentlePanel extends View {
         stackUpdatesError: null,
         stackUpgradePending: null,
         stackUpgradeLaunched: null,
+        stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null,
+        stackUpdateLogExpanded: null,
         focus: cx.focus_handle(),
         ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.settings),
         restoreSize: null,
@@ -1187,6 +1192,15 @@ export default class ThiscloudGentlePanel extends View {
       });
       if (!checking()) {
         this.loadSettingsModalState(cx);
+        this.pollStackUpdateRun(cx);
+        cx.timer.every(750, (innerCx) => {
+          const sm = this.settingsModal;
+          if (!sm) return;
+          const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+          if (sm.activePage === "updates.stack" || activeRun?.status === "running") {
+            this.pollStackUpdateRun(innerCx);
+          }
+        });
       }
       return;
     }
@@ -1208,9 +1222,16 @@ export default class ThiscloudGentlePanel extends View {
       this.lastSnapshotByTerminal = new Map();
       this.lastTerminalKey = "";
       this.loading = false;
+      this.railUpdatePollTick = 0;
       if (!checking()) {
         this.scheduleRefresh(cx, true);
+        this.pollStackUpdateRun(cx);
         cx.timer.every(2000, (innerCx) => {
+          this.railUpdatePollTick = (this.railUpdatePollTick ?? 0) + 1;
+          const runNow = shared(STACK_UPDATE_RUN_SHARED_KEY);
+          if (runNow?.status === "running" || this.railUpdatePollTick % 5 === 0) {
+            this.pollStackUpdateRun(innerCx);
+          }
           if (window()?.active === false) return;
           this.scheduleRefresh(innerCx, false);
         });
@@ -2198,7 +2219,7 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  loadSettingsModalState(cx) {
+  loadSettingsModalState(cx, { skipUpdateCheck = false } = {}) {
     const sm = this.settingsModal;
     if (!sm || checking()) return;
     sm.reviewLoading = true;
@@ -2246,13 +2267,15 @@ export default class ThiscloudGentlePanel extends View {
       sm.healthOk = modelsPresent;
       innerCx.notify();
     });
-    this.checkStackUpdates(cx, { force: !isStackUpdatesCacheFresh(sm.stackUpdatesState) });
+    if (!skipUpdateCheck) {
+      this.checkStackUpdates(cx, { force: !isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes });
+    }
   }
 
   checkStackUpdates(cx, { force = false } = {}) {
     if (checking() || this.stackUpdatesCheckInFlight) return;
     const cached = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
-    if (!force && isStackUpdatesCacheFresh(cached)) {
+    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes) {
       if (this.settingsModal) {
         this.settingsModal.stackUpdatesState = cached;
         this.settingsModal.stackUpdatesChecking = false;
@@ -2292,6 +2315,42 @@ export default class ThiscloudGentlePanel extends View {
       return null;
     };
 
+    const fetchRepoNotes = async (repo, installedSha, latestSha, fallbackNotes = null) => {
+      if (!latestSha) return fallbackNotes;
+      const cmp = compareCommitSha(installedSha, latestSha);
+      const url = cmp.hasUpdate && installedSha
+        ? `https://api.github.com/repos/${repo}/compare/${encodeURIComponent(installedSha)}...${encodeURIComponent(latestSha)}`
+        : `https://api.github.com/repos/${repo}/commits?sha=main&per_page=6`;
+      try {
+        const res = await exec(
+          "curl",
+          [
+            "-fsSL",
+            "-m",
+            "7",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: thiscloud-mod-herdr",
+            url,
+          ],
+          { timeout: 9000 },
+        );
+        if (res && res.code === 0 && res.stdout) {
+          const parsed = parseGitHubCompareNotes(
+            res.stdout,
+            repo,
+            cmp.hasUpdate ? installedSha : null,
+            latestSha,
+          );
+          if (parsed) return parsed;
+        }
+      } catch {
+        // Ignore transient GitHub errors cleanly.
+      }
+      return fallbackNotes;
+    };
+
     cx.spawn(async (innerCx) => {
       try {
         const [
@@ -2317,18 +2376,36 @@ export default class ThiscloudGentlePanel extends View {
         const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
         const channelInfo = parseChannelStateJson(channelRaw);
 
+        const resolvedShellCommit = channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null;
+        const resolvedGentleAiCommit = channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null;
+        const resolvedEngramCommit = engramInfo?.commit ?? cached?.engramCommit ?? null;
+        const resolvedLatestShell = latestShellSha ?? cached?.latestShellSha ?? null;
+        const resolvedLatestAi = latestGentleAiSha ?? cached?.latestGentleAiSha ?? null;
+        const resolvedLatestEngram = latestEngramSha ?? cached?.latestEngramSha ?? null;
+
+        const [shellNotes, aiNotes, engramNotes] = await Promise.all([
+          fetchRepoNotes(STACK_UPDATE_REPOS.gentleShell, resolvedShellCommit, resolvedLatestShell, cached?.releaseNotes?.gentleShell ?? null),
+          fetchRepoNotes(STACK_UPDATE_REPOS.gentleAi, resolvedGentleAiCommit, resolvedLatestAi, cached?.releaseNotes?.gentleAi ?? null),
+          fetchRepoNotes(STACK_UPDATE_REPOS.engram, resolvedEngramCommit, resolvedLatestEngram, cached?.releaseNotes?.engram ?? null),
+        ]);
+
         const nextState = {
           channel: channelInfo.channel,
           gentleShellVersion: shellInfo?.gentleShell ?? cached?.gentleShellVersion ?? null,
           piVersion: shellInfo?.pi ?? cached?.piVersion ?? null,
           gentleAiVersion: gentleAiInfo?.version ?? cached?.gentleAiVersion ?? null,
           engramVersion: engramInfo?.version ?? cached?.engramVersion ?? null,
-          shellCommit: channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null,
-          gentleAiCommit: channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null,
-          engramCommit: engramInfo?.commit ?? cached?.engramCommit ?? null,
-          latestShellSha: latestShellSha ?? cached?.latestShellSha ?? null,
-          latestGentleAiSha: latestGentleAiSha ?? cached?.latestGentleAiSha ?? null,
-          latestEngramSha: latestEngramSha ?? cached?.latestEngramSha ?? null,
+          shellCommit: resolvedShellCommit,
+          gentleAiCommit: resolvedGentleAiCommit,
+          engramCommit: resolvedEngramCommit,
+          latestShellSha: resolvedLatestShell,
+          latestGentleAiSha: resolvedLatestAi,
+          latestEngramSha: resolvedLatestEngram,
+          releaseNotes: {
+            gentleShell: shellNotes,
+            gentleAi: aiNotes,
+            engram: engramNotes,
+          },
           checkedAt: Date.now(),
         };
 
@@ -2355,40 +2432,185 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  pollStackUpdateRun(cx) {
+    if (checking() || this.stackUpdatePollInFlight) return;
+    this.stackUpdatePollInFlight = true;
+    const statePath = `${home()}/.gentle-shell/update-logs/current-run.json`;
+    const refreshedRunKey = "thiscloud.stackUpdates.refreshedRunId.v1";
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const raw = await readTextFile(statePath).catch(() => null);
+        const parsed = parseStackUpdateRunState(raw);
+        const prevShared = shared(STACK_UPDATE_RUN_SHARED_KEY);
+        if (!parsed) {
+          if (this.settingsModal && this.settingsModal.stackUpdateRun) {
+            this.settingsModal.stackUpdateRun = null;
+            innerCx.notify();
+          }
+          return;
+        }
+
+        const prevKey = prevShared
+          ? `${prevShared.runId}|${prevShared.status}|${prevShared.percent}|${prevShared.updatedAt}|${prevShared.recentLogLines?.length ?? 0}`
+          : "";
+        const nextKey = `${parsed.runId}|${parsed.status}|${parsed.percent}|${parsed.updatedAt}|${parsed.recentLogLines?.length ?? 0}`;
+
+        if (parsed.status === "running") {
+          this.stackUpdateObservedRunningId = parsed.runId ?? "__running__";
+          setShared("thiscloud.stackUpdates.activeRunId.v1", parsed.runId ?? "__running__");
+        }
+
+        const wasObservedRunning = Boolean(
+          this.stackUpdateObservedRunningId
+          || shared("thiscloud.stackUpdates.activeRunId.v1"),
+        );
+
+        if (prevKey !== nextKey) {
+          setShared(STACK_UPDATE_RUN_SHARED_KEY, parsed);
+        }
+        if (this.settingsModal) {
+          const smPrev = this.settingsModal.stackUpdateRun;
+          const smChanged = !smPrev
+            || smPrev.runId !== parsed.runId
+            || smPrev.status !== parsed.status
+            || smPrev.percent !== parsed.percent
+            || smPrev.updatedAt !== parsed.updatedAt
+            || (smPrev.recentLogLines?.length ?? 0) !== (parsed.recentLogLines?.length ?? 0);
+          if (smChanged) {
+            this.settingsModal.stackUpdateRun = parsed;
+            this.settingsModal.stackUpgradeLaunched = null;
+            innerCx.notify();
+          }
+        } else if (prevKey !== nextKey) {
+          innerCx.notify();
+        }
+
+        // Auto-refresh full versions, GitHub state, release notes & Activity Rail badge when run finishes
+        const preLaunchRunId = shared("thiscloud.stackUpdates.preLaunchRunId.v1");
+        const isStalePreLaunch = (this.stackUpdateObservedRunningId === "__launching__"
+          || shared("thiscloud.stackUpdates.activeRunId.v1") === "__launching__")
+          && Boolean(preLaunchRunId)
+          && parsed.runId === preLaunchRunId;
+
+        if (
+          parsed.status !== "running"
+          && parsed.runId
+          && wasObservedRunning
+          && !isStalePreLaunch
+          && shared(refreshedRunKey) !== parsed.runId
+        ) {
+          setShared(refreshedRunKey, parsed.runId);
+          setShared("thiscloud.stackUpdates.activeRunId.v1", null);
+          setShared("thiscloud.stackUpdates.preLaunchRunId.v1", null);
+          this.stackUpdateObservedRunningId = null;
+          this.checkStackUpdates(innerCx, { force: true });
+          if (this.settingsModal) {
+            this.loadSettingsModalState(innerCx, { skipUpdateCheck: true });
+          }
+        }
+      } finally {
+        this.stackUpdatePollInFlight = false;
+      }
+    });
+  }
+
+  openStackUpdateLog(logPath) {
+    if (!logPath || typeof logPath !== "string") return;
+    const size = loadFileViewerSize();
+    const dirIdx = logPath.lastIndexOf("/");
+    const dir = dirIdx > 0 ? logPath.slice(0, dirIdx) : `${home()}/.gentle-shell/update-logs`;
+    const file = basenameOfPath(logPath);
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-file-viewer",
+      width: size.width,
+      height: size.height,
+      props: {
+        inspectFile: {
+          cwd: dir,
+          relPath: file,
+          absPath: logPath,
+          branch: null,
+          changeFiles: [],
+          hasGitChange: false,
+        },
+      },
+    });
+  }
+
   launchStackUpgrade(scope, cx) {
     if (checking()) return;
     const sm = this.settingsModal;
+    const currentRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm?.stackUpdateRun ?? null;
+    if (currentRun?.status === "running") {
+      if (sm) {
+        sm.stackUpgradePending = null;
+        sm.stackUpgradeLaunched = "Ya hay una actualización del stack en curso.";
+        cx.notify();
+      }
+      return;
+    }
+
     if (sm) {
       sm.stackUpgradePending = null;
-      sm.stackUpgradeLaunched = "Iniciando actualización del stack en una nueva pestaña de Herdr…";
+      sm.stackUpdateLogExpanded = true;
+      sm.stackUpgradeLaunched = "Iniciando actualización del stack en segundo plano…";
       cx.notify();
     }
+
     cx.spawn(async (innerCx) => {
-      const defaultAgentDir = `${home()}/.gentle-shell/agent`;
-      const extraHomes = [];
-      try {
-        const cfgRaw = await readTextFile(`${home()}/.gentle-shell/config.json`).catch(() => null);
-        if (cfgRaw) {
-          const parsed = JSON.parse(cfgRaw);
-          if (parsed?.provisioned && typeof parsed.provisioned === "object") {
-            for (const dir of Object.keys(parsed.provisioned)) {
-              if (typeof dir === "string" && dir.startsWith("/") && dir.replace(/\/+$/, "") !== defaultAgentDir) {
-                extraHomes.push(dir);
-              }
-            }
-          }
+      const logDir = `${home()}/.gentle-shell/update-logs`;
+      const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
+      const rawNotes = (shared(STACK_UPDATES_SHARED_KEY) ?? sm?.stackUpdatesState)?.releaseNotes ?? null;
+      const diffNotes = rawNotes && typeof rawNotes === "object"
+        ? Object.fromEntries(Object.entries(rawNotes).filter(([, v]) => v && v.isDiff && Array.isArray(v.commits) && v.commits.length > 0))
+        : null;
+      let notesPath = "";
+      if (diffNotes && Object.keys(diffNotes).length > 0) {
+        const candidate = `${logDir}/prefetched-notes-${Date.now()}.json`;
+        try {
+          await exec("mkdir", ["-p", logDir], { timeout: 3000 }).catch(() => null);
+          await writeTextFile(candidate, JSON.stringify(diffNotes), null);
+          notesPath = candidate;
+        } catch {
+          notesPath = "";
         }
-      } catch {
-        // Ignore malformed launcher config.
       }
-      const script = buildStackUpgradeScript({ scope, extraHomes });
-      const title = scope === "gentle-shell" ? "Actualizar Gentle Shell (main)" : "Actualizar stack (main)";
-      run("tab.new", {
-        name: title,
-        argv: ["bash", "-lc", script],
-      });
-      if (this.settingsModal) {
-        this.settingsModal.stackUpgradeLaunched = `Pestaña «${title}» abierta en Herdr. Al finalizar, presioná «Buscar actualizaciones» para refrescar el estado.`;
+
+      setShared("thiscloud.stackUpdates.preLaunchRunId.v1", currentRun?.runId ?? null);
+      this.stackUpdateObservedRunningId = "__launching__";
+      setShared("thiscloud.stackUpdates.activeRunId.v1", "__launching__");
+
+      const launchCmd = notesPath
+        ? 'mkdir -p "$4" && nohup node "$1" --scope "$2" --notes-file "$3" </dev/null >/dev/null 2>&1 &'
+        : 'mkdir -p "$3" && nohup node "$1" --scope "$2" </dev/null >/dev/null 2>&1 &';
+      const launchArgs = notesPath
+        ? ["-c", launchCmd, "_", updaterScript, scope, notesPath, logDir]
+        : ["-c", launchCmd, "_", updaterScript, scope, logDir];
+
+      try {
+        const res = await exec("sh", launchArgs, { timeout: 6000 });
+        if (res && res.code !== 0) {
+          if (this.settingsModal) {
+            this.settingsModal.stackUpdatesError = `No se pudo iniciar el actualizador (exit ${res.code}).`;
+            this.settingsModal.stackUpgradeLaunched = null;
+          }
+          setShared("thiscloud.stackUpdates.activeRunId.v1", null);
+          this.stackUpdateObservedRunningId = null;
+        } else {
+          innerCx.timer.after(350, (pollCx) => this.pollStackUpdateRun(pollCx));
+          innerCx.timer.after(1100, (pollCx) => this.pollStackUpdateRun(pollCx));
+        }
+      } catch (err) {
+        if (this.settingsModal) {
+          this.settingsModal.stackUpdatesError = `No se pudo iniciar el actualizador: ${String(err?.message ?? err)}`;
+          this.settingsModal.stackUpgradeLaunched = null;
+        }
+        setShared("thiscloud.stackUpdates.activeRunId.v1", null);
+        this.stackUpdateObservedRunningId = null;
       }
       innerCx.notify();
     });
@@ -7402,6 +7624,8 @@ export default class ThiscloudGentlePanel extends View {
           stackUpdatesError: sm.stackUpdatesError,
           stackUpgradePending: sm.stackUpgradePending,
           stackUpgradeLaunched: sm.stackUpgradeLaunched,
+          stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun,
+          stackUpdateLogExpanded: sm.stackUpdateLogExpanded,
           width: sm.width,
           height: sm.height,
           isExpanded: isFloatingWindowExpanded(sm, FLOATING_WINDOW_PRESETS.settings),
@@ -7437,14 +7661,18 @@ export default class ThiscloudGentlePanel extends View {
             sm.activePage = pageId;
             sm.reviewPendingConfirm = null;
             sm.stackUpgradePending = null;
-            if (pageId === "updates.stack" && !isStackUpdatesCacheFresh(sm.stackUpdatesState)) {
-              this.checkStackUpdates(innerCx, { force: true });
+            if (pageId === "updates.stack") {
+              this.pollStackUpdateRun(innerCx);
+              if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
+                this.checkStackUpdates(innerCx, { force: true });
+              }
             }
             innerCx.notify();
           },
           onRefresh: (_e, innerCx) => {
             this.loadSettingsModalState(innerCx);
             if (sm.activePage === "updates.stack") {
+              this.pollStackUpdateRun(innerCx);
               this.checkStackUpdates(innerCx, { force: true });
             }
           },
@@ -7460,6 +7688,16 @@ export default class ThiscloudGentlePanel extends View {
             innerCx.notify();
           },
           onConfirmStackUpgrade: (scope, innerCx) => this.launchStackUpgrade(scope, innerCx),
+          onRetryStackUpgrade: (scope, innerCx) => this.launchStackUpgrade(scope || "all", innerCx),
+          onOpenUpdateLog: (logPath) => this.openStackUpdateLog(logPath),
+          onToggleUpdateLog: (innerCx) => {
+            const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+            const current = sm.stackUpdateLogExpanded === null
+              ? Boolean(activeRun && (activeRun.status === "running" || activeRun.status === "failed" || activeRun.status === "completed_with_errors"))
+              : Boolean(sm.stackUpdateLogExpanded);
+            sm.stackUpdateLogExpanded = !current;
+            innerCx.notify();
+          },
           onSelectVoiceWaveformStyle: (styleId, innerCx) => {
             const saved = saveVoiceWaveformStyle(styleId);
             sm.voiceWaveformStyle = saved;
@@ -7779,7 +8017,8 @@ export default class ThiscloudGentlePanel extends View {
       const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers, railMcpState);
       const currentZoom = readHerdrZoom(settings());
       const stackUpdatesState = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
-      const stackUpdateBadge = buildStackUpdatesViewModel(stackUpdatesState).railBadge;
+      const stackUpdateRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null;
+      const stackUpdateBadge = buildStackUpdatesViewModel(stackUpdatesState, { runState: stackUpdateRun }).railBadge;
 
       return renderActivityRail(
         { activeSection, drawerOpen, badges, zoom: currentZoom, stackUpdateBadge },
