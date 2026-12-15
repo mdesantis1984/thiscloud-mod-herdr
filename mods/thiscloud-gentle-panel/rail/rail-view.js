@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 import {
   RAIL_SECTIONS,
   RAIL_UTILITY_ACTIONS,
@@ -33,6 +34,7 @@ export function renderActivityRail(
     badges = {},
     zoom = 1,
     stackUpdateBadge = null,
+    fonts = null,
   },
   t,
   {
@@ -46,6 +48,7 @@ export function renderActivityRail(
   } = {},
 ) {
   const current = normalizeRailSection(activeSection);
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
   const raisedBg = t.raised ?? t.hover ?? "#2b1d2b";
@@ -59,6 +62,7 @@ export function renderActivityRail(
     .gap(5)
     .items_center()
     .bg(t.chrome ?? t.background)
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     // Top drawer collapse/expand button
     .child(
       div()
@@ -158,7 +162,7 @@ export function renderActivityRail(
           .child(svg(badgeIcon).size(13))
           .child(
             div()
-              .text_size(isUpdating ? 8.5 : 9)
+              .text_size(Math.min(11, sz(isUpdating ? 8.5 : 9, 7.5)))
               .font_semibold()
               .child(badgeLabel),
           ),
@@ -187,7 +191,7 @@ export function renderActivityRail(
             .items_center()
             .justify_center()
             .rounded(5)
-            .text_size(12)
+            .text_size(Math.min(14, sz(12)))
             .font_semibold()
             .text_color(t.muted)
             .when(zoomState.canZoomIn, (el) =>
@@ -211,7 +215,7 @@ export function renderActivityRail(
             .items_center()
             .justify_center()
             .rounded(5)
-            .text_size(9)
+            .text_size(Math.min(10.5, sz(9, 7.5)))
             .font_semibold()
             .text_color(zoomState.isDefault ? t.muted : (t.accent ?? t.foreground))
             .cursor_pointer()
@@ -231,7 +235,7 @@ export function renderActivityRail(
             .items_center()
             .justify_center()
             .rounded(5)
-            .text_size(12)
+            .text_size(Math.min(14, sz(12)))
             .font_semibold()
             .text_color(t.muted)
             .when(zoomState.canZoomOut, (el) =>

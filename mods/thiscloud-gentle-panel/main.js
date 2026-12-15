@@ -7951,8 +7951,9 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  renderStatusBadge(snapshot, t) {
+  renderStatusBadge(snapshot, t, fonts = null) {
     if (!snapshot) return null;
+    const sz = fonts?.sz ?? ((px) => px);
     const state = snapshot.activity?.state ?? "idle";
     const label = snapshot.activity?.label ?? (state === "working" ? "Working" : state === "blocked" ? "Blocked" : "Idle");
     const color = state === "working"
@@ -7966,18 +7967,24 @@ export default class ThiscloudGentlePanel extends View {
       .items_center()
       .flex_none()
       .child(div().size(6).rounded_full().bg(color))
-      .child(div().text_size(11).text_color(t.muted).child(label));
+      .child(div().text_size(sz(11)).text_color(t.muted).child(label));
   }
 
   render(cx) {
     const t = theme();
+    const liveFonts = this.resolveHostFonts();
+    this.gentleFonts = liveFonts;
+    const sz = liveFonts.sz;
     if (this.permissionsPopover) {
       const pp = this.permissionsPopover;
       return v_flex()
         .size_full()
         .justify_end()
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize)
         .child(
           renderPermissionsPopover(pp.permissionsModel, t, {
+            fonts: liveFonts,
             onPickMode: (modeId) => {
               setShared(COMPOSER_POPUP_ACTION_KEY, {
                 t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -7998,8 +8005,11 @@ export default class ThiscloudGentlePanel extends View {
       return v_flex()
         .size_full()
         .justify_end()
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize)
         .child(
           renderAttachMenuPopup(t, doneColor, warnColor, {
+            fonts: liveFonts,
             onPickKind: (kind) => {
               setShared(COMPOSER_POPUP_ACTION_KEY, {
                 t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -8021,8 +8031,11 @@ export default class ThiscloudGentlePanel extends View {
       return v_flex()
         .size_full()
         .justify_end()
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize)
         .child(
           renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, {
+            fonts: liveFonts,
             onPickAction: (actionId) => {
               setShared(COMPOSER_POPUP_ACTION_KEY, {
                 t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -8059,6 +8072,7 @@ export default class ThiscloudGentlePanel extends View {
         isResizing: Boolean(um.resize),
         focusHandle: um.focus,
         t,
+        fonts: liveFonts,
         onSetTab: (nextTab, innerCx) => {
           if (um.tab === nextTab) return;
           um.tab = nextTab;
@@ -8099,6 +8113,8 @@ export default class ThiscloudGentlePanel extends View {
       return v_flex()
         .size_full()
         .justify_end()
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize)
         .child(
           renderModelPickerPopover(
             {
@@ -8110,6 +8126,7 @@ export default class ThiscloudGentlePanel extends View {
               scrollHandle: mp.scroll,
               statusMessage: mp.statusMessage,
               isFallbackCatalog: mp.isFallbackCatalog,
+              fonts: liveFonts,
             },
             t,
             {
@@ -8193,6 +8210,7 @@ export default class ThiscloudGentlePanel extends View {
           statusMessage: pm.statusMessage,
           statusTone: pm.statusTone,
           errorMessage: pm.errorMessage,
+          fonts: liveFonts,
           sidebarMode: pm.sidebarMode,
           nameInputState: pm.nameInput,
           confirmDeleteName: pm.confirmDeleteName,
@@ -8389,6 +8407,7 @@ export default class ThiscloudGentlePanel extends View {
           height: pv.height,
           isExpanded: isFloatingWindowExpanded(pv, FLOATING_WINDOW_PRESETS.providers),
           isResizing: Boolean(pv.resize),
+          fonts: liveFonts,
         },
         t,
         {
@@ -8478,9 +8497,12 @@ export default class ThiscloudGentlePanel extends View {
       return v_flex()
         .size_full()
         .justify_end()
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize)
         .child(
           renderEffortPopover(effortModel, t, {
             focusHandle: ep.focus,
+            fonts: liveFonts,
             onSelectLevel: (levelId, innerCx) => emitLevel(levelId, innerCx),
             onStepLevel: (up, innerCx) => {
               const ids = effortModel.levels.map((l) => l.id);
@@ -8514,9 +8536,12 @@ export default class ThiscloudGentlePanel extends View {
       return v_flex()
         .size_full()
         .justify_end()
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize)
         .child(
           renderPlanLimitsPopover(pp.planModel, t, {
             refreshing: Boolean(pp.refreshing),
+            fonts: liveFonts,
             onSeeAll: () => {
               setShared(COMPOSER_POPUP_ACTION_KEY, {
                 t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -8897,6 +8922,7 @@ export default class ThiscloudGentlePanel extends View {
       const up = this.usagePopover;
       const usageModel = buildUsagePopoverModel(up.snapshot, { lastUsage: up.lastUsage });
       return renderUsagePopover(usageModel, t, {
+        fonts: liveFonts,
         onClose: () => closeOverlay(props().overlay),
       });
     }
@@ -8909,6 +8935,7 @@ export default class ThiscloudGentlePanel extends View {
         autoCompactEnabled: cp.autoCompactEnabled,
       });
       return renderContextPopover(model, t, {
+        fonts: liveFonts,
         scrollHandle: cp.scroll,
         sessionInfoOpen: cp.sessionInfoOpen,
         compactSent: cp.compactSent,
@@ -8943,6 +8970,7 @@ export default class ThiscloudGentlePanel extends View {
       modal.hasLiveControl = Boolean(modal.mcpState && Array.isArray(modal.mcpState.servers));
       modal.autoEnableCodemode = modal.mcpState ? modal.mcpState.autoEnableCodemode !== false : true;
       return renderMcpInspectorWindow(modal, allServers, t, {
+        fonts: liveFonts,
         onSelectServer: (name, innerCx) => {
           modal.serverName = name;
           modal.syncedServerKey = null;
@@ -9169,7 +9197,7 @@ export default class ThiscloudGentlePanel extends View {
       const stackUpdateBadge = buildStackUpdatesViewModel(stackUpdatesState, { runState: stackUpdateRun }).railBadge;
 
       return renderActivityRail(
-        { activeSection, drawerOpen, badges, zoom: currentZoom, stackUpdateBadge },
+        { activeSection, drawerOpen, badges, zoom: currentZoom, stackUpdateBadge, fonts: liveFonts },
         t,
         {
           onOpenUpdates: () => this.handleComposerOpenSettingsModal(snapshot, ctx, "updates.stack"),
@@ -9349,8 +9377,8 @@ export default class ThiscloudGentlePanel extends View {
       const effectiveVoiceWaveStyle = sharedWaveStyle
         ? normalizeVoiceWaveformStyle(sharedWaveStyle)
         : (this.voiceWaveformStyle ?? DEFAULT_VOICE_WAVEFORM_STYLE);
-      const liveFonts = this.resolveHostFonts();
       return renderComposerBar(model, t, {
+        fonts: liveFonts,
         mascot,
         voice: this.voice,
         voiceWaveformStyle: effectiveVoiceWaveStyle,
@@ -9457,6 +9485,7 @@ export default class ThiscloudGentlePanel extends View {
         focusHandle: ins.focus,
         scroll: this.scroll,
         t,
+        fonts: liveFonts,
         onCopyPath: (_e, cx) => {
           if (!ins.agent?.threadPath) return;
           this.setInspectorCopied("path", ins.agent.threadPath, cx);
@@ -9494,6 +9523,7 @@ export default class ThiscloudGentlePanel extends View {
         treeScroll: di.treeScroll,
         diffScroll: di.diffScroll,
         t,
+        fonts: liveFonts,
         onSelectFile: (relPath, cx) => {
           di.selectedPath = relPath;
           this.loadDiffForPath(relPath, cx);
@@ -9661,6 +9691,7 @@ export default class ThiscloudGentlePanel extends View {
         items: fm.items,
         focusHandle: fm.focus,
         t,
+        fonts: liveFonts,
         onPick: (item, cx) => {
           const handler = FILES_MENU_HANDLERS.get(fm.menuId);
           FILES_MENU_HANDLERS.delete(fm.menuId);
@@ -9701,6 +9732,7 @@ export default class ThiscloudGentlePanel extends View {
         focusHandle: sm.focus,
         listScroll: sm.listScroll,
         t,
+        fonts: liveFonts,
         onSetScope: (nextScope, cx) => {
           if (sm.scope === nextScope) return;
           sm.scope = nextScope;
@@ -9832,8 +9864,8 @@ export default class ThiscloudGentlePanel extends View {
           .text_color(t.accent ?? t.muted)
           .child(svg(sectionMeta.icon).size(15)),
       )
-      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).flex_none().child(sectionMeta.label))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(projectLabel))
+      .child(div().text_size(sz(12.5)).font_semibold().text_color(t.foreground).flex_none().child(sectionMeta.label))
+      .child(div().flex_1().min_w(0).truncate().text_size(sz(11.5)).text_color(t.muted).child(projectLabel))
       .when(isAgyBridge && activeSection !== "files", (el) =>
         el.child(
           div()
@@ -9841,18 +9873,19 @@ export default class ThiscloudGentlePanel extends View {
             .py(1.5)
             .rounded(5)
             .bg(t.selected)
-            .text_size(10)
+            .text_size(sz(10))
             .font_medium()
             .text_color(t.accent)
             .flex_none()
             .child(modelId || "agy-cli"),
         ),
       )
-      .when(Boolean(snapshot), (el) => el.child(this.renderStatusBadge(snapshot, t)));
+      .when(Boolean(snapshot), (el) => el.child(this.renderStatusBadge(snapshot, t, liveFonts)));
 
     const renderActiveSectionContent = () => {
       if (activeSection === "files") {
         return renderFilesCard({
+          fonts: liveFonts,
           rootLabel: shortFolder(activeFilesRoot),
           hasRoot: Boolean(activeFilesRoot),
           loading: this.filesLoading,
@@ -9897,6 +9930,7 @@ export default class ThiscloudGentlePanel extends View {
 
       if (activeSection === "sessions") {
         return renderSessionsCard({
+          fonts: liveFonts,
           sessions: this.sessionsList,
           hasMore: this.sessionsHasMore,
           activeSessionId: snapshot?.identity?.sessionId ?? null,
@@ -9955,6 +9989,7 @@ export default class ThiscloudGentlePanel extends View {
       let cardEl;
       if (activeSection === "todos") {
         cardEl = renderTodosCard(snapshot, t, {
+          fonts: liveFonts,
           collapsed: false,
           copiedKind: this.copiedKind,
           oddTaskFile,
@@ -9964,6 +9999,7 @@ export default class ThiscloudGentlePanel extends View {
         });
       } else if (activeSection === "agents") {
         cardEl = renderAgentsCard(snapshot, companion, t, {
+          fonts: liveFonts,
           collapsed: false,
           cancellingIds: this.cancellingAgents,
           liveStepsById: this.agentLiveSteps,
@@ -9975,6 +10011,7 @@ export default class ThiscloudGentlePanel extends View {
         });
       } else if (activeSection === "changes") {
         cardEl = renderChangesCard(snapshot, t, {
+          fonts: liveFonts,
           collapsed: false,
           showAll: Boolean(this.changesShowAll),
           copiedPath: this.copiedChangePath,
@@ -9989,6 +10026,7 @@ export default class ThiscloudGentlePanel extends View {
         });
       } else if (activeSection === "stats") {
         cardEl = renderStatsCard(snapshot, t, {
+          fonts: liveFonts,
           collapsed: false,
           refreshingUsage: Boolean(this.refreshingUsage),
           onToggle: () => {},
@@ -10004,6 +10042,7 @@ export default class ThiscloudGentlePanel extends View {
           ? this.extensionStatuses?.get(snapshot.identity.sessionId)?.statuses ?? null
           : null;
         cardEl = renderIntegrationsCard(snapshot, companion, t, {
+          fonts: liveFonts,
           collapsed: false,
           onToggle: () => {},
           extensionStatuses: extStatuses,
@@ -10014,6 +10053,7 @@ export default class ThiscloudGentlePanel extends View {
           ? (this.mcpStates?.get(snapshot.identity.sessionId) ?? null)
           : null;
         cardEl = renderMcpServersCard(companion, this.fallbackMcpServers, t, {
+          fonts: liveFonts,
           collapsed: false,
           showDisabled: Boolean(this.mcpShowDisabled),
           mcpState,
@@ -10114,7 +10154,7 @@ export default class ThiscloudGentlePanel extends View {
               .border(1)
               .border_color(t.border)
               .bg(t.chrome)
-              .text_size(11.5)
+              .text_size(sz(11.5))
               .text_color(t.muted)
               .child(`Remote space (${ctx.machine}): local desktop feeds apply to local sessions.`),
           ),
@@ -10126,7 +10166,8 @@ export default class ThiscloudGentlePanel extends View {
     const bottomGitFooter = h_flex()
       .id("gentle-panel-git-footer")
       .w_full()
-      .h(34)
+      .min_h(34)
+      .py(5)
       .flex_none()
       .px(12)
       .gap(8)
@@ -10153,7 +10194,7 @@ export default class ThiscloudGentlePanel extends View {
           .flex_1()
           .min_w(0)
           .truncate()
-          .text_size(11.5)
+          .text_size(sz(11.5))
           .text_color(t.muted)
           .child(branchName || projectLabel),
       )
@@ -10161,21 +10202,20 @@ export default class ThiscloudGentlePanel extends View {
         el.child(
           div()
             .flex_none()
-            .text_size(11.5)
+            .text_size(sz(11.5))
             .font_medium()
             .text_color(warnColor)
             .child(`±${changesCount}`),
         ),
       );
 
-    const livePanelFonts = this.resolveHostFonts();
     return v_flex()
       .id("thiscloud-gentle-panel")
       .size_full()
       .min_h(0)
       .bg(t.background)
-      .font_family(livePanelFonts.uiFont)
-      .text_size(livePanelFonts.uiFontSize)
+      .font_family(liveFonts.uiFont)
+      .text_size(liveFonts.uiFontSize)
       .when(activeSection !== "files", (el) => el.child(topHeader))
       .child(renderActiveSectionContent())
       .when(Boolean(branchName || changesCount > 0), (el) => el.child(bottomGitFooter));

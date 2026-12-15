@@ -6,6 +6,7 @@ import {
   MCP_SOURCE_FILTERS,
   buildMcpServersCardModel,
 } from "./mcp-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 function withAlpha(color, alphaHex) {
   if (typeof color !== "string") return `#f4a1b5${alphaHex}`;
@@ -26,6 +27,7 @@ export function renderMcpServersCard(
   fallbackServers,
   t,
   {
+    fonts = null,
     collapsed = false,
     showDisabled = false,
     mcpState = null,
@@ -52,6 +54,7 @@ export function renderMcpServersCard(
     onOpenInspector = () => {},
   },
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const model = buildMcpServersCardModel(companion, fallbackServers, {
     showDisabled,
     mcpState,
@@ -78,7 +81,7 @@ export function renderMcpServersCard(
       .py(1)
       .rounded(999)
       .bg(withAlpha(color, bgAlpha))
-      .text_size(9.5)
+      .text_size(sz(9.5, 7.5))
       .font_medium()
       .text_color(color)
       .flex_none()
@@ -116,13 +119,13 @@ export function renderMcpServersCard(
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
-    .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child(model.title))
+    .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
+    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child(model.title))
     .when(model.hasLiveControl, (el) => el.child(renderBadge("por sesión", accentColor, "20")))
     .child(div().flex_1().h(1).mx(3).bg(t.border))
     .child(
       div()
-        .text_size(10.5)
+        .text_size(sz(10.5))
         .font_medium()
         .text_color(model.totalActiveCount > 0 ? doneColor : t.muted)
         .flex_none()
@@ -136,7 +139,7 @@ export function renderMcpServersCard(
           .py(1.5)
           .rounded(5)
           .cursor_pointer()
-          .text_size(11)
+          .text_size(sz(11))
           .text_color(t.muted)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip("Refrescar catálogo y estado MCP de esta sesión")
@@ -162,7 +165,7 @@ export function renderMcpServersCard(
           h_flex()
             .id("mcp-search-box")
             .w_full()
-            .h(26)
+            .h(Math.max(26, Math.round(sz(11.2) + 15)))
             .px(7)
             .items_center()
             .rounded(6)
@@ -170,7 +173,15 @@ export function renderMcpServersCard(
             .border_color(t.border)
             .bg(t.chrome ?? t.background)
             .on_mouse_down("left", stop)
-            .child(Input.new(searchInput).flex_1().min_w(0).h_full().text_size(11.2).text_color(t.foreground)),
+            .child(
+              Input.new(searchInput)
+                .flex_1()
+                .min_w(0)
+                .h_full()
+                .text_size(sz(11.2))
+                .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                .text_color(t.foreground),
+            ),
         ),
       )
       // Filter pills row
@@ -199,7 +210,7 @@ export function renderMcpServersCard(
                 .border(1)
                 .border_color(active ? accentColor : t.border)
                 .bg(active ? withAlpha(accentColor, "22") : (t.chrome ?? t.background))
-                .text_size(10)
+                .text_size(sz(10))
                 .font_medium()
                 .text_color(active ? t.foreground : t.muted)
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -235,7 +246,7 @@ export function renderMcpServersCard(
                     .border(1)
                     .border_color(model.autoEnableCodemode ? doneColor : t.border)
                     .bg(model.autoEnableCodemode ? withAlpha(doneColor, "1e") : (t.chrome ?? t.background))
-                    .text_size(10)
+                    .text_size(sz(10))
                     .font_medium()
                     .text_color(model.autoEnableCodemode ? doneColor : t.muted)
                     .hover((s) => s.bg(t.hover))
@@ -261,7 +272,7 @@ export function renderMcpServersCard(
                   .border(1)
                   .border_color(t.border)
                   .bg(t.chrome ?? t.background)
-                  .text_size(10)
+                  .text_size(sz(10))
                   .font_medium()
                   .text_color(t.muted)
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -294,7 +305,7 @@ export function renderMcpServersCard(
       .border(1)
       .border_color(tone === "muted" ? t.border : withAlpha(color, "66"))
       .bg(tone === "muted" ? (t.chrome ?? t.background) : withAlpha(color, "1c"))
-      .text_size(10)
+      .text_size(sz(10))
       .font_medium()
       .text_color(tone === "muted" ? t.foreground : color)
       .hover((s) => s.bg(t.hover))
@@ -355,7 +366,7 @@ export function renderMcpServersCard(
                       .flex_1()
                       .min_w(0)
                       .truncate()
-                      .text_size(11.2)
+                      .text_size(sz(11.2))
                       .font_semibold()
                       .text_color(srv.enabled ? t.foreground : t.dim)
                       .child(srv.name),
@@ -369,7 +380,7 @@ export function renderMcpServersCard(
                   .items_center()
                   .child(
                     div()
-                      .text_size(9.5)
+                      .text_size(sz(9.5, 7.5))
                       .text_color(t.dim)
                       .truncate()
                       .child(
@@ -386,7 +397,7 @@ export function renderMcpServersCard(
           .when(Boolean(srv.rightText), (el) =>
             el.child(
               div()
-                .text_size(10)
+                .text_size(sz(10))
                 .font_medium()
                 .text_color(
                   srv.state === "error" || srv.state === "failed"
@@ -425,7 +436,7 @@ export function renderMcpServersCard(
             .border_t(1)
             .border_color(t.border)
             .when(Boolean(srv.description), (box) =>
-              box.child(div().text_size(10.5).text_color(t.muted).child(srv.description)),
+              box.child(div().text_size(sz(10.5)).text_color(t.muted).child(srv.description)),
             )
             .when(Boolean(srv.error), (box) =>
               box.child(
@@ -437,7 +448,7 @@ export function renderMcpServersCard(
                   .border(1)
                   .border_color(withAlpha(failColor, "55"))
                   .bg(withAlpha(failColor, "14"))
-                  .text_size(10)
+                  .text_size(sz(10))
                   .text_color(failColor)
                   .child(srv.error),
               ),
@@ -450,7 +461,7 @@ export function renderMcpServersCard(
                   .gap(3.5)
                   .child(
                     div()
-                      .text_size(9.5)
+                      .text_size(sz(9.5, 7.5))
                       .font_semibold()
                       .text_color(t.muted)
                       .child("EXPOSICIÓN EN ESTA SESIÓN"),
@@ -474,7 +485,7 @@ export function renderMcpServersCard(
                             .border(1)
                             .border_color(selected ? accentColor : t.border)
                             .bg(selected ? withAlpha(accentColor, "26") : t.background)
-                            .text_size(10)
+                            .text_size(sz(10))
                             .font_medium()
                             .text_color(selected ? t.foreground : t.muted)
                             .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -495,7 +506,7 @@ export function renderMcpServersCard(
             // Technical metadata summary line
             .child(
               div()
-                .text_size(10)
+                .text_size(sz(10))
                 .text_color(t.dim)
                 .child(
                   [
@@ -587,7 +598,7 @@ export function renderMcpServersCard(
           .border(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .text_size(10)
+          .text_size(sz(10))
           .text_color(t.muted)
           .child("Modo solo lectura: ejecutá /reload en esta sesión para activar el control MCP por sesión."),
       ),
@@ -601,7 +612,7 @@ export function renderMcpServersCard(
           .border(1)
           .border_color(withAlpha(failColor, "55"))
           .bg(withAlpha(failColor, "14"))
-          .text_size(10)
+          .text_size(sz(10))
           .text_color(failColor)
           .child(errorMessage),
       ),
@@ -613,7 +624,7 @@ export function renderMcpServersCard(
           .py(4)
           .rounded(6)
           .bg(withAlpha(doneColor, "18"))
-          .text_size(10)
+          .text_size(sz(10))
           .text_color(doneColor)
           .child(statusMessage),
       ),
@@ -629,19 +640,19 @@ export function renderMcpServersCard(
           .border_color(withAlpha(activeColor, "55"))
           .bg(withAlpha(activeColor, "14"))
           .gap(2)
-          .child(div().text_size(10).font_semibold().text_color(activeColor).child("Avisos de mcp.json"))
+          .child(div().text_size(sz(10)).font_semibold().text_color(activeColor).child("Avisos de mcp.json"))
           .children(
             model.configErrors.slice(0, 3).map((err, i) =>
-              div().id(`mcp-cfg-err-${i}`).text_size(9.5).text_color(t.muted).child(err),
+              div().id(`mcp-cfg-err-${i}`).text_size(sz(9.5, 7.5)).text_color(t.muted).child(err),
             ),
           ),
       ),
     )
     .when(model.activeServers.length === 0 && model.disabledCount === 0, (el) =>
-      el.child(div().px(4).py(6).text_size(11).text_color(t.dim).child(model.emptyText || "Sin servidores MCP")),
+      el.child(div().px(4).py(6).text_size(sz(11)).text_color(t.dim).child(model.emptyText || "Sin servidores MCP")),
     )
     .when(model.activeServers.length === 0 && model.disabledCount > 0 && filter === "all" && !search, (el) =>
-      el.child(div().px(4).py(4).text_size(10.5).text_color(t.dim).child(model.emptyText || "Sin servidores MCP activos en esta sesión")),
+      el.child(div().px(4).py(4).text_size(sz(10.5)).text_color(t.dim).child(model.emptyText || "Sin servidores MCP activos en esta sesión")),
     )
     .when(model.activeServers.length > 0, (el) =>
       el.children(model.activeServers.map((s, idx) => renderServerRow(s, idx, "active"))),
@@ -663,7 +674,7 @@ export function renderMcpServersCard(
                 .py(3.5)
                 .rounded(5)
                 .cursor_pointer()
-                .text_size(10.5)
+                .text_size(sz(10.5))
                 .font_medium()
                 .text_color(t.dim)
                 .hover((s) => s.bg(t.hover).text_color(t.muted))
@@ -684,6 +695,7 @@ export function renderMcpServersCard(
 
   return v_flex()
     .id("card-mcp-servers")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .rounded(10)
     .border(1)
