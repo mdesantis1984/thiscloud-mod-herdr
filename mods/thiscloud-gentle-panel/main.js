@@ -6010,7 +6010,18 @@ export default class ThiscloudGentlePanel extends View {
     const parsed = [];
     const nowMs = Date.now();
     for (const filePath of candidateFiles) {
-      const raw = await readTextFile(filePath).catch(() => null);
+      let raw = await readTextFile(filePath).catch(() => null);
+      if (!raw) {
+        // Fallback for >1 MiB JSONL sessions exceeding Herdr's readTextFile cap: read bounded head + tail
+        const sliceRes = await exec(
+          "sh",
+          ["-c", 'head -c 65536 -- "$1" && printf "\\n" && tail -c 65536 -- "$1"', "_", filePath],
+          { timeout: 3000 },
+        ).catch(() => null);
+        if (sliceRes?.code === 0 && sliceRes.stdout) {
+          raw = sliceRes.stdout;
+        }
+      }
       if (!raw) continue;
       const summary = parseSessionSummary(raw, filePath, { nowMs });
       if (summary) parsed.push(summary);
@@ -6097,8 +6108,16 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  resolveSessionCliBin(hintPath = "") {
+    const p = typeof hintPath === "string" ? hintPath : "";
+    if (p.includes("/.pi/agent/")) return "pi";
+    const firstRoot = this.roots?.[0] ?? "";
+    if (firstRoot.endsWith("/.pi/agent")) return "pi";
+    return "gentle-shell";
+  }
+
   handleNewSession(folder) {
-    const argv = buildNewSessionArgv();
+    const argv = buildNewSessionArgv(this.resolveSessionCliBin());
     run("tab.new", {
       ...(folder ? { folder } : {}),
       argv,
@@ -6122,7 +6141,7 @@ export default class ThiscloudGentlePanel extends View {
 
   handleResumeSession(session, mode) {
     if (!session?.filePath) return;
-    const argv = buildResumeSessionArgv(session.filePath, mode);
+    const argv = buildResumeSessionArgv(session.filePath, mode, this.resolveSessionCliBin(session.filePath));
     if (!argv) return;
     const tabTitle = (session.displayTitle || session.shortId || "Gentle Shell").slice(0, 48);
     run("tab.new", {

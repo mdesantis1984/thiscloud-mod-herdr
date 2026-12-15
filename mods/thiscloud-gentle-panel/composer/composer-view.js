@@ -185,6 +185,29 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
     .on_mouse_down("left", stopMouseDown)
     .on_click((_e, cx) => onMascotClick?.(mascot, cx))
     .child(spriteLayer)
+    .when(active && badgeCount > 1, (el) =>
+      el.child(
+        div()
+          .id("composer-mascot-count-badge")
+          .absolute()
+          .bottom(22)
+          .right(2)
+          .min_w(18)
+          .h(18)
+          .px(4)
+          .rounded_full()
+          .bg(roleColor)
+          .border(1.5)
+          .border_color(t.background ?? "#140b13")
+          .flex()
+          .items_center()
+          .justify_center()
+          .text_size(9.5)
+          .font_bold()
+          .text_color(t.background ?? "#140b13")
+          .child(String(badgeCount)),
+      ),
+    )
     .when(active && Boolean(mascot?.roleTitle), (el) =>
       el.child(
         div()
@@ -207,7 +230,7 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
               .text_size(9.5)
               .font_semibold()
               .text_color(roleColor)
-              .child(badgeCount > 0 ? `${mascot.roleTitle} +${badgeCount - 1}` : mascot.roleTitle),
+              .child(mascot.roleTitle),
           ),
       ),
     );

@@ -227,3 +227,20 @@ test("install.mjs safely adds -builtin:mcp to existing agent settings.json and r
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-32: install.mjs auto-discovers vanilla Pi (~/.pi/agent) when Gentle Shell is not installed", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-vanilla-pi-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const vanillaAgent = path.join(fakeHome, ".pi", "agent");
+    fs.mkdirSync(vanillaAgent, { recursive: true });
+
+    const out = runInstall([], { HOME: fakeHome, PI_CODING_AGENT_DIR: "" });
+    assert.match(out, /\/\.pi\/agent\/extensions\/thiscloud-herdr-tui-sync\.js/);
+    assert.equal(fs.existsSync(path.join(vanillaAgent, "extensions", "thiscloud-herdr-tui-sync.js")), true);
+    assert.equal(fs.existsSync(path.join(vanillaAgent, "extensions", "thiscloud-herdr-mcp.js")), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, ".gentle-shell", "agent")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
