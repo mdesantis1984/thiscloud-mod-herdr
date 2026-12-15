@@ -88,6 +88,30 @@ function probeCmd(bin, args = ["--version"]) {
   }
 }
 
+export function probeGitPullReadiness(repoRoot) {
+  try {
+    const upstream = execFileSync("git", ["-C", repoRoot, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5000,
+    }).trim();
+    if (!upstream) return { ready: false, reason: "no_upstream" };
+  } catch {
+    return { ready: false, reason: "no_upstream" };
+  }
+  try {
+    const dirty = execFileSync("git", ["-C", repoRoot, "status", "--porcelain"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5000,
+    }).trim();
+    if (dirty) return { ready: false, reason: "dirty" };
+  } catch {
+    return { ready: false, reason: "dirty" };
+  }
+  return { ready: true, reason: null };
+}
+
 export function readInstalledModInfo(targetDir, repoRoot = REPO_ROOT) {
   const manifestPath = path.join(targetDir, ".thiscloud-mod-herdr-manifest.json");
   let manifest = null;
@@ -288,6 +312,17 @@ export function runBootstrap(opts) {
     if (opts.dryRun) {
       console.log(`[dry-run] ${step.label}: ${step.bin} ${step.args.join(" ")}`);
       continue;
+    }
+    if (step.id === "update-mod-git" && opts.repoRoot) {
+      const check = probeGitPullReadiness(opts.repoRoot);
+      if (!check.ready) {
+        const msg =
+          check.reason === "dirty"
+            ? "Hay cambios locales sin commitear; se omite git pull y se instala la copia local."
+            : "Rama local sin upstream configurado; se omite git pull y se instala la copia local.";
+        console.log(`\n[aviso] ${msg}`);
+        continue;
+      }
     }
     console.log(`\n==> ${step.label}`);
     execFileSync(step.bin, step.args, { stdio: "inherit" });

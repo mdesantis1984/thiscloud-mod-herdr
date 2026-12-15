@@ -17,6 +17,10 @@ import {
   runStackUpdate,
   scrubLogLine,
 } from "./herdr-stack-updater.mjs";
+import {
+  buildStackUpdateRunViewModel,
+  parseStackUpdateRunState,
+} from "../mods/thiscloud-gentle-panel/composer/stack-updates-model.js";
 
 function makeTempWorkspace(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -431,6 +435,160 @@ test("TMH-36: runStackUpdate streams partial chunks and flushes live output whil
       true,
       "trailing-edge flush must persist lines emitted inside the throttle window",
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-43: buildPlannedSteps and stack-updates-model support thiscloud-mod scope", () => {
+  const modSteps = buildPlannedSteps({ scope: "thiscloud-mod" });
+  assert.deepEqual(
+    modSteps.map((s) => s.id),
+    ["mod-git-sync", "mod-install", "mod-herdr-check", "finalize-versions"],
+  );
+
+  const parsed = parseStackUpdateRunState(
+    JSON.stringify({
+      schema: STACK_UPDATE_RUN_SCHEMA,
+      runId: "upd_mod_1",
+      pid: 1234,
+      scope: "thiscloud-mod",
+      status: "completed",
+      startedAt: "2026-12-15T20:00:00.000Z",
+      finishedAt: "2026-12-15T20:00:08.000Z",
+      percent: 100,
+      beforeVersions: { thiscloudMod: "0.5.0 · 1530c66" },
+      afterVersions: { thiscloudMod: "0.5.0 · 75d383a" },
+      steps: modSteps.map((s) => ({ ...s, status: "ok", exitCode: 0 })),
+      recentLogLines: ["installed mods/thiscloud-gentle-panel"],
+    }),
+  );
+  assert.equal(parsed?.scope, "thiscloud-mod");
+
+  const vm = buildStackUpdateRunViewModel(parsed);
+  assert.equal(vm.scope, "thiscloud-mod");
+  assert.match(vm.title, /Thiscloud Mod/i);
+  assert.deepEqual(vm.versionDiffs, [
+    {
+      label: "Thiscloud Mod",
+      before: "0.5.0 · 1530c66",
+      after: "0.5.0 · 75d383a",
+      changed: true,
+    },
+  ]);
+});
+
+test("TMH-43: runStackUpdate scope thiscloud-mod skips git pull cleanly when branch has no upstream and still installs/verifies", async () => {
+  const dir = makeTempWorkspace("herdr-upd-mod-noupstream-");
+  try {
+    const repoRoot = path.join(dir, "repo");
+    const targetDir = path.join(dir, "herdr-app");
+    const stateFile = path.join(dir, "current-run.json");
+    const logDir = path.join(dir, "logs");
+    fs.mkdirSync(path.join(repoRoot, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, "package.json"), JSON.stringify({ version: "0.5.0" }));
+    fs.writeFileSync(path.join(repoRoot, "scripts", "install.mjs"), "// stub\n");
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ version: "0.5.0", commit: "1530c66", repoRoot }),
+    );
+
+    const calls = [];
+    let installed = false;
+    const res = await runStackUpdate(
+      { scope: "thiscloud-mod", repoRoot, targetDir, homeDir: dir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args, opts = {}) => {
+          calls.push([cmd, ...args]);
+          if (cmd === "git" && args.includes("rev-parse") && args.includes("--is-inside-work-tree")) {
+            return { code: 0, stdout: "true\n", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("rev-parse") && args.includes("--abbrev-ref") && args.includes("HEAD")) {
+            return { code: 0, stdout: "docs/readme-cover-and-showcase\n", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("@{u}")) {
+            return { code: 128, stdout: "", stderr: "fatal: no upstream configured for branch" };
+          }
+          if (cmd === "git" && args.includes("--short") && args.includes("HEAD")) {
+            return { code: 0, stdout: installed ? "75d383a\n" : "1530c66\n", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("pull")) {
+            throw new Error("git pull must NOT run when branch has no upstream");
+          }
+          if (cmd === process.execPath && args.some((a) => a.endsWith("install.mjs"))) {
+            installed = true;
+            fs.writeFileSync(
+              path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+              JSON.stringify({ version: "0.5.0", commit: "75d383a", repoRoot }),
+            );
+            opts.onOutput?.("installed mods/thiscloud-gentle-panel\n");
+            return { code: 0, stdout: "installed\n", stderr: "" };
+          }
+          if (cmd === "herdr-app" && args[0] === "check") {
+            opts.onOutput?.(`check passed: ${args[1]}\n`);
+            return { code: 0, stdout: "check passed\n", stderr: "" };
+          }
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.status, "completed");
+    assert.equal(res.state.scope, "thiscloud-mod");
+    assert.equal(res.state.steps.find((s) => s.id === "mod-git-sync")?.status, "skipped");
+    assert.equal(res.state.steps.find((s) => s.id === "mod-install")?.status, "ok");
+    assert.equal(res.state.steps.find((s) => s.id === "mod-herdr-check")?.status, "ok");
+    assert.equal(res.state.beforeVersions?.thiscloudMod, "0.5.0 · 1530c66");
+    assert.equal(res.state.afterVersions?.thiscloudMod, "0.5.0 · 75d383a");
+    assert.equal(calls.some((c) => c[0] === "git" && c.includes("pull")), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-43: runStackUpdate scope thiscloud-mod runs git pull --ff-only when branch has clean upstream", async () => {
+  const dir = makeTempWorkspace("herdr-upd-mod-pull-");
+  try {
+    const repoRoot = path.join(dir, "repo");
+    const targetDir = path.join(dir, "herdr-app");
+    const stateFile = path.join(dir, "current-run.json");
+    const logDir = path.join(dir, "logs");
+    fs.mkdirSync(path.join(repoRoot, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, "package.json"), JSON.stringify({ version: "0.5.0" }));
+    fs.writeFileSync(path.join(repoRoot, "scripts", "install.mjs"), "// stub\n");
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    let pulled = false;
+    const res = await runStackUpdate(
+      { scope: "thiscloud-mod", repoRoot, targetDir, homeDir: dir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args, opts = {}) => {
+          if (cmd === "git" && args.includes("--is-inside-work-tree")) return { code: 0, stdout: "true\n", stderr: "" };
+          if (cmd === "git" && args.includes("--abbrev-ref") && args.includes("HEAD")) return { code: 0, stdout: "develop\n", stderr: "" };
+          if (cmd === "git" && args.includes("@{u}")) return { code: 0, stdout: "origin/develop\n", stderr: "" };
+          if (cmd === "git" && args.includes("--porcelain")) return { code: 0, stdout: "", stderr: "" };
+          if (cmd === "git" && args.includes("pull") && args.includes("--ff-only")) {
+            pulled = true;
+            opts.onOutput?.("Fast-forward\n");
+            return { code: 0, stdout: "Fast-forward\n", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("--short")) return { code: 0, stdout: pulled ? "abc9999\n" : "abc1111\n", stderr: "" };
+          if (cmd === process.execPath && args.some((a) => a.endsWith("install.mjs"))) return { code: 0, stdout: "ok\n", stderr: "" };
+          if (cmd === "herdr-app" && args[0] === "check") return { code: 0, stdout: "check passed\n", stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(pulled, true);
+    assert.equal(res.state.steps.find((s) => s.id === "mod-git-sync")?.status, "ok");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
