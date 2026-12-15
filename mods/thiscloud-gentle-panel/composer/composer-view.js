@@ -1320,16 +1320,16 @@ export function renderComposerBar(
           ),
         )
         .child(div().flex_1().min_w(0))
-        // Upward quick-actions dropdown trigger (Nueva sesión, Recargar, Configuración, Salir)
+        // Upward quick-actions dropdown trigger (compact chip so narrow panes never clip Cost/Send)
         .child(
           h_flex()
             .id("composer-quick-menu-btn")
-            .px(9)
+            .px(7)
             .py(4)
-            .gap(5)
+            .gap(3)
             .flex_none()
             .items_center()
-            .rounded(9)
+            .rounded(8)
             .border(1)
             .border_color(t.border)
             .bg(t.raised ?? t.hover)
@@ -1341,7 +1341,6 @@ export function renderComposerBar(
               onOpenQuickMenu?.(e, cx);
             })
             .child(svg("mods/thiscloud-gentle-panel/icons/zap.svg").size(13).text_color(t.accent ?? t.foreground))
-            .child(div().text_size(11.5).font_medium().text_color(t.foreground).child("Acciones"))
             .child(div().text_size(9.5).text_color(t.muted).child("▴")),
         )
         // Right toolbar group: Context ring gauge + rounded Cost pill + circular Send/Stop button
