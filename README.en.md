@@ -11,10 +11,10 @@ Open-source extension for [Herdr](https://herdr.dev) built on top of [Gentle She
 [Showcase](#how-it-looks-installed) · [What's Included](#whats-included) · [Install](#how-to-install) · [Architecture](#architecture--compatibility) · [Documentation](docs/README.en.md) · [Agent Skill](skill/thiscloud-mod-herdr/SKILL.md) · [Español](README.md) | [English](README.en.md)
 
 <p align="center">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=develop"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Node >= 22" src="https://img.shields.io/badge/Node-%3E%3D22-455a64?logo=nodedotjs&logoColor=white">
-  <img alt="Package v0.5.0" src="https://img.shields.io/badge/package-v0.5.0-455a64">
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.0"><img alt="Release v0.6.0" src="https://img.shields.io/badge/release-v0.6.0-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell Pi and Vanilla Pi" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Vanilla_Pi-6a1b9a">
@@ -97,14 +97,14 @@ Running Pi agents purely in a terminal forces a tradeoff between TUI agility and
 
 ## Project status
 
-Package version: `0.5.0` (upcoming `0.6.0-next` promotion on `develop`). Each state is kept separate on purpose:
+Published version: **`v0.6.0`**. Each state is kept separate on purpose:
 
 | Dimension | Current status |
 | --- | --- |
-| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel` and `thiscloud-tabs` mods, 9 live theme presets (`Import`/`Export JSON`), live typography controls & Reading Desk, official brand-kit icons across Integrations/Providers/Updates, composer quick menu, Gentle Shell Pi + vanilla Pi support, Pi extensions (`tui-sync`, `mcp`, `transcribe`, `voice`), GitHub CLI `5,000 req/h` + ETag `304` cache, multi-instance `herdr-panel-state.json` isolation, [`CHANGELOG.md`](CHANGELOG.md) + What's New view, and dual installer (`bootstrap.mjs` + in-Herdr modules). |
-| **Verified** | `npm run check` (`158` unit tests across 8 suites + local Markdown link validation), `herdr-app check` on both mods, live isolated `Xvfb` UI verification & screenshots, and AppSec gate (LabSecurity: 0 blocking, 0 secrets). |
-| **Published** | Integration branch `develop`. Promotion from `develop` to `main` and the public release tag await explicit sign-off. |
-| **Planned** | Official release promotion to `main` and flipping repository visibility to public. |
+| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel` and `thiscloud-tabs` mods, 9 live theme presets (`Import`/`Export JSON`), live typography controls & Reading Desk, official brand-kit icons across Integrations/Providers/Updates, composer quick menu, Gentle Shell Pi + vanilla Pi support, Pi extensions (`tui-sync`, `mcp`, `transcribe`, `voice`), structured UI updater with live progress & log console (stack and Thiscloud Mod), GitHub CLI `5,000 req/h` + ETag `304` cache, multi-instance `herdr-panel-state.json` isolation, [`CHANGELOG.md`](CHANGELOG.md) + What's New view, and dual installer (`bootstrap.mjs` + in-Herdr modules). |
+| **Verified** | `npm run check` (`162` unit tests across 8 suites + local Markdown link validation), `herdr-app check` on both mods, live isolated `Xvfb` UI verification & screenshots, and AppSec gate (LabSecurity: 0 blocking, 0 secrets). |
+| **Published** | Official release [`v0.6.0`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.0) on `main` as a public MIT-licensed repository. |
+| **Planned** | Next incremental improvements on `develop` following Gitflow. |
 
 ## How to install
 

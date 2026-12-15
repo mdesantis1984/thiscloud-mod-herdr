@@ -3313,7 +3313,7 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
 
   const changelogMd = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
-  assert.match(changelogMd, /## \[0\.6\.0-next\]/);
+  assert.match(changelogMd, /## \[0\.6\.0\]/);
   assert.match(changelogMd, /## \[0\.5\.0\]/);
   assert.match(changelogMd, /## \[0\.1\.0\]/);
   assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 6, true);

@@ -4,26 +4,28 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
-## [0.6.0-next] — 2026-12-15
+## [0.6.0] — 2026-12-15
 
 ### Composer y Pi puro
 - **Nuevo**: menú desplegable hacia arriba de acciones rápidas en la toolbar del composer (`Nueva sesión`, `Recargar`, `Configuración`, `Salir`).
 - **Nuevo**: soporte adaptable para Pi puro (`@earendil-works/pi-coding-agent` standalone sin Gentle Shell) con fallback `desktop-feed/v1` (`0600`) dormido bajo Gentle Shell, auto-descubrimiento de `~/.pi/agent` y resolución standalone de proveedores.
 - **Corrección**: rotación multi-agente del avatar (`snapshot.agents.items` y `companion.activity.active`) con badge numérico dedicado en la esquina inferior derecha y lectura de sesiones `>1 MiB`.
+- **Corrección**: aislamiento de `herdr-panel-state.json` frente a sandboxes e instancias secundarias de Herdr (`exclusive: true` y guardia de rutas temporales).
 
-### Apariencia y Temas
+### Apariencia, Tipografía y Marca
 - **Nuevo**: 9 presets de temas estilo Gentle GPUI (`Rosefall Pink`, `Gentleman-Cute`, `Gentleman-Sexy`, `Gentle`, `Gentle Light`, `Studio`, `Studio Light`, `Clay`, `Clay Light`) aplicados en vivo vía `app.theme` con 0 % de overhead GPU/RAM.
-- **Nuevo**: editor rápido de acento en vivo, Importar/Exportar JSON (compatible con Herdr y Gentle GPUI) y **Mesa de lectura** interactiva en Tipografía.
+- **Nuevo**: editor rápido de acento en vivo, Importar/Exportar JSON (compatible con Herdr y Gentle GPUI), controles live de tamaño UI (`10–20 px`) y monospace (`10–28 px`), selectores de fuentes instaladas y **Mesa de lectura** interactiva en Tipografía.
+- **Nuevo**: 32 íconos oficiales del kit de artes gráficas para apps, CLIs y proveedores de terceros en Integraciones, Actualizaciones, Novedades, Proveedores y card lateral.
 
 ### Voz offline y Transcripción
 - **Nuevo**: motor de dictado de voz offline autocontenido en `extensions/thiscloud-herdr-voice/` (`Parakeet TDT 0.6B v3 int8` CPU / `Whisper NPU-GPU` / `Moonshine`) y bootstrap guiado `npm run setup:voice`.
 - **Corrección**: `runner.mjs` omite ruedas CUDA automáticamente en equipos sin GPU NVIDIA y maneja rutas con espacios.
 
-### Proveedores, MCP y Actualizaciones
+### Proveedores, MCP, Actualizaciones y Documentación
 - **Nuevo**: sección **Bridges CLI** (`Antigravity CLI` vía `agy login`/`logout` sin tocar `auth.json`) y acción rápida en `INTEGRATIONS`.
 - **Nuevo**: panel interactivo e inspector flotante de **MCP Servers** por sesión (`thiscloud-herdr-mcp.js`) con catálogo multi-home y modo `codemode`.
-- **Nuevo**: actualizador estructurado del stack (`herdr-stack-updater.mjs`) con barra de progreso en vivo, diagnóstico de errores, notas de versión y auto-refresh.
-- **Nuevo**: documentación bilingüe (`README.md`, `README.en.md`, `docs/architecture.md/.en.md`) y skill portable en `skill/thiscloud-mod-herdr/`.
+- **Nuevo**: actualizador estructurado por UI (`herdr-stack-updater.mjs`) con barra de progreso en vivo, consola streaming con `Seguir EOF`, ventana flotante de log completo, reintento, cierre `✕`, soporte dedicado para **Actualizar Thiscloud Mod** sin terminal (y persistencia de página ante hot-reload) y autenticación oficial vía `GitHub CLI` (`5.000 req/h` con caché ETag `304`).
+- **Nuevo**: documentación bilingüe renovada (`README.md`, `README.en.md`, `docs/architecture.md/.en.md`), portada hero oficial, galería de 6 capturas en instancia aislada y skill portable en `skill/thiscloud-mod-herdr/`.
 
 ## [0.5.0] — 2026-12-15
 
