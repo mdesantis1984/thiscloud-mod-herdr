@@ -1174,6 +1174,9 @@ export function renderComposerBar(
           const dotColor = resolveProviderColor(provider, t);
           return h_flex()
             .id("composer-model-pill")
+            .flex_initial()
+            .min_w(0)
+            .overflow_hidden()
             .px(7)
             .py(3.5)
             .gap(6)
@@ -1187,8 +1190,8 @@ export function renderComposerBar(
               onOpenModelPicker?.(e, cx);
             })
             .child(div().size(8).rounded(4).flex_none().bg(dotColor))
-            .child(div().text_size(sz(12.5)).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
-            .child(div().text_size(sz(11)).text_color(t.muted).child("▾"));
+            .child(div().min_w(0).truncate().text_size(sz(12.5)).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
+            .child(div().flex_none().text_size(sz(11)).text_color(t.muted).child("▾"));
         })())
         // Reasoning effort selector trigger (opens "ESFUERZO" slider popover)
         .child((() => {
@@ -1197,6 +1200,7 @@ export function renderComposerBar(
           const effTip = effortModel?.tooltip ?? `Esfuerzo de razonamiento: ${effName}`;
           return h_flex()
             .id("composer-effort-pill")
+            .flex_none()
             .px(7)
             .py(3.5)
             .gap(5)
@@ -1210,7 +1214,7 @@ export function renderComposerBar(
               cx.stop_propagation();
               onOpenEffort?.(e, cx);
             })
-            .child(svg(effIcon).size(17))
+            .child(svg(effIcon).size(17).flex_none())
             .child(div().text_size(sz(12.5)).text_color(t.muted).child(effName));
         })())
         // Plan usage limits gauge percentage (clickable — opens "Límites de uso del plan" popover)
