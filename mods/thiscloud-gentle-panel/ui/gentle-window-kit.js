@@ -141,7 +141,7 @@ export function renderGentleBadge({ label, tone = "muted", mono = false }, t, fo
  * Rounded Gentle GPUI pill button (`Activar`, `Desactivar`, `Confirmar`, `Cancelar`).
  */
 export function renderGentlePillButton(
-  { id, label, variant = "ghost", disabled = false, onClick },
+  { id, label, icon = null, variant = "ghost", disabled = false, onClick },
   t,
 ) {
   const accent = t.accent ?? t.selected ?? "#f4a1b5";
@@ -164,10 +164,12 @@ export function renderGentlePillButton(
       ? danger
       : t.foreground;
 
-  return div()
+  return h_flex()
     .when(Boolean(id), (el) => el.id(id))
-    .px(14)
+    .px(12)
     .py(5.5)
+    .gap(6)
+    .items_center()
     .rounded(10)
     .flex_none()
     .border(1)
@@ -188,6 +190,7 @@ export function renderGentlePillButton(
         .on_mouse_down("left", stopMouseDown)
         .on_click((e, cx) => onClick?.(e, cx)),
     )
+    .when(Boolean(icon), (el) => el.child(svg(icon).size(13.5).flex_none()))
     .child(String(label ?? ""));
 }
 

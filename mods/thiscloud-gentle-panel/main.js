@@ -146,6 +146,16 @@ import {
   parseGitHubReleasesToChangelog,
 } from "./composer/changelog-model.js";
 import {
+  GITHUB_API_CACHE_STORAGE_KEY,
+  GITHUB_AUTH_TTL_MS,
+  GITHUB_CHANGELOG_CACHE_TTL_MS,
+  buildGithubErrorNotice,
+  isGithubCacheFresh,
+  parseGhAuthStatus,
+  parseHttpResponseWithHeaders,
+  upsertGithubCacheEntry,
+} from "./composer/github-client-model.js";
+import {
   ACTIVE_THEME_SHARED_KEY,
   CUSTOM_THEME_ID,
   applyThemeColorOverrides,
@@ -339,6 +349,39 @@ const SESSIONS_PAGE_SIZE = 50;
 const MAX_VIEWER_FILE_BYTES = 512 * 1024;
 const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
 const COMPOSER_POPUP_ACTION_KEY = "thiscloud.composer.popupAction.v1";
+const GITHUB_AUTH_SHARED_KEY = "thiscloud.githubAuthStatus.v1";
+const DISMISSED_STACK_RUN_STORAGE_KEY = "thiscloud.stackUpdates.dismissedRunId.v1";
+
+function loadGithubApiCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GITHUB_API_CACHE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function saveGithubApiCache(cacheMap) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(GITHUB_API_CACHE_STORAGE_KEY, JSON.stringify(cacheMap ?? {}));
+  } catch {}
+}
+
+function loadDismissedStackRunId() {
+  try {
+    const raw = localStorage.getItem(DISMISSED_STACK_RUN_STORAGE_KEY);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  } catch {}
+  return null;
+}
+
+function saveDismissedStackRunId(runId) {
+  if (checking()) return;
+  try {
+    if (runId) localStorage.setItem(DISMISSED_STACK_RUN_STORAGE_KEY, String(runId));
+    else localStorage.removeItem(DISMISSED_STACK_RUN_STORAGE_KEY);
+  } catch {}
+}
 
 function loadFloatingWindowSize(preset) {
   try {
@@ -1216,7 +1259,7 @@ export default class ThiscloudGentlePanel extends View {
         cwd: settingsModal.cwd ?? null,
         snapshot: settingsModal.snapshot ?? null,
         activePage: settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE,
-        expandedGroups: { general: true, appearance: true, agents: true, models: false, updates: true },
+        expandedGroups: { general: true, appearance: true, agents: true, models: false, integrations: true, updates: true },
         searchQuery: "",
         searchInputState,
         activeThemeId,
@@ -1241,6 +1284,7 @@ export default class ThiscloudGentlePanel extends View {
         stackUpgradePending: null,
         stackUpgradeLaunched: null,
         stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null,
+        dismissedStackRunId: loadDismissedStackRunId(),
         stackUpdateLogExpanded: null,
         updateLogScroll: ScrollHandle.new(),
         updateLogFollowEof: true,
@@ -1248,8 +1292,11 @@ export default class ThiscloudGentlePanel extends View {
         updateLogScrollTimer: null,
         changelogProductId: "thiscloud-mod",
         remoteChangelogs: {},
+        changelogMetaByProduct: {},
         changelogLoading: false,
         changelogError: null,
+        githubAuth: shared(GITHUB_AUTH_SHARED_KEY) ?? null,
+        githubAuthNotice: null,
         herdrVersion: null,
         versionInventory: null,
         profileActionNotice: null,
@@ -1275,6 +1322,8 @@ export default class ThiscloudGentlePanel extends View {
       });
       if (!checking()) {
         this.loadSettingsModalState(cx);
+        this.loadVersionInventory(cx);
+        this.probeGithubAuthStatus(cx);
         this.pollStackUpdateRun(cx);
         cx.timer.every(400, (innerCx) => {
           const sm = this.settingsModal;
@@ -2517,6 +2566,218 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
   }
 
+  handleUpdateThiscloudMod(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
+    const scriptPath = repoRoot
+      ? `${repoRoot}/scripts/bootstrap.mjs`
+      : `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
+    const activeProfile = sm.versionInventory?.gentleShell?.installed ? "gentle" : "pi";
+    const argv = ["node", scriptPath, "--profile", activeProfile, "--update-mod", "--target", appHome()];
+    if (repoRoot) argv.push("--repo-root", repoRoot);
+    run("tab.new", {
+      name: "Actualizar Thiscloud Mod",
+      argv,
+    });
+    sm.profileActionNotice = "Pestaña «Actualizar Thiscloud Mod» abierta. Al finalizar, presioná Refrescar.";
+    cx.notify();
+  }
+
+  handleSetupVoiceOffline(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
+    const voiceScript = repoRoot
+      ? `${repoRoot}/scripts/setup-voice.mjs`
+      : `${appHome()}/mods/thiscloud-gentle-panel/setup-voice.mjs`;
+    run("tab.new", {
+      name: "Configurar voz offline",
+      argv: ["node", voiceScript],
+    });
+    sm.profileActionNotice = "Pestaña «Configurar voz offline» abierta en Herdr.";
+    cx.notify();
+  }
+
+  probeGithubAuthStatus(cx, { force = false } = {}) {
+    if (checking()) return Promise.resolve(null);
+    const cached = shared(GITHUB_AUTH_SHARED_KEY) ?? this.settingsModal?.githubAuth ?? null;
+    if (!force && cached && Number.isFinite(cached.checkedAt) && Date.now() - cached.checkedAt < GITHUB_AUTH_TTL_MS) {
+      if (this.settingsModal && this.settingsModal.githubAuth !== cached) {
+        this.settingsModal.githubAuth = cached;
+        cx?.notify?.();
+      }
+      return Promise.resolve(cached);
+    }
+    return new Promise((resolve) => {
+      cx.spawn(async (innerCx) => {
+        let status = null;
+        try {
+          const res = await exec("gh", ["auth", "status"], { timeout: 5000 }).catch(() => null);
+          status = parseGhAuthStatus(res?.stdout ?? "", res?.stderr ?? "", typeof res?.code === "number" ? res.code : 127);
+        } catch {
+          status = parseGhAuthStatus("", "not found", 127);
+        }
+        setShared(GITHUB_AUTH_SHARED_KEY, status);
+        if (this.settingsModal) {
+          this.settingsModal.githubAuth = status;
+          innerCx.notify();
+        }
+        resolve(status);
+      });
+    });
+  }
+
+  handleLaunchGithubLogin(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    run("tab.new", {
+      name: "Iniciar sesión en GitHub",
+      argv: ["gh", "auth", "login", "--web", "-h", "github.com"],
+    });
+    sm.githubAuthNotice = "Pestaña «Iniciar sesión en GitHub» abierta. Completá el login en el navegador y presioná «Verificar sesión» para pasar a 5.000 req/h.";
+    cx.notify();
+  }
+
+  async fetchGithubApi(endpoint, { accept = "application/vnd.github+json", force = false, ttlMs = GITHUB_CHANGELOG_CACHE_TTL_MS, authStatus = null } = {}) {
+    const cacheKey = `${accept}|${endpoint}`;
+    const cacheMap = loadGithubApiCache();
+    const cachedEntry = cacheMap[cacheKey] ?? null;
+
+    if (!force && isGithubCacheFresh(cachedEntry, ttlMs)) {
+      return {
+        ok: true,
+        body: cachedEntry.body,
+        fromCache: true,
+        notModified: false,
+        stale: false,
+        source: cachedEntry.source ?? "cache",
+        rateLimited: false,
+        rateLimitReset: null,
+        status: 200,
+      };
+    }
+
+    const etag = cachedEntry?.etag ?? null;
+    const tryGhFirst = authStatus ? Boolean(authStatus.loggedIn) : true;
+    let parsedResp = null;
+    let usedSource = "anonymous";
+
+    if (tryGhFirst) {
+      const ghArgs = ["api", "-i", "-H", `Accept: ${accept}`];
+      if (etag) ghArgs.push("-H", `If-None-Match: ${etag}`);
+      ghArgs.push(endpoint);
+      const ghRes = await exec("gh", ghArgs, { timeout: 9000 }).catch(() => null);
+      if (ghRes && typeof ghRes.stdout === "string" && /^HTTP\/\d/i.test(ghRes.stdout.trimStart())) {
+        const candidate = parseHttpResponseWithHeaders(ghRes.stdout);
+        if (candidate.status !== 401) {
+          parsedResp = candidate;
+          usedSource = "gh";
+        }
+      }
+    }
+
+    if (!parsedResp) {
+      const curlArgs = [
+        "-sS",
+        "-L",
+        "-i",
+        "--max-time",
+        "7",
+        "-H",
+        `Accept: ${accept}`,
+        "-H",
+        "User-Agent: thiscloud-mod-herdr",
+      ];
+      if (etag) curlArgs.push("-H", `If-None-Match: ${etag}`);
+      curlArgs.push(`https://api.github.com/${endpoint}`);
+      const curlRes = await exec("curl", curlArgs, { timeout: 9000 }).catch(() => null);
+      if (curlRes && typeof curlRes.stdout === "string" && curlRes.stdout.length > 0) {
+        parsedResp = parseHttpResponseWithHeaders(curlRes.stdout);
+        usedSource = "anonymous";
+      }
+    }
+
+    if (parsedResp?.status === 304 && cachedEntry?.body) {
+      const refreshed = upsertGithubCacheEntry(cacheMap, cacheKey, {
+        ...cachedEntry,
+        etag: parsedResp.etag || cachedEntry.etag,
+        fetchedAt: Date.now(),
+        source: usedSource,
+      });
+      saveGithubApiCache(refreshed);
+      return {
+        ok: true,
+        body: cachedEntry.body,
+        fromCache: true,
+        notModified: true,
+        stale: false,
+        source: usedSource,
+        rateLimited: false,
+        rateLimitReset: parsedResp.rateLimitReset,
+        status: 304,
+      };
+    }
+
+    if (parsedResp && parsedResp.status >= 200 && parsedResp.status < 300 && parsedResp.body) {
+      const nextCache = upsertGithubCacheEntry(cacheMap, cacheKey, {
+        etag: parsedResp.etag,
+        body: parsedResp.body,
+        fetchedAt: Date.now(),
+        source: usedSource,
+      });
+      saveGithubApiCache(nextCache);
+      return {
+        ok: true,
+        body: parsedResp.body,
+        fromCache: false,
+        notModified: false,
+        stale: false,
+        source: usedSource,
+        rateLimited: false,
+        rateLimitReset: parsedResp.rateLimitReset,
+        status: parsedResp.status,
+      };
+    }
+
+    if (cachedEntry?.body) {
+      return {
+        ok: true,
+        body: cachedEntry.body,
+        fromCache: true,
+        notModified: false,
+        stale: true,
+        source: cachedEntry.source ?? usedSource,
+        rateLimited: Boolean(parsedResp?.isRateLimited),
+        rateLimitReset: parsedResp?.rateLimitReset ?? null,
+        status: parsedResp?.status ?? 0,
+      };
+    }
+
+    return {
+      ok: false,
+      body: "",
+      fromCache: false,
+      notModified: false,
+      stale: false,
+      source: usedSource,
+      rateLimited: Boolean(parsedResp?.isRateLimited),
+      rateLimitReset: parsedResp?.rateLimitReset ?? null,
+      status: parsedResp?.status ?? 0,
+    };
+  }
+
+  handleDismissStackUpdateRun(cx) {
+    const sm = this.settingsModal;
+    if (!sm) return;
+    const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+    if (activeRun?.runId && activeRun.status !== "running") {
+      sm.dismissedStackRunId = activeRun.runId;
+      saveDismissedStackRunId(activeRun.runId);
+      cx.notify();
+    }
+  }
+
   loadProductChangelog(productId, cx, { force = false } = {}) {
     const sm = this.settingsModal;
     if (!sm || checking()) return;
@@ -2538,23 +2799,27 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     cx.spawn(async (innerCx) => {
       try {
+        const authStatus = await this.probeGithubAuthStatus(innerCx);
         let parsed = [];
-        const relRes = await exec(
-          "curl",
-          ["-fsSL", "--max-time", "6", "-H", "Accept: application/vnd.github+json", `https://api.github.com/repos/${prod.repo}/releases?per_page=6`],
-          { timeoutMs: 8000 },
-        ).catch(() => null);
-        if (relRes?.code === 0 && relRes.stdout) {
-          parsed = parseGitHubReleasesToChangelog(relRes.stdout, prod.label);
+        let lastResp = null;
+        const relResp = await this.fetchGithubApi(`repos/${prod.repo}/releases?per_page=6`, {
+          force,
+          ttlMs: GITHUB_CHANGELOG_CACHE_TTL_MS,
+          authStatus,
+        });
+        lastResp = relResp;
+        if (relResp.ok && relResp.body) {
+          parsed = parseGitHubReleasesToChangelog(relResp.body, prod.label);
         }
-        if (parsed.length === 0) {
-          const comRes = await exec(
-            "curl",
-            ["-fsSL", "--max-time", "6", "-H", "Accept: application/vnd.github+json", `https://api.github.com/repos/${prod.repo}/commits?per_page=15`],
-            { timeoutMs: 8000 },
-          ).catch(() => null);
-          if (comRes?.code === 0 && comRes.stdout) {
-            parsed = parseGitHubReleasesToChangelog(comRes.stdout, prod.label);
+        if (parsed.length === 0 && !relResp.rateLimited) {
+          const comResp = await this.fetchGithubApi(`repos/${prod.repo}/commits?per_page=15`, {
+            force,
+            ttlMs: GITHUB_CHANGELOG_CACHE_TTL_MS,
+            authStatus,
+          });
+          lastResp = comResp;
+          if (comResp.ok && comResp.body) {
+            parsed = parseGitHubReleasesToChangelog(comResp.body, prod.label);
           }
         }
         if (this.settingsModal) {
@@ -2563,16 +2828,36 @@ export default class ThiscloudGentlePanel extends View {
               ...(this.settingsModal.remoteChangelogs ?? {}),
               [prod.id]: parsed,
             };
+            this.settingsModal.changelogMetaByProduct = {
+              ...(this.settingsModal.changelogMetaByProduct ?? {}),
+              [prod.id]: {
+                fromCache: Boolean(lastResp?.fromCache),
+                notModified: Boolean(lastResp?.notModified),
+                stale: Boolean(lastResp?.stale),
+                source: lastResp?.source ?? (authStatus?.loggedIn ? "gh" : "anonymous"),
+                checkedAt: Date.now(),
+              },
+            };
             this.settingsModal.changelogError = null;
           } else {
-            this.settingsModal.changelogError = `No se pudieron obtener las notas oficiales de ${prod.label} desde GitHub.`;
+            this.settingsModal.changelogError = buildGithubErrorNotice({
+              productLabel: prod.label,
+              rateLimited: Boolean(lastResp?.rateLimited),
+              rateLimitReset: lastResp?.rateLimitReset ?? null,
+              authStatus,
+            });
           }
           this.settingsModal.changelogLoading = false;
         }
       } catch (err) {
         if (this.settingsModal) {
           this.settingsModal.changelogLoading = false;
-          this.settingsModal.changelogError = `Error al consultar GitHub: ${err?.message ?? err}`;
+          this.settingsModal.changelogError = buildGithubErrorNotice({
+            productLabel: prod.label,
+            rateLimited: false,
+            authStatus: this.settingsModal.githubAuth,
+            rawError: `Error al consultar GitHub: ${err?.message ?? err}`,
+          });
         }
       }
       innerCx.notify();
@@ -2650,24 +2935,16 @@ export default class ThiscloudGentlePanel extends View {
       this.settingsModal.stackUpdatesError = null;
       cx?.notify?.();
     }
-    const fetchMainSha = async (repo) => {
+    const fetchMainSha = async (repo, authStatus) => {
       try {
-        const res = await exec(
-          "curl",
-          [
-            "-fsSL",
-            "-m",
-            "6",
-            "-H",
-            "Accept: application/vnd.github.sha",
-            "-H",
-            "User-Agent: thiscloud-mod-herdr",
-            `https://api.github.com/repos/${repo}/commits/main`,
-          ],
-          { timeout: 8000 },
-        );
-        if (res && res.code === 0) {
-          return normalizeFullSha(res.stdout);
+        const res = await this.fetchGithubApi(`repos/${repo}/commits/main`, {
+          accept: "application/vnd.github.sha",
+          force,
+          ttlMs: STACK_UPDATES_TTL_MS,
+          authStatus,
+        });
+        if (res.ok && res.body) {
+          return normalizeFullSha(res.body);
         }
       } catch {
         // Ignore network errors cleanly.
@@ -2675,30 +2952,22 @@ export default class ThiscloudGentlePanel extends View {
       return null;
     };
 
-    const fetchRepoNotes = async (repo, installedSha, latestSha, fallbackNotes = null) => {
+    const fetchRepoNotes = async (repo, installedSha, latestSha, fallbackNotes = null, authStatus = null) => {
       if (!latestSha) return fallbackNotes;
       const cmp = compareCommitSha(installedSha, latestSha);
-      const url = cmp.hasUpdate && installedSha
-        ? `https://api.github.com/repos/${repo}/compare/${encodeURIComponent(installedSha)}...${encodeURIComponent(latestSha)}`
-        : `https://api.github.com/repos/${repo}/commits?sha=main&per_page=6`;
+      const endpoint = cmp.hasUpdate && installedSha
+        ? `repos/${repo}/compare/${encodeURIComponent(installedSha)}...${encodeURIComponent(latestSha)}`
+        : `repos/${repo}/commits?sha=main&per_page=6`;
       try {
-        const res = await exec(
-          "curl",
-          [
-            "-fsSL",
-            "-m",
-            "7",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: thiscloud-mod-herdr",
-            url,
-          ],
-          { timeout: 9000 },
-        );
-        if (res && res.code === 0 && res.stdout) {
+        const res = await this.fetchGithubApi(endpoint, {
+          accept: "application/vnd.github+json",
+          force,
+          ttlMs: STACK_UPDATES_TTL_MS,
+          authStatus,
+        });
+        if (res.ok && res.body) {
           const parsed = parseGitHubCompareNotes(
-            res.stdout,
+            res.body,
             repo,
             cmp.hasUpdate ? installedSha : null,
             latestSha,
@@ -2713,6 +2982,7 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (innerCx) => {
       try {
+        const authStatus = await this.probeGithubAuthStatus(innerCx);
         const [
           shellVerRes,
           gentleAiVerRes,
@@ -2726,9 +2996,9 @@ export default class ThiscloudGentlePanel extends View {
           exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null),
           exec("engram", ["--version"], { timeout: 4000 }).catch(() => null),
           readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null),
-          fetchMainSha(STACK_UPDATE_REPOS.gentleShell),
-          fetchMainSha(STACK_UPDATE_REPOS.gentleAi),
-          fetchMainSha(STACK_UPDATE_REPOS.engram),
+          fetchMainSha(STACK_UPDATE_REPOS.gentleShell, authStatus),
+          fetchMainSha(STACK_UPDATE_REPOS.gentleAi, authStatus),
+          fetchMainSha(STACK_UPDATE_REPOS.engram, authStatus),
         ]);
 
         const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
@@ -2744,9 +3014,9 @@ export default class ThiscloudGentlePanel extends View {
         const resolvedLatestEngram = latestEngramSha ?? cached?.latestEngramSha ?? null;
 
         const [shellNotes, aiNotes, engramNotes] = await Promise.all([
-          fetchRepoNotes(STACK_UPDATE_REPOS.gentleShell, resolvedShellCommit, resolvedLatestShell, cached?.releaseNotes?.gentleShell ?? null),
-          fetchRepoNotes(STACK_UPDATE_REPOS.gentleAi, resolvedGentleAiCommit, resolvedLatestAi, cached?.releaseNotes?.gentleAi ?? null),
-          fetchRepoNotes(STACK_UPDATE_REPOS.engram, resolvedEngramCommit, resolvedLatestEngram, cached?.releaseNotes?.engram ?? null),
+          fetchRepoNotes(STACK_UPDATE_REPOS.gentleShell, resolvedShellCommit, resolvedLatestShell, cached?.releaseNotes?.gentleShell ?? null, authStatus),
+          fetchRepoNotes(STACK_UPDATE_REPOS.gentleAi, resolvedGentleAiCommit, resolvedLatestAi, cached?.releaseNotes?.gentleAi ?? null, authStatus),
+          fetchRepoNotes(STACK_UPDATE_REPOS.engram, resolvedEngramCommit, resolvedLatestEngram, cached?.releaseNotes?.engram ?? null, authStatus),
         ]);
 
         const nextState = {
@@ -8176,12 +8446,16 @@ export default class ThiscloudGentlePanel extends View {
           stackUpgradePending: sm.stackUpgradePending,
           stackUpgradeLaunched: sm.stackUpgradeLaunched,
           stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun,
+          dismissedStackRunId: sm.dismissedStackRunId ?? null,
           stackUpdateLogExpanded: sm.stackUpdateLogExpanded,
           updateLogScroll: sm.updateLogScroll,
           updateLogFollowEof: sm.updateLogFollowEof !== false,
+          githubAuth: shared(GITHUB_AUTH_SHARED_KEY) ?? sm.githubAuth ?? null,
+          githubAuthNotice: sm.githubAuthNotice ?? null,
           versionInventory: sm.versionInventory ?? null,
           profileActionNotice: sm.profileActionNotice ?? null,
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
+          changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
             "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.0-next",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
@@ -8238,8 +8512,12 @@ export default class ThiscloudGentlePanel extends View {
               if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
                 this.checkStackUpdates(innerCx, { force: true });
               }
+            } else if (pageId === "updates.herdr" || pageId === "integrations.install") {
+              this.loadVersionInventory(innerCx);
+              this.probeGithubAuthStatus(innerCx);
             } else if (pageId === "updates.changelog") {
               this.loadVersionInventory(innerCx);
+              this.probeGithubAuthStatus(innerCx);
               this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
             }
             innerCx.notify();
@@ -8283,10 +8561,25 @@ export default class ThiscloudGentlePanel extends View {
             this.checkStackUpdates(innerCx, { force: true });
           },
           onLaunchInstallProfile: (profile, innerCx) => this.handleLaunchInstallProfile(profile, innerCx),
+          onUpdateThiscloudMod: (innerCx) => this.handleUpdateThiscloudMod(innerCx),
+          onSetupVoiceOffline: (innerCx) => this.handleSetupVoiceOffline(innerCx),
           onCheckHerdrUpdates: () => run("app.check_updates"),
+          onLaunchGithubLogin: (innerCx) => this.handleLaunchGithubLogin(innerCx),
+          onVerifyGithubAuth: (innerCx) => {
+            sm.githubAuthNotice = null;
+            this.probeGithubAuthStatus(innerCx, { force: true }).then((st) => {
+              if (st?.loggedIn && sm.activePage === "updates.changelog") {
+                this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx, { force: true });
+              } else if (st?.loggedIn && sm.activePage === "updates.stack") {
+                this.checkStackUpdates(innerCx, { force: true });
+              }
+            });
+          },
+          onDismissUpdateRun: (innerCx) => this.handleDismissStackUpdateRun(innerCx),
           onOpenChangelog: (innerCx) => {
             sm.activePage = "updates.changelog";
             this.loadVersionInventory(innerCx);
+            this.probeGithubAuthStatus(innerCx);
             this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
             innerCx.notify();
           },

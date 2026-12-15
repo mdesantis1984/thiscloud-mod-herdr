@@ -3403,3 +3403,72 @@ test("TMH-36: openStackUpdateLog avoids overlay width/height clipping, wires Esc
   assert.match(mainSrc, /scrollSettingsUpdateLogToEof\(/);
   assert.match(mainSrc, /sm\.updateLogScroll\.scroll_to_item/);
 });
+
+test("TMH-37: github-client-model parses gh auth status, ETag/304/rate-limit headers, cache TTL, and 60 vs 5.000 error notice", async () => {
+  const {
+    parseGhAuthStatus,
+    parseHttpResponseWithHeaders,
+    isGithubCacheFresh,
+    upsertGithubCacheEntry,
+    buildGithubErrorNotice,
+  } = await import("../mods/thiscloud-gentle-panel/composer/github-client-model.js");
+
+  const loggedIn = parseGhAuthStatus(
+    "github.com\n  ✓ Logged in to github.com account mdesantis1984 (GH_TOKEN)\n",
+    "",
+    0,
+  );
+  assert.equal(loggedIn.ghInstalled, true);
+  assert.equal(loggedIn.loggedIn, true);
+  assert.equal(loggedIn.account, "mdesantis1984");
+  assert.equal(loggedIn.rateLimitPerHour, 5000);
+
+  const loggedOut = parseGhAuthStatus("", "You are not logged into any GitHub hosts.", 1);
+  assert.equal(loggedOut.ghInstalled, true);
+  assert.equal(loggedOut.loggedIn, false);
+  assert.equal(loggedOut.rateLimitPerHour, 60);
+
+  const missingGh = parseGhAuthStatus("", "ENOENT: gh not found", 127);
+  assert.equal(missingGh.ghInstalled, false);
+  assert.equal(missingGh.loggedIn, false);
+
+  const resp200 = parseHttpResponseWithHeaders(
+    'HTTP/2.0 200 OK\r\nEtag: W/"abc123"\r\nX-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4999\r\n\r\n[{"tag_name":"v1.0.0"}]',
+  );
+  assert.equal(resp200.status, 200);
+  assert.equal(resp200.etag, 'W/"abc123"');
+  assert.equal(resp200.rateLimitRemaining, 4999);
+  assert.equal(resp200.isRateLimited, false);
+  assert.equal(resp200.body, '[{"tag_name":"v1.0.0"}]');
+
+  const resp304 = parseHttpResponseWithHeaders('HTTP/2.0 304 Not Modified\r\nEtag: "abc123"\r\n\r\n');
+  assert.equal(resp304.status, 304);
+  assert.equal(resp304.etag, '"abc123"');
+
+  const resp403 = parseHttpResponseWithHeaders(
+    'HTTP/1.1 301 Moved Permanently\r\nLocation: https://api.github.com/x\r\n\r\nHTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1799999999\r\n\r\n{"message":"API rate limit exceeded"}',
+  );
+  assert.equal(resp403.status, 403);
+  assert.equal(resp403.isRateLimited, true);
+  assert.equal(resp403.rateLimitReset, 1799999999);
+
+  const now = 1_700_000_000_000;
+  const cache = upsertGithubCacheEntry({}, "k1", { etag: '"e1"', body: "[]", fetchedAt: now, source: "gh" }, 2);
+  assert.equal(isGithubCacheFresh(cache.k1, 60_000, now + 30_000), true);
+  assert.equal(isGithubCacheFresh(cache.k1, 60_000, now + 90_000), false);
+
+  const notice = buildGithubErrorNotice({
+    productLabel: "Gentle Shell",
+    rateLimited: true,
+    rateLimitReset: Math.floor((now + 12 * 60_000) / 1000),
+    authStatus: loggedOut,
+    nowMs: now,
+  });
+  assert.match(notice.title, /Gentle Shell/);
+  assert.match(notice.reason, /60 por hora/);
+  assert.match(notice.explanation, /60 requests/);
+  assert.match(notice.explanation, /5\.000 requests/);
+  assert.equal(notice.needsLogin, true);
+  assert.equal(notice.ghInstalled, true);
+});
+
