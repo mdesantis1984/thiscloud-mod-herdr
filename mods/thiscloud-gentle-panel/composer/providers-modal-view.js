@@ -122,6 +122,7 @@ export function renderProvidersModal(
   const accent = t.accent ?? "#f4a8b8";
   const doneColor = resolveDoneColor(t);
   const infoColor = t.ansi6 ?? "#38bdf8";
+  const warnColor = t.working ?? t.ansi3 ?? "#e5c07b";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
   const surfaceBg = t.popover ?? t.chrome ?? t.background;
   const cardBg = t.chrome ?? t.background;
@@ -229,7 +230,9 @@ export function renderProvidersModal(
                   .child(
                     flow.authType === "api_key"
                       ? "Configuración por Clave de API (se guarda en auth.json 0600)"
-                      : "Inicio de sesión OAuth / suscripción",
+                      : flow.authType === "cli_bridge"
+                        ? "Sesión oficial vía CLI (agy login) · no escribe en auth.json"
+                        : "Inicio de sesión OAuth / suscripción",
                   ),
               ),
           )
@@ -488,7 +491,11 @@ export function renderProvidersModal(
             .bg(cardBg)
             .text_size(12)
             .text_color(t.muted)
-            .child("Conectando con el proveedor…"),
+            .child(
+              flow.authType === "cli_bridge"
+                ? "Esperando que completes el inicio de sesión oficial de Antigravity CLI en el navegador…"
+                : "Conectando con el proveedor…",
+            ),
         ),
       )
       // Completion / Error banner
@@ -511,7 +518,9 @@ export function renderProvidersModal(
                 .text_color(flow.ok ? doneColor : dangerColor)
                 .child(
                   flow.ok
-                    ? `✓ Sesión iniciada en ${flow.providerName || flow.provider}. Catálogo de modelos actualizado.`
+                    ? (flow.authType === "cli_bridge"
+                      ? `✓ Sesión iniciada en ${flow.providerName || flow.provider}. Estado del bridge actualizado.`
+                      : `✓ Sesión iniciada en ${flow.providerName || flow.provider}. Catálogo de modelos actualizado.`)
                     : (flow.error || "No se pudo completar el inicio de sesión."),
                 ),
             ),
@@ -608,7 +617,14 @@ export function renderProvidersModal(
       for (const provider of group.items) {
         const isConfirmingLogout = confirmLogoutProvider?.id === provider.id;
         const isBusy = busyProvider === provider.id;
-        const badgeColor = provider.statusKind === "environment" ? infoColor : doneColor;
+        const isCliBridge = provider.kind === "cli_bridge";
+        const badgeColor = provider.statusKind === "environment"
+          ? infoColor
+          : provider.statusKind === "degraded"
+            ? warnColor
+            : provider.statusKind === "error"
+              ? dangerColor
+              : doneColor;
 
         card.child(
           v_flex()
@@ -697,7 +713,37 @@ export function renderProvidersModal(
                     ),
                   ),
                 )
-                .when(Boolean(provider.canLogout && !isBusy), (row) =>
+                .when(Boolean(isCliBridge && !provider.configured && provider.canLogin && !isBusy), (row) =>
+                  row.child(
+                    renderActionPill(
+                      {
+                        id: `provider-login-cli-${provider.id}`,
+                        icon: "mods/thiscloud-gentle-panel/icons/log-in.svg",
+                        label: "Iniciar sesión",
+                        tooltip: "Ejecutar agy login (flujo OAuth oficial del CLI)",
+                        onClick: (cx) => onStartLogin?.(provider, "cli_bridge", cx),
+                      },
+                      t,
+                      raisedBg,
+                    ),
+                  ),
+                )
+                .when(Boolean(isCliBridge && provider.canLogout && !isBusy), (row) =>
+                  row.child(
+                    renderActionPill(
+                      {
+                        id: `provider-logout-cli-${provider.id}`,
+                        icon: "mods/thiscloud-gentle-panel/icons/log-out.svg",
+                        label: "Cerrar sesión",
+                        tooltip: "Ejecutar agy logout (cierra la sesión oficial del CLI)",
+                        onClick: (cx) => onRequestLogout?.(provider, cx),
+                      },
+                      t,
+                      raisedBg,
+                    ),
+                  ),
+                )
+                .when(Boolean(!isCliBridge && provider.canLogout && !isBusy), (row) =>
                   row.child(
                     div()
                       .id(`provider-logout-btn-${provider.id}`)
@@ -739,7 +785,11 @@ export function renderProvidersModal(
                       .flex_1()
                       .text_size(11.5)
                       .text_color(dangerColor)
-                      .child(`¿Quitar las credenciales guardadas de ${provider.name} en auth.json?`),
+                      .child(
+                        isCliBridge
+                          ? `¿Cerrar la sesión oficial de ${provider.name} (agy logout)? Limpia las credenciales locales del CLI sin tocar auth.json.`
+                          : `¿Quitar las credenciales guardadas de ${provider.name} en auth.json?`,
+                      ),
                   )
                   .child(
                     div()
@@ -778,15 +828,28 @@ export function renderProvidersModal(
 
       listScroll.child(
         v_flex()
+          .id(`providers-group-${group.key}`)
           .w_full()
           .gap(6)
           .child(
-            h_flex()
+            v_flex()
               .px(4)
-              .gap(7)
-              .items_center()
-              .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(group.title))
-              .child(div().text_size(10.5).text_color(t.dim).child(String(group.count))),
+              .gap(2)
+              .child(
+                h_flex()
+                  .gap(7)
+                  .items_center()
+                  .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(group.title))
+                  .child(div().text_size(10.5).text_color(t.dim).child(String(group.count))),
+              )
+              .when(Boolean(group.subtitle), (col) =>
+                col.child(
+                  div()
+                    .text_size(11)
+                    .text_color(t.muted)
+                    .child(group.subtitle),
+                ),
+              ),
           )
           .child(card),
       );

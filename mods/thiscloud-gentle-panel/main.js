@@ -866,6 +866,12 @@ export default class ThiscloudGentlePanel extends View {
       searchInput.focus();
       if (!checking()) {
         this.loadProvidersModalList(cx);
+        const autoLogin = providersModal.autoStartLogin ?? null;
+        if (autoLogin?.id) {
+          cx.timer.after(10, (innerCx) => {
+            this.startProvidersModalLogin(autoLogin, autoLogin.authType || "cli_bridge", innerCx);
+          });
+        }
       }
       return;
     }
@@ -2546,7 +2552,7 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerOpenProvidersModal(snapshot) {
+  handleComposerOpenProvidersModal(snapshot, { autoStartLogin = null } = {}) {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
@@ -2559,7 +2565,19 @@ export default class ThiscloudGentlePanel extends View {
           snapshot: activeSnap ?? null,
           agentDir,
           originId: this.composerOriginId,
+          autoStartLogin,
         },
+      },
+    });
+  }
+
+  handleIntegrationQuickAction(snapshot, action) {
+    if (!action || action.id !== "agy-login") return;
+    this.handleComposerOpenProvidersModal(snapshot, {
+      autoStartLogin: {
+        id: action.providerId || "agy-cli",
+        name: action.providerName || "Antigravity CLI",
+        authType: action.authType || "cli_bridge",
       },
     });
   }
@@ -2726,7 +2744,9 @@ export default class ThiscloudGentlePanel extends View {
       if (cur.authUrl?.url && cur.authUrl.url !== this.providersModal.openedAuthUrl) {
         if (/^https?:\/\//i.test(cur.authUrl.url)) {
           this.providersModal.openedAuthUrl = cur.authUrl.url;
-          innerCx.open_url(cur.authUrl.url);
+          if (!cur.authUrl.autoOpenedByCli) {
+            innerCx.open_url(cur.authUrl.url);
+          }
         }
       }
       if (cur.prompt && cur.prompt.id !== this.providersModal.lastPromptId) {
@@ -2741,7 +2761,11 @@ export default class ThiscloudGentlePanel extends View {
         this.stopProvidersModalPolling();
         this.cleanupProvidersRunDir(cur.runDir, innerCx);
         if (cur.ok) {
-          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          if (cur.authType === "cli_bridge") {
+            setShared("thiscloud.bridgeAuth.updated.v1", { provider: cur.provider, t: Date.now() });
+          } else {
+            this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          }
           this.loadProvidersModalList(innerCx);
         }
       }
@@ -2818,7 +2842,11 @@ export default class ThiscloudGentlePanel extends View {
         if (parsed.ok) {
           this.providersModal.statusMessage = `Sesión cerrada en ${provider.name}.`;
           this.providersModal.statusTone = "success";
-          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          if (provider.kind === "cli_bridge") {
+            setShared("thiscloud.bridgeAuth.updated.v1", { provider: provider.id, t: Date.now() });
+          } else {
+            this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          }
           this.loadProvidersModalList(innerCx);
         } else {
           this.providersModal.statusMessage = parsed.error || "No se pudo cerrar la sesión.";
@@ -8551,6 +8579,11 @@ export default class ThiscloudGentlePanel extends View {
           onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
         });
       } else if (activeSection === "integrations") {
+        const bridgeAuthEvt = shared("thiscloud.bridgeAuth.updated.v1");
+        if (!checking() && bridgeAuthEvt?.t && bridgeAuthEvt.t !== this.lastBridgeAuthRefreshToken) {
+          this.lastBridgeAuthRefreshToken = bridgeAuthEvt.t;
+          cx.timer.after(20, (innerCx) => this.scheduleRefresh(innerCx, true));
+        }
         const extStatuses = snapshot?.identity?.sessionId
           ? this.extensionStatuses?.get(snapshot.identity.sessionId)?.statuses ?? null
           : null;
@@ -8558,6 +8591,7 @@ export default class ThiscloudGentlePanel extends View {
           collapsed: false,
           onToggle: () => {},
           extensionStatuses: extStatuses,
+          onQuickAction: (action) => this.handleIntegrationQuickAction(snapshot, action),
         });
       } else {
         const mcpState = snapshot?.identity?.sessionId

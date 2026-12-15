@@ -3,11 +3,20 @@ import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildIntegrationsCardModel } from "./integrations-model.js";
 
+function stopMouseDown(_e, cx) {
+  cx.stop_propagation();
+}
+
 /**
  * Renders Card 5 (`Integrations`) natively in GPUI: permissions, active account/bridge,
  * and Engram memory status, with zero duplication of `MCP Servers`.
  */
-export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onToggle, extensionStatuses = null }) {
+export function renderIntegrationsCard(
+  snapshot,
+  companion,
+  t,
+  { collapsed, onToggle, extensionStatuses = null, onQuickAction = null },
+) {
   const model = buildIntegrationsCardModel(snapshot, companion, extensionStatuses);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
@@ -76,6 +85,7 @@ export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onTo
     }
 
     const prefix = item.kind === "engram" ? "🧠" : null;
+    const action = item.quickAction ?? null;
     return h_flex()
       .id(`integration-row-${idx}`)
       .w_full()
@@ -94,9 +104,31 @@ export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onTo
             .min_w(0)
             .truncate()
             .text_size(11)
-            .text_color(item.kind === "engram" ? doneColor : t.muted)
+            .text_color(item.kind === "engram" ? doneColor : (action ? activeColor : t.muted))
             .tooltip(item.detail)
             .child(item.detail),
+        ),
+      )
+      .when(Boolean(action && typeof onQuickAction === "function"), (el) =>
+        el.child(
+          div()
+            .id(`integration-action-${item.id}`)
+            .flex_none()
+            .px(7)
+            .py(2)
+            .rounded(6)
+            .border(1)
+            .border_color(t.accent ?? activeColor)
+            .bg(t.raised ?? t.chrome)
+            .cursor_pointer()
+            .text_size(10.5)
+            .font_semibold()
+            .text_color(t.accent ?? t.foreground)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(`Ejecutar inicio de sesión oficial para ${item.label}`)
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, cx) => onQuickAction(action, cx))
+            .child(action.label),
         ),
       );
   };
