@@ -269,8 +269,13 @@ import {
 } from "./cards/diff-parser.js";
 import { renderDiffInspector } from "./cards/diff-inspector-view.js";
 import {
+  FLOATING_WINDOW_PRESETS,
+  clampFloatingWindowSize,
   computeAnchoredPopupAt,
+  computeResizedFloatingWindowSize,
+  computeToggledFloatingWindowSize,
   computeZoomAdjustedDelta,
+  isFloatingWindowExpanded,
   readHerdrZoom,
 } from "./overlay-geometry.js";
 
@@ -289,6 +294,21 @@ const SESSIONS_PAGE_SIZE = 50;
 const MAX_VIEWER_FILE_BYTES = 512 * 1024;
 const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
 const COMPOSER_POPUP_ACTION_KEY = "thiscloud.composer.popupAction.v1";
+
+function loadFloatingWindowSize(preset) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(preset.storageKey) ?? "null");
+    if (raw && typeof raw === "object") return clampFloatingWindowSize(raw.width, raw.height, preset);
+  } catch {}
+  return { width: preset.defaultWidth, height: preset.defaultHeight };
+}
+
+function saveFloatingWindowSize(preset, width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(preset.storageKey, JSON.stringify(clampFloatingWindowSize(width, height, preset)));
+  } catch {}
+}
 
 function loadSessionsModalSize() {
   try {
@@ -564,7 +584,12 @@ export default class ThiscloudGentlePanel extends View {
         statsLoading: false,
         refreshing: false,
         scroll: ScrollHandle.new(),
+        focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.usage),
+        restoreSize: null,
+        resize: null,
       };
+      this.usageModal.focus.focus();
       if (!checking()) {
         this.reloadUsageModalSnapshots(cx);
       }
@@ -658,6 +683,9 @@ export default class ThiscloudGentlePanel extends View {
         sidebarScroll: ScrollHandle.new(),
         tableScroll: ScrollHandle.new(),
         focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.profiles),
+        restoreSize: null,
+        resize: null,
       };
       this.profilesModal.focus.focus();
       modelFilterInput.on("change", (_e, innerCx) => {
@@ -701,6 +729,9 @@ export default class ThiscloudGentlePanel extends View {
         answerInput,
         scroll: ScrollHandle.new(),
         focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.providers),
+        restoreSize: null,
+        resize: null,
       };
       searchInput.on("change", (_e, innerCx) => {
         if (!this.providersModal) return;
@@ -949,7 +980,12 @@ export default class ThiscloudGentlePanel extends View {
         reviewBusy: false,
         reviewError: null,
         reviewPendingConfirm: null,
+        focus: cx.focus_handle(),
+        ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.settings),
+        restoreSize: null,
+        resize: null,
       };
+      this.settingsModal.focus.focus();
       searchInputState.on("change", (_e, innerCx) => {
         const next = searchInputState.value() ?? "";
         if (next !== this.settingsModal.searchQuery) {
@@ -1930,13 +1966,11 @@ export default class ThiscloudGentlePanel extends View {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(ctx ?? readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     const cwd = activeSnap?.project?.cwd ?? activeSnap?.identity?.realCwd ?? ctx?.cwd ?? readFocusedContext()?.cwd ?? null;
-    const { width, height } = GENTLE_WINDOW_SIZES.settings;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
+      kind: "window",
       frame: "none",
-      width,
-      height,
+      key: FLOATING_WINDOW_PRESETS.settings.key,
       props: {
         settingsModal: {
           agentDir,
@@ -2004,10 +2038,9 @@ export default class ThiscloudGentlePanel extends View {
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
+      kind: "window",
       frame: "none",
-      width: 760,
-      height: 640,
+      key: FLOATING_WINDOW_PRESETS.usage.key,
       props: {
         usageModal: {
           tab: tab === "stats" ? "stats" : "subscription",
@@ -2163,11 +2196,9 @@ export default class ThiscloudGentlePanel extends View {
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
-      modal: true,
+      kind: "window",
       frame: "none",
-      width: 760,
-      height: 640,
+      key: FLOATING_WINDOW_PRESETS.providers.key,
       props: {
         providersModal: {
           snapshot: activeSnap ?? null,
@@ -2450,10 +2481,9 @@ export default class ThiscloudGentlePanel extends View {
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
       mod: "thiscloud-gentle-panel",
-      kind: "dialog",
+      kind: "window",
       frame: "none",
-      width: 980,
-      height: 640,
+      key: FLOATING_WINDOW_PRESETS.profiles.key,
       props: {
         profilesModal: {
           snapshot: activeSnap ?? null,
@@ -5424,6 +5454,57 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  handleFloatingWindowToggleExpand(winState, preset, cx) {
+    if (!winState || !preset) return;
+    const next = computeToggledFloatingWindowSize(winState, preset);
+    winState.width = next.width;
+    winState.height = next.height;
+    winState.restoreSize = next.restoreSize;
+    saveFloatingWindowSize(preset, winState.width, winState.height);
+    cx.notify();
+  }
+
+  handleFloatingWindowResizeStart(winState, axis, event, cx) {
+    if (!winState || !event?.position) return;
+    winState.resize = {
+      axis,
+      startX: event.position.x,
+      startY: event.position.y,
+      startWidth: winState.width,
+      startHeight: winState.height,
+    };
+    winState.restoreSize = null;
+    cx.notify();
+  }
+
+  handleFloatingWindowResizeMove(winState, preset, event, cx) {
+    if (!winState?.resize || !preset || !event?.position) return;
+    const { dx, dy } = computeZoomAdjustedDelta(
+      event.position,
+      { x: winState.resize.startX, y: winState.resize.startY },
+      readHerdrZoom(settings()),
+    );
+    const next = computeResizedFloatingWindowSize(
+      { width: winState.resize.startWidth, height: winState.resize.startHeight },
+      dx,
+      dy,
+      winState.resize.axis,
+      preset,
+    );
+    if (next.width !== winState.width || next.height !== winState.height) {
+      winState.width = next.width;
+      winState.height = next.height;
+      cx.notify();
+    }
+  }
+
+  handleFloatingWindowResizeEnd(winState, preset, cx) {
+    if (!winState?.resize || !preset) return;
+    winState.resize = null;
+    saveFloatingWindowSize(preset, winState.width, winState.height);
+    cx.notify();
+  }
+
   handleSessionsModalToggleExpand(cx) {
     const sm = this.sessionsModal;
     if (!sm) return;
@@ -6096,6 +6177,11 @@ export default class ThiscloudGentlePanel extends View {
         statsLoading: Boolean(um.statsLoading),
         refreshing: Boolean(um.refreshing),
         scrollHandle: um.scroll,
+        width: um.width,
+        height: um.height,
+        isExpanded: isFloatingWindowExpanded(um, FLOATING_WINDOW_PRESETS.usage),
+        isResizing: Boolean(um.resize),
+        focusHandle: um.focus,
         t,
         onSetTab: (nextTab, innerCx) => {
           if (um.tab === nextTab) return;
@@ -6116,6 +6202,10 @@ export default class ThiscloudGentlePanel extends View {
           innerCx.notify();
         },
         onRefresh: (innerCx) => this.handleUsageModalRefresh(innerCx),
+        onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(um, FLOATING_WINDOW_PRESETS.usage, innerCx),
+        onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(um, axis, e, innerCx),
+        onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(um, FLOATING_WINDOW_PRESETS.usage, e, innerCx),
+        onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(um, FLOATING_WINDOW_PRESETS.usage, innerCx),
         onClose: () => closeOverlay(props().overlay),
       });
     }
@@ -6237,6 +6327,10 @@ export default class ThiscloudGentlePanel extends View {
           sidebarScrollHandle: pm.sidebarScroll,
           tableScrollHandle: pm.tableScroll,
           focusHandle: pm.focus,
+          width: pm.width,
+          height: pm.height,
+          isExpanded: isFloatingWindowExpanded(pm, FLOATING_WINDOW_PRESETS.profiles),
+          isResizing: Boolean(pm.resize),
         },
         t,
         {
@@ -6378,8 +6472,15 @@ export default class ThiscloudGentlePanel extends View {
               innerCx.stop_propagation();
               pm.pendingConfirmation = null;
               innerCx.notify();
+            } else {
+              innerCx.stop_propagation();
+              closeOverlay(props().overlay);
             }
           },
+          onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
+          onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(pm, axis, e, innerCx),
+          onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pm, FLOATING_WINDOW_PRESETS.profiles, e, innerCx),
+          onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
           onClose: () => closeOverlay(props().overlay),
         },
       );
@@ -6402,6 +6503,10 @@ export default class ThiscloudGentlePanel extends View {
           answerInputState: pv.answerInput,
           scrollHandle: pv.scroll,
           focusHandle: pv.focus,
+          width: pv.width,
+          height: pv.height,
+          isExpanded: isFloatingWindowExpanded(pv, FLOATING_WINDOW_PRESETS.providers),
+          isResizing: Boolean(pv.resize),
         },
         t,
         {
@@ -6449,8 +6554,15 @@ export default class ThiscloudGentlePanel extends View {
               innerCx.stop_propagation();
               pv.confirmLogoutProvider = null;
               innerCx.notify();
+            } else {
+              innerCx.stop_propagation();
+              closeOverlay(props().overlay);
             }
           },
+          onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(pv, FLOATING_WINDOW_PRESETS.providers, innerCx),
+          onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(pv, axis, e, innerCx),
+          onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pv, FLOATING_WINDOW_PRESETS.providers, e, innerCx),
+          onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pv, FLOATING_WINDOW_PRESETS.providers, innerCx),
           onClose: (innerCx) => {
             if (pv.flow && !pv.flow.finished) this.cancelProvidersModalFlow(innerCx);
             else {
@@ -6585,10 +6697,30 @@ export default class ThiscloudGentlePanel extends View {
           reviewModeViewModel: reviewVm,
           reviewPendingConfirm: sm.reviewPendingConfirm,
           reviewBusy: sm.reviewBusy,
+          width: sm.width,
+          height: sm.height,
+          isExpanded: isFloatingWindowExpanded(sm, FLOATING_WINDOW_PRESETS.settings),
+          isResizing: Boolean(sm.resize),
+          focusHandle: sm.focus,
         },
         t,
         {
           fonts: this.gentleFonts,
+          onKeyDown: (e, innerCx) => {
+            const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+            if (key !== "escape") return;
+            innerCx.stop_propagation();
+            if (sm.reviewPendingConfirm) {
+              sm.reviewPendingConfirm = null;
+              innerCx.notify();
+            } else {
+              closeOverlay(props().overlay);
+            }
+          },
+          onToggleExpand: (_e, innerCx) => this.handleFloatingWindowToggleExpand(sm, FLOATING_WINDOW_PRESETS.settings, innerCx),
+          onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(sm, axis, e, innerCx),
+          onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(sm, FLOATING_WINDOW_PRESETS.settings, e, innerCx),
+          onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(sm, FLOATING_WINDOW_PRESETS.settings, innerCx),
           onToggleGroup: (groupId, innerCx) => {
             sm.expandedGroups[groupId] = sm.expandedGroups[groupId] === false;
             innerCx.notify();

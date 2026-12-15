@@ -7,6 +7,10 @@ import {
   buildProfileRoleRows,
   listProfileNames,
 } from "./profiles-modal-model.js";
+import {
+  renderFloatingWindowExpandButton,
+  renderFloatingWindowResizeHandles,
+} from "../ui/gentle-window-kit.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -61,6 +65,10 @@ export function renderProfilesModal(
     sidebarScrollHandle = null,
     tableScrollHandle = null,
     focusHandle = null,
+    width = null,
+    height = null,
+    isExpanded = false,
+    isResizing = false,
   },
   t,
   {
@@ -86,6 +94,10 @@ export function renderProfilesModal(
     onDismissPendingApply,
     onRefresh,
     onKeyDown,
+    onToggleExpand,
+    onResizeStart,
+    onResizeMove,
+    onResizeEnd,
     onClose,
   } = {},
 ) {
@@ -114,6 +126,11 @@ export function renderProfilesModal(
     return cleanFilter.split(/\s+/).filter(Boolean).every((term) => hay.includes(term));
   });
 
+  const isFloating = Number.isFinite(width) && Number.isFinite(height);
+  const resizeHandles = isFloating
+    ? renderFloatingWindowResizeHandles({ id: "thiscloud-profiles-modal", onResizeStart }, t)
+    : [];
+
   // ── Header ────────────────────────────────────────────────────────
   const header = h_flex()
     .w_full()
@@ -124,6 +141,7 @@ export function renderProfilesModal(
     .items_center()
     .border_b_1()
     .border_color(t.border)
+    .when(isFloating, (el) => el.cursor_grab())
     .child(
       h_flex()
         .flex_1()
@@ -187,6 +205,9 @@ export function renderProfilesModal(
         .on_mouse_down("left", stopMouseDown)
         .on_click((_e, cx) => onRefresh?.(cx))
         .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14)),
+    )
+    .when(typeof onToggleExpand === "function", (el) =>
+      el.child(renderFloatingWindowExpandButton({ id: "profiles-modal-expand", isExpanded, onToggleExpand }, t)),
     )
     .child(
       div()
@@ -1126,23 +1147,35 @@ export function renderProfilesModal(
 
   return v_flex()
     .id("thiscloud-profiles-modal")
-    .size_full()
+    .relative()
+    .when(isFloating, (el) => el.w(width).h(height).min_h(0))
+    .when(!isFloating, (el) => el.size_full())
     .rounded(14)
     .border(1)
-    .border_color(t.border)
+    .border_color(isResizing ? accent : t.border)
     .bg(surfaceBg)
-    .shadow_md()
+    .shadow_2xl()
     .overflow_hidden()
     .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
     .on_key_down((e, cx) => onKeyDown?.(e, cx))
+    .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))
+    .when(typeof onResizeEnd === "function", (el) => el.on_window_mouse_up("left", (_e, cx) => onResizeEnd(cx)))
     .child(header)
     .child(
       h_flex()
         .flex_1()
         .min_h(0)
         .w_full()
+        .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
         .child(sidebar)
         .child(rightPanel),
     )
-    .child(footer);
+    .child(
+      div()
+        .w_full()
+        .flex_none()
+        .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
+        .child(footer),
+    )
+    .when(resizeHandles.length > 0, (el) => el.children(resizeHandles));
 }

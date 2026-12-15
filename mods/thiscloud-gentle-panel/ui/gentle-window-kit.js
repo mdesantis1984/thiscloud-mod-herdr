@@ -390,11 +390,93 @@ export function renderGentleActionRow(
 }
 
 /**
+ * Compact header button to expand/restore a floating window's size.
+ */
+export function renderFloatingWindowExpandButton({ id = "floating-window-expand", isExpanded = false, onToggleExpand }, t) {
+  return div()
+    .id(id)
+    .size(28)
+    .flex_none()
+    .flex()
+    .items_center()
+    .justify_center()
+    .rounded(7)
+    .cursor_pointer()
+    .text_color(t.muted)
+    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .tooltip(isExpanded ? "Restaurar tamaño" : "Agrandar ventana")
+    .on_mouse_down("left", stopMouseDown)
+    .on_click((e, cx) => onToggleExpand?.(e, cx))
+    .child(
+      svg(
+        isExpanded
+          ? "mods/thiscloud-gentle-panel/icons/shrink.svg"
+          : "mods/thiscloud-gentle-panel/icons/expand.svg",
+      ).size(15),
+    );
+}
+
+/**
+ * Invisible east/south edge grips + visible SE corner grip for resizing
+ * any floating `kind: "window"` overlay cleanly.
+ */
+export function renderFloatingWindowResizeHandles({ id = "floating-window", onResizeStart }, t) {
+  if (typeof onResizeStart !== "function") return [];
+  return [
+    div()
+      .id(`${id}-resize-e`)
+      .absolute()
+      .top_12()
+      .bottom_4()
+      .right_0()
+      .w(6)
+      .cursor_ew_resize()
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        onResizeStart("e", e, cx);
+      }),
+    div()
+      .id(`${id}-resize-s`)
+      .absolute()
+      .left_0()
+      .right_4()
+      .bottom_0()
+      .h(6)
+      .cursor_ns_resize()
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        onResizeStart("s", e, cx);
+      }),
+    div()
+      .id(`${id}-resize-se`)
+      .absolute()
+      .right_0()
+      .bottom_0()
+      .size(18)
+      .flex()
+      .items_center()
+      .justify_center()
+      .cursor_nwse_resize()
+      .tooltip("Arrastrá para cambiar el tamaño")
+      .text_color(t.dim)
+      .hover((s) => s.text_color(t.foreground))
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        onResizeStart("se", e, cx);
+      })
+      .child(svg("mods/thiscloud-gentle-panel/icons/resize-corner.svg").size(15)),
+  ];
+}
+
+/**
  * Reusable custom Gentle GPUI Window Shell (`frame: "none"`).
- * Replicates the exact `Configuración` modal geometry:
- * - `h(48)` top header bar with icon + bold title + inline muted subtitle + right refresh/close controls
+ * Supports both fixed-container and floating draggable/resizable (`kind: "window"`)
+ * geometry:
+ * - `h(48)` top header bar (`cursor_grab()` when floating) with icon + bold title +
+ *   inline muted subtitle + right refresh/expand/close controls
  * - Optional `w(236)` left sidebar (`bg(t.chrome)`, `border_r(1)`)
- * - Right scrollable content area (`flex_1().min_w(0)`)
+ * - Right scrollable content area (`flex_1().min_w(0)`) with `stop_propagation` so
+ *   only the header drags the window
  */
 export function renderGentleWindowShell(
   {
@@ -406,6 +488,16 @@ export function renderGentleWindowShell(
     sidebar = null,
     sidebarWidth = 236,
     headerActions = null,
+    width = null,
+    height = null,
+    isExpanded = false,
+    isResizing = false,
+    focusHandle = null,
+    onKeyDown = null,
+    onToggleExpand = null,
+    onResizeStart = null,
+    onResizeMove = null,
+    onResizeEnd = null,
     onRefresh = null,
     onClose = null,
     refreshTooltip = "Recargar",
@@ -416,17 +508,38 @@ export function renderGentleWindowShell(
   t,
 ) {
   const uiFont = fonts?.uiFont ?? GENTLE_UI_FONT_STACK[0];
+  const isFloating = Number.isFinite(width) && Number.isFinite(height);
+  const resizeHandles = isFloating ? renderFloatingWindowResizeHandles({ id, onResizeStart }, t) : [];
+
   return v_flex()
     .id(id)
-    .size_full()
+    .relative()
+    .when(isFloating, (el) => el.w(width).h(height).min_h(0))
+    .when(!isFloating, (el) => el.size_full())
     .rounded(14)
     .border(1)
-    .border_color(t.border)
+    .border_color(isResizing ? (t.accent ?? t.border) : t.border)
     .bg(t.popover ?? t.chrome ?? t.background)
     .shadow_2xl()
     .overflow_hidden()
     .font_family(uiFont)
-    // Header bar (`h(48)`, exact Gentle GPUI Settings proportions)
+    .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
+    .when(typeof onKeyDown === "function" || typeof onClose === "function", (el) =>
+      el.on_key_down((e, cx) => {
+        if (typeof onKeyDown === "function") {
+          onKeyDown(e, cx);
+          return;
+        }
+        const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+        if (key === "escape") {
+          cx.stop_propagation();
+          onClose?.(e, cx);
+        }
+      }),
+    )
+    .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))
+    .when(typeof onResizeEnd === "function", (el) => el.on_window_mouse_up("left", (_e, cx) => onResizeEnd(cx)))
+    // Header bar (`h(48)`, draggable when floating)
     .child(
       h_flex()
         .id(`${id}-header`)
@@ -440,6 +553,7 @@ export function renderGentleWindowShell(
         .border_b(1)
         .border_color(t.border)
         .bg(t.chrome ?? t.popover ?? t.background)
+        .when(isFloating, (el) => el.cursor_grab())
         .child(
           h_flex()
             .items_center()
@@ -502,6 +616,9 @@ export function renderGentleWindowShell(
                   .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14)),
               ),
             )
+            .when(typeof onToggleExpand === "function", (el) =>
+              el.child(renderFloatingWindowExpandButton({ id: `${id}-expand`, isExpanded, onToggleExpand }, t)),
+            )
             .when(typeof onClose === "function", (el) =>
               el.child(
                 div()
@@ -529,6 +646,7 @@ export function renderGentleWindowShell(
         .flex_1()
         .min_h(0)
         .overflow_hidden()
+        .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
         .when(Boolean(sidebar), (el) =>
           el.child(
             v_flex()
@@ -567,9 +685,11 @@ export function renderGentleWindowShell(
           .border_t(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.popover ?? t.background)
+          .when(isFloating, (el) => el.on_mouse_down("left", stopMouseDown))
           .child(footer),
       ),
-    );
+    )
+    .when(resizeHandles.length > 0, (el) => el.children(resizeHandles));
 }
 
 /**
