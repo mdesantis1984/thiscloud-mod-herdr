@@ -4,6 +4,16 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.6.1] — 2026-12-15
+
+### Apariencia y Tipografía en vivo
+- **Nuevo**: escalador tipográfico proporcional en vivo (`scaleUiFontSize`, `createUiFontScaler` y `resolveUiFontScaler` en `typography-model.js`) con identidad exacta en la línea base de `13 px`, sincronización reactiva de `thiscloud-tabs` vía `shared("thiscloud.typographyPrefs.v1")` y guard estático repo-wide que impide reintroducir literales `.text_size(<número>)` fijos en `mods/`.
+- **Corrección**: todas las cards de la barra lateral derecha (`agents`, `changes`, `todos`, `stats`, `integrations`, `mcp`, `sessions`, `files`), el header/footer del panel, el activity rail, el composer (`Textarea` + 7 popovers), todos los modales/inspectores y las subpáginas de Configuración ahora escalan en vivo con `uiFontSize` y propagan `uiFont`/`monoFont`.
+- **Corrección**: ajuste `flex_initial()` en `#composer-model-pill` para que `$ 0.00`, el anillo de contexto y el botón enviar nunca se recorten al subir el tamaño tipográfico en paneles angostos.
+
+### Motor de voz y Pruebas
+- **Nuevo**: suite unitaria offline dedicada en `scripts/test-herdr-voice.mjs` (registrada en `npm run test`, llevando la suite a `169` pruebas en `9` suites) que valida los módulos internos JS y Python de `extensions/thiscloud-herdr-voice/` (`engines.mjs`, `FallbackTransport`, `Controller`, `LineDecoder`, `pcmBands`/`LevelMeter`, `capture`, `Transport`, `pvrecorder-resolve`, `telemetry`, `postprocess.py`, `parakeet_engine.py`, `bridge.py` y sesión `AF_UNIX` de `voice_server.py` con rechazo `busy` concurrente).
+
 ## [0.6.0] — 2026-12-15
 
 ### Composer y Pi puro

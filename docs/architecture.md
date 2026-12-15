@@ -58,7 +58,7 @@ flowchart TB
    - `scripts/install.mjs` despliega `extensions/thiscloud-herdr-voice/` en `~/.config/herdr-app/data/thiscloud-herdr-voice/` preservando `node_modules/` entre actualizaciones (cero archivos temporales dentro de `mods/` para no disparar hot-reload de Herdr).
    - `scripts/herdr-voice-bridge.mjs` prioriza el runtime embebido con `@picovoice/pvrecorder-node@1.2.9` listo y conserva fallback a instalaciones previas declaradas en `settings.json`.
    - En Linux con `systemd --user`, cada toma se lanza fuera del cgroup de Herdr mediante `systemd-run --user --scope --quiet --collect --slice=pi-voice.slice`.
-   - Cadena automática de motores (`PI_VOICE_ENGINE=auto`): `Parakeet TDT 0.6B v3 int8` en CPU (`sherpa-onnx`, 0 MB VRAM) → `Whisper NPU` → `Moonshine CPU`. `scripts/setup-voice.mjs` (`npm run setup:voice`) automatiza PvRecorder y el modelo Parakeet.
+   - Cadena automática de motores (`PI_VOICE_ENGINE=auto`): `Parakeet TDT 0.6B v3 int8` en CPU (`sherpa-onnx`, 0 MB VRAM) → `Whisper NPU` → `Moonshine CPU`. `scripts/setup-voice.mjs` (`npm run setup:voice`) automatiza PvRecorder y el modelo Parakeet; `scripts/test-herdr-voice.mjs` valida los módulos JS y Python del motor de forma 100 % offline.
 2. **Transcripción de adjuntos (`Audio` / `Video`)**:
    - `extensions/thiscloud-herdr-transcribe/runner.mjs` ejecuta `herdr-transcribe.py` con `faster-whisper` vía `uv run`, incluyendo ruedas CUDA únicamente cuando detecta GPU NVIDIA en Linux `x86_64` y usando CPU en macOS/ARM64/Linux sin GPU.
 
@@ -77,3 +77,4 @@ flowchart TB
 - **Sin `setTimeout` en QuickJS**: los mods usan `cx.timer.after` / `cx.timer.every`.
 - **Predicados `key_context`**: combinador descendiente `>` (`ThiscloudComposerInput > Input`) con contextos dinámicos (`ThiscloudComposerAcOpen`, `ThiscloudComposerEscActive`) para no interceptar otros inputs del workspace.
 - **Persistencia CAS y límite `1 MiB`**: actualizaciones sobre archivos existentes mediante `readTextFile → merge → writeTextFile(path, payload, expected)` y lectura acotada para historiales `.jsonl` grandes.
+- **Tipografía escalable en vivo**: todas las vistas de `thiscloud-gentle-panel` y `thiscloud-tabs` consumen `shared("thiscloud.typographyPrefs.v1")` y escalan sus textos mediante `resolveUiFontScaler` (`typography-model.js` / `thiscloud-tabs/typography.js`), con un guard estático en `scripts/test-gentle-composer.mjs` que impide literales `.text_size(<número>)` fijos.

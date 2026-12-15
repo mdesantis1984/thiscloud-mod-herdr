@@ -14,7 +14,7 @@ Open-source extension for [Herdr](https://herdr.dev) built on top of [Gentle She
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Node >= 22" src="https://img.shields.io/badge/Node-%3E%3D22-455a64?logo=nodedotjs&logoColor=white">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.0"><img alt="Release v0.6.0" src="https://img.shields.io/badge/release-v0.6.0-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.1"><img alt="Release v0.6.1" src="https://img.shields.io/badge/release-v0.6.1-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell Pi and Vanilla Pi" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Vanilla_Pi-6a1b9a">
@@ -97,13 +97,13 @@ Running Pi agents purely in a terminal forces a tradeoff between TUI agility and
 
 ## Project status
 
-Published version: **`v0.6.0`**. Each state is kept separate on purpose:
+Published version: **`v0.6.1`**. Each state is kept separate on purpose:
 
 | Dimension | Current status |
 | --- | --- |
-| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel` and `thiscloud-tabs` mods, 9 live theme presets (`Import`/`Export JSON`), live typography controls & Reading Desk, official brand-kit icons across Integrations/Providers/Updates, composer quick menu, Gentle Shell Pi + vanilla Pi support, Pi extensions (`tui-sync`, `mcp`, `transcribe`, `voice`), structured UI updater with live progress & log console (stack and Thiscloud Mod), GitHub CLI `5,000 req/h` + ETag `304` cache, multi-instance `herdr-panel-state.json` isolation, [`CHANGELOG.md`](CHANGELOG.md) + What's New view, and dual installer (`bootstrap.mjs` + in-Herdr modules). |
-| **Verified** | `npm run check` (`162` unit tests across 8 suites + local Markdown link validation), `herdr-app check` on both mods, live isolated `Xvfb` UI verification & screenshots, and AppSec gate (LabSecurity: 0 blocking, 0 secrets). |
-| **Published** | Official release [`v0.6.0`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.0) on `main` as a public MIT-licensed repository. |
+| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel` and `thiscloud-tabs` mods, 9 live theme presets (`Import`/`Export JSON`), live typography scaling across all views (sidebar cards, composer, popovers, modals, inspectors, rail, and tabs) + Reading Desk, official brand-kit icons across Integrations/Providers/Updates, composer quick menu, Gentle Shell Pi + vanilla Pi support, Pi extensions (`tui-sync`, `mcp`, `transcribe`, `voice`), structured UI updater with live progress & log console (stack and Thiscloud Mod), GitHub CLI `5,000 req/h` + ETag `304` cache, multi-instance `herdr-panel-state.json` isolation, [`CHANGELOG.md`](CHANGELOG.md) + What's New view, and dual installer (`bootstrap.mjs` + in-Herdr modules). |
+| **Verified** | `npm run check` (`169` unit tests across 9 suites —including offline voice engine tests and a repo-wide typography guard— + local Markdown link validation), `herdr-app check` on both mods, live isolated `Xvfb` UI verification & screenshots, and AppSec gate (LabSecurity: 0 blocking, 0 secrets). |
+| **Published** | Official release [`v0.6.1`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.1) on `main` as a public MIT-licensed repository. |
 | **Planned** | Next incremental improvements on `develop` following Gitflow. |
 
 ## How to install
@@ -236,7 +236,7 @@ See [Architecture](docs/architecture.en.md) for feed contracts, `0600` permissio
 | [`layouts/`](layouts/thiscloud-herdr.json) | `thiscloud-herdr.json` layout for Herdr Desktop. |
 | [`themes/`](themes/rosefall-pink.json) | Live Gentle GPUI theme presets (`rosefall-pink.json` and variants). |
 | [`extensions/`](extensions/thiscloud-herdr-tui-sync.js) | Pi extensions: `thiscloud-herdr-tui-sync.js`, `thiscloud-herdr-mcp.js`, `thiscloud-herdr-transcribe/`, and `thiscloud-herdr-voice/`. |
-| [`scripts/`](scripts/install.mjs) | Installer (`install.mjs`), bootstrap (`bootstrap.mjs`), voice (`setup-voice.mjs`, `herdr-voice-bridge.mjs`), updater (`herdr-stack-updater.mjs`), checks, and 8 test suites. |
+| [`scripts/`](scripts/install.mjs) | Installer (`install.mjs`), bootstrap (`bootstrap.mjs`), voice (`setup-voice.mjs`, `herdr-voice-bridge.mjs`), updater (`herdr-stack-updater.mjs`), checks, and 9 test suites. |
 | [`skill/thiscloud-mod-herdr/`](skill/thiscloud-mod-herdr/SKILL.md) | Portable agent skill with installation and troubleshooting references. |
 | [`docs/`](docs/README.en.md) | Bilingual documentation index, [architecture](docs/architecture.en.md), [governance](docs/governance.md), hero cover art, and showcase screenshots. |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md) | Contribution workflow, security policy, and release history. |

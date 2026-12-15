@@ -58,7 +58,7 @@ flowchart TB
    - `scripts/install.mjs` deploys `extensions/thiscloud-herdr-voice/` to `~/.config/herdr-app/data/thiscloud-herdr-voice/` while preserving `node_modules/` across upgrades (zero runtime files inside `mods/`, avoiding Herdr hot-reload loops).
    - `scripts/herdr-voice-bridge.mjs` prioritizes the bundled runtime once `@picovoice/pvrecorder-node@1.2.9` is installed, with automatic fallback to legacy `settings.json` entries.
    - On Linux with `systemd --user`, every take runs outside Herdr's cgroup via `systemd-run --user --scope --quiet --collect --slice=pi-voice.slice`.
-   - Automatic engine fallback (`PI_VOICE_ENGINE=auto`): `Parakeet TDT 0.6B v3 int8` on CPU (`sherpa-onnx`, 0 MB VRAM) → `Whisper NPU` → `Moonshine CPU`. Run `npm run setup:voice` (`scripts/setup-voice.mjs`) to bootstrap PvRecorder and Parakeet.
+   - Automatic engine fallback (`PI_VOICE_ENGINE=auto`): `Parakeet TDT 0.6B v3 int8` on CPU (`sherpa-onnx`, 0 MB VRAM) → `Whisper NPU` → `Moonshine CPU`. Run `npm run setup:voice` (`scripts/setup-voice.mjs`) to bootstrap PvRecorder and Parakeet; `scripts/test-herdr-voice.mjs` validates both JS and Python engine internals 100% offline.
 2. **Attachment transcription (`Audio` / `Video`)**:
    - `extensions/thiscloud-herdr-transcribe/runner.mjs` runs `herdr-transcribe.py` with `faster-whisper` via `uv run`, adding CUDA wheels only on Linux `x86_64` machines with an NVIDIA GPU and falling back cleanly to CPU elsewhere.
 
@@ -77,3 +77,4 @@ flowchart TB
 - **No `setTimeout` in QuickJS**: mods use `cx.timer.after` / `cx.timer.every`.
 - **`key_context` descendant predicates**: use `>` (`ThiscloudComposerInput > Input`) with dynamic wrapper contexts so workspace inputs are never hijacked.
 - **CAS persistence & `1 MiB` cap**: update existing files via `readTextFile → merge → writeTextFile(path, payload, expected)` and use bounded reads for large `.jsonl` sessions.
+- **Live scalable typography**: every view in `thiscloud-gentle-panel` and `thiscloud-tabs` subscribes to `shared("thiscloud.typographyPrefs.v1")` and scales text through `resolveUiFontScaler` (`typography-model.js` / `thiscloud-tabs/typography.js`), enforced by a repo-wide static guard in `scripts/test-gentle-composer.mjs` banning raw numeric `.text_size(...)` literals.
