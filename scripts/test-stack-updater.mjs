@@ -382,3 +382,56 @@ test("buildUpdaterEnv enriches stripped GUI PATH with PNPM_HOME/bin, pnpm rc glo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("TMH-36: runStackUpdate streams partial chunks and flushes live output while a step is running", async () => {
+  const dir = makeTempWorkspace("herdr-upd-stream-");
+  try {
+    const stateFile = path.join(dir, "current-run.json");
+    const logDir = path.join(dir, "logs");
+    let midStepSnapshot = null;
+
+    const res = await runStackUpdate(
+      { scope: "gentle-shell", homeDir: dir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args, opts = {}) => {
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: JSON.stringify({ gentleShell: "5.3.0-main.aaaa111", pi: "1.10.0" }), stderr: "" };
+          }
+          if (cmd === "gentle-ai" && args[0] === "--version") {
+            return { code: 0, stdout: "gentle-ai 5.1.0\n", stderr: "" };
+          }
+          if (cmd === "engram" && args[0] === "--version") {
+            return { code: 0, stdout: "engram 3.7.3-main.bbbb222\n", stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "upgrade") {
+            // Emit split chunks quickly inside the throttle window, then pause >300ms so trailing flush must fire!
+            opts.onOutput?.("Downloading package ");
+            opts.onOutput?.("chunk-1\n");
+            opts.onOutput?.("Installing streamed line 2\n");
+            await new Promise((r) => setTimeout(r, 340));
+            midStepSnapshot = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+            return { code: 0, stdout: "Updated OK\n", stderr: "" };
+          }
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.ok(midStepSnapshot, "state file should be flushed while upgrade step is still running");
+    assert.equal(midStepSnapshot.status, "running");
+    assert.equal(
+      midStepSnapshot.recentLogLines.some((l) => l.includes("Downloading package chunk-1")),
+      true,
+      "partial chunk must be assembled into a complete streamed line",
+    );
+    assert.equal(
+      midStepSnapshot.recentLogLines.some((l) => l.includes("Installing streamed line 2")),
+      true,
+      "trailing-edge flush must persist lines emitted inside the throttle window",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
