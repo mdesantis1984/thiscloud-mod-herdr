@@ -21,7 +21,6 @@ import {
   findSettingsPageMeta,
 } from "./settings-modal-model.js";
 import {
-  buildReleaseNotesViewModel,
   buildStackUpdateRunViewModel,
   buildStackUpdatesViewModel,
 } from "./stack-updates-model.js";
@@ -29,6 +28,9 @@ import {
   CHANGELOG_PRODUCTS,
   buildChangelogViewModel,
 } from "./changelog-model.js";
+import {
+  GITHUB_LOGIN_COMMAND,
+} from "./github-client-model.js";
 import {
   CUSTOM_THEME_ID,
   THEME_ACCENT_SWATCHES,
@@ -1079,7 +1081,7 @@ function renderStackUpdateProgressCard(
   { logExpanded = false, updateLogScroll = null, updateLogFollowEof = true, modalWidth = 820 },
   t,
   fonts,
-  { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof },
+  { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
 ) {
   const toneColor = resolveToneColor(runVm.tone, t);
   const accent = t.accent ?? "#f4a1b5";
@@ -1157,6 +1159,25 @@ function renderStackUpdateProgressCard(
             },
             t,
             fonts,
+          ),
+        )
+        .when(Boolean(runVm.isFinished), (el) =>
+          el.child(
+            div()
+              .id("settings-updates-dismiss-run-btn")
+              .size(24)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(6)
+              .cursor_pointer()
+              .tooltip("Cerrar resumen de actualización")
+              .text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onDismissUpdateRun?.(cx))
+              .child(svg("mods/thiscloud-gentle-panel/icons/x.svg").size(15)),
           ),
         ),
     )
@@ -1504,100 +1525,79 @@ function renderStackUpdateProgressCard(
     );
 }
 
-function renderReleaseNotesCard(notesVm, t, fonts) {
-  if (!notesVm?.hasNotes) return null;
+function renderIntegrationModuleRow(
+  { id, icon, iconTone = "muted", title, subtitle, detail = null, badge = null, action = null, first = false },
+  t,
+  fonts,
+) {
   const monoFont = fonts?.monoFont ?? null;
   const accent = t.accent ?? "#f4a1b5";
-  const hasPending = notesVm.sections.some((s) => s.mode === "pending");
+  const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const warnColor = t.working ?? t.ansi3 ?? "#e5c07b";
+  const iconColor = iconTone === "accent"
+    ? accent
+    : iconTone === "done"
+      ? doneColor
+      : iconTone === "warning"
+        ? warnColor
+        : t.muted;
 
-  return renderGentleSurfaceCard(
-    {
-      id: "settings-updates-release-notes-card",
-      icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
-      title: hasPending ? "Notas de la actualización disponible" : "Notas de las versiones instaladas",
-      subtitle: hasPending
-        ? "Commits nuevos en main listos para instalar por componente"
-        : "Cambios recientes en rama main por componente",
-      badge: {
-        label: `${notesVm.sections.length} componente${notesVm.sections.length === 1 ? "" : "s"}`,
-        tone: hasPending ? "accent" : "done",
-      },
-      children: notesVm.sections.map((sec, idx) =>
-        v_flex()
-          .w_full()
-          .pt(idx === 0 ? 4 : 12)
-          .pb(6)
-          .gap(6)
-          .when(idx > 0, (el) => el.border_t(1).border_color(t.border))
-          .child(
-            h_flex()
-              .w_full()
-              .gap(8)
-              .items_center()
-              .child(
-                div()
-                  .text_size(12.5)
-                  .font_semibold()
-                  .text_color(t.foreground)
-                  .child(sec.label),
-              )
-              .child(
-                div()
-                  .text_size(11)
-                  .text_color(t.muted)
-                  .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
-                  .child(sec.rangeLabel),
-              )
-              .child(div().flex_1())
-              .child(
-                renderGentleBadge(
-                  { label: sec.badgeLabel, tone: sec.badgeTone, mono: true },
-                  t,
-                  fonts,
-                ),
-              ),
-          )
-          .children(
-            sec.commits.slice(0, 6).map((c) =>
-              h_flex()
-                .w_full()
-                .gap(8)
-                .items_center()
-                .child(
-                  div()
-                    .w(54)
-                    .flex_none()
-                    .text_size(11)
-                    .text_color(sec.mode === "pending" ? accent : t.muted)
-                    .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
-                    .child(c.sha),
-                )
-                .child(
-                  div()
-                    .flex_1()
-                    .min_w(0)
-                    .truncate()
-                    .text_size(12)
-                    .text_color(t.foreground)
-                    .child(c.subject),
-                )
-                .when(Boolean(c.date), (row) =>
-                  row.child(
-                    div()
-                      .flex_none()
-                      .text_size(10.5)
-                      .text_color(t.muted)
-                      .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
-                      .child(c.date),
-                  ),
-                ),
-            ),
+  return h_flex()
+    .id(id)
+    .w_full()
+    .py(11)
+    .gap(12)
+    .items_center()
+    .when(!first, (el) => el.border_t_1().border_color(t.border))
+    .child(
+      div()
+        .size(34)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(9)
+        .border(1)
+        .border_color(t.border)
+        .bg(t.surface ?? t.chrome)
+        .text_color(iconColor)
+        .child(svg(icon).size(16)),
+    )
+    .child(
+      v_flex()
+        .flex_1()
+        .min_w(0)
+        .gap(2)
+        .child(
+          h_flex()
+            .gap(8)
+            .items_center()
+            .child(
+              div()
+                .text_size(12.5)
+                .font_semibold()
+                .text_color(t.foreground)
+                .child(title),
+            )
+            .when(Boolean(badge), (row) => row.child(renderGentleBadge(badge, t, fonts))),
+        )
+        .child(
+          div()
+            .text_size(11.5)
+            .text_color(t.muted)
+            .child(subtitle),
+        )
+        .when(Boolean(detail), (col) =>
+          col.child(
+            div()
+              .text_size(11)
+              .text_color(t.dim ?? t.muted)
+              .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+              .child(detail),
           ),
-      ),
-    },
-    t,
-    fonts,
-  );
+        ),
+    )
+    .when(Boolean(action), (row) => row.child(action));
 }
 
 function renderStackUpdatesPage(
@@ -1608,11 +1608,11 @@ function renderStackUpdatesPage(
     stackUpgradePending = null,
     stackUpgradeLaunched = null,
     stackUpdateRun = null,
+    dismissedStackRunId = null,
     stackUpdateLogExpanded = null,
     updateLogScroll = null,
     updateLogFollowEof = true,
-    versionInventory = null,
-    profileActionNotice = null,
+    githubAuth = null,
     modalWidth = 820,
   },
   t,
@@ -1626,9 +1626,9 @@ function renderStackUpdatesPage(
     onOpenUpdateLog,
     onToggleUpdateLog,
     onToggleUpdateLogFollowEof,
-    onLaunchInstallProfile,
-    onCheckHerdrUpdates,
+    onDismissUpdateRun,
     onOpenChangelog,
+    onLaunchGithubLogin,
   },
 ) {
   const vm = buildStackUpdatesViewModel(stackUpdatesState, {
@@ -1637,14 +1637,18 @@ function renderStackUpdatesPage(
     runState: stackUpdateRun,
   });
   const runVm = buildStackUpdateRunViewModel(stackUpdateRun);
-  const notesVm = buildReleaseNotesViewModel(stackUpdatesState, stackUpdateRun);
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
+  const warnColor = t.working ?? t.ansi3 ?? "#e5c07b";
   const isRunning = Boolean(runVm?.isRunning);
+  const showRunCard = Boolean(
+    runVm && (runVm.isRunning || !dismissedStackRunId || dismissedStackRunId !== runVm.runId),
+  );
   const logExpanded = stackUpdateLogExpanded === null
     ? Boolean(runVm && (runVm.isRunning || runVm.hasErrors))
     : Boolean(stackUpdateLogExpanded);
+  const ghMissingRemote = !vm.checking && Boolean(vm.checkedAt) && !vm.hasRemoteData && !githubAuth?.loggedIn;
 
   return v_flex()
     .w_full()
@@ -1664,7 +1668,7 @@ function renderStackUpdatesPage(
           .child(`No se pudo consultar GitHub: ${vm.error}`),
       ),
     )
-    .when(Boolean(stackUpgradeLaunched) && !runVm, (col) =>
+    .when(Boolean(stackUpgradeLaunched) && !isRunning, (col) =>
       col.child(
         div()
           .id("settings-updates-launched-banner")
@@ -1680,15 +1684,58 @@ function renderStackUpdatesPage(
           .child(stackUpgradeLaunched),
       ),
     )
-    .when(Boolean(runVm), (col) =>
+    .when(showRunCard, (col) =>
       col.child(
         renderStackUpdateProgressCard(
           runVm,
           { logExpanded, updateLogScroll, updateLogFollowEof, modalWidth },
           t,
           fonts,
-          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof },
+          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
         ),
+      ),
+    )
+    .when(ghMissingRemote, (col) =>
+      col.child(
+        h_flex()
+          .id("settings-updates-github-limit-banner")
+          .w_full()
+          .px(14)
+          .py(11)
+          .gap(10)
+          .items_center()
+          .justify_between()
+          .rounded(11)
+          .border(1)
+          .border_color(warnColor)
+          .bg(t.raised ?? t.chrome)
+          .child(
+            h_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(8)
+              .items_center()
+              .child(svg("mods/thiscloud-gentle-panel/icons/git-branch.svg").size(15).flex_none().text_color(warnColor))
+              .child(
+                div()
+                  .text_size(12)
+                  .text_color(t.foreground)
+                  .child("GitHub limitó la consulta sin sesión (60 req/h por IP). Con GitHub CLI (gh auth login) pasás a 5.000 req/h."),
+              ),
+          )
+          .when(githubAuth?.ghInstalled !== false, (row) =>
+            row.child(
+              renderGentlePillButton(
+                {
+                  id: "settings-updates-github-login-btn",
+                  label: "Iniciar sesión",
+                  icon: "mods/thiscloud-gentle-panel/icons/log-in.svg",
+                  onClick: (_e, cx) => onLaunchGithubLogin?.(cx),
+                },
+                t,
+              ),
+            ),
+          ),
       ),
     )
     .when(vm.hasUpdates && !isRunning, (col) =>
@@ -1752,6 +1799,7 @@ function renderStackUpdatesPage(
                         {
                           id: "settings-updates-confirm-btn",
                           label: "Confirmar y actualizar",
+                          icon: "mods/thiscloud-gentle-panel/icons/check.svg",
                           variant: "primary",
                           onClick: (_e, cx) => onConfirmStackUpgrade?.(stackUpgradePending.scope, cx),
                         },
@@ -1782,6 +1830,7 @@ function renderStackUpdatesPage(
                     {
                       id: "settings-updates-run-all-btn",
                       label: "Actualizar ahora",
+                      icon: "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
                       variant: "primary",
                       disabled: isRunning,
                       onClick: (_e, cx) => onRequestStackUpgrade?.("all", cx),
@@ -1794,7 +1843,7 @@ function renderStackUpdatesPage(
                     renderGentlePillButton(
                       {
                         id: "settings-updates-run-shell-btn",
-                        label: "Solo Gentle Shell (main)",
+                        label: "Solo Gentle Shell",
                         disabled: isRunning,
                         onClick: (_e, cx) => onRequestStackUpgrade?.("gentle-shell", cx),
                       },
@@ -1859,7 +1908,6 @@ function renderStackUpdatesPage(
           ),
       ),
     )
-    .when(notesVm.hasNotes, (col) => col.child(renderReleaseNotesCard(notesVm, t, fonts)))
     .child(
       renderGentleSurfaceCard(
         {
@@ -1876,33 +1924,144 @@ function renderStackUpdatesPage(
                 : vm.checkedAt
                   ? { label: "Al día", tone: "done" }
                   : { label: "Sin revisar", tone: "muted" },
-          children: vm.rows.map((row, idx) => renderGentleKeyValueRow({ ...row, first: idx === 0 }, t, fonts)),
+          children: [
+            ...vm.rows.map((row, idx) => renderGentleKeyValueRow({ ...row, first: idx === 0 }, t, fonts)),
+            h_flex()
+              .w_full()
+              .pt(8)
+              .mt(4)
+              .border_t_1()
+              .border_color(t.border)
+              .items_center()
+              .justify_between()
+              .child(
+                div()
+                  .text_size(11.5)
+                  .text_color(t.muted)
+                  .child("El historial de cambios y notas por versión vive en Novedades y changelog."),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-stack-open-changelog-btn",
+                    label: "Ver changelog",
+                    icon: "mods/thiscloud-gentle-panel/icons/history.svg",
+                    onClick: (_e, cx) => onOpenChangelog?.(cx),
+                  },
+                  t,
+                ),
+              ),
+          ],
+        },
+        t,
+        fonts,
+      ),
+    );
+}
+
+function renderHerdrAndModUpdatesPage(
+  { versionInventory = null, profileActionNotice = null },
+  t,
+  fonts,
+  { onCheckHerdrUpdates, onOpenHerdrWhatsNew, onUpdateThiscloudMod, onOpenChangelog },
+) {
+  const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const modInfo = versionInventory?.thiscloudMod ?? null;
+  const herdrInfo = versionInventory?.herdr ?? null;
+
+  return v_flex()
+    .id("settings-updates-herdr-page")
+    .w_full()
+    .gap(14)
+    .when(Boolean(profileActionNotice), (col) =>
+      col.child(
+        div()
+          .id("settings-herdr-notice-banner")
+          .w_full()
+          .px(14)
+          .py(10)
+          .rounded(10)
+          .border(1)
+          .border_color(doneColor)
+          .bg(t.surface ?? t.chrome)
+          .text_size(12)
+          .text_color(doneColor)
+          .child(profileActionNotice),
+      ),
+    )
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-herdr-desktop-card",
+          icon: "mods/thiscloud-gentle-panel/icons/layers.svg",
+          title: "Herdr Desktop",
+          subtitle: "Aplicación nativa de escritorio que aloja terminales y paneles",
+          badge: herdrInfo?.installed
+            ? { label: "Activo", tone: "done" }
+            : { label: "Detectando…", tone: "muted" },
+          children: [
+            renderGentleKeyValueRow(
+              {
+                label: "Versión instalada",
+                value: herdrInfo?.version ?? "Detectando…",
+                mono: true,
+                first: true,
+              },
+              t,
+              fonts,
+            ),
+            h_flex()
+              .w_full()
+              .pt(8)
+              .gap(8)
+              .items_center()
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-update-herdr-btn",
+                    label: "Buscar actualizaciones",
+                    icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                    variant: "primary",
+                    onClick: (_e, cx) => onCheckHerdrUpdates?.(cx),
+                  },
+                  t,
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-herdr-whats-new-btn",
+                    label: "What's New de Herdr",
+                    icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+                    onClick: (_e, cx) => onOpenHerdrWhatsNew?.(cx),
+                  },
+                  t,
+                ),
+              ),
+          ],
         },
         t,
         fonts,
       ),
     )
-    // Option 2 (inside Herdr): Unified version tracker & dual install profiles
     .child(
       renderGentleSurfaceCard(
         {
-          id: "settings-dual-install-card",
-          icon: "mods/thiscloud-gentle-panel/icons/layers.svg",
-          title: "Thiscloud Mod, Herdr y Perfiles de instalación",
-          subtitle: "Track unificado de versiones e instalación/actualización directa desde Herdr (Opción 2).",
+          id: "settings-thiscloud-mod-card",
+          icon: "mods/thiscloud-gentle-panel/icons/zap.svg",
+          title: "Thiscloud Mod Herdr",
+          subtitle: "Tema, composer, panel lateral, voz offline e integraciones de escritorio",
           badge: {
-            label: versionInventory?.thiscloudMod?.commit
-              ? `v${versionInventory.thiscloudMod.version} (${versionInventory.thiscloudMod.commit})`
-              : "Track activo",
+            label: modInfo?.commit ? `v${modInfo.version} (${modInfo.commit})` : "Instalado",
             tone: "accent",
             mono: true,
           },
           children: [
             renderGentleKeyValueRow(
               {
-                label: "Thiscloud Mod Herdr",
-                value: versionInventory?.thiscloudMod
-                  ? `${versionInventory.thiscloudMod.version}${versionInventory.thiscloudMod.commit ? ` · ${versionInventory.thiscloudMod.commit}` : ""}`
+                label: "Versión del mod",
+                value: modInfo
+                  ? `${modInfo.version}${modInfo.commit ? ` · ${modInfo.commit}` : ""}`
                   : "Consultando…",
                 mono: true,
                 badge: { label: "Instalado", tone: "done" },
@@ -1911,106 +2070,248 @@ function renderStackUpdatesPage(
               t,
               fonts,
             ),
-            renderGentleKeyValueRow(
-              {
-                label: "Herdr Desktop",
-                value: versionInventory?.herdr?.version ?? "Detectando…",
-                mono: true,
-                badge: versionInventory?.herdr?.installed ? { label: "Activo", tone: "done" } : null,
-              },
-              t,
-              fonts,
-            ),
-            renderGentleKeyValueRow(
-              {
-                label: "Pi standalone",
-                value: versionInventory?.pi?.version ?? "No instalado",
-                mono: true,
-                badge: versionInventory?.pi?.installed
-                  ? { label: "Disponible", tone: "done" }
-                  : { label: "Opcional", tone: "muted" },
-              },
-              t,
-              fonts,
-            ),
-            renderGentleKeyValueRow(
-              {
-                label: "Voz offline integrada",
-                value: versionInventory?.thiscloudMod?.voiceReady
-                  ? "Parakeet CPU + PvRecorder listos"
-                  : "Ejecutá npm run setup:voice",
-                mono: false,
-                badge: versionInventory?.thiscloudMod?.voiceReady
-                  ? { label: "Lista", tone: "done" }
-                  : { label: "Pendiente", tone: "warning" },
-              },
-              t,
-              fonts,
-            ),
+            ...(modInfo?.repoRoot
+              ? [
+                  renderGentleKeyValueRow(
+                    {
+                      label: "Repositorio local",
+                      value: modInfo.repoRoot,
+                      mono: true,
+                    },
+                    t,
+                    fonts,
+                  ),
+                ]
+              : []),
             h_flex()
               .w_full()
-              .pt(4)
+              .pt(8)
               .gap(8)
-              .flex_wrap()
+              .items_center()
               .child(
                 renderGentlePillButton(
                   {
-                    id: "settings-install-profile-pi",
-                    label: "Instalar / actualizar: Thiscloud Mod + Pi",
-                    onClick: (_e, cx) => onLaunchInstallProfile?.("pi", cx),
+                    id: "settings-update-thiscloud-mod-btn",
+                    label: "Actualizar Thiscloud Mod",
+                    icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                    variant: "primary",
+                    onClick: (_e, cx) => onUpdateThiscloudMod?.(cx),
                   },
                   t,
-                  fonts,
-                ),
-              )
-              .child(
-                renderGentlePillButton(
-                  {
-                    id: "settings-install-profile-gentle",
-                    label: "Instalar / actualizar: Thiscloud Mod + Gentle Stack",
-                    tone: "accent",
-                    onClick: (_e, cx) => onLaunchInstallProfile?.("gentle", cx),
-                  },
-                  t,
-                  fonts,
-                ),
-              )
-              .child(
-                renderGentlePillButton(
-                  {
-                    id: "settings-update-herdr-btn",
-                    label: "Actualizar Herdr",
-                    onClick: (_e, cx) => onCheckHerdrUpdates?.(cx),
-                  },
-                  t,
-                  fonts,
                 ),
               )
               .child(
                 renderGentlePillButton(
                   {
                     id: "settings-open-changelog-btn",
-                    label: "Ver Novedades (Changelog)",
+                    label: "Ver Novedades",
+                    icon: "mods/thiscloud-gentle-panel/icons/history.svg",
                     onClick: (_e, cx) => onOpenChangelog?.(cx),
                   },
                   t,
-                  fonts,
                 ),
               ),
-            ...(profileActionNotice
-              ? [
-                  div()
-                    .px(10)
-                    .py(7)
-                    .rounded(8)
-                    .border(1)
-                    .border_color(doneColor)
-                    .bg(t.raised ?? t.chrome)
-                    .text_size(11.5)
-                    .text_color(doneColor)
-                    .child(profileActionNotice),
-                ]
-              : []),
+          ],
+        },
+        t,
+        fonts,
+      ),
+    );
+}
+
+function renderIntegrationsInstallPage(
+  { versionInventory = null, githubAuth = null, githubAuthNotice = null, profileActionNotice = null },
+  t,
+  fonts,
+  { onLaunchInstallProfile, onSetupVoiceOffline, onLaunchGithubLogin, onVerifyGithubAuth, onGoToUpdates },
+) {
+  const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const gentleInstalled = Boolean(versionInventory?.gentleShell?.installed);
+  const piInstalled = Boolean(versionInventory?.pi?.installed);
+  const voiceReady = Boolean(versionInventory?.thiscloudMod?.voiceReady);
+  const ghLoggedIn = Boolean(githubAuth?.loggedIn);
+  const ghInstalled = githubAuth ? githubAuth.ghInstalled !== false : true;
+  const noticeText = githubAuthNotice || profileActionNotice || null;
+
+  const iconOnlyBtn = ({ id, icon, tooltip, onClick }) =>
+    div()
+      .id(id)
+      .size(30)
+      .flex_none()
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(7)
+      .border(1)
+      .border_color(t.border)
+      .bg(t.surface ?? t.chrome)
+      .cursor_pointer()
+      .tooltip(tooltip)
+      .text_color(t.muted)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stopMouseDown)
+      .on_click(onClick)
+      .child(svg(icon).size(14));
+
+  return v_flex()
+    .id("settings-integrations-install-page")
+    .w_full()
+    .gap(14)
+    .when(Boolean(noticeText), (col) =>
+      col.child(
+        div()
+          .id("settings-integrations-notice")
+          .w_full()
+          .px(14)
+          .py(10)
+          .rounded(10)
+          .border(1)
+          .border_color(doneColor)
+          .bg(t.surface ?? t.chrome)
+          .text_size(12)
+          .text_color(doneColor)
+          .child(noticeText),
+      ),
+    )
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-integrations-modules-card",
+          icon: "mods/thiscloud-gentle-panel/icons/plug.svg",
+          title: "Instalación y módulos del entorno",
+          subtitle: "Solo se proponen instalaciones para los componentes que todavía no tenés en tu máquina.",
+          children: [
+            renderIntegrationModuleRow(
+              {
+                id: "settings-module-gentle-stack",
+                icon: "mods/thiscloud-gentle-panel/icons/flame.svg",
+                iconTone: gentleInstalled ? "done" : "accent",
+                title: "Gentle Stack",
+                subtitle: "Gentle Shell, Gentle AI y Engram para sesiones con memoria y orquestación",
+                detail: gentleInstalled
+                  ? versionInventory?.gentleShell?.version ?? "Instalado"
+                  : "No detectado en esta máquina",
+                badge: gentleInstalled
+                  ? { label: "Instalado", tone: "done" }
+                  : { label: "Disponible", tone: "muted" },
+                action: gentleInstalled
+                  ? iconOnlyBtn({
+                      id: "settings-module-gentle-updates-btn",
+                      icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                      tooltip: "Ir a Actualizaciones de Gentle Stack",
+                      onClick: (_e, cx) => onGoToUpdates?.(cx),
+                    })
+                  : renderGentlePillButton(
+                      {
+                        id: "settings-install-profile-gentle",
+                        label: "Instalar",
+                        icon: "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
+                        variant: "primary",
+                        onClick: (_e, cx) => onLaunchInstallProfile?.("gentle", cx),
+                      },
+                      t,
+                    ),
+                first: true,
+              },
+              t,
+              fonts,
+            ),
+            renderIntegrationModuleRow(
+              {
+                id: "settings-module-pi-standalone",
+                icon: "mods/thiscloud-gentle-panel/icons/atom.svg",
+                iconTone: piInstalled ? "done" : "muted",
+                title: "Pi standalone",
+                subtitle: "Runtime oficial de Pi en ~/.pi/agent sin requerir Gentle Shell",
+                detail: piInstalled
+                  ? `pi ${versionInventory?.pi?.version ?? "instalado"}`
+                  : "Opcional — no instalado",
+                badge: piInstalled
+                  ? { label: "Instalado", tone: "done" }
+                  : { label: "Opcional", tone: "muted" },
+                action: piInstalled
+                  ? null
+                  : renderGentlePillButton(
+                      {
+                        id: "settings-install-profile-pi",
+                        label: "Instalar",
+                        icon: "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
+                        onClick: (_e, cx) => onLaunchInstallProfile?.("pi", cx),
+                      },
+                      t,
+                    ),
+              },
+              t,
+              fonts,
+            ),
+            renderIntegrationModuleRow(
+              {
+                id: "settings-module-voice-offline",
+                icon: "mods/thiscloud-gentle-panel/icons/mic.svg",
+                iconTone: voiceReady ? "done" : "warning",
+                title: "Voz offline integrada",
+                subtitle: "Dictado por voz local (Parakeet CPU / Whisper / Moonshine) con PvRecorder",
+                detail: voiceReady
+                  ? "Parakeet CPU + PvRecorder listos"
+                  : "Pendiente de configuración inicial (npm run setup:voice)",
+                badge: voiceReady
+                  ? { label: "Lista", tone: "done" }
+                  : { label: "Pendiente", tone: "warning" },
+                action: voiceReady
+                  ? null
+                  : renderGentlePillButton(
+                      {
+                        id: "settings-module-setup-voice-btn",
+                        label: "Configurar",
+                        icon: "mods/thiscloud-gentle-panel/icons/mic.svg",
+                        onClick: (_e, cx) => onSetupVoiceOffline?.(cx),
+                      },
+                      t,
+                    ),
+              },
+              t,
+              fonts,
+            ),
+            renderIntegrationModuleRow(
+              {
+                id: "settings-module-github-cli",
+                icon: "mods/thiscloud-gentle-panel/icons/git-branch.svg",
+                iconTone: ghLoggedIn ? "done" : "warning",
+                title: "GitHub CLI (gh)",
+                subtitle: ghLoggedIn
+                  ? "Sesión oficial activa: 5.000 consultas/hora y lista para futuras integraciones"
+                  : "Sin sesión (60 req/h por IP). Iniciá sesión para pasar a 5.000 req/h y futuras integraciones",
+                detail: ghLoggedIn
+                  ? `@${githubAuth.account} · 5.000 req/h`
+                  : ghInstalled
+                    ? `Límite anónimo: 60 req/h · ${GITHUB_LOGIN_COMMAND}`
+                    : "GitHub CLI (gh) no detectado en PATH",
+                badge: ghLoggedIn
+                  ? { label: "Conectado", tone: "done" }
+                  : { label: "Sin sesión", tone: "warning" },
+                action: ghLoggedIn
+                  ? iconOnlyBtn({
+                      id: "settings-module-github-verify-btn",
+                      icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                      tooltip: "Verificar estado de sesión en GitHub CLI",
+                      onClick: (_e, cx) => onVerifyGithubAuth?.(cx),
+                    })
+                  : ghInstalled
+                    ? renderGentlePillButton(
+                        {
+                          id: "settings-module-github-login-btn",
+                          label: "Iniciar sesión",
+                          icon: "mods/thiscloud-gentle-panel/icons/log-in.svg",
+                          variant: "primary",
+                          onClick: (_e, cx) => onLaunchGithubLogin?.(cx),
+                        },
+                        t,
+                      )
+                    : null,
+              },
+              t,
+              fonts,
+            ),
           ],
         },
         t,
@@ -2024,12 +2325,22 @@ function renderChangelogPage(
     changelogProductId = "thiscloud-mod",
     installedVersions = {},
     remoteChangelogs = {},
+    changelogMetaByProduct = {},
     changelogLoading = false,
     changelogError = null,
+    githubAuth = null,
+    githubAuthNotice = null,
   },
   t,
   fonts,
-  { onSelectChangelogProduct, onRefreshChangelog, onOpenHerdrWhatsNew, onGoToUpdates },
+  {
+    onSelectChangelogProduct,
+    onRefreshChangelog,
+    onOpenHerdrWhatsNew,
+    onGoToUpdates,
+    onLaunchGithubLogin,
+    onVerifyGithubAuth,
+  },
 ) {
   const vm = buildChangelogViewModel({
     productId: changelogProductId,
@@ -2043,6 +2354,27 @@ function renderChangelogPage(
   const warnColor = t.working ?? "#e5c07b";
   const dangerColor = t.blocked ?? "#e06c75";
   const monoFont = fonts?.monoFont ?? "Lilex";
+  const isRemoteGithub = vm.product.apiKind === "github-releases-or-commits";
+  const productMeta = changelogMetaByProduct?.[vm.product.id] ?? null;
+  const ghLoggedIn = Boolean(githubAuth?.loggedIn);
+  const ghInstalled = githubAuth ? githubAuth.ghInstalled !== false : true;
+  const cacheTag = productMeta?.notModified
+    ? "Sin cambios (304)"
+    : productMeta?.stale
+      ? "Caché local (sin red)"
+      : productMeta?.fromCache
+        ? "Caché local"
+        : null;
+  const authSummary = !isRemoteGithub
+    ? null
+    : ghLoggedIn
+      ? `GitHub CLI (@${githubAuth.account} · 5.000 req/h)`
+      : "Sin sesión en GitHub (60 req/h por IP)";
+  const errorObj = vm.error && typeof vm.error === "object"
+    ? vm.error
+    : typeof vm.error === "string" && vm.error
+      ? { title: vm.error, reason: null, explanation: null, needsLogin: false, ghInstalled }
+      : null;
 
   const kindColor = (kind) => {
     if (kind === "added") return doneColor;
@@ -2118,7 +2450,15 @@ function renderChangelogPage(
               div()
                 .text_size(11)
                 .text_color(t.muted)
-                .child(`Fuente: ${vm.product.sourceLabel}`),
+                .child(
+                  [
+                    `Fuente: ${vm.product.sourceLabel}`,
+                    authSummary,
+                    cacheTag,
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                ),
             ),
         )
         .child(
@@ -2130,12 +2470,12 @@ function renderChangelogPage(
                 renderGentlePillButton(
                   {
                     id: "settings-changelog-herdr-native",
-                    label: "Abrir What's New de Herdr",
-                    tone: "accent",
+                    label: "What's New de Herdr",
+                    icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+                    variant: "primary",
                     onClick: (_e, cx) => onOpenHerdrWhatsNew?.(cx),
                   },
                   t,
-                  fonts,
                 ),
               ),
             )
@@ -2145,29 +2485,57 @@ function renderChangelogPage(
                   {
                     id: "settings-changelog-go-updates",
                     label: "Actualizar ahora",
-                    tone: "accent",
+                    icon: "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
+                    variant: "primary",
                     onClick: (_e, cx) => onGoToUpdates?.(cx),
                   },
                   t,
-                  fonts,
                 ),
               ),
             )
-            .when(vm.product.apiKind === "github-releases-or-commits", (el) =>
+            .when(isRemoteGithub && !ghLoggedIn && ghInstalled, (el) =>
+              el.child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-changelog-gh-login-pill",
+                    label: "Iniciar sesión",
+                    icon: "mods/thiscloud-gentle-panel/icons/log-in.svg",
+                    onClick: (_e, cx) => onLaunchGithubLogin?.(cx),
+                  },
+                  t,
+                ),
+              ),
+            )
+            .when(isRemoteGithub, (el) =>
               el.child(
                 renderGentlePillButton(
                   {
                     id: "settings-changelog-refresh",
                     label: vm.loading ? "Cargando…" : "Refrescar",
+                    icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
                     disabled: vm.loading,
                     onClick: (_e, cx) => onRefreshChangelog?.(vm.product.id, cx),
                   },
                   t,
-                  fonts,
                 ),
               ),
             ),
         ),
+    )
+    .when(Boolean(githubAuthNotice) && isRemoteGithub, (col) =>
+      col.child(
+        div()
+          .id("settings-changelog-gh-notice")
+          .px(12)
+          .py(9)
+          .rounded(9)
+          .border(1)
+          .border_color(doneColor)
+          .bg(t.raised ?? t.chrome)
+          .text_size(11.5)
+          .text_color(doneColor)
+          .child(githubAuthNotice),
+      ),
     )
     .when(vm.loading && vm.releases.length === 0, (el) =>
       el.child(
@@ -2178,18 +2546,96 @@ function renderChangelogPage(
           .child(`Consultando novedades oficiales de ${vm.product.label} en GitHub…`),
       ),
     )
-    .when(Boolean(vm.error), (el) =>
+    .when(Boolean(errorObj), (el) =>
       el.child(
-        div()
-          .px(12)
-          .py(10)
-          .rounded(9)
+        v_flex()
+          .id("settings-changelog-error-box")
+          .w_full()
+          .p(14)
+          .gap(8)
+          .rounded(10)
           .border(1)
           .border_color(dangerColor)
           .bg(t.raised ?? t.chrome)
-          .text_size(12)
-          .text_color(dangerColor)
-          .child(vm.error),
+          .child(
+            h_flex()
+              .gap(8)
+              .items_center()
+              .child(svg("mods/thiscloud-gentle-panel/icons/git-branch.svg").size(15).flex_none().text_color(dangerColor))
+              .child(
+                div()
+                  .text_size(12.5)
+                  .font_semibold()
+                  .text_color(dangerColor)
+                  .child(errorObj.title),
+              ),
+          )
+          .when(Boolean(errorObj.reason), (box) =>
+            box.child(
+              div()
+                .text_size(12)
+                .font_medium()
+                .text_color(t.foreground)
+                .child(errorObj.reason),
+            ),
+          )
+          .when(Boolean(errorObj.explanation), (box) =>
+            box.child(
+              div()
+                .text_size(11.5)
+                .text_color(t.muted)
+                .child(errorObj.explanation),
+            ),
+          )
+          .when(Boolean(errorObj.needsLogin), (box) =>
+            box.child(
+              h_flex()
+                .pt(2)
+                .gap(8)
+                .items_center()
+                .flex_wrap()
+                .when(Boolean(errorObj.ghInstalled), (row) =>
+                  row.child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-changelog-error-login-btn",
+                        label: "Iniciar sesión en GitHub",
+                        icon: "mods/thiscloud-gentle-panel/icons/log-in.svg",
+                        variant: "primary",
+                        onClick: (_e, cx) => onLaunchGithubLogin?.(cx),
+                      },
+                      t,
+                    ),
+                  ),
+                )
+                .child(
+                  renderGentlePillButton(
+                    {
+                      id: "settings-changelog-error-verify-btn",
+                      label: "Verificar sesión y reintentar",
+                      icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                      onClick: (_e, cx) => onVerifyGithubAuth?.(cx),
+                    },
+                    t,
+                  ),
+                )
+                .when(!errorObj.ghInstalled, (row) =>
+                  row.child(
+                    div()
+                      .px(8)
+                      .py(4)
+                      .rounded(6)
+                      .bg(t.background ?? t.chrome)
+                      .border(1)
+                      .border_color(t.border)
+                      .text_size(11)
+                      .text_color(t.muted)
+                      .font_family(monoFont)
+                      .child(errorObj.loginCommand || GITHUB_LOGIN_COMMAND),
+                  ),
+                ),
+            ),
+          ),
       ),
     )
     // 2-column editorial timeline matching Thiscloud Center's `WhatsNewPage` (.release)
@@ -2333,8 +2779,13 @@ export function renderSettingsModal(
     onOpenUpdateLog,
     onToggleUpdateLog,
     onToggleUpdateLogFollowEof,
+    onDismissUpdateRun,
     onLaunchInstallProfile,
+    onUpdateThiscloudMod,
+    onSetupVoiceOffline,
     onCheckHerdrUpdates,
+    onLaunchGithubLogin,
+    onVerifyGithubAuth,
     onOpenChangelog,
     onSelectChangelogProduct,
     onRefreshChangelog,
@@ -2406,6 +2857,24 @@ export function renderSettingsModal(
     );
   } else if (meta.item.id === "models.shortcuts") {
     pageBody = renderModelsShortcutsPage(t, fonts, { onOpenProfiles, onOpenProviders, onOpenUsage });
+  } else if (meta.item.id === "integrations.install") {
+    pageBody = renderIntegrationsInstallPage(
+      {
+        versionInventory: state?.versionInventory ?? null,
+        githubAuth: state?.githubAuth ?? null,
+        githubAuthNotice: state?.githubAuthNotice ?? null,
+        profileActionNotice: state?.profileActionNotice ?? null,
+      },
+      t,
+      fonts,
+      {
+        onLaunchInstallProfile,
+        onSetupVoiceOffline,
+        onLaunchGithubLogin,
+        onVerifyGithubAuth,
+        onGoToUpdates,
+      },
+    );
   } else if (meta.item.id === "updates.stack") {
     pageBody = renderStackUpdatesPage(
       {
@@ -2415,11 +2884,11 @@ export function renderSettingsModal(
         stackUpgradePending: state?.stackUpgradePending ?? null,
         stackUpgradeLaunched: state?.stackUpgradeLaunched ?? null,
         stackUpdateRun: state?.stackUpdateRun ?? null,
+        dismissedStackRunId: state?.dismissedStackRunId ?? null,
         stackUpdateLogExpanded: state?.stackUpdateLogExpanded ?? null,
         updateLogScroll: state?.updateLogScroll ?? null,
         updateLogFollowEof: state?.updateLogFollowEof !== false,
-        versionInventory: state?.versionInventory ?? null,
-        profileActionNotice: state?.profileActionNotice ?? null,
+        githubAuth: state?.githubAuth ?? null,
         modalWidth: state?.width ?? 820,
       },
       t,
@@ -2433,8 +2902,23 @@ export function renderSettingsModal(
         onOpenUpdateLog,
         onToggleUpdateLog,
         onToggleUpdateLogFollowEof,
-        onLaunchInstallProfile,
+        onDismissUpdateRun,
+        onOpenChangelog,
+        onLaunchGithubLogin,
+      },
+    );
+  } else if (meta.item.id === "updates.herdr") {
+    pageBody = renderHerdrAndModUpdatesPage(
+      {
+        versionInventory: state?.versionInventory ?? null,
+        profileActionNotice: state?.profileActionNotice ?? null,
+      },
+      t,
+      fonts,
+      {
         onCheckHerdrUpdates,
+        onOpenHerdrWhatsNew,
+        onUpdateThiscloudMod,
         onOpenChangelog,
       },
     );
@@ -2444,8 +2928,11 @@ export function renderSettingsModal(
         changelogProductId: state?.changelogProductId ?? "thiscloud-mod",
         installedVersions: state?.installedVersions ?? {},
         remoteChangelogs: state?.remoteChangelogs ?? {},
+        changelogMetaByProduct: state?.changelogMetaByProduct ?? {},
         changelogLoading: Boolean(state?.changelogLoading),
         changelogError: state?.changelogError ?? null,
+        githubAuth: state?.githubAuth ?? null,
+        githubAuthNotice: state?.githubAuthNotice ?? null,
       },
       t,
       fonts,
@@ -2454,6 +2941,8 @@ export function renderSettingsModal(
         onRefreshChangelog,
         onOpenHerdrWhatsNew,
         onGoToUpdates,
+        onLaunchGithubLogin,
+        onVerifyGithubAuth,
       },
     );
   } else {

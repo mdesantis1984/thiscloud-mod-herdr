@@ -3133,7 +3133,8 @@ test("TMH-30 (T2): stack-updates-model parses live run progress, errors, GitHub 
   assert.match(viewSrc, /settings-updates-errors-box/);
   assert.match(viewSrc, /settings-updates-retry-btn/);
   assert.match(viewSrc, /settings-updates-open-log-btn/);
-  assert.match(viewSrc, /settings-updates-release-notes-card/);
+  assert.match(viewSrc, /settings-updates-dismiss-run-btn/);
+  assert.doesNotMatch(viewSrc, /settings-updates-release-notes-card/);
   assert.match(railSrc, /stackUpdateBadge\?\.running/);
   assert.match(mainSrc, /pollStackUpdateRun\(/);
   assert.match(mainSrc, /openStackUpdateLog\(/);
@@ -3472,3 +3473,33 @@ test("TMH-37: github-client-model parses gh auth status, ETag/304/rate-limit hea
   assert.equal(notice.ghInstalled, true);
 });
 
+test("TMH-37: Settings restyling splits Integrations and Herdr/Mod pages, adds dismiss X on finished update card, and wires gh api + ETag", async () => {
+  const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
+  const integrationsGroup = SETTINGS_CATEGORIES.find((g) => g.id === "integrations");
+  assert.ok(integrationsGroup, "Integrations sidebar group should exist");
+  assert.equal(integrationsGroup.items.some((i) => i.id === "integrations.install"), true);
+
+  const updatesGroup = SETTINGS_CATEGORIES.find((g) => g.id === "updates");
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.stack"), true);
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.herdr"), true);
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.changelog"), true);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /id\("settings-updates-dismiss-run-btn"\)/);
+  assert.match(viewSrc, /id\("settings-updates-herdr-page"\)/);
+  assert.match(viewSrc, /id\("settings-integrations-install-page"\)/);
+  assert.match(viewSrc, /id\("settings-changelog-error-box"\)/);
+  assert.match(viewSrc, /id:\s*"settings-changelog-error-login-btn"/);
+  assert.match(viewSrc, /id:\s*"settings-module-github-cli"/);
+  assert.match(mainSrc, /fetchGithubApi\(/);
+  assert.match(mainSrc, /If-None-Match:/);
+  assert.match(mainSrc, /probeGithubAuthStatus\(/);
+  assert.match(mainSrc, /handleDismissStackUpdateRun\(/);
+});
