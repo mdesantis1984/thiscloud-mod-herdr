@@ -25,6 +25,13 @@ import {
   buildStackUpdateRunViewModel,
   buildStackUpdatesViewModel,
 } from "./stack-updates-model.js";
+import {
+  CUSTOM_THEME_ID,
+  THEME_ACCENT_SWATCHES,
+  THEME_MODE_FILTERS,
+  THEME_PRESETS,
+  filterThemePresets,
+} from "./themes-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -284,16 +291,494 @@ function renderGentleShellPage({ infoRows = [], healthOk = true }, t, fonts) {
     );
 }
 
-function renderTypographyPage({ fonts }, t) {
+function renderThemePreviewCard(preset, isActive, t, { onSelectTheme }) {
+  const p = preset.preview;
+  return v_flex()
+    .id(`settings-theme-card-${preset.id}`)
+    .flex_1()
+    .min_w(0)
+    .p(10)
+    .gap(8)
+    .rounded(11)
+    .border(isActive ? 2 : 1)
+    .border_color(isActive ? (t.accent ?? p.accent) : t.border)
+    .bg(isActive ? (t.raised ?? t.hover) : (t.chrome ?? t.background))
+    .cursor_pointer()
+    .hover((s) => s.border_color(t.accent ?? p.accent))
+    .on_mouse_down("left", stopMouseDown)
+    .on_click((_e, cx) => onSelectTheme?.(preset.id, cx))
+    .child(
+      // Mini desktop preview matching Gentle GPUI theme cards (zero GPU blur/shaders)
+      v_flex()
+        .w_full()
+        .h(74)
+        .p(8)
+        .gap(5)
+        .rounded(8)
+        .border(1)
+        .border_color(p.border)
+        .bg(p.bg)
+        .justify_between()
+        .child(
+          v_flex()
+            .w_full()
+            .gap(4)
+            .child(
+              h_flex()
+                .w_full()
+                .gap(5)
+                .items_center()
+                .child(div().w(44).h(4).rounded(2).bg(p.accent))
+                .child(div().w(68).h(4).rounded(2).bg(p.fg).opacity(0.45)),
+            )
+            .child(div().w(96).h(3.5).rounded(2).bg(p.fg).opacity(0.28)),
+        )
+        .child(
+          h_flex()
+            .w_full()
+            .h(22)
+            .px(6)
+            .rounded(6)
+            .border(1)
+            .border_color(p.border)
+            .bg(p.surface)
+            .items_center()
+            .justify_between()
+            .child(
+              h_flex()
+                .gap(4)
+                .items_center()
+                .child(div().w(18).h(3.5).rounded(2).bg(p.fg).opacity(0.35))
+                .child(div().w(14).h(3.5).rounded(2).bg(p.fg).opacity(0.2)),
+            )
+            .child(div().size(13).rounded(6.5).bg(p.accent)),
+        ),
+    )
+    .child(
+      h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(6)
+        .child(
+          h_flex()
+            .gap(4)
+            .items_center()
+            .children(
+              p.swatches.map((hex, i) =>
+                div().id(`swatch-${preset.id}-${i}`).size(7).rounded(3.5).bg(hex),
+              ),
+            ),
+        )
+        .when(isActive, (el) =>
+          el.child(div().text_size(10).font_semibold().text_color(t.accent ?? p.accent).child("Activo")),
+        ),
+    )
+    .child(
+      div()
+        .text_size(12)
+        .font_semibold()
+        .text_color(t.foreground)
+        .truncate()
+        .child(preset.name),
+    );
+}
+
+function renderThemesPage(
+  {
+    activeThemeId = "rosefall-pink",
+    themeSearchQuery = "",
+    themeSearchInputState = null,
+    themeModeFilter = "all",
+    themeStatusMsg = null,
+    themeErrorMsg = null,
+    themeAccentInputState = null,
+  },
+  t,
+  fonts,
+  {
+    onSelectTheme,
+    onSetThemeModeFilter,
+    onPickAccentSwatch,
+    onApplyCustomAccent,
+    onImportTheme,
+    onExportTheme,
+    onResetDefaultTheme,
+  },
+) {
+  const accent = t.accent ?? "#f4a1b5";
+  const doneColor = t.done ?? "#8ccf7e";
+  const dangerColor = t.blocked ?? "#e06c75";
+  const filtered = filterThemePresets(THEME_PRESETS, {
+    query: themeSearchQuery,
+    mode: themeModeFilter,
+  });
+
+  // Pair cards into 2-column rows for clean GPUI grid alignment
+  const rows = [];
+  for (let i = 0; i < filtered.length; i += 2) {
+    const left = filtered[i];
+    const right = filtered[i + 1] ?? null;
+    rows.push(
+      h_flex()
+        .id(`settings-theme-row-${i}`)
+        .w_full()
+        .gap(10)
+        .child(renderThemePreviewCard(left, activeThemeId === left.id, t, { onSelectTheme }))
+        .child(
+          right
+            ? renderThemePreviewCard(right, activeThemeId === right.id, t, { onSelectTheme })
+            : div().flex_1(),
+        ),
+    );
+  }
+
   return v_flex()
     .w_full()
     .gap(14)
     .child(
       renderGentleSurfaceCard(
         {
-          id: "settings-typography-card",
+          id: "settings-themes-gallery-card",
           icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
-          title: "Tipografía estilo Gentle GPUI",
+          title: "Esquema de colores en vivo",
+          subtitle: "Se aplica al instante con app.theme de Herdr sin blur GPU ni consumo extra de memoria.",
+          badge: {
+            label: activeThemeId === CUSTOM_THEME_ID ? "Personalizado" : `Activo: ${activeThemeId}`,
+            tone: "accent",
+            mono: true,
+          },
+          children: [
+            // Search + mode filter row (matching Gentle GPUI `image2.png`)
+            h_flex()
+              .w_full()
+              .gap(8)
+              .items_center()
+              .when(Boolean(themeSearchInputState), (el) =>
+                el.child(
+                  h_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .h(32)
+                    .px(9)
+                    .gap(7)
+                    .items_center()
+                    .rounded(8)
+                    .border(1)
+                    .border_color(t.border)
+                    .bg(t.input ?? t.background)
+                    .on_mouse_down("left", stopMouseDown)
+                    .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(13).text_color(t.muted))
+                    .child(Input.new(themeSearchInputState).flex_1().min_w(0)),
+                ),
+              )
+              .child(
+                h_flex()
+                  .gap(4)
+                  .flex_none()
+                  .children(
+                    THEME_MODE_FILTERS.map((f) => {
+                      const selected = themeModeFilter === f.id;
+                      return div()
+                        .id(`settings-theme-filter-${f.id}`)
+                        .px(10)
+                        .py(6)
+                        .rounded(8)
+                        .border(1)
+                        .border_color(selected ? accent : t.border)
+                        .bg(selected ? (t.selected ?? t.raised) : (t.chrome ?? t.background))
+                        .cursor_pointer()
+                        .text_size(11.5)
+                        .font_medium()
+                        .text_color(selected ? t.foreground : t.muted)
+                        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                        .on_mouse_down("left", stopMouseDown)
+                        .on_click((_e, cx) => onSetThemeModeFilter?.(f.id, cx))
+                        .child(f.label);
+                    }),
+                  ),
+              ),
+            ...(rows.length > 0
+              ? rows
+              : [
+                  div()
+                    .py(12)
+                    .text_size(12)
+                    .text_color(t.muted)
+                    .child("No hay temas que coincidan con ese filtro."),
+                ]),
+          ],
+        },
+        t,
+        fonts,
+      ),
+    )
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-themes-custom-card",
+          icon: "mods/thiscloud-gentle-panel/icons/sliders.svg",
+          title: "Personalizar acento e Importar / Exportar JSON",
+          subtitle: "Compatible con esquemas JSON de Herdr y de Gentle GPUI (vars + colors).",
+          badge: { label: "0 % overhead", tone: "done" },
+          children: [
+            h_flex()
+              .w_full()
+              .gap(8)
+              .items_center()
+              .flex_wrap()
+              .child(div().text_size(11.5).text_color(t.muted).child("Acento en vivo:"))
+              .children(
+                THEME_ACCENT_SWATCHES.map((sw) =>
+                  div()
+                    .id(`settings-accent-swatch-${sw.hex.slice(1)}`)
+                    .size(20)
+                    .rounded(10)
+                    .border(1)
+                    .border_color(t.border)
+                    .bg(sw.hex)
+                    .cursor_pointer()
+                    .tooltip(`${sw.label} (${sw.hex})`)
+                    .hover((s) => s.border_color(t.foreground))
+                    .on_mouse_down("left", stopMouseDown)
+                    .on_click((_e, cx) => onPickAccentSwatch?.(sw.hex, cx)),
+                ),
+              ),
+            h_flex()
+              .w_full()
+              .gap(8)
+              .items_center()
+              .when(Boolean(themeAccentInputState), (el) =>
+                el.child(
+                  h_flex()
+                    .w(150)
+                    .h(32)
+                    .px(9)
+                    .items_center()
+                    .rounded(8)
+                    .border(1)
+                    .border_color(t.border)
+                    .bg(t.input ?? t.background)
+                    .on_mouse_down("left", stopMouseDown)
+                    .child(Input.new(themeAccentInputState).flex_1().min_w(0)),
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-theme-apply-hex",
+                    label: "Aplicar hex en vivo",
+                    tone: "accent",
+                    onClick: (_e, cx) => onApplyCustomAccent?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-theme-import-btn",
+                    label: "Importar JSON",
+                    onClick: (_e, cx) => onImportTheme?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-theme-export-btn",
+                    label: "Exportar JSON",
+                    onClick: (_e, cx) => onExportTheme?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-theme-reset-btn",
+                    label: "Restaurar",
+                    onClick: (_e, cx) => onResetDefaultTheme?.(cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              ),
+            ...(themeStatusMsg
+              ? [
+                  div()
+                    .px(10)
+                    .py(7)
+                    .rounded(8)
+                    .border(1)
+                    .border_color(doneColor)
+                    .bg(t.raised ?? t.chrome)
+                    .text_size(11.5)
+                    .text_color(doneColor)
+                    .child(themeStatusMsg),
+                ]
+              : []),
+            ...(themeErrorMsg
+              ? [
+                  div()
+                    .px(10)
+                    .py(7)
+                    .rounded(8)
+                    .border(1)
+                    .border_color(dangerColor)
+                    .bg(t.raised ?? t.chrome)
+                    .text_size(11.5)
+                    .text_color(dangerColor)
+                    .child(themeErrorMsg),
+                ]
+              : []),
+          ],
+        },
+        t,
+        fonts,
+      ),
+    );
+}
+
+function renderTypographyPage(
+  { fonts, zoomPercent = 100, terminalFontSize = 15 },
+  t,
+  { onZoomOut, onZoomReset, onZoomIn, onFontSizeDecrease, onFontSizeIncrease } = {},
+) {
+  const accent = t.accent ?? "#f4a1b5";
+  const doneColor = t.done ?? "#8ccf7e";
+  const warnColor = t.working ?? "#e5c07b";
+  const monoFont = fonts?.monoFont ?? "Lilex";
+  const uiFont = fonts?.uiFont ?? "IBM Plex Sans";
+
+  return v_flex()
+    .w_full()
+    .gap(14)
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-reading-desk-card",
+          icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+          title: "Tamaño de interfaz y Mesa de lectura",
+          subtitle: "Ctrl+= más grande · Ctrl+- más chico · Ctrl+0 vuelve a 100 % · Vista previa en vivo",
+          badge: { label: `${zoomPercent}% · ${terminalFontSize} px`, tone: "accent", mono: true },
+          children: [
+            h_flex()
+              .w_full()
+              .items_center()
+              .justify_between()
+              .gap(10)
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(div().text_size(12).text_color(t.muted).child("Zoom interfaz:"))
+                  .child(
+                    renderGentlePillButton(
+                      { id: "settings-zoom-out", label: "−", onClick: (_e, cx) => onZoomOut?.(cx) },
+                      t,
+                      fonts,
+                    ),
+                  )
+                  .child(
+                    renderGentlePillButton(
+                      { id: "settings-zoom-reset", label: `${zoomPercent}%`, onClick: (_e, cx) => onZoomReset?.(cx) },
+                      t,
+                      fonts,
+                    ),
+                  )
+                  .child(
+                    renderGentlePillButton(
+                      { id: "settings-zoom-in", label: "+", onClick: (_e, cx) => onZoomIn?.(cx) },
+                      t,
+                      fonts,
+                    ),
+                  ),
+              )
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(div().text_size(12).text_color(t.muted).child("Terminal:"))
+                  .child(
+                    renderGentlePillButton(
+                      { id: "settings-font-dec", label: "−", onClick: (_e, cx) => onFontSizeDecrease?.(cx) },
+                      t,
+                      fonts,
+                    ),
+                  )
+                  .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${terminalFontSize} px`))
+                  .child(
+                    renderGentlePillButton(
+                      { id: "settings-font-inc", label: "+", onClick: (_e, cx) => onFontSizeIncrease?.(cx) },
+                      t,
+                      fonts,
+                    ),
+                  ),
+              ),
+            // 3-card Reading Desk matching Gentle GPUI (`image4.png`)
+            h_flex()
+              .id("settings-reading-desk-grid")
+              .w_full()
+              .gap(10)
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .p(12)
+                  .gap(6)
+                  .rounded(10)
+                  .border(1)
+                  .border_color(t.border)
+                  .bg(t.raised ?? t.chrome)
+                  .child(div().text_size(19).font_semibold().text_color(warnColor).child("Aa Éé Ññ"))
+                  .child(div().text_size(12).text_color(t.foreground).truncate().child("Cambios listos para revisar"))
+                  .child(div().text_size(10.5).text_color(t.muted).truncate().child(`Interfaz · ${uiFont} · ${zoomPercent}%`)),
+              )
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .p(12)
+                  .gap(6)
+                  .rounded(10)
+                  .border(1)
+                  .border_color(t.border)
+                  .bg(t.background ?? t.chrome)
+                  .child(div().font_family(monoFont).text_size(18).font_semibold().text_color(warnColor).child("00 Il1 {}"))
+                  .child(div().font_family(monoFont).text_size(11.5).text_color(accent).truncate().child('let id = "00Il1";'))
+                  .child(div().text_size(10.5).text_color(t.muted).truncate().child(`Código · ${monoFont}`)),
+              )
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .p(12)
+                  .gap(6)
+                  .rounded(10)
+                  .border(1)
+                  .border_color(t.border)
+                  .bg(t.background ?? t.chrome)
+                  .child(div().font_family(monoFont).text_size(17).font_semibold().text_color(doneColor).child("> ~/"))
+                  .child(div().font_family(monoFont).text_size(11.5).text_color(t.foreground).truncate().child("main > git diff"))
+                  .child(div().text_size(10.5).text_color(t.muted).truncate().child(`Terminal · ${terminalFontSize} px`)),
+              ),
+          ],
+        },
+        t,
+        fonts,
+      ),
+    )
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-typography-card",
+          icon: "mods/thiscloud-gentle-panel/icons/commands.svg",
+          title: "Fuentes activas",
           subtitle: "Todas las ventanas, menús y popovers custom de Thiscloud Mod Herdr heredan este kit.",
           badge: fonts?.hasIbmPlexSans && fonts?.hasLilex
             ? { label: "IBM Plex Sans + Lilex activas", tone: "done" }
@@ -302,7 +787,7 @@ function renderTypographyPage({ fonts }, t) {
             renderGentleKeyValueRow(
               {
                 label: "Fuente de la interfaz",
-                value: fonts?.uiFont ?? "IBM Plex Sans",
+                value: uiFont,
                 mono: false,
                 badge: fonts?.hasIbmPlexSans ? { label: "Instalada", tone: "done" } : null,
                 first: true,
@@ -313,7 +798,7 @@ function renderTypographyPage({ fonts }, t) {
             renderGentleKeyValueRow(
               {
                 label: "Fuente monospace",
-                value: fonts?.monoFont ?? "Lilex",
+                value: monoFont,
                 mono: true,
                 badge: fonts?.hasLilex ? { label: "Instalada", tone: "done" } : null,
               },
@@ -1311,6 +1796,18 @@ export function renderSettingsModal(
     onRefresh,
     onClose,
     onSelectVoiceWaveformStyle,
+    onSelectTheme,
+    onSetThemeModeFilter,
+    onPickAccentSwatch,
+    onApplyCustomAccent,
+    onImportTheme,
+    onExportTheme,
+    onResetDefaultTheme,
+    onZoomOut,
+    onZoomReset,
+    onZoomIn,
+    onFontSizeDecrease,
+    onFontSizeIncrease,
     onRequestReviewToggle,
     onConfirmReviewToggle,
     onCancelReviewConfirm,
@@ -1334,7 +1831,30 @@ export function renderSettingsModal(
   const meta = findSettingsPageMeta(state?.activePage);
 
   let pageBody;
-  if (meta.item.id === "appearance.voice-wave") {
+  if (meta.item.id === "appearance.themes") {
+    pageBody = renderThemesPage(
+      {
+        activeThemeId: state?.activeThemeId ?? "rosefall-pink",
+        themeSearchQuery: state?.themeSearchQuery ?? "",
+        themeSearchInputState: state?.themeSearchInputState ?? null,
+        themeModeFilter: state?.themeModeFilter ?? "all",
+        themeStatusMsg: state?.themeStatusMsg ?? null,
+        themeErrorMsg: state?.themeErrorMsg ?? null,
+        themeAccentInputState: state?.themeAccentInputState ?? null,
+      },
+      t,
+      fonts,
+      {
+        onSelectTheme,
+        onSetThemeModeFilter,
+        onPickAccentSwatch,
+        onApplyCustomAccent,
+        onImportTheme,
+        onExportTheme,
+        onResetDefaultTheme,
+      },
+    );
+  } else if (meta.item.id === "appearance.voice-wave") {
     pageBody = renderVoiceWaveformPage(
       { voiceWaveformStyle: state?.voiceWaveformStyle, previewPhase: state?.previewPhase ?? 1.4 },
       t,
@@ -1342,7 +1862,15 @@ export function renderSettingsModal(
       { onSelectVoiceWaveformStyle },
     );
   } else if (meta.item.id === "appearance.typography") {
-    pageBody = renderTypographyPage({ fonts }, t);
+    pageBody = renderTypographyPage(
+      {
+        fonts,
+        zoomPercent: state?.zoomPercent ?? 100,
+        terminalFontSize: state?.terminalFontSize ?? 15,
+      },
+      t,
+      { onZoomOut, onZoomReset, onZoomIn, onFontSizeDecrease, onFontSizeIncrease },
+    );
   } else if (meta.item.id === "agents.review") {
     pageBody = renderReviewModeSettingsPage(
       {

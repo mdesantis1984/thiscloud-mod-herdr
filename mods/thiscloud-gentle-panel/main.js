@@ -141,6 +141,14 @@ import {
   parseStackUpdateRunState,
 } from "./composer/stack-updates-model.js";
 import { renderSettingsModal } from "./composer/settings-modal-view.js";
+import {
+  ACTIVE_THEME_SHARED_KEY,
+  CUSTOM_THEME_ID,
+  applyThemeColorOverrides,
+  isValidHexColor,
+  parseImportedThemeJson,
+  serializeThemeForExport,
+} from "./composer/themes-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
@@ -1162,8 +1170,12 @@ export default class ThiscloudGentlePanel extends View {
     if (settingsModal) {
       this.gentleFonts = this.resolveHostFonts();
       const searchInputState = InputState.new({ placeholder: "Buscar un ajuste…" });
+      const themeSearchInputState = InputState.new({ placeholder: "Buscar temas…" });
+      const themeAccentInputState = InputState.new({ placeholder: "#f4a1b5" });
       const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
       const cachedUpdates = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
+      const currentSettings = settings() ?? {};
+      const activeThemeId = shared(ACTIVE_THEME_SHARED_KEY) ?? currentSettings.theme ?? "rosefall-pink";
       this.settingsModal = {
         agentDir: settingsModal.agentDir ?? `${home()}/.gentle-shell/agent`,
         cwd: settingsModal.cwd ?? null,
@@ -1172,6 +1184,13 @@ export default class ThiscloudGentlePanel extends View {
         expandedGroups: { general: true, appearance: true, agents: true, models: false, updates: true },
         searchQuery: "",
         searchInputState,
+        activeThemeId,
+        themeSearchQuery: "",
+        themeSearchInputState,
+        themeModeFilter: "all",
+        themeAccentInputState,
+        themeStatusMsg: null,
+        themeErrorMsg: null,
         voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
         previewPhase: 1.4,
         infoRows: [],
@@ -1198,6 +1217,13 @@ export default class ThiscloudGentlePanel extends View {
         const next = searchInputState.value() ?? "";
         if (next !== this.settingsModal.searchQuery) {
           this.settingsModal.searchQuery = next;
+          innerCx.notify();
+        }
+      });
+      themeSearchInputState.on("change", (_e, innerCx) => {
+        const next = themeSearchInputState.value() ?? "";
+        if (next !== this.settingsModal.themeSearchQuery) {
+          this.settingsModal.themeSearchQuery = next;
           innerCx.notify();
         }
       });
@@ -2284,6 +2310,128 @@ export default class ThiscloudGentlePanel extends View {
           initialReviewState: this.resolveEffectiveReviewState(cwd),
         },
       },
+    });
+  }
+
+  async writeJsonFileCas(filePath, content) {
+    const existing = await readTextFile(filePath).catch(() => null);
+    try {
+      await writeTextFile(filePath, content, existing ?? null);
+    } catch {
+      const latest = await readTextFile(filePath).catch(() => null);
+      await writeTextFile(filePath, content, latest ?? null);
+    }
+  }
+
+  handleSelectHerdrTheme(themeId, cx) {
+    const sm = this.settingsModal;
+    if (!sm || typeof themeId !== "string" || !themeId.trim()) return;
+    const cleanId = themeId.trim();
+    sm.activeThemeId = cleanId;
+    sm.themeErrorMsg = null;
+    sm.themeStatusMsg = `Tema «${cleanId}» aplicado en vivo.`;
+    setShared(ACTIVE_THEME_SHARED_KEY, cleanId);
+    run("app.theme", { name: cleanId });
+    cx.notify();
+  }
+
+  handleApplyLiveAccentColor(hexRaw, cx) {
+    const sm = this.settingsModal;
+    if (!sm) return;
+    if (!isValidHexColor(hexRaw)) {
+      sm.themeErrorMsg = "Ingresá un color hexadecimal válido (ej. #f4a1b5).";
+      sm.themeStatusMsg = null;
+      cx.notify();
+      return;
+    }
+    const baseId = sm.activeThemeId || "rosefall-pink";
+    sm.themeErrorMsg = null;
+    cx.spawn(async (innerCx) => {
+      try {
+        const basePath = `${appHome()}/themes/${baseId}.json`;
+        const rawBase = await readTextFile(basePath).catch(() => null);
+        const parsedBase = rawBase ? JSON.parse(rawBase) : {};
+        const nextTheme = applyThemeColorOverrides(parsedBase, { accent: hexRaw });
+        const customPath = `${appHome()}/themes/${CUSTOM_THEME_ID}.json`;
+        await this.writeJsonFileCas(customPath, `${JSON.stringify(nextTheme, null, 2)}\n`);
+        sm.activeThemeId = CUSTOM_THEME_ID;
+        sm.themeStatusMsg = `Acento ${hexRaw.trim().toLowerCase()} aplicado en vivo (${CUSTOM_THEME_ID}).`;
+        setShared(ACTIVE_THEME_SHARED_KEY, CUSTOM_THEME_ID);
+        run("app.theme", { name: CUSTOM_THEME_ID });
+      } catch (err) {
+        sm.themeErrorMsg = `No se pudo aplicar el color en vivo: ${err?.message ?? err}`;
+      }
+      innerCx.notify();
+    });
+  }
+
+  handleImportThemeJson(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const files = await pickFiles({ title: "Importar tema JSON (Herdr o Gentle GPUI)", multiple: false });
+        const filePath = Array.isArray(files) && files.length > 0 ? files[0] : null;
+        if (!filePath) return;
+        const raw = await readTextFile(filePath);
+        const parsed = parseImportedThemeJson(raw);
+        if (!parsed.ok) {
+          sm.themeErrorMsg = parsed.error;
+          sm.themeStatusMsg = null;
+          innerCx.notify();
+          return;
+        }
+        const customPath = `${appHome()}/themes/${CUSTOM_THEME_ID}.json`;
+        await this.writeJsonFileCas(customPath, `${JSON.stringify(parsed.theme, null, 2)}\n`);
+        sm.activeThemeId = CUSTOM_THEME_ID;
+        sm.themeErrorMsg = null;
+        sm.themeStatusMsg = `Tema «${parsed.name}» (${parsed.format}) importado y aplicado en vivo.`;
+        setShared(ACTIVE_THEME_SHARED_KEY, CUSTOM_THEME_ID);
+        run("app.theme", { name: CUSTOM_THEME_ID });
+      } catch (err) {
+        sm.themeErrorMsg = `No se pudo importar el tema: ${err?.message ?? err}`;
+        sm.themeStatusMsg = null;
+      }
+      innerCx.notify();
+    });
+  }
+
+  handleExportThemeJson(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const activeId = sm.activeThemeId || "rosefall-pink";
+    cx.spawn(async (innerCx) => {
+      try {
+        const srcPath = `${appHome()}/themes/${activeId}.json`;
+        const raw = await readTextFile(srcPath).catch(() => null);
+        const parsed = raw ? JSON.parse(raw) : {};
+        const exported = serializeThemeForExport(parsed, activeId);
+        const outPath = `${appHome()}/themes/thiscloud-export.json`;
+        await this.writeJsonFileCas(outPath, exported);
+        sm.themeErrorMsg = null;
+        sm.themeStatusMsg = `Tema exportado en ${outPath}`;
+      } catch (err) {
+        sm.themeErrorMsg = `No se pudo exportar el tema: ${err?.message ?? err}`;
+        sm.themeStatusMsg = null;
+      }
+      innerCx.notify();
+    });
+  }
+
+  handleAdjustTerminalFontSize(delta, cx) {
+    if (checking()) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const settingsPath = `${appHome()}/settings.json`;
+        const raw = await readTextFile(settingsPath).catch(() => "{}");
+        const doc = raw && raw.trim() ? JSON.parse(raw) : {};
+        const cur = typeof doc.font_size === "number" && Number.isFinite(doc.font_size) ? doc.font_size : 15;
+        doc.font_size = Math.max(10, Math.min(28, cur + delta));
+        await this.writeJsonFileCas(settingsPath, `${JSON.stringify(doc, null, 2)}\n`);
+      } catch {
+        // Ignore settings write error cleanly.
+      }
+      innerCx.notify();
     });
   }
 
@@ -7716,12 +7864,24 @@ export default class ThiscloudGentlePanel extends View {
         loading: sm.reviewLoading,
         error: sm.reviewError,
       });
+      const curSettings = settings() ?? {};
+      const zoomPercent = Math.round((readHerdrZoom(curSettings) || 1) * 100);
+      const terminalFontSize = typeof curSettings.font_size === "number" ? Math.round(curSettings.font_size) : 15;
       return renderSettingsModal(
         {
           activePage: sm.activePage,
           expandedGroups: sm.expandedGroups,
           searchQuery: sm.searchQuery,
           searchInputState: sm.searchInputState,
+          activeThemeId: shared(ACTIVE_THEME_SHARED_KEY) ?? sm.activeThemeId ?? "rosefall-pink",
+          themeSearchQuery: sm.themeSearchQuery ?? "",
+          themeSearchInputState: sm.themeSearchInputState ?? null,
+          themeModeFilter: sm.themeModeFilter ?? "all",
+          themeAccentInputState: sm.themeAccentInputState ?? null,
+          themeStatusMsg: sm.themeStatusMsg ?? null,
+          themeErrorMsg: sm.themeErrorMsg ?? null,
+          zoomPercent,
+          terminalFontSize,
           voiceWaveformStyle: sm.voiceWaveformStyle,
           previewPhase: sm.previewPhase,
           infoRows: sm.infoRows,
@@ -7787,6 +7947,27 @@ export default class ThiscloudGentlePanel extends View {
             }
           },
           onClose: () => closeOverlay(props().overlay),
+          onSelectTheme: (themeId, innerCx) => this.handleSelectHerdrTheme(themeId, innerCx),
+          onSetThemeModeFilter: (mode, innerCx) => {
+            sm.themeModeFilter = mode;
+            innerCx.notify();
+          },
+          onPickAccentSwatch: (hex, innerCx) => {
+            sm.themeAccentInputState?.set_value?.(hex);
+            this.handleApplyLiveAccentColor(hex, innerCx);
+          },
+          onApplyCustomAccent: (innerCx) => {
+            const hex = sm.themeAccentInputState?.value?.() ?? "";
+            this.handleApplyLiveAccentColor(hex, innerCx);
+          },
+          onImportTheme: (innerCx) => this.handleImportThemeJson(innerCx),
+          onExportTheme: (innerCx) => this.handleExportThemeJson(innerCx),
+          onResetDefaultTheme: (innerCx) => this.handleSelectHerdrTheme("rosefall-pink", innerCx),
+          onZoomOut: (innerCx) => { run("app.zoom_out"); innerCx.notify(); },
+          onZoomReset: (innerCx) => { run("app.zoom_reset"); innerCx.notify(); },
+          onZoomIn: (innerCx) => { run("app.zoom_in"); innerCx.notify(); },
+          onFontSizeDecrease: (innerCx) => this.handleAdjustTerminalFontSize(-1, innerCx),
+          onFontSizeIncrease: (innerCx) => this.handleAdjustTerminalFontSize(1, innerCx),
           onCheckStackUpdates: (innerCx) => this.checkStackUpdates(innerCx, { force: true }),
           onRequestStackUpgrade: (scope, innerCx) => {
             sm.stackUpgradePending = { scope };
