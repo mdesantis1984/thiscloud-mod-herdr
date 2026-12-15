@@ -20,7 +20,11 @@ import {
   filterSettingsCategories,
   findSettingsPageMeta,
 } from "./settings-modal-model.js";
-import { buildStackUpdatesViewModel } from "./stack-updates-model.js";
+import {
+  buildReleaseNotesViewModel,
+  buildStackUpdateRunViewModel,
+  buildStackUpdatesViewModel,
+} from "./stack-updates-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -496,6 +500,528 @@ function renderModelsShortcutsPage(t, fonts, { onOpenProfiles, onOpenProviders, 
     );
 }
 
+function resolveToneColor(tone, t) {
+  if (tone === "done") return t.done ?? t.ansi2 ?? "#4ade80";
+  if (tone === "warning") return t.inProgress ?? t.ansi3 ?? "#e5c07b";
+  if (tone === "danger") return t.blocked ?? t.ansi1 ?? "#f87171";
+  if (tone === "accent") return t.accent ?? "#f4a1b5";
+  return t.muted;
+}
+
+function renderRunStepRow(step, t, fonts) {
+  const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const warnColor = t.inProgress ?? t.ansi3 ?? "#e5c07b";
+  const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
+  const accentColor = t.accent ?? "#f4a1b5";
+  const monoFont = fonts?.monoFont ?? null;
+
+  let glyph = "○";
+  let glyphColor = t.muted;
+  let labelColor = t.muted;
+  if (step.status === "ok") {
+    glyph = "✓";
+    glyphColor = doneColor;
+    labelColor = t.foreground;
+  } else if (step.status === "running") {
+    glyph = "●";
+    glyphColor = accentColor;
+    labelColor = t.foreground;
+  } else if (step.status === "failed") {
+    glyph = "✗";
+    glyphColor = dangerColor;
+    labelColor = dangerColor;
+  } else if (step.status === "skipped") {
+    glyph = "–";
+    glyphColor = warnColor;
+    labelColor = t.muted;
+  }
+
+  return h_flex()
+    .w_full()
+    .py(3)
+    .gap(8)
+    .items_center()
+    .child(
+      div()
+        .w(14)
+        .flex_none()
+        .text_size(12)
+        .font_semibold()
+        .text_color(glyphColor)
+        .child(glyph),
+    )
+    .child(
+      v_flex()
+        .flex_1()
+        .min_w(0)
+        .gap(1)
+        .child(
+          div()
+            .truncate()
+            .text_size(12)
+            .when(step.status === "running" || step.status === "failed", (el) => el.font_semibold())
+            .text_color(labelColor)
+            .child(step.label),
+        )
+        .when(Boolean(step.summary), (el) =>
+          el.child(
+            div()
+              .truncate()
+              .text_size(11)
+              .text_color(step.status === "failed" ? dangerColor : t.muted)
+              .child(step.summary),
+          ),
+        ),
+    )
+    .when(Boolean(step.durationLabel), (el) =>
+      el.child(
+        div()
+          .flex_none()
+          .text_size(11)
+          .text_color(t.muted)
+          .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+          .child(step.durationLabel),
+      ),
+    );
+}
+
+function renderStackUpdateProgressCard(
+  runVm,
+  { logExpanded = false, modalWidth = 820 },
+  t,
+  fonts,
+  { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog },
+) {
+  const toneColor = resolveToneColor(runVm.tone, t);
+  const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
+  const warnColor = t.inProgress ?? t.ansi3 ?? "#e5c07b";
+  const monoFont = fonts?.monoFont ?? null;
+
+  const headerIcon = runVm.isRunning
+    ? "mods/thiscloud-gentle-panel/icons/refresh-cw.svg"
+    : runVm.hasErrors
+      ? "mods/thiscloud-gentle-panel/icons/x.svg"
+      : "mods/thiscloud-gentle-panel/icons/check.svg";
+
+  const pct = Math.max(0, Math.min(100, Number(runVm.percent) || 0));
+  const trackW = Math.max(240, (Number(modalWidth) || 820) - 328);
+  const fillPx = pct > 0 && pct < 100 ? Math.max(10, Math.round((pct / 100) * trackW)) : 0;
+
+  const showLogTail = Boolean(logExpanded) && runVm.recentLogLines.length > 0;
+  const visibleLogLines = runVm.recentLogLines.slice(-12);
+
+  return v_flex()
+    .id("settings-updates-progress-card")
+    .w_full()
+    .p(16)
+    .gap(12)
+    .rounded(12)
+    .border(1)
+    .border_color(toneColor)
+    .bg(t.raised ?? t.surface ?? t.chrome)
+    // Header row
+    .child(
+      h_flex()
+        .w_full()
+        .gap(10)
+        .items_center()
+        .child(svg(headerIcon).size(16).text_color(toneColor))
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(2)
+            .child(
+              div()
+                .text_size(13.5)
+                .font_semibold()
+                .text_color(t.foreground)
+                .child(runVm.title),
+            )
+            .child(
+              div()
+                .truncate()
+                .text_size(12)
+                .text_color(t.muted)
+                .child(runVm.subtitle),
+            ),
+        )
+        .when(Boolean(runVm.elapsedLabel), (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .text_size(11.5)
+              .text_color(t.muted)
+              .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+              .child(runVm.elapsedLabel),
+          ),
+        )
+        .child(
+          renderGentleBadge(
+            {
+              label: `${pct}%`,
+              tone: runVm.tone,
+              mono: true,
+            },
+            t,
+            fonts,
+          ),
+        ),
+    )
+    // Progress bar track
+    .child(
+      div()
+        .id("settings-updates-progress-track")
+        .w_full()
+        .h(8)
+        .rounded(4)
+        .bg(t.background ?? t.chrome)
+        .border(1)
+        .border_color(t.border)
+        .overflow_hidden()
+        .when(pct >= 100, (track) =>
+          track.child(div().h_full().w_full().rounded(4).bg(toneColor)),
+        )
+        .when(fillPx > 0, (track) =>
+          track.child(div().h_full().w(fillPx).rounded(4).bg(toneColor)),
+        ),
+    )
+    // Step checklist
+    .when(runVm.steps.length > 0, (card) =>
+      card.child(
+        v_flex()
+          .id("settings-updates-steps-list")
+          .w_full()
+          .px(10)
+          .py(8)
+          .gap(2)
+          .rounded(8)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.surface ?? t.background ?? t.chrome)
+          .children(runVm.steps.map((step) => renderRunStepRow(step, t, fonts))),
+      ),
+    )
+    // Explicit error diagnostics box
+    .when(runVm.hasErrors && runVm.failedSteps.length > 0, (card) =>
+      card.child(
+        v_flex()
+          .id("settings-updates-errors-box")
+          .w_full()
+          .p(12)
+          .gap(8)
+          .rounded(10)
+          .border(1)
+          .border_color(runVm.tone === "warning" ? warnColor : dangerColor)
+          .bg(t.background ?? t.chrome)
+          .child(
+            div()
+              .text_size(12)
+              .font_semibold()
+              .text_color(dangerColor)
+              .child(
+                `Diagnóstico de errores (${runVm.failedSteps.length} etapa${runVm.failedSteps.length === 1 ? "" : "s"}):`,
+              ),
+          )
+          .children(
+            runVm.failedSteps.map((fs) =>
+              v_flex()
+                .w_full()
+                .gap(2)
+                .child(
+                  h_flex()
+                    .w_full()
+                    .gap(6)
+                    .items_center()
+                    .child(
+                      div()
+                        .text_size(12)
+                        .font_semibold()
+                        .text_color(t.foreground)
+                        .child(`• ${fs.label}`),
+                    )
+                    .when(typeof fs.exitCode === "number", (row) =>
+                      row.child(
+                        div()
+                          .text_size(11)
+                          .text_color(dangerColor)
+                          .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                          .child(`(exit ${fs.exitCode})`),
+                      ),
+                    ),
+                )
+                .when(Boolean(fs.errorSnippet), (col) =>
+                  col.child(
+                    div()
+                      .text_size(11)
+                      .text_color(t.muted)
+                      .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                      .child(fs.errorSnippet),
+                  ),
+                ),
+            ),
+          ),
+      ),
+    )
+    // Before -> After version diff strip (when finished)
+    .when(runVm.isFinished && runVm.versionDiffs.length > 0, (card) =>
+      card.child(
+        v_flex()
+          .id("settings-updates-version-diffs")
+          .w_full()
+          .px(12)
+          .py(8)
+          .gap(4)
+          .rounded(8)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.surface ?? t.background ?? t.chrome)
+          .child(
+            div()
+              .text_size(11.5)
+              .font_semibold()
+              .text_color(t.muted)
+              .child("Resumen de versiones (antes → después)"),
+          )
+          .children(
+            runVm.versionDiffs.map((d) =>
+              h_flex()
+                .w_full()
+                .gap(8)
+                .items_center()
+                .justify_between()
+                .child(
+                  div()
+                    .text_size(12)
+                    .text_color(t.foreground)
+                    .child(d.label),
+                )
+                .child(
+                  div()
+                    .text_size(11.5)
+                    .text_color(d.changed ? doneColor : t.muted)
+                    .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                    .child(d.changed ? `${d.before} → ${d.after}` : `${d.after} (sin cambios)`),
+                ),
+            ),
+          ),
+      ),
+    )
+    // Updated extension packages (when parsed from output)
+    .when(runVm.packagesUpdated.length > 0, (card) =>
+      card.child(
+        v_flex()
+          .id("settings-updates-packages-list")
+          .w_full()
+          .px(12)
+          .py(8)
+          .gap(4)
+          .rounded(8)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.surface ?? t.background ?? t.chrome)
+          .child(
+            div()
+              .text_size(11.5)
+              .font_semibold()
+              .text_color(t.muted)
+              .child("Extensiones actualizadas"),
+          )
+          .children(
+            runVm.packagesUpdated.map((pkg) =>
+              h_flex()
+                .w_full()
+                .gap(8)
+                .items_center()
+                .justify_between()
+                .child(
+                  div()
+                    .text_size(11.5)
+                    .text_color(t.foreground)
+                    .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                    .child(`${pkg.name} (${pkg.home})`),
+                )
+                .child(
+                  div()
+                    .text_size(11.5)
+                    .text_color(doneColor)
+                    .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                    .child(`${pkg.from} → ${pkg.to}`),
+                ),
+            ),
+          ),
+      ),
+    )
+    // Collapsible live log tail
+    .when(showLogTail, (card) =>
+      card.child(
+        v_flex()
+          .id("settings-updates-live-log")
+          .w_full()
+          .px(10)
+          .py(8)
+          .gap(2)
+          .rounded(8)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.background ?? t.chrome)
+          .children(
+            visibleLogLines.map((line) =>
+              div()
+                .w_full()
+                .truncate()
+                .text_size(10.5)
+                .text_color(t.muted)
+                .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                .child(line),
+            ),
+          ),
+      ),
+    )
+    // Action bar (Retry, Toggle live log, Open full log)
+    .child(
+      h_flex()
+        .w_full()
+        .gap(8)
+        .items_center()
+        .when(runVm.hasErrors && runVm.isFinished, (row) =>
+          row.child(
+            renderGentlePillButton(
+              {
+                id: "settings-updates-retry-btn",
+                label: "Reintentar actualización",
+                variant: "primary",
+                onClick: (_e, cx) => onRetryStackUpgrade?.(runVm.scope, cx),
+              },
+              t,
+            ),
+          ),
+        )
+        .when(runVm.recentLogLines.length > 0, (row) =>
+          row.child(
+            renderGentlePillButton(
+              {
+                id: "settings-updates-toggle-log-btn",
+                label: showLogTail ? "Ocultar log" : `Ver log en vivo (${runVm.recentLogLines.length})`,
+                onClick: (_e, cx) => onToggleUpdateLog?.(cx),
+              },
+              t,
+            ),
+          ),
+        )
+        .child(div().flex_1())
+        .when(Boolean(runVm.logPath), (row) =>
+          row.child(
+            renderGentlePillButton(
+              {
+                id: "settings-updates-open-log-btn",
+                label: "Abrir log completo",
+                onClick: (_e, cx) => onOpenUpdateLog?.(runVm.logPath, cx),
+              },
+              t,
+            ),
+          ),
+        ),
+    );
+}
+
+function renderReleaseNotesCard(notesVm, t, fonts) {
+  if (!notesVm?.hasNotes) return null;
+  const monoFont = fonts?.monoFont ?? null;
+  const accent = t.accent ?? "#f4a1b5";
+  const hasPending = notesVm.sections.some((s) => s.mode === "pending");
+
+  return renderGentleSurfaceCard(
+    {
+      id: "settings-updates-release-notes-card",
+      icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+      title: hasPending ? "Notas de la actualización disponible" : "Notas de las versiones instaladas",
+      subtitle: hasPending
+        ? "Commits nuevos en main listos para instalar por componente"
+        : "Cambios recientes en rama main por componente",
+      badge: {
+        label: `${notesVm.sections.length} componente${notesVm.sections.length === 1 ? "" : "s"}`,
+        tone: hasPending ? "accent" : "done",
+      },
+      children: notesVm.sections.map((sec, idx) =>
+        v_flex()
+          .w_full()
+          .pt(idx === 0 ? 4 : 12)
+          .pb(6)
+          .gap(6)
+          .when(idx > 0, (el) => el.border_t(1).border_color(t.border))
+          .child(
+            h_flex()
+              .w_full()
+              .gap(8)
+              .items_center()
+              .child(
+                div()
+                  .text_size(12.5)
+                  .font_semibold()
+                  .text_color(t.foreground)
+                  .child(sec.label),
+              )
+              .child(
+                div()
+                  .text_size(11)
+                  .text_color(t.muted)
+                  .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                  .child(sec.rangeLabel),
+              )
+              .child(div().flex_1())
+              .child(
+                renderGentleBadge(
+                  { label: sec.badgeLabel, tone: sec.badgeTone, mono: true },
+                  t,
+                  fonts,
+                ),
+              ),
+          )
+          .children(
+            sec.commits.slice(0, 6).map((c) =>
+              h_flex()
+                .w_full()
+                .gap(8)
+                .items_center()
+                .child(
+                  div()
+                    .w(54)
+                    .flex_none()
+                    .text_size(11)
+                    .text_color(sec.mode === "pending" ? accent : t.muted)
+                    .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                    .child(c.sha),
+                )
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_size(12)
+                    .text_color(t.foreground)
+                    .child(c.subject),
+                )
+                .when(Boolean(c.date), (row) =>
+                  row.child(
+                    div()
+                      .flex_none()
+                      .text_size(10.5)
+                      .text_color(t.muted)
+                      .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                      .child(c.date),
+                  ),
+                ),
+            ),
+          ),
+      ),
+    },
+    t,
+    fonts,
+  );
+}
+
 function renderStackUpdatesPage(
   {
     stackUpdatesState = null,
@@ -503,18 +1029,36 @@ function renderStackUpdatesPage(
     stackUpdatesError = null,
     stackUpgradePending = null,
     stackUpgradeLaunched = null,
+    stackUpdateRun = null,
+    stackUpdateLogExpanded = null,
+    modalWidth = 820,
   },
   t,
   fonts,
-  { onCheckStackUpdates, onRequestStackUpgrade, onConfirmStackUpgrade, onCancelStackUpgrade },
+  {
+    onCheckStackUpdates,
+    onRequestStackUpgrade,
+    onConfirmStackUpgrade,
+    onCancelStackUpgrade,
+    onRetryStackUpgrade,
+    onOpenUpdateLog,
+    onToggleUpdateLog,
+  },
 ) {
   const vm = buildStackUpdatesViewModel(stackUpdatesState, {
     checking: stackUpdatesChecking,
     error: stackUpdatesError,
+    runState: stackUpdateRun,
   });
+  const runVm = buildStackUpdateRunViewModel(stackUpdateRun);
+  const notesVm = buildReleaseNotesViewModel(stackUpdatesState, stackUpdateRun);
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
+  const isRunning = Boolean(runVm?.isRunning);
+  const logExpanded = stackUpdateLogExpanded === null
+    ? Boolean(runVm && (runVm.isRunning || runVm.hasErrors))
+    : Boolean(stackUpdateLogExpanded);
 
   return v_flex()
     .w_full()
@@ -534,7 +1078,7 @@ function renderStackUpdatesPage(
           .child(`No se pudo consultar GitHub: ${vm.error}`),
       ),
     )
-    .when(Boolean(stackUpgradeLaunched), (col) =>
+    .when(Boolean(stackUpgradeLaunched) && !runVm, (col) =>
       col.child(
         div()
           .id("settings-updates-launched-banner")
@@ -550,7 +1094,18 @@ function renderStackUpdatesPage(
           .child(stackUpgradeLaunched),
       ),
     )
-    .when(vm.hasUpdates, (col) =>
+    .when(Boolean(runVm), (col) =>
+      col.child(
+        renderStackUpdateProgressCard(
+          runVm,
+          { logExpanded, modalWidth },
+          t,
+          fonts,
+          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog },
+        ),
+      ),
+    )
+    .when(vm.hasUpdates && !isRunning, (col) =>
       col.child(
         v_flex()
           .id("settings-updates-callout")
@@ -599,8 +1154,8 @@ function renderStackUpdatesPage(
                     .text_color(t.foreground)
                     .child(
                       stackUpgradePending.scope === "gentle-shell"
-                        ? "Se abrirá una pestaña dedicada en Herdr para correr gentle-shell upgrade --channel main, actualizar Pi/extensiones y sincronizar gentle-ai. ¿Confirmás?"
-                        : "Se abrirá una pestaña dedicada en Herdr para actualizar Engram (con backup SQLite verificado), Gentle Shell + Gentle AI en main, Pi y todos los homes configurados. ¿Confirmás?",
+                        ? "Se ejecutará la actualización en segundo plano con progreso en vivo acá mismo (gentle-shell upgrade --channel main, Pi, extensiones y gentle-ai sync) y refresco automático al terminar. ¿Confirmás?"
+                        : "Se ejecutará la actualización completa en segundo plano con progreso en vivo acá mismo (Engram con backup SQLite verificado, Gentle Shell + Gentle AI en main, Pi y todos los homes) y refresco automático al terminar. ¿Confirmás?",
                     ),
                 )
                 .child(
@@ -611,7 +1166,7 @@ function renderStackUpdatesPage(
                         {
                           id: "settings-updates-confirm-btn",
                           label: "Confirmar y actualizar",
-                          tone: "accent",
+                          variant: "primary",
                           onClick: (_e, cx) => onConfirmStackUpgrade?.(stackUpgradePending.scope, cx),
                         },
                         t,
@@ -641,7 +1196,8 @@ function renderStackUpdatesPage(
                     {
                       id: "settings-updates-run-all-btn",
                       label: "Actualizar ahora",
-                      tone: "accent",
+                      variant: "primary",
+                      disabled: isRunning,
                       onClick: (_e, cx) => onRequestStackUpgrade?.("all", cx),
                     },
                     t,
@@ -653,6 +1209,7 @@ function renderStackUpdatesPage(
                       {
                         id: "settings-updates-run-shell-btn",
                         label: "Solo Gentle Shell (main)",
+                        disabled: isRunning,
                         onClick: (_e, cx) => onRequestStackUpgrade?.("gentle-shell", cx),
                       },
                       t,
@@ -666,7 +1223,7 @@ function renderStackUpdatesPage(
                       id: "settings-updates-check-btn",
                       label: vm.checking ? "Buscando…" : "Buscar actualizaciones",
                       icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
-                      disabled: vm.checking,
+                      disabled: vm.checking || isRunning,
                       onClick: (_e, cx) => onCheckStackUpdates?.(cx),
                     },
                     t,
@@ -676,7 +1233,7 @@ function renderStackUpdatesPage(
           ),
       ),
     )
-    .when(!vm.hasUpdates && Boolean(vm.checkedAt) && !vm.checking, (col) =>
+    .when(!vm.hasUpdates && Boolean(vm.checkedAt) && !vm.checking && !isRunning, (col) =>
       col.child(
         h_flex()
           .id("settings-updates-uptodate-banner")
@@ -716,6 +1273,7 @@ function renderStackUpdatesPage(
           ),
       ),
     )
+    .when(notesVm.hasNotes, (col) => col.child(renderReleaseNotesCard(notesVm, t, fonts)))
     .child(
       renderGentleSurfaceCard(
         {
@@ -723,13 +1281,15 @@ function renderStackUpdatesPage(
           icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
           title: "Gentle Shell, Gentle AI y Engram",
           subtitle: "Estado del stack instalado respecto a la rama main en GitHub",
-          badge: vm.checking
-            ? { label: "Buscando…", tone: "muted" }
-            : vm.hasUpdates
-              ? { label: `${vm.updateCount} disponible${vm.updateCount === 1 ? "" : "s"}`, tone: "accent" }
-              : vm.checkedAt
-                ? { label: "Al día", tone: "done" }
-                : { label: "Sin revisar", tone: "muted" },
+          badge: isRunning
+            ? { label: `Actualizando ${runVm.percent}%`, tone: "accent" }
+            : vm.checking
+              ? { label: "Buscando…", tone: "muted" }
+              : vm.hasUpdates
+                ? { label: `${vm.updateCount} disponible${vm.updateCount === 1 ? "" : "s"}`, tone: "accent" }
+                : vm.checkedAt
+                  ? { label: "Al día", tone: "done" }
+                  : { label: "Sin revisar", tone: "muted" },
           children: vm.rows.map((row, idx) => renderGentleKeyValueRow({ ...row, first: idx === 0 }, t, fonts)),
         },
         t,
@@ -758,6 +1318,9 @@ export function renderSettingsModal(
     onRequestStackUpgrade,
     onConfirmStackUpgrade,
     onCancelStackUpgrade,
+    onRetryStackUpgrade,
+    onOpenUpdateLog,
+    onToggleUpdateLog,
     onOpenProfiles,
     onOpenProviders,
     onOpenUsage,
@@ -801,10 +1364,21 @@ export function renderSettingsModal(
         stackUpdatesError: state?.stackUpdatesError ?? null,
         stackUpgradePending: state?.stackUpgradePending ?? null,
         stackUpgradeLaunched: state?.stackUpgradeLaunched ?? null,
+        stackUpdateRun: state?.stackUpdateRun ?? null,
+        stackUpdateLogExpanded: state?.stackUpdateLogExpanded ?? null,
+        modalWidth: state?.width ?? 820,
       },
       t,
       fonts,
-      { onCheckStackUpdates, onRequestStackUpgrade, onConfirmStackUpgrade, onCancelStackUpgrade },
+      {
+        onCheckStackUpdates,
+        onRequestStackUpgrade,
+        onConfirmStackUpgrade,
+        onCancelStackUpgrade,
+        onRetryStackUpgrade,
+        onOpenUpdateLog,
+        onToggleUpdateLog,
+      },
     );
   } else {
     pageBody = renderGentleShellPage(

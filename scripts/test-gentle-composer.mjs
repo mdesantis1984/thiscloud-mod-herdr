@@ -3055,4 +3055,29 @@ test("TMH-30 (T2): stack-updates-model parses live run progress, errors, GitHub 
   assert.equal(notesVm.sections[0].badgeLabel, "Instalado");
   assert.equal(notesVm.sections[0].rangeLabel, "25e0b0df1f88 → 06493d3ba132");
   assert.equal(notesVm.packagesUpdated.length, 1);
+
+  // T3 UI & controller wiring contracts
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const railSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/rail/rail-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /settings-updates-progress-card/);
+  assert.match(viewSrc, /settings-updates-progress-track/);
+  assert.match(viewSrc, /settings-updates-errors-box/);
+  assert.match(viewSrc, /settings-updates-retry-btn/);
+  assert.match(viewSrc, /settings-updates-open-log-btn/);
+  assert.match(viewSrc, /settings-updates-release-notes-card/);
+  assert.match(railSrc, /stackUpdateBadge\?\.running/);
+  assert.match(mainSrc, /pollStackUpdateRun\(/);
+  assert.match(mainSrc, /openStackUpdateLog\(/);
+  assert.match(mainSrc, /herdr-stack-updater\.mjs/);
+  assert.match(mainSrc, /parseGitHubCompareNotes\(/);
 });
