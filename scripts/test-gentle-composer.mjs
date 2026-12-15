@@ -3581,3 +3581,105 @@ test("TMH-38: typography-model and resolveTypographyStack manage live UI/mono fo
   assert.match(mainSrc, /handleAdjustUiFontSize\(/);
   assert.match(mainSrc, /handleResetTypographyPrefs\(/);
 });
+
+test("TMH-39: official third-party brand icons exist on disk, normalize cleanly, and wire into Integrations, Updates, Providers, and side-rail card", async () => {
+  const { BRAND_ICONS, isRasterIconPath, resolveBrandIcon } = await import(
+    "../mods/thiscloud-gentle-panel/ui/brand-icons-model.js"
+  );
+
+  const attributionPath = new URL(
+    "../mods/thiscloud-gentle-panel/icons/brands/ATTRIBUTION.md",
+    import.meta.url,
+  );
+  const attributionText = fs.readFileSync(attributionPath, "utf8");
+
+  // Every registered official brand asset exists on disk, is valid, and is documented
+  const uniquePaths = new Set(Object.values(BRAND_ICONS).map((b) => b.path));
+  assert.ok(uniquePaths.size >= 30, "expected >= 30 official brand icons");
+  for (const relPath of uniquePaths) {
+    const absPath = new URL(`../${relPath}`, import.meta.url);
+    assert.equal(fs.existsSync(absPath), true, `missing brand icon: ${relPath}`);
+    const fileName = relPath.split("/").pop();
+    assert.ok(attributionText.includes(fileName), `missing attribution entry for ${fileName}`);
+    const buf = fs.readFileSync(absPath);
+    if (isRasterIconPath(relPath)) {
+      // Valid PNG magic header
+      assert.equal(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true, `invalid PNG: ${relPath}`);
+    } else {
+      const svgText = buf.toString("utf8");
+      assert.match(svgText, /^<svg\b[^>]*viewBox="[^"]+"[^>]*fill="currentColor"/, `unnormalized SVG: ${relPath}`);
+      assert.doesNotMatch(svgText, /height="1em"/, `1em height must be stripped for GPUI: ${relPath}`);
+    }
+  }
+
+  // Integrations, ecosystem apps, and major AI providers resolve to official marks
+  const expectedMappings = [
+    ["gentle-stack", "gentle-shell.png"],
+    ["gentle-shell", "gentle-shell.png"],
+    ["engram", "engram.png"],
+    ["pi-standalone", "pi.png"],
+    ["pi", "pi.png"],
+    ["herdr", "herdr.png"],
+    ["github", "github.svg"],
+    ["gh", "github.svg"],
+    ["github-copilot", "github-copilot.svg"],
+    ["agy-cli", "antigravity.png"],
+    ["agy-account", "antigravity.png"],
+    ["Antigravity CLI", "antigravity.png"],
+    ["anthropic", "anthropic.svg"],
+    ["openai", "openai.svg"],
+    ["openai-codex", "openai.svg"],
+    ["google", "google.svg"],
+    ["google-ai-ultra", "google-gemini.svg"],
+    ["xai", "xai.svg"],
+    ["mistral", "mistral.svg"],
+    ["deepseek", "deepseek.svg"],
+    ["groq", "groq.svg"],
+    ["openrouter", "openrouter.svg"],
+    ["huggingface", "huggingface.svg"],
+    ["nvidia", "nvidia.svg"],
+    ["meta", "meta.svg"],
+    ["vercel-ai-gateway", "vercel.svg"],
+    ["cloudflare-workers-ai", "cloudflare.svg"],
+    ["amazon-bedrock", "bedrock.svg"],
+    ["azure", "azure.svg"],
+    ["moonshotai", "moonshot.svg"],
+    ["kimi-coding", "kimi.svg"],
+    ["qwen-token-plan", "qwen.svg"],
+    ["xiaomi-token-plan-ams", "xiaomi.svg"],
+    ["minimax", "minimax.svg"],
+    ["together", "together.svg"],
+    ["fireworks", "fireworks.svg"],
+    ["cerebras", "cerebras.svg"],
+    ["zai-coding-cn", "zai.svg"],
+  ];
+  for (const [key, expectedFile] of expectedMappings) {
+    const resolved = resolveBrandIcon(key);
+    assert.ok(resolved, `expected official brand icon for ${key}`);
+    assert.equal(resolved.path.endsWith(`/${expectedFile}`), true, `${key} -> expected ${expectedFile}, got ${resolved.path}`);
+  }
+  assert.equal(resolveBrandIcon("thiscloud-mod"), null);
+  assert.equal(resolveBrandIcon("unknown-vendor-xyz"), null);
+
+  // Views wire resolveBrandIcon + renderGentleIcon instead of generic icons / emoji
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const providersViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/providers-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const integrationsCardSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/integrations-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(settingsViewSrc, /resolveBrandIcon\("gentle-shell"\)/);
+  assert.match(settingsViewSrc, /resolveBrandIcon\("pi"\)/);
+  assert.match(settingsViewSrc, /resolveBrandIcon\("github"\)/);
+  assert.match(settingsViewSrc, /resolveBrandIcon\("herdr"\)/);
+  assert.match(providersViewSrc, /resolveBrandIcon\(providerId\)/);
+  assert.match(providersViewSrc, /renderGentleIcon\(brand\.path/);
+  assert.match(integrationsCardSrc, /resolveBrandIcon\(item\.id\)/);
+  assert.doesNotMatch(integrationsCardSrc, /🧠/, "Engram row must use official logo, not emoji");
+});

@@ -1,6 +1,7 @@
-import { div, svg } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
+import { isRasterIconPath } from "./brand-icons-model.js";
 import {
   DEFAULT_GENTLE_TYPOGRAPHY,
   DEFAULT_MONO_FONT_STACK,
@@ -35,6 +36,17 @@ export const GENTLE_TYPOGRAPHY = DEFAULT_GENTLE_TYPOGRAPHY;
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
+}
+
+/**
+ * Renders either a crisp raster brand mark (`image(path)`) or a theme-tinted
+ * vector icon (`svg(path)`), keeping uniform alignment across cards, rows, and tabs.
+ */
+export function renderGentleIcon(iconPath, size = 14, rasterSize = null) {
+  if (isRasterIconPath(iconPath)) {
+    return image(iconPath).size(rasterSize ?? size).flex_none();
+  }
+  return svg(iconPath).size(size).flex_none();
 }
 
 /**
@@ -143,7 +155,7 @@ export function renderGentlePillButton(
         .on_mouse_down("left", stopMouseDown)
         .on_click((e, cx) => onClick?.(e, cx)),
     )
-    .when(Boolean(icon), (el) => el.child(svg(icon).size(13.5).flex_none()))
+    .when(Boolean(icon), (el) => el.child(renderGentleIcon(icon, 13.5, 15)))
     .child(String(label ?? ""));
 }
 
@@ -193,7 +205,7 @@ export function renderGentleSurfaceCard(
                     .items_center()
                     .justify_center()
                     .text_color(t.accent ?? t.foreground)
-                    .child(svg(icon).size(14)),
+                    .child(renderGentleIcon(icon, 14, 18)),
                 ),
               )
               .child(

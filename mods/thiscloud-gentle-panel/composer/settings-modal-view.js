@@ -4,11 +4,13 @@ import {
   GENTLE_TYPOGRAPHY,
   renderGentleActionRow,
   renderGentleBadge,
+  renderGentleIcon,
   renderGentleKeyValueRow,
   renderGentlePillButton,
   renderGentleSurfaceCard,
   renderGentleWindowShell,
 } from "../ui/gentle-window-kit.js";
+import { resolveBrandIcon } from "../ui/brand-icons-model.js";
 import {
   VOICE_WAVEFORM_STYLE_OPTIONS,
   normalizeVoiceWaveformStyle,
@@ -1896,7 +1898,7 @@ function renderIntegrationModuleRow(
         .border_color(t.border)
         .bg(t.surface ?? t.chrome)
         .text_color(iconColor)
-        .child(svg(icon).size(16)),
+        .child(renderGentleIcon(icon, 17, 22)),
     )
     .child(
       v_flex()
@@ -2050,7 +2052,12 @@ function renderStackUpdatesPage(
               .min_w(0)
               .gap(8)
               .items_center()
-              .child(svg("mods/thiscloud-gentle-panel/icons/git-branch.svg").size(15).flex_none().text_color(warnColor))
+              .child(
+                renderGentleIcon(
+                  resolveBrandIcon("github")?.path ?? "mods/thiscloud-gentle-panel/icons/brands/github.svg",
+                  15,
+                ).text_color(warnColor),
+              )
               .child(
                 div()
                   .text_size(12)
@@ -2247,7 +2254,7 @@ function renderStackUpdatesPage(
       renderGentleSurfaceCard(
         {
           id: "settings-stack-updates-card",
-          icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+          icon: resolveBrandIcon("gentle-shell")?.path ?? "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
           title: "Gentle Shell, Gentle AI y Engram",
           subtitle: "Estado del stack instalado respecto a la rama main en GitHub",
           badge: isRunning
@@ -2328,7 +2335,7 @@ function renderHerdrAndModUpdatesPage(
       renderGentleSurfaceCard(
         {
           id: "settings-herdr-desktop-card",
-          icon: "mods/thiscloud-gentle-panel/icons/layers.svg",
+          icon: resolveBrandIcon("herdr")?.path ?? "mods/thiscloud-gentle-panel/icons/layers.svg",
           title: "Herdr Desktop",
           subtitle: "Aplicación nativa de escritorio que aloja terminales y paneles",
           badge: herdrInfo?.installed
@@ -2519,7 +2526,7 @@ function renderIntegrationsInstallPage(
             renderIntegrationModuleRow(
               {
                 id: "settings-module-gentle-stack",
-                icon: "mods/thiscloud-gentle-panel/icons/flame.svg",
+                icon: resolveBrandIcon("gentle-shell")?.path ?? "mods/thiscloud-gentle-panel/icons/brands/gentle-shell.png",
                 iconTone: gentleInstalled ? "done" : "accent",
                 title: "Gentle Stack",
                 subtitle: "Gentle Shell, Gentle AI y Engram para sesiones con memoria y orquestación",
@@ -2554,7 +2561,7 @@ function renderIntegrationsInstallPage(
             renderIntegrationModuleRow(
               {
                 id: "settings-module-pi-standalone",
-                icon: "mods/thiscloud-gentle-panel/icons/atom.svg",
+                icon: resolveBrandIcon("pi")?.path ?? "mods/thiscloud-gentle-panel/icons/brands/pi.png",
                 iconTone: piInstalled ? "done" : "muted",
                 title: "Pi standalone",
                 subtitle: "Runtime oficial de Pi en ~/.pi/agent sin requerir Gentle Shell",
@@ -2610,7 +2617,7 @@ function renderIntegrationsInstallPage(
             renderIntegrationModuleRow(
               {
                 id: "settings-module-github-cli",
-                icon: "mods/thiscloud-gentle-panel/icons/git-branch.svg",
+                icon: resolveBrandIcon("github")?.path ?? "mods/thiscloud-gentle-panel/icons/brands/github.svg",
                 iconTone: ghLoggedIn ? "done" : "warning",
                 title: "GitHub CLI (gh)",
                 subtitle: ghLoggedIn
@@ -2732,10 +2739,13 @@ function renderChangelogPage(
         .children(
           CHANGELOG_PRODUCTS.map((prod) => {
             const active = vm.product.id === prod.id;
-            return div()
+            const prodBrand = resolveBrandIcon(prod.id);
+            return h_flex()
               .id(`settings-changelog-tab-${prod.id}`)
               .px(10)
               .py(5.5)
+              .gap(6)
+              .items_center()
               .rounded(8)
               .border(1)
               .border_color(active ? accent : t.border)
@@ -2747,6 +2757,7 @@ function renderChangelogPage(
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", stopMouseDown)
               .on_click((_e, cx) => onSelectChangelogProduct?.(prod.id, cx))
+              .when(Boolean(prodBrand), (tab) => tab.child(renderGentleIcon(prodBrand.path, 13, 14)))
               .child(prod.label);
           }),
         ),
@@ -2896,7 +2907,12 @@ function renderChangelogPage(
             h_flex()
               .gap(8)
               .items_center()
-              .child(svg("mods/thiscloud-gentle-panel/icons/git-branch.svg").size(15).flex_none().text_color(dangerColor))
+              .child(
+                renderGentleIcon(
+                  resolveBrandIcon("github")?.path ?? "mods/thiscloud-gentle-panel/icons/brands/github.svg",
+                  15,
+                ).text_color(dangerColor),
+              )
               .child(
                 div()
                   .text_size(12.5)

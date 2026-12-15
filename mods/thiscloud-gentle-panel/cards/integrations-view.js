@@ -2,6 +2,8 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildIntegrationsCardModel } from "./integrations-model.js";
+import { renderGentleIcon } from "../ui/gentle-window-kit.js";
+import { resolveBrandIcon } from "../ui/brand-icons-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -84,7 +86,7 @@ export function renderIntegrationsCard(
         );
     }
 
-    const prefix = item.kind === "engram" ? "🧠" : null;
+    const brand = resolveBrandIcon(item.id) ?? resolveBrandIcon(item.kind) ?? resolveBrandIcon(item.label);
     const action = item.quickAction ?? null;
     return h_flex()
       .id(`integration-row-${idx}`)
@@ -94,8 +96,19 @@ export function renderIntegrationsCard(
       .gap(6)
       .rounded(6)
       .items_center()
-      .when(Boolean(prefix), (el) => el.child(div().text_size(11).flex_none().child(prefix)))
-      .when(!prefix, (el) => el.child(div().size(6).rounded_full().bg(color).flex_none()))
+      .when(Boolean(brand), (el) =>
+        el.child(
+          div()
+            .size(16)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(color)
+            .child(renderGentleIcon(brand.path, 13, 15)),
+        ),
+      )
+      .when(!brand, (el) => el.child(div().size(6).rounded_full().bg(color).flex_none()))
       .child(div().text_size(11.2).font_medium().text_color(t.foreground).flex_none().child(item.label))
       .when(Boolean(item.detail), (el) =>
         el.child(
