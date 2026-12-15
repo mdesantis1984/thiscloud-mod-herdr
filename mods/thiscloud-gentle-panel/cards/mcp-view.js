@@ -214,65 +214,67 @@ export function renderMcpServersCard(
       )
       // Session-level Pi capabilities bar (`autoEnableCodemode`, active tools, reset all)
       .when(model.hasLiveControl, (el) =>
-        h_flex()
-          .w_full()
-          .gap(6)
-          .items_center()
-          .justify_between()
-          .flex_wrap()
-          .child(
-            h_flex()
-              .gap(5)
-              .items_center()
-              .child(
+        el.child(
+          h_flex()
+            .w_full()
+            .gap(6)
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .child(
+              h_flex()
+                .gap(5)
+                .items_center()
+                .child(
+                  div()
+                    .id("mcp-auto-codemode-toggle")
+                    .px(6)
+                    .py(2)
+                    .rounded(5)
+                    .cursor_pointer()
+                    .border(1)
+                    .border_color(model.autoEnableCodemode ? doneColor : t.border)
+                    .bg(model.autoEnableCodemode ? withAlpha(doneColor, "1e") : (t.chrome ?? t.background))
+                    .text_size(10)
+                    .font_medium()
+                    .text_color(model.autoEnableCodemode ? doneColor : t.muted)
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip("autoEnableCodemode (solo esta sesión): activa codemode automáticamente cuando conecta un servidor con exposición codemode")
+                    .on_mouse_down("left", stop)
+                    .on_click((e, cx) => {
+                      cx.stop_propagation();
+                      onToggleAutoCodemode(!model.autoEnableCodemode, cx);
+                    })
+                    .child(`Auto-codemode: ${model.autoEnableCodemode ? "ON" : "OFF"}`),
+                )
+                .when(model.toolSearchActive, (box) => box.child(renderBadge("tool_search", activeColor, "1c")))
+                .when(model.resourceToolsActive, (box) => box.child(renderBadge("recursos", accentColor, "1c"))),
+            )
+            .when(model.sessionOverrideCount > 0, (box) =>
+              box.child(
                 div()
-                  .id("mcp-auto-codemode-toggle")
+                  .id("mcp-reset-all-btn")
                   .px(6)
                   .py(2)
                   .rounded(5)
                   .cursor_pointer()
                   .border(1)
-                  .border_color(model.autoEnableCodemode ? doneColor : t.border)
-                  .bg(model.autoEnableCodemode ? withAlpha(doneColor, "1e") : (t.chrome ?? t.background))
+                  .border_color(t.border)
+                  .bg(t.chrome ?? t.background)
                   .text_size(10)
                   .font_medium()
-                  .text_color(model.autoEnableCodemode ? doneColor : t.muted)
-                  .hover((s) => s.bg(t.hover))
-                  .tooltip("autoEnableCodemode (solo esta sesión): activa codemode automáticamente cuando conecta un servidor con exposición codemode")
+                  .text_color(t.muted)
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip("Restablece todos los cambios MCP de esta sesión a los defaults de mcp.json")
                   .on_mouse_down("left", stop)
                   .on_click((e, cx) => {
                     cx.stop_propagation();
-                    onToggleAutoCodemode(!model.autoEnableCodemode, cx);
+                    onResetAll(cx);
                   })
-                  .child(`Auto-codemode: ${model.autoEnableCodemode ? "ON" : "OFF"}`),
-              )
-              .when(model.toolSearchActive, (box) => box.child(renderBadge("tool_search", activeColor, "1c")))
-              .when(model.resourceToolsActive, (box) => box.child(renderBadge("recursos", accentColor, "1c"))),
-          )
-          .when(model.sessionOverrideCount > 0, (box) =>
-            box.child(
-              div()
-                .id("mcp-reset-all-btn")
-                .px(6)
-                .py(2)
-                .rounded(5)
-                .cursor_pointer()
-                .border(1)
-                .border_color(t.border)
-                .bg(t.chrome ?? t.background)
-                .text_size(10)
-                .font_medium()
-                .text_color(t.muted)
-                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .tooltip("Restablece todos los cambios MCP de esta sesión a los defaults de mcp.json")
-                .on_mouse_down("left", stop)
-                .on_click((e, cx) => {
-                  cx.stop_propagation();
-                  onResetAll(cx);
-                })
-                .child("Restablecer sesión"),
+                  .child("Restablecer sesión"),
+              ),
             ),
-          ),
+        ),
       );
 
   const renderSmallActionBtn = (id, label, onClick, { tone = "muted", tooltip = "" } = {}) => {

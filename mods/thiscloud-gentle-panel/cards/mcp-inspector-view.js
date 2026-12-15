@@ -111,9 +111,9 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
           .rounded(7)
           .items_center()
           .cursor_pointer()
-          .bg(active ? withAlpha(accentColor, "22") : "transparent")
+          .bg(active ? withAlpha(accentColor, "22") : "#00000000")
           .border(1)
-          .border_color(active ? withAlpha(accentColor, "55") : "transparent")
+          .border_color(active ? withAlpha(accentColor, "55") : "#00000000")
           .hover((s) => s.bg(t.hover))
           .on_mouse_down("left", stop)
           .on_click((_e, cx) => {
@@ -395,7 +395,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                   .rounded_full()
                                   .border(2)
                                   .border_color(selected ? accentColor : t.dim)
-                                  .bg(selected ? accentColor : "transparent")
+                                  .bg(selected ? accentColor : "#00000000")
                                   .flex_none(),
                               )
                               .child(
@@ -629,7 +629,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                         .rounded(4)
                                         .border(1)
                                         .border_color(sel ? accentColor : t.border)
-                                        .bg(sel ? withAlpha(accentColor, "24") : "transparent")
+                                        .bg(sel ? withAlpha(accentColor, "24") : "#00000000")
                                         .text_size(9.5)
                                         .font_medium()
                                         .text_color(sel ? t.foreground : t.muted)
@@ -828,7 +828,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                               .rounded(4)
                                               .border(1)
                                               .border_color(!hasExactOverride ? accentColor : t.border)
-                                              .bg(!hasExactOverride ? withAlpha(accentColor, "20") : "transparent")
+                                              .bg(!hasExactOverride ? withAlpha(accentColor, "20") : "#00000000")
                                               .text_size(9.5)
                                               .text_color(!hasExactOverride ? t.foreground : t.muted)
                                               .cursor_pointer()
@@ -855,7 +855,7 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
                                               .rounded(4)
                                               .border(1)
                                               .border_color(isExact ? accentColor : (isActive ? withAlpha(doneColor, "66") : t.border))
-                                              .bg(isExact ? withAlpha(accentColor, "28") : (isActive ? withAlpha(doneColor, "18") : "transparent"))
+                                              .bg(isExact ? withAlpha(accentColor, "28") : (isActive ? withAlpha(doneColor, "18") : "#00000000"))
                                               .text_size(9.5)
                                               .font_medium()
                                               .text_color(isExact || isActive ? t.foreground : t.muted)
@@ -894,18 +894,16 @@ export function renderMcpInspectorWindow(modal, allServers, t, callbacks) {
       })();
 
   const headerActions = modal.hasLiveControl
-    ? [
-        renderGentlePillButton(
-          {
-            id: "mcp-insp-auto-codemode",
-            label: `Auto-codemode: ${modal.autoEnableCodemode ? "ON" : "OFF"}`,
-            tone: modal.autoEnableCodemode ? "done" : "default",
-            disabled: modal.busy,
-            onClick: (_e, cx) => onToggleAutoCodemode(!modal.autoEnableCodemode, cx),
-          },
-          t,
-        ),
-      ]
+    ? renderGentlePillButton(
+        {
+          id: "mcp-insp-auto-codemode",
+          label: `Auto-codemode: ${modal.autoEnableCodemode ? "ON" : "OFF"}`,
+          tone: modal.autoEnableCodemode ? "done" : "default",
+          disabled: modal.busy,
+          onClick: (_e, cx) => onToggleAutoCodemode(!modal.autoEnableCodemode, cx),
+        },
+        t,
+      )
     : null;
 
   return renderGentleWindowShell(
