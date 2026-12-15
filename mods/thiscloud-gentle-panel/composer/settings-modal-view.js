@@ -32,6 +32,11 @@ import {
   GITHUB_LOGIN_COMMAND,
 } from "./github-client-model.js";
 import {
+  MONO_FONT_SIZE_LIMITS,
+  UI_FONT_SIZE_LIMITS,
+  buildFontOptionsCatalog,
+} from "./typography-model.js";
+import {
   CUSTOM_THEME_ID,
   THEME_ACCENT_SWATCHES,
   THEME_MODE_FILTERS,
@@ -651,38 +656,304 @@ function renderThemesPage(
 }
 
 function renderTypographyPage(
-  { fonts, zoomPercent = 100, terminalFontSize = 15 },
+  {
+    fonts,
+    availableFonts = [],
+    zoomPercent = 100,
+    uiFontSize = UI_FONT_SIZE_LIMITS.default,
+    terminalFontSize = MONO_FONT_SIZE_LIMITS.default,
+    openFontPicker = null,
+    fontSearchQuery = "",
+    fontSearchInputState = null,
+    fontListScroll = null,
+    typographyStatusMsg = null,
+  },
   t,
-  { onZoomOut, onZoomReset, onZoomIn, onFontSizeDecrease, onFontSizeIncrease } = {},
+  {
+    onZoomOut,
+    onZoomReset,
+    onZoomIn,
+    onUiFontSizeDecrease,
+    onUiFontSizeIncrease,
+    onFontSizeDecrease,
+    onFontSizeIncrease,
+    onToggleFontPicker,
+    onSelectUiFont,
+    onSelectMonoFont,
+    onResetTypography,
+  } = {},
 ) {
+  const ts = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? "#8ccf7e";
   const warnColor = t.working ?? "#e5c07b";
   const monoFont = fonts?.monoFont ?? "Lilex";
   const uiFont = fonts?.uiFont ?? "IBM Plex Sans";
+  const uiPx = Number(uiFontSize) || UI_FONT_SIZE_LIMITS.default;
+  const monoPx = Number(terminalFontSize) || MONO_FONT_SIZE_LIMITS.default;
+  const isDefaultStack = !fonts?.isCustomUiFont
+    && !fonts?.isCustomMonoFont
+    && uiPx === UI_FONT_SIZE_LIMITS.default
+    && monoPx === MONO_FONT_SIZE_LIMITS.default
+    && zoomPercent === 100;
+
+  const renderFontPickerDrawer = (kind) => {
+    if (openFontPicker !== kind) return null;
+    const isMono = kind === "mono";
+    const activeName = isMono ? monoFont : uiFont;
+    const options = buildFontOptionsCatalog(availableFonts, kind, fontSearchQuery).slice(0, 60);
+    return v_flex()
+      .id(`settings-font-picker-${kind}`)
+      .w_full()
+      .mt(4)
+      .p(10)
+      .gap(8)
+      .rounded(10)
+      .border(1)
+      .border_color(accent)
+      .bg(t.background ?? t.chrome)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(8)
+          .items_center()
+          .child(
+            h_flex()
+              .flex_1()
+              .min_w(0)
+              .h(32)
+              .px(9)
+              .gap(7)
+              .items_center()
+              .rounded(8)
+              .border(1)
+              .border_color(t.border)
+              .bg(t.input ?? t.surface ?? t.chrome)
+              .on_mouse_down("left", stopMouseDown)
+              .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(13).text_color(t.muted))
+              .when(Boolean(fontSearchInputState), (box) =>
+                box.child(Input.new(fontSearchInputState).flex_1().min_w(0)),
+              ),
+          )
+          .child(
+            div()
+              .text_size(ts.badge)
+              .text_color(t.muted)
+              .flex_none()
+              .child(`${options.length} fuentes`),
+          ),
+      )
+      .child(
+        v_flex()
+          .id(`settings-font-picker-list-${kind}`)
+          .w_full()
+          .h(184)
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .when(Boolean(fontListScroll), (sc) => sc.track_scroll(fontListScroll))
+          .gap(3)
+          .when(options.length === 0, (list) =>
+            list.child(
+              div()
+                .px(8)
+                .py(10)
+                .text_size(ts.rowSub)
+                .text_color(t.muted)
+                .child("No se encontraron fuentes con ese filtro."),
+            ),
+          )
+          .when(options.length > 0, (list) =>
+            list.children(
+              options.map((opt, idx) => {
+                const selected = opt.name.toLowerCase() === activeName.toLowerCase();
+                return h_flex()
+                  .id(`settings-font-opt-${kind}-${idx}`)
+                  .w_full()
+                  .px(10)
+                  .py(6)
+                  .gap(10)
+                  .items_center()
+                  .justify_between()
+                  .rounded(7)
+                  .cursor_pointer()
+                  .border(1)
+                  .border_color(selected ? accent : t.border)
+                  .bg(selected ? (t.selected ?? t.raised) : (t.surface ?? t.chrome))
+                  .hover((s) => s.bg(t.hover))
+                  .on_mouse_down("left", stopMouseDown)
+                  .on_click((_e, cx) => {
+                    if (isMono) onSelectMonoFont?.(opt.name, cx);
+                    else onSelectUiFont?.(opt.name, cx);
+                  })
+                  .child(
+                    h_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(8)
+                      .items_center()
+                      .child(
+                        div()
+                          .text_size(ts.kvValue)
+                          .font_medium()
+                          .font_family(opt.name)
+                          .text_color(selected ? t.foreground : t.muted)
+                          .truncate()
+                          .child(opt.name),
+                      )
+                      .when(opt.recommended, (row) =>
+                        row.child(renderGentleBadge({ label: "Sugerida", tone: "muted" }, t, fonts)),
+                      ),
+                  )
+                  .child(
+                    h_flex()
+                      .gap(8)
+                      .items_center()
+                      .flex_none()
+                      .child(
+                        div()
+                          .text_size(ts.rowSub)
+                          .font_family(opt.name)
+                          .text_color(t.dim ?? t.muted)
+                          .child(isMono ? "00 Il1 {}" : "Aa Éé Ññ"),
+                      )
+                      .when(selected, (row) =>
+                        row.child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(13).text_color(doneColor)),
+                      ),
+                  );
+              }),
+            ),
+          ),
+      );
+  };
 
   return v_flex()
+    .id("settings-typography-page")
     .w_full()
     .gap(14)
+    .when(Boolean(typographyStatusMsg), (col) =>
+      col.child(
+        div()
+          .id("settings-typography-status-banner")
+          .w_full()
+          .px(12)
+          .py(8)
+          .rounded(9)
+          .border(1)
+          .border_color(doneColor)
+          .bg(t.surface ?? t.chrome)
+          .text_size(ts.rowSub)
+          .text_color(doneColor)
+          .child(typographyStatusMsg),
+      ),
+    )
     .child(
       renderGentleSurfaceCard(
         {
           id: "settings-reading-desk-card",
           icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
-          title: "Tamaño de interfaz y Mesa de lectura",
-          subtitle: "Ctrl+= más grande · Ctrl+- más chico · Ctrl+0 vuelve a 100 % · Vista previa en vivo",
-          badge: { label: `${zoomPercent}% · ${terminalFontSize} px`, tone: "accent", mono: true },
+          title: "Tamaños en vivo y Mesa de lectura",
+          subtitle: "Ajustá el tamaño de interfaz de Thiscloud Mod, la fuente monospace/terminal y el zoom global.",
+          badge: { label: `UI ${uiPx} px · Mono ${monoPx} px · ${zoomPercent}%`, tone: "accent", mono: true },
+          right: !isDefaultStack
+            ? renderGentlePillButton(
+                {
+                  id: "settings-typography-reset-btn",
+                  label: "Restablecer",
+                  icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+                  onClick: (_e, cx) => onResetTypography?.(cx),
+                },
+                t,
+                fonts,
+              )
+            : null,
           children: [
             h_flex()
               .w_full()
               .items_center()
               .justify_between()
               .gap(10)
+              .flex_wrap()
               .child(
                 h_flex()
                   .gap(6)
                   .items_center()
-                  .child(div().text_size(12).text_color(t.muted).child("Zoom interfaz:"))
+                  .child(div().text_size(ts.rowSub).text_color(t.muted).child("Interfaz:"))
+                  .child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-ui-font-dec",
+                        label: "−",
+                        disabled: uiPx <= UI_FONT_SIZE_LIMITS.min,
+                        onClick: (_e, cx) => onUiFontSizeDecrease?.(cx),
+                      },
+                      t,
+                      fonts,
+                    ),
+                  )
+                  .child(
+                    div()
+                      .id("settings-ui-font-size-val")
+                      .text_size(ts.kvValue)
+                      .font_semibold()
+                      .text_color(t.foreground)
+                      .child(`${uiPx} px`),
+                  )
+                  .child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-ui-font-inc",
+                        label: "+",
+                        disabled: uiPx >= UI_FONT_SIZE_LIMITS.max,
+                        onClick: (_e, cx) => onUiFontSizeIncrease?.(cx),
+                      },
+                      t,
+                      fonts,
+                    ),
+                  ),
+              )
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(div().text_size(ts.rowSub).text_color(t.muted).child("Monospace / Terminal:"))
+                  .child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-font-dec",
+                        label: "−",
+                        disabled: monoPx <= MONO_FONT_SIZE_LIMITS.min,
+                        onClick: (_e, cx) => onFontSizeDecrease?.(cx),
+                      },
+                      t,
+                      fonts,
+                    ),
+                  )
+                  .child(
+                    div()
+                      .id("settings-mono-font-size-val")
+                      .text_size(ts.kvValue)
+                      .font_semibold()
+                      .text_color(t.foreground)
+                      .child(`${monoPx} px`),
+                  )
+                  .child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-font-inc",
+                        label: "+",
+                        disabled: monoPx >= MONO_FONT_SIZE_LIMITS.max,
+                        onClick: (_e, cx) => onFontSizeIncrease?.(cx),
+                      },
+                      t,
+                      fonts,
+                    ),
+                  ),
+              )
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(div().text_size(ts.rowSub).text_color(t.muted).child("Zoom:"))
                   .child(
                     renderGentlePillButton(
                       { id: "settings-zoom-out", label: "−", onClick: (_e, cx) => onZoomOut?.(cx) },
@@ -704,29 +975,8 @@ function renderTypographyPage(
                       fonts,
                     ),
                   ),
-              )
-              .child(
-                h_flex()
-                  .gap(6)
-                  .items_center()
-                  .child(div().text_size(12).text_color(t.muted).child("Terminal:"))
-                  .child(
-                    renderGentlePillButton(
-                      { id: "settings-font-dec", label: "−", onClick: (_e, cx) => onFontSizeDecrease?.(cx) },
-                      t,
-                      fonts,
-                    ),
-                  )
-                  .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${terminalFontSize} px`))
-                  .child(
-                    renderGentlePillButton(
-                      { id: "settings-font-inc", label: "+", onClick: (_e, cx) => onFontSizeIncrease?.(cx) },
-                      t,
-                      fonts,
-                    ),
-                  ),
               ),
-            // 3-card Reading Desk matching Gentle GPUI (`image4.png`)
+            // 3-card Reading Desk reflecting LIVE chosen fonts & sizes
             h_flex()
               .id("settings-reading-desk-grid")
               .w_full()
@@ -741,9 +991,9 @@ function renderTypographyPage(
                   .border(1)
                   .border_color(t.border)
                   .bg(t.raised ?? t.chrome)
-                  .child(div().text_size(19).font_semibold().text_color(warnColor).child("Aa Éé Ññ"))
-                  .child(div().text_size(12).text_color(t.foreground).truncate().child("Cambios listos para revisar"))
-                  .child(div().text_size(10.5).text_color(t.muted).truncate().child(`Interfaz · ${uiFont} · ${zoomPercent}%`)),
+                  .child(div().font_family(uiFont).text_size(Math.round(uiPx * 1.45)).font_semibold().text_color(warnColor).child("Aa Éé Ññ"))
+                  .child(div().font_family(uiFont).text_size(uiPx).text_color(t.foreground).truncate().child("Cambios listos para revisar"))
+                  .child(div().text_size(ts.badge).text_color(t.muted).truncate().child(`Interfaz · ${uiFont} · ${uiPx} px`)),
               )
               .child(
                 v_flex()
@@ -755,9 +1005,9 @@ function renderTypographyPage(
                   .border(1)
                   .border_color(t.border)
                   .bg(t.background ?? t.chrome)
-                  .child(div().font_family(monoFont).text_size(18).font_semibold().text_color(warnColor).child("00 Il1 {}"))
-                  .child(div().font_family(monoFont).text_size(11.5).text_color(accent).truncate().child('let id = "00Il1";'))
-                  .child(div().text_size(10.5).text_color(t.muted).truncate().child(`Código · ${monoFont}`)),
+                  .child(div().font_family(monoFont).text_size(Math.round(monoPx * 1.2)).font_semibold().text_color(warnColor).child("00 Il1 {}"))
+                  .child(div().font_family(monoFont).text_size(Math.max(10, monoPx - 2)).text_color(accent).truncate().child('let id = "00Il1";'))
+                  .child(div().text_size(ts.badge).text_color(t.muted).truncate().child(`Código · ${monoFont} · ${monoPx} px`)),
               )
               .child(
                 v_flex()
@@ -769,9 +1019,9 @@ function renderTypographyPage(
                   .border(1)
                   .border_color(t.border)
                   .bg(t.background ?? t.chrome)
-                  .child(div().font_family(monoFont).text_size(17).font_semibold().text_color(doneColor).child("> ~/"))
-                  .child(div().font_family(monoFont).text_size(11.5).text_color(t.foreground).truncate().child("main > git diff"))
-                  .child(div().text_size(10.5).text_color(t.muted).truncate().child(`Terminal · ${terminalFontSize} px`)),
+                  .child(div().font_family(monoFont).text_size(Math.round(monoPx * 1.15)).font_semibold().text_color(doneColor).child("> ~/"))
+                  .child(div().font_family(monoFont).text_size(Math.max(10, monoPx - 2)).text_color(t.foreground).truncate().child("main > git diff"))
+                  .child(div().text_size(ts.badge).text_color(t.muted).truncate().child(`Terminal · ${monoPx} px`)),
               ),
           ],
         },
@@ -785,41 +1035,126 @@ function renderTypographyPage(
           id: "settings-typography-card",
           icon: "mods/thiscloud-gentle-panel/icons/commands.svg",
           title: "Fuentes activas",
-          subtitle: "Todas las ventanas, menús y popovers custom de Thiscloud Mod Herdr heredan este kit.",
-          badge: fonts?.hasIbmPlexSans && fonts?.hasLilex
-            ? { label: "IBM Plex Sans + Lilex activas", tone: "done" }
-            : { label: "Fallback del sistema", tone: "warning" },
+          subtitle: "Elegí la tipografía de la interfaz y la fuente monospace desde las fuentes instaladas en tu máquina.",
+          badge: { label: `${uiFont} + ${monoFont}`, tone: "done" },
           children: [
-            renderGentleKeyValueRow(
-              {
-                label: "Fuente de la interfaz",
-                value: uiFont,
-                mono: false,
-                badge: fonts?.hasIbmPlexSans ? { label: "Instalada", tone: "done" } : null,
-                first: true,
-              },
-              t,
-              fonts,
-            ),
-            renderGentleKeyValueRow(
-              {
-                label: "Fuente monospace",
-                value: monoFont,
-                mono: true,
-                badge: fonts?.hasLilex ? { label: "Instalada", tone: "done" } : null,
-              },
-              t,
-              fonts,
-            ),
-            renderGentleKeyValueRow(
-              {
-                label: "Motor de ventanas",
-                value: "Custom frame: none (ui/gentle-window-kit.js)",
-                mono: true,
-              },
-              t,
-              fonts,
-            ),
+            v_flex()
+              .w_full()
+              .gap(4)
+              .child(
+                h_flex()
+                  .id("settings-ui-font-row")
+                  .w_full()
+                  .py(8)
+                  .gap(12)
+                  .items_center()
+                  .justify_between()
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(2)
+                      .child(
+                        h_flex()
+                          .gap(8)
+                          .items_center()
+                          .child(div().text_size(ts.kvLabel).text_color(t.muted).child("Fuente de la interfaz"))
+                          .child(
+                            renderGentleBadge(
+                              { label: fonts?.uiFontInstalled === false ? "Fallback" : "Instalada", tone: fonts?.uiFontInstalled === false ? "warning" : "done" },
+                              t,
+                              fonts,
+                            ),
+                          ),
+                      )
+                      .child(
+                        div()
+                          .id("settings-ui-font-active-name")
+                          .font_family(uiFont)
+                          .text_size(ts.cardTitle)
+                          .font_semibold()
+                          .text_color(t.foreground)
+                          .truncate()
+                          .child(`${uiFont} · ${uiPx} px`),
+                      ),
+                  )
+                  .child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-change-ui-font-btn",
+                        label: openFontPicker === "ui" ? "Cerrar lista" : "Cambiar fuente",
+                        icon: openFontPicker === "ui"
+                          ? "mods/thiscloud-gentle-panel/icons/x.svg"
+                          : "mods/thiscloud-gentle-panel/icons/edit.svg",
+                        variant: openFontPicker === "ui" ? "primary" : "ghost",
+                        onClick: (_e, cx) => onToggleFontPicker?.("ui", cx),
+                      },
+                      t,
+                      fonts,
+                    ),
+                  ),
+              )
+              .when(openFontPicker === "ui", (el) => el.child(renderFontPickerDrawer("ui"))),
+            v_flex()
+              .w_full()
+              .pt(4)
+              .border_t_1()
+              .border_color(t.border)
+              .gap(4)
+              .child(
+                h_flex()
+                  .id("settings-mono-font-row")
+                  .w_full()
+                  .py(8)
+                  .gap(12)
+                  .items_center()
+                  .justify_between()
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(2)
+                      .child(
+                        h_flex()
+                          .gap(8)
+                          .items_center()
+                          .child(div().text_size(ts.kvLabel).text_color(t.muted).child("Fuente monospace"))
+                          .child(
+                            renderGentleBadge(
+                              { label: fonts?.monoFontInstalled === false ? "Fallback" : "Instalada", tone: fonts?.monoFontInstalled === false ? "warning" : "done" },
+                              t,
+                              fonts,
+                            ),
+                          ),
+                      )
+                      .child(
+                        div()
+                          .id("settings-mono-font-active-name")
+                          .font_family(monoFont)
+                          .text_size(ts.cardTitle)
+                          .font_semibold()
+                          .text_color(t.foreground)
+                          .truncate()
+                          .child(`${monoFont} · ${monoPx} px`),
+                      ),
+                  )
+                  .child(
+                    renderGentlePillButton(
+                      {
+                        id: "settings-change-mono-font-btn",
+                        label: openFontPicker === "mono" ? "Cerrar lista" : "Cambiar fuente",
+                        icon: openFontPicker === "mono"
+                          ? "mods/thiscloud-gentle-panel/icons/x.svg"
+                          : "mods/thiscloud-gentle-panel/icons/edit.svg",
+                        variant: openFontPicker === "mono" ? "primary" : "ghost",
+                        onClick: (_e, cx) => onToggleFontPicker?.("mono", cx),
+                      },
+                      t,
+                      fonts,
+                    ),
+                  ),
+              )
+              .when(openFontPicker === "mono", (el) => el.child(renderFontPickerDrawer("mono"))),
           ],
         },
         t,
@@ -2766,8 +3101,14 @@ export function renderSettingsModal(
     onZoomOut,
     onZoomReset,
     onZoomIn,
+    onUiFontSizeDecrease,
+    onUiFontSizeIncrease,
     onFontSizeDecrease,
     onFontSizeIncrease,
+    onToggleFontPicker,
+    onSelectUiFont,
+    onSelectMonoFont,
+    onResetTypography,
     onRequestReviewToggle,
     onConfirmReviewToggle,
     onCancelReviewConfirm,
@@ -2838,11 +3179,30 @@ export function renderSettingsModal(
     pageBody = renderTypographyPage(
       {
         fonts,
+        availableFonts: state?.availableFonts ?? [],
         zoomPercent: state?.zoomPercent ?? 100,
-        terminalFontSize: state?.terminalFontSize ?? 15,
+        uiFontSize: state?.uiFontSize ?? fonts?.uiFontSize ?? UI_FONT_SIZE_LIMITS.default,
+        terminalFontSize: state?.terminalFontSize ?? fonts?.monoFontSize ?? MONO_FONT_SIZE_LIMITS.default,
+        openFontPicker: state?.openFontPicker ?? null,
+        fontSearchQuery: state?.fontSearchQuery ?? "",
+        fontSearchInputState: state?.fontSearchInputState ?? null,
+        fontListScroll: state?.fontListScroll ?? null,
+        typographyStatusMsg: state?.typographyStatusMsg ?? null,
       },
       t,
-      { onZoomOut, onZoomReset, onZoomIn, onFontSizeDecrease, onFontSizeIncrease },
+      {
+        onZoomOut,
+        onZoomReset,
+        onZoomIn,
+        onUiFontSizeDecrease,
+        onUiFontSizeIncrease,
+        onFontSizeDecrease,
+        onFontSizeIncrease,
+        onToggleFontPicker,
+        onSelectUiFont,
+        onSelectMonoFont,
+        onResetTypography,
+      },
     );
   } else if (meta.item.id === "agents.review") {
     pageBody = renderReviewModeSettingsPage(
@@ -2953,6 +3313,7 @@ export function renderSettingsModal(
     );
   }
 
+  const pageTs = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   const content = v_flex()
     .w_full()
     .px(28)
@@ -2964,21 +3325,21 @@ export function renderSettingsModal(
         .gap(4)
         .child(
           div()
-            .text_size(GENTLE_TYPOGRAPHY.breadcrumb)
+            .text_size(pageTs.breadcrumb)
             .font_medium()
             .text_color(t.muted)
             .child(meta.breadcrumb),
         )
         .child(
           div()
-            .text_size(GENTLE_TYPOGRAPHY.pageTitle)
+            .text_size(pageTs.pageTitle)
             .font_semibold()
             .text_color(t.foreground)
             .child(meta.item.label),
         )
         .child(
           div()
-            .text_size(GENTLE_TYPOGRAPHY.pageLead)
+            .text_size(pageTs.pageLead)
             .text_color(t.muted)
             .child(meta.item.subtitle),
         ),

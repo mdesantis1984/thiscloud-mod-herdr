@@ -3573,6 +3573,10 @@ test("TMH-38: typography-model and resolveTypographyStack manage live UI/mono fo
     "utf8",
   );
   assert.doesNotMatch(layoutRaw, /"ui_font":\s*"IBM Plex Sans"/, "layout must not hardcode ui_font over settings.json");
+  assert.match(viewSrc, /id:\s*"settings-ui-font-inc"/);
+  assert.match(viewSrc, /id:\s*"settings-change-ui-font-btn"/);
+  assert.match(viewSrc, /id:\s*"settings-change-mono-font-btn"/);
+  assert.match(viewSrc, /id:\s*"settings-typography-reset-btn"/);
   assert.match(mainSrc, /handleUpdateTypographyPrefs\(/);
   assert.match(mainSrc, /handleAdjustUiFontSize\(/);
   assert.match(mainSrc, /handleResetTypographyPrefs\(/);
