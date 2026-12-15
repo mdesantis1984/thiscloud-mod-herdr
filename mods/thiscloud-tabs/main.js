@@ -4,6 +4,7 @@ import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths } from "./panel-state.js";
+import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./typography.js";
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
@@ -265,12 +266,15 @@ export default class ThiscloudTabs extends View {
     this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx, railVisible);
   }
 
-  renderMenu(t) {
+  renderMenu(t, typo) {
     const close = () => closeOverlay(props().overlay);
     const allPanes = panes();
     const tabs = (spaces().find(s => s.active)?.tabs ?? []).filter(tab => this.menu.ids.includes(tab.id));
     const pick = tab => { close(); run("tab.select", { id: tab.id }); };
-    return v_flex().id("hidden-tabs").track_focus(this.menu.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+    const sz = typo.sz;
+    return v_flex().id("hidden-tabs").track_focus(this.menu.focus).w_full().min_h(0).p(5).bg(t.popover)
+      .when(Boolean(typo.uiFont), el => el.font_family(typo.uiFont))
+      .text_size(sz(12.8))
       .when(tabs.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.menu.scroll))
       .on_key_down((e, cx) => {
         if (e.key === "escape") close();
@@ -298,7 +302,9 @@ export default class ThiscloudTabs extends View {
 
   render(cx) {
     const t = theme();
-    if (this.menu) return this.renderMenu(t);
+    const typo = resolveTabsTypography(shared(TYPOGRAPHY_PREFS_SHARED_KEY), settings());
+    const sz = typo.sz;
+    if (this.menu) return this.renderMenu(t, typo);
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
@@ -354,7 +360,7 @@ export default class ThiscloudTabs extends View {
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
-      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
+      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(sz(12.5))
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
@@ -400,7 +406,7 @@ export default class ThiscloudTabs extends View {
     const hiddenLeft = this.edges.left.filter(id => ids.has(id)), hiddenRight = this.edges.right.filter(id => ids.has(id));
 
     const more = (side, hidden) => div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center().when(side === "left", el => el.mr(4)).when(side === "right", el => el.ml(4).mr(6))
-      .child(h_flex().id(`more-${side}`).h(22).px(7).items_center().rounded(11).text_size(11.5).font_medium()
+      .child(h_flex().id(`more-${side}`).h(22).px(7).items_center().rounded(11).text_size(sz(11.5)).font_medium()
         .bg(t.raised).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
         .accessibility_label(`${hidden.length} more tabs`).tooltip(`${hidden.length} more`)
         .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "thiscloud-tabs", kind: "popup", width: 220,
@@ -418,7 +424,7 @@ export default class ThiscloudTabs extends View {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
         .accessibility_label(btnLabel).when(!panelLabels, el => el.tooltip(btnLabel))
-        .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
+        .text_size(sz(12.5)).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(18)).when(panelLabels, el => el.child(btnLabel));
     };
@@ -427,6 +433,8 @@ export default class ThiscloudTabs extends View {
     const captionSize = compact ? 20 : windows ? 28 : 22;
 
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
+      .when(Boolean(typo.uiFont), el => el.font_family(typo.uiFont))
+      .text_size(typo.uiFontSize)
       .on_size_change(({ width }, cx) => {
         if (width === this.rowWidth) return;
         this.rowWidth = width;
