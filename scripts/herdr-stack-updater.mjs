@@ -326,20 +326,30 @@ async function fetchCompareNotes(execCmd, repo, fromSha, toSha) {
   const same = hasFrom && fromSha.toLowerCase().slice(0, Math.min(fromSha.length, toSha.length)) === toSha.toLowerCase().slice(0, Math.min(fromSha.length, toSha.length));
   if (same) return null;
 
-  const url = hasFrom
-    ? `https://api.github.com/repos/${repo}/compare/${encodeURIComponent(fromSha)}...${encodeURIComponent(toSha)}`
-    : `https://api.github.com/repos/${repo}/commits?sha=${encodeURIComponent(toSha)}&per_page=8`;
+  const endpoint = hasFrom
+    ? `repos/${repo}/compare/${encodeURIComponent(fromSha)}...${encodeURIComponent(toSha)}`
+    : `repos/${repo}/commits?sha=${encodeURIComponent(toSha)}&per_page=8`;
+  const url = `https://api.github.com/${endpoint}`;
 
-  const res = await execCmd("curl", [
-    "-fsSL",
-    "-m",
-    "8",
+  // Prefer authenticated `gh api` (5.000 req/h) when available; fall back cleanly to `curl`.
+  let res = await execCmd("gh", [
+    "api",
     "-H",
     "Accept: application/vnd.github+json",
-    "-H",
-    "User-Agent: thiscloud-mod-herdr",
-    url,
+    endpoint,
   ]);
+  if (res.code !== 0 || !res.stdout || !res.stdout.trim().startsWith("{") && !res.stdout.trim().startsWith("[")) {
+    res = await execCmd("curl", [
+      "-fsSL",
+      "-m",
+      "8",
+      "-H",
+      "Accept: application/vnd.github+json",
+      "-H",
+      "User-Agent: thiscloud-mod-herdr",
+      url,
+    ]);
+  }
   if (res.code !== 0 || !res.stdout) return null;
   try {
     const parsed = JSON.parse(res.stdout);
