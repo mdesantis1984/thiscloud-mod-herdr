@@ -108,6 +108,9 @@ export function validateLoginFlowArgs(agentDir, runId, provider, authType) {
   if (authType === CLI_BRIDGE_AUTH_TYPE && provider !== CLI_BRIDGE_AGY_ID) {
     return { ok: false, error: "Unsupported CLI bridge provider" };
   }
+  if (provider === CLI_BRIDGE_AGY_ID && authType !== CLI_BRIDGE_AUTH_TYPE) {
+    return { ok: false, error: "CLI bridge providers must authenticate via official CLI (cli_bridge)" };
+  }
   const providersRoot = path.resolve(agentDir.trim(), "desktop", "thiscloud-providers");
   const runDir = path.resolve(providersRoot, runId);
   if (!runDir.startsWith(`${providersRoot}${path.sep}`)) {
@@ -709,7 +712,7 @@ export function logoutAgyCliBridge(deps = {}) {
 }
 
 function terminateChildGroup(child) {
-  if (!child || child.exitCode !== null || child.killed) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (child.pid > 0) {
       process.kill(-child.pid, "SIGTERM");
@@ -718,7 +721,7 @@ function terminateChildGroup(child) {
     try { child.kill("SIGTERM"); } catch { /* ignore */ }
   }
   const forceKill = setTimeout(() => {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       try {
         if (child.pid > 0) process.kill(-child.pid, "SIGKILL");
       } catch {
@@ -726,6 +729,7 @@ function terminateChildGroup(child) {
       }
     }
   }, 500);
+  child.once?.("close", () => clearTimeout(forceKill));
   forceKill.unref?.();
 }
 
@@ -818,7 +822,8 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
       const handleChunk = (chunk, isStderr) => {
         const text = chunk.toString("utf8");
         for (const rawLine of text.split(/\r?\n/)) {
-          const urlMatch = URL_IN_LINE_RE.exec(rawLine);
+          const ansiFree = rawLine.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+          const urlMatch = URL_IN_LINE_RE.exec(ansiFree);
           if (urlMatch && !state.authUrl) {
             state.authUrl = {
               url: urlMatch[1],
@@ -826,7 +831,7 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
               autoOpenedByCli: true,
             };
           }
-          const clean = scrubCliLine(rawLine);
+          const clean = scrubCliLine(ansiFree);
           if (!clean) continue;
           if (isStderr) lastErrorLine = clean;
           state.log = [...state.log.slice(-11), clean];
@@ -916,7 +921,8 @@ async function main() {
   if (cmd === "list") {
     sweepStaleProviderRuns(agentDir);
     const { runtime } = await createRuntime(agentDir);
-    const providers = listProvidersFromRuntime(runtime);
+    // Keep CLI bridge providers strictly isolated from auth.json / models.json entries
+    const providers = listProvidersFromRuntime(runtime).filter((p) => p.id !== CLI_BRIDGE_AGY_ID);
     const agyBridge = buildAgyCliBridgeProvider(agentDir);
     if (agyBridge) {
       providers.push(agyBridge);

@@ -2814,9 +2814,11 @@ test("TMH-28 (2/2): Activity Rail renders updates badge above zoom and Settings 
 });
 
 test("TMH-31 (S1, S2, S4): Antigravity CLI bridge detection, status, login/logout, Bridges CLI grouping, and search", async () => {
-  // 1. validateLoginFlowArgs allows agy-cli with cli_bridge and rejects unknown CLI bridges
+  // 1. validateLoginFlowArgs allows agy-cli ONLY with cli_bridge, rejects unknown CLI bridges and blocks agy-cli from auth.json flows
   assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, CLI_BRIDGE_AUTH_TYPE).ok, true);
   assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", "other-cli", CLI_BRIDGE_AUTH_TYPE).ok, false);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, "oauth").ok, false);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, "api_key").ok, false);
 
   // 2. parseAgyLoginStatusOutput handles signed-in, signed-out, and redacts any secret-like text
   const signedOut = parseAgyLoginStatusOutput("", "Error: not signed in; run 'agy login' to sign in", 1);
@@ -2917,7 +2919,8 @@ test("TMH-31 (S1, S2, S4): Antigravity CLI bridge detection, status, login/logou
       spawnFn: (_bin, args) => {
         assert.deepEqual(args, ["login"]);
         queueMicrotask(() => {
-          fakeChild.stdout.emit("data", Buffer.from("Open https://accounts.google.com/o/oauth2/auth to continue\n"));
+          // Verify ANSI escape codes around URL are stripped cleanly before capture
+          fakeChild.stdout.emit("data", Buffer.from("Open \u001b[4mhttps://accounts.google.com/o/oauth2/auth\u001b[0m to continue\n"));
           fakeChild.exitCode = 0;
           fakeChild.emit("close", 0);
         });
@@ -2929,7 +2932,7 @@ test("TMH-31 (S1, S2, S4): Antigravity CLI bridge detection, status, login/logou
     assert.equal(loginState.ok, true);
     assert.equal(loginState.finished, true);
     assert.equal(loginState.authUrl.autoOpenedByCli, true);
-    assert.match(loginState.authUrl.url, /^https:\/\/accounts\.google\.com/);
+    assert.equal(loginState.authUrl.url, "https://accounts.google.com/o/oauth2/auth");
     assert.equal(fs.existsSync(path.join(configuredAgent, "auth.json")), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
