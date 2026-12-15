@@ -269,6 +269,13 @@ import {
 } from "./cards/diff-parser.js";
 import { renderDiffInspector } from "./cards/diff-inspector-view.js";
 import {
+  FILE_VIEWER_SOFT_WRAP_STORAGE_KEY,
+  MAX_VIEWER_IMAGE_BYTES,
+  classifyViewerFile,
+  formatSourceText,
+  nextImageZoomFactor,
+} from "./cards/file-viewer-model.js";
+import {
   FLOATING_WINDOW_PRESETS,
   clampFloatingWindowSize,
   computeAnchoredPopupAt,
@@ -339,6 +346,80 @@ function saveFileViewerSize(width, height) {
     localStorage.setItem(FILE_VIEWER_SIZE_STORAGE_KEY, JSON.stringify(clampFileViewerSize(width, height)));
   } catch {}
 }
+
+function loadFileViewerSoftWrap() {
+  try {
+    const raw = localStorage.getItem(FILE_VIEWER_SOFT_WRAP_STORAGE_KEY);
+    if (raw === "false") return false;
+    if (raw === "true") return true;
+  } catch {}
+  return true;
+}
+
+function saveFileViewerSoftWrap(enabled) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(FILE_VIEWER_SOFT_WRAP_STORAGE_KEY, enabled ? "true" : "false");
+  } catch {}
+}
+
+const FILE_VIEWER_PREVIEWS_REL_DIR = "mods/thiscloud-gentle-panel/.viewer-previews";
+const STAGE_IMAGE_PREVIEW_SCRIPT = [
+  "const fs = require('fs');",
+  "const path = require('path');",
+  "const [src, destDir, relDir, maxBytesRaw] = process.argv.slice(1);",
+  "const maxBytes = Number(maxBytesRaw) || 26214400;",
+  "try {",
+  "  const st = fs.statSync(src);",
+  "  if (!st.isFile()) { console.log(JSON.stringify({ ok: false, error: 'La ruta no es un archivo regular.' })); process.exit(0); }",
+  "  if (st.size > maxBytes) { console.log(JSON.stringify({ ok: false, error: 'Imagen demasiado grande (supera 25 MiB). Usá «Externo ↗» para abrirla.' })); process.exit(0); }",
+  "  fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });",
+  "  const cutoff = Date.now() - 3600000;",
+  "  for (const name of fs.readdirSync(destDir)) {",
+  "    try { const p = path.join(destDir, name); if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p); } catch {}",
+  "  }",
+  "  const rawExt = path.extname(src).toLowerCase();",
+  "  const safeExt = /^\\.(png|jpe?g|webp|gif|bmp|ico|svg)$/.test(rawExt) ? rawExt : '.png';",
+  "  const fileName = 'fv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + safeExt;",
+  "  const dest = path.join(destDir, fileName);",
+  "  fs.copyFileSync(src, dest);",
+  "  try { fs.chmodSync(dest, 0o600); } catch {}",
+  "  const buf = fs.readFileSync(src);",
+  "  let width = 0, height = 0;",
+  "  if (safeExt === '.png' && buf.length >= 24 && buf.toString('ascii', 1, 4) === 'PNG') {",
+  "    width = buf.readUInt32BE(16); height = buf.readUInt32BE(20);",
+  "  } else if (safeExt === '.gif' && buf.length >= 10 && buf.toString('ascii', 0, 3) === 'GIF') {",
+  "    width = buf.readUInt16LE(6); height = buf.readUInt16LE(8);",
+  "  } else if (safeExt === '.bmp' && buf.length >= 26 && buf.toString('ascii', 0, 2) === 'BM') {",
+  "    width = Math.abs(buf.readInt32LE(18)); height = Math.abs(buf.readInt32LE(22));",
+  "  } else if ((safeExt === '.jpg' || safeExt === '.jpeg') && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {",
+  "    let o = 2;",
+  "    while (o + 9 < buf.length) {",
+  "      if (buf[o] !== 0xff) { o += 1; continue; }",
+  "      const m = buf[o + 1];",
+  "      if (m === 0xc0 || m === 0xc1 || m === 0xc2) { height = buf.readUInt16BE(o + 5); width = buf.readUInt16BE(o + 7); break; }",
+  "      if (m === 0xd8 || m === 0xd9 || m === 0x01) { o += 2; continue; }",
+  "      const len = buf.readUInt16BE(o + 2); if (len < 2) break; o += 2 + len;",
+  "    }",
+  "  } else if (safeExt === '.webp' && buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {",
+  "    const chunk = buf.toString('ascii', 12, 16);",
+  "    if (chunk === 'VP8X') { width = 1 + buf.readUIntLE(24, 3); height = 1 + buf.readUIntLE(27, 3); }",
+  "    else if (chunk === 'VP8 ') { width = buf.readUInt16LE(26) & 0x3fff; height = buf.readUInt16LE(28) & 0x3fff; }",
+  "    else if (chunk === 'VP8L') { const bits = buf.readUInt32LE(21); width = (bits & 0x3fff) + 1; height = ((bits >> 14) & 0x3fff) + 1; }",
+  "  } else if (safeExt === '.ico' && buf.length >= 8) {",
+  "    width = buf[6] || 256; height = buf[7] || 256;",
+  "  } else if (safeExt === '.svg') {",
+  "    const head = buf.toString('utf8', 0, Math.min(buf.length, 4096));",
+  "    const vb = head.match(/viewBox\\s*=\\s*[\"']\\s*[\\d.-]+\\s+[\\d.-]+\\s+([\\d.]+)\\s+([\\d.]+)/i);",
+  "    const mw = head.match(/\\bwidth\\s*=\\s*[\"']\\s*([\\d.]+)/i);",
+  "    const mh = head.match(/\\bheight\\s*=\\s*[\"']\\s*([\\d.]+)/i);",
+  "    width = Math.round(Number(mw?.[1] || vb?.[1] || 0)); height = Math.round(Number(mh?.[1] || vb?.[2] || 0));",
+  "  }",
+  "  console.log(JSON.stringify({ ok: true, stagedAbsPath: dest, relPath: relDir + '/' + fileName, byteSize: st.size, width, height }));",
+  "} catch (e) {",
+  "  console.log(JSON.stringify({ ok: false, error: String(e && e.message || e) }));",
+  "}",
+].join("\n");
 
 function loadShowIgnoredState() {
   try {
@@ -851,7 +932,9 @@ export default class ThiscloudGentlePanel extends View {
 
     const inspectFile = props()?.inspectFile ?? null;
     if (inspectFile) {
+      this.gentleFonts = this.resolveHostFonts();
       const initialSize = loadFileViewerSize();
+      const fileKind = classifyViewerFile(inspectFile.relPath ?? "");
       this.fileViewer = {
         cwd: inspectFile.cwd ?? null,
         relPath: inspectFile.relPath ?? "",
@@ -860,12 +943,21 @@ export default class ThiscloudGentlePanel extends View {
         changeFiles: Array.isArray(inspectFile.changeFiles) ? inspectFile.changeFiles : [],
         hasGitChange: Boolean(inspectFile.hasGitChange),
         language: resolveEditorLanguage(inspectFile.relPath ?? ""),
+        fileKind,
+        viewMode: fileKind.defaultMode,
+        softWrap: loadFileViewerSoftWrap(),
         editorState: null,
         originalText: "",
+        imagePreview: null,
+        imageZoomMode: "fit",
+        imageZoomFactor: 1,
+        imageBackdrop: "dark",
         dirty: false,
         saving: false,
         savedNotice: false,
         savedTimer: null,
+        formatNotice: null,
+        formatTimer: null,
         loading: true,
         error: null,
         copiedKind: null,
@@ -4698,11 +4790,59 @@ export default class ThiscloudGentlePanel extends View {
 
   // ---- Floating File Viewer & Editor methods ----
 
+  async stageFileViewerImagePreview(absPath) {
+    const destDir = `${appHome().replace(/\/+$/, "")}/${FILE_VIEWER_PREVIEWS_REL_DIR}`;
+    const res = await exec(
+      "node",
+      ["-e", STAGE_IMAGE_PREVIEW_SCRIPT, absPath, destDir, FILE_VIEWER_PREVIEWS_REL_DIR, String(MAX_VIEWER_IMAGE_BYTES)],
+      { timeout: 6000 },
+    ).catch(() => null);
+    if (!res || res.code !== 0 || typeof res.stdout !== "string") {
+      return { ok: false, error: "No se pudo preparar la vista previa de la imagen." };
+    }
+    try {
+      const parsed = JSON.parse(res.stdout.trim());
+      if (parsed?.ok) {
+        return {
+          ok: true,
+          stagedAbsPath: parsed.stagedAbsPath,
+          relPath: parsed.relPath,
+          width: parsed.width || 0,
+          height: parsed.height || 0,
+          byteSize: parsed.byteSize || 0,
+          sizeLabel: formatByteSize(parsed.byteSize || 0),
+        };
+      }
+      return { ok: false, error: parsed?.error || "No se pudo cargar la imagen." };
+    } catch {
+      return { ok: false, error: "Error al leer los metadatos de la imagen." };
+    }
+  }
+
+  cleanupFileViewerPreview(fv) {
+    const staged = fv?.imagePreview?.stagedAbsPath;
+    if (!staged) return;
+    fv.imagePreview = null;
+    exec("rm", ["-f", "--", staged], { timeout: 2000 }).catch(() => {});
+  }
+
   loadFileViewerContent(cx) {
     const fv = this.fileViewer;
     if (!fv || !fv.absPath) return;
+    const fileKind = fv.fileKind ?? classifyViewerFile(fv.relPath ?? "");
+    fv.fileKind = fileKind;
     cx.spawn(async (cx) => {
       try {
+        if (fileKind.kind === "image") {
+          const staged = await this.stageFileViewerImagePreview(fv.absPath);
+          if (!staged.ok) {
+            fv.error = staged.error;
+            return;
+          }
+          fv.imagePreview = staged;
+          return;
+        }
+
         const sizeRes = await exec("stat", ["-c", "%s", fv.absPath], { timeout: 2000 }).catch(() => null);
         const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
         if (Number.isFinite(byteSize) && byteSize > MAX_VIEWER_FILE_BYTES) {
@@ -4718,12 +4858,23 @@ export default class ThiscloudGentlePanel extends View {
           fv.error = "Archivo binario detectado. Usá «Externo ↗» para abrirlo con la app del sistema.";
           return;
         }
+
+        if (fileKind.kind === "svg") {
+          const staged = await this.stageFileViewerImagePreview(fv.absPath);
+          if (staged.ok) {
+            fv.imagePreview = staged;
+          } else {
+            fv.viewMode = "raw";
+          }
+        }
+
         const t = theme();
         fv.originalText = text;
         fv.editorState?.release?.();
         fv.editorState = EditorState.new({
           language: fv.language,
           readonly: false,
+          soft_wrap: Boolean(fv.softWrap),
           value: text,
           syntax: {
             keyword: t.ansi5,
@@ -4733,6 +4884,13 @@ export default class ThiscloudGentlePanel extends View {
             type: t.ansi3,
             number: t.ansi1,
             constant: t.ansi6,
+            heading: t.accent ?? t.ansi5,
+            strong: t.foreground,
+            emphasis: t.ansi3,
+            code: t.ansi2,
+            quote: t.muted,
+            list: t.accent ?? t.ansi5,
+            link: t.ansi4,
           },
         });
         fv.editorState.on("change", (_e, cx) => {
@@ -4751,6 +4909,63 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  showFileViewerFormatNotice(text, tone, cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    fv.formatNotice = { text, tone };
+    fv.formatTimer?.cancel?.();
+    fv.formatTimer = cx.timer.after(2400, (innerCx) => {
+      fv.formatNotice = null;
+      fv.formatTimer = null;
+      innerCx.notify();
+    });
+    cx.notify();
+  }
+
+  handleFileViewerToggleSoftWrap(cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    fv.softWrap = !fv.softWrap;
+    saveFileViewerSoftWrap(fv.softWrap);
+    fv.editorState?.set_soft_wrap?.(fv.softWrap);
+    cx.notify();
+  }
+
+  handleFileViewerFormatCode(cx) {
+    const fv = this.fileViewer;
+    if (!fv?.editorState) return;
+    const current = fv.editorState.value();
+    const res = formatSourceText(current, fv.language, fv.relPath);
+    if (!res.ok) {
+      this.showFileViewerFormatNotice(res.error || "No se pudo formatear", "error", cx);
+      return;
+    }
+    if (!res.changed) {
+      this.showFileViewerFormatNotice("Ya formateado", "ok", cx);
+      return;
+    }
+    fv.editorState.set_value(res.text);
+    fv.dirty = res.text !== fv.originalText;
+    this.showFileViewerFormatNotice("Formateado ✓", "ok", cx);
+  }
+
+  handleFileViewerImageZoom(action, cx) {
+    const fv = this.fileViewer;
+    if (!fv) return;
+    if (action === "fit") {
+      fv.imageZoomMode = "fit";
+      fv.imageZoomFactor = 1;
+    } else if (action === "actual") {
+      fv.imageZoomMode = "custom";
+      fv.imageZoomFactor = 1;
+    } else if (action === "in" || action === "out") {
+      const base = fv.imageZoomMode === "fit" ? 1 : fv.imageZoomFactor;
+      fv.imageZoomMode = "custom";
+      fv.imageZoomFactor = nextImageZoomFactor(base, action);
+    }
+    cx.notify();
+  }
+
   handleFileViewerSave(cx) {
     const fv = this.fileViewer;
     if (!fv || !fv.editorState || fv.saving || !fv.dirty) return;
@@ -4762,6 +4977,16 @@ export default class ThiscloudGentlePanel extends View {
         await writeTextFile(fv.absPath, nextValue, null);
         fv.originalText = nextValue;
         fv.dirty = false;
+        if (fv.fileKind?.kind === "svg") {
+          const prevStaged = fv.imagePreview?.stagedAbsPath;
+          const restaged = await this.stageFileViewerImagePreview(fv.absPath);
+          if (restaged.ok) {
+            fv.imagePreview = restaged;
+            if (prevStaged && prevStaged !== restaged.stagedAbsPath) {
+              exec("rm", ["-f", "--", prevStaged], { timeout: 2000 }).catch(() => {});
+            }
+          }
+        }
         fv.savedNotice = true;
         fv.savedTimer?.cancel?.();
         fv.savedTimer = cx.timer.after(1800, (cx) => {
@@ -7227,13 +7452,23 @@ export default class ThiscloudGentlePanel extends View {
         relPath: fv.relPath,
         absPath: fv.absPath,
         language: fv.language,
+        fileKind: fv.fileKind,
+        viewMode: fv.viewMode,
+        softWrap: fv.softWrap,
         editorState: fv.editorState,
+        previewText: fv.originalText,
+        imagePreview: fv.imagePreview,
+        imageZoomMode: fv.imageZoomMode,
+        imageZoomFactor: fv.imageZoomFactor,
+        imageBackdrop: fv.imageBackdrop,
         font,
+        fonts: this.gentleFonts,
         loading: fv.loading,
         error: fv.error,
         dirty: fv.dirty,
         saving: fv.saving,
         savedNotice: fv.savedNotice,
+        formatNotice: fv.formatNotice,
         hasGitChange: fv.hasGitChange,
         copiedKind: fv.copiedKind,
         width: fv.width,
@@ -7242,6 +7477,21 @@ export default class ThiscloudGentlePanel extends View {
         isResizing: Boolean(fv.resize),
         focusHandle: fv.focus,
         t,
+        onSetViewMode: (nextMode, innerCx) => {
+          if (fv.viewMode === nextMode) return;
+          fv.viewMode = nextMode;
+          innerCx.notify();
+        },
+        onToggleSoftWrap: (innerCx) => this.handleFileViewerToggleSoftWrap(innerCx),
+        onFormatCode: (innerCx) => this.handleFileViewerFormatCode(innerCx),
+        onImageZoom: (action, innerCx) => this.handleFileViewerImageZoom(action, innerCx),
+        onToggleImageBackdrop: (innerCx) => {
+          fv.imageBackdrop = fv.imageBackdrop === "light" ? "dark" : "light";
+          innerCx.notify();
+        },
+        onOpenLink: (url, innerCx) => {
+          if (typeof url === "string" && /^https?:\/\//i.test(url)) innerCx.open_url(url);
+        },
         onSave: (_e, cx) => this.handleFileViewerSave(cx),
         onOpenDiff: () => {
           openOverlay({
@@ -7272,6 +7522,7 @@ export default class ThiscloudGentlePanel extends View {
         onResizeMove: (e, cx) => this.handleFileViewerResizeMove(e, cx),
         onResizeEnd: (cx) => this.handleFileViewerResizeEnd(cx),
         onClose: () => {
+          this.cleanupFileViewerPreview(fv);
           fv.editorState?.release?.();
           closeOverlay(props().overlay);
         },
