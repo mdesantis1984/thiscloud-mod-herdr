@@ -6,6 +6,7 @@ import {
   renderGentlePopoverShell,
 } from "../ui/gentle-window-kit.js";
 import { buildReviewConfirmationPrompt } from "./review-mode-model.js";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 /**
  * Renders the Gentle GPUI-style `MODO DE REVISIÓN` floating popover (`frame: "none"`)
@@ -24,6 +25,7 @@ export function renderReviewModePopover(
     onCancelConfirm,
   } = {},
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const dangerColor = t.blocked ?? t.ansi1 ?? "#e06c75";
   const warnColor = t.working ?? t.ansi3 ?? "#e5c07b";
 
@@ -40,6 +42,7 @@ export function renderReviewModePopover(
         onAction: (_e, cx) => onRequestToggle?.("clone", viewModel.repoRow.nextEnabled, viewModel.repoRow.blockedByGlobal, cx),
       },
       t,
+      fonts,
     ),
     renderGentleActionRow(
       {
@@ -53,6 +56,7 @@ export function renderReviewModePopover(
         onAction: (_e, cx) => onRequestToggle?.("global", viewModel.globalRow.nextEnabled, false, cx),
       },
       t,
+      fonts,
     ),
   ];
 
@@ -73,7 +77,7 @@ export function renderReviewModePopover(
         .bg(t.surface ?? t.raised)
         .child(
           div()
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.foreground)
             .child(prompt),
         )
@@ -92,6 +96,7 @@ export function renderReviewModePopover(
                   onClick: (_e, cx) => onCancelConfirm?.(cx),
                 },
                 t,
+                fonts,
               ),
             )
             .child(
@@ -104,6 +109,7 @@ export function renderReviewModePopover(
                   onClick: (_e, cx) => onConfirmToggle?.(pendingConfirm.scope, pendingConfirm.nextEnabled, cx),
                 },
                 t,
+                fonts,
               ),
             ),
         ),
@@ -119,7 +125,7 @@ export function renderReviewModePopover(
         .py(6)
         .rounded(8)
         .bg(t.surface ?? t.raised)
-        .text_size(11.5)
+        .text_size(sz(11.5))
         .text_color(dangerColor)
         .child(viewModel.error),
     );

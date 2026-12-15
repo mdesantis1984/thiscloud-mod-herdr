@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { resolveProviderColor } from "./model-picker-model.js";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -32,15 +33,19 @@ export function renderModelPickerPopover(
     scrollHandle = null,
     statusMessage = null,
     isFallbackCatalog = false,
+    fonts = null,
   },
   t,
   {
+    fonts: optFonts = null,
     onPickModel,
     onOpenProfiles,
     onLoginProvider,
     onKeyDown,
   } = {},
 ) {
+  const activeFonts = fonts ?? optFonts;
+  const sz = resolveUiFontScaler(activeFonts);
   const accent = t.accent ?? "#f4a8b8";
   const reasoningBg = withAlphaHex(accent, "24");
   const activeRowBg = t.raised ?? t.hover ?? "#2d1f2d";
@@ -71,14 +76,14 @@ export function renderModelPickerPopover(
         .gap(4)
         .child(
           div()
-            .text_size(12.5)
+            .text_size(sz(12.5))
             .font_medium()
             .text_color(t.muted)
             .child("No se encontraron modelos"),
         )
         .child(
           div()
-            .text_size(11)
+            .text_size(sz(11))
             .text_color(t.dim)
             .child("Probá con otro nombre o proveedor"),
         ),
@@ -98,7 +103,7 @@ export function renderModelPickerPopover(
           .child(div().size(7).rounded(3.5).flex_none().bg(dotColor))
           .child(
             div()
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .font_semibold()
               .text_color(t.dim)
               .child(section.label),
@@ -129,7 +134,7 @@ export function renderModelPickerPopover(
                 .flex_1()
                 .min_w(0)
                 .truncate()
-                .text_size(13)
+                .text_size(sz(13))
                 .font_medium()
                 .text_color(isActive ? accent : t.foreground)
                 .child(item.name),
@@ -142,7 +147,7 @@ export function renderModelPickerPopover(
                   .py(2)
                   .rounded(9)
                   .bg(pillBg)
-                  .text_size(10.5)
+                  .text_size(sz(10.5))
                   .text_color(t.muted)
                   .child(item.contextBadge),
               ),
@@ -155,7 +160,7 @@ export function renderModelPickerPopover(
                   .py(2)
                   .rounded(9)
                   .bg(reasoningBg)
-                  .text_size(10.5)
+                  .text_size(sz(10.5))
                   .text_color(accent)
                   .child("razonamiento"),
               ),
@@ -173,8 +178,11 @@ export function renderModelPickerPopover(
     }
   }
 
+  const searchBarH = Math.max(44, Math.round(sz(13) + 26));
+
   return v_flex()
     .id("thiscloud-composer-model-picker")
+    .when(Boolean(activeFonts?.uiFont), (el) => el.font_family(activeFonts.uiFont))
     .size_full()
     .rounded(14)
     .border(1)
@@ -189,7 +197,7 @@ export function renderModelPickerPopover(
     .child(
       h_flex()
         .w_full()
-        .h(44)
+        .h(searchBarH)
         .flex_none()
         .px(14)
         .gap(9)
@@ -207,11 +215,12 @@ export function renderModelPickerPopover(
             ? Input.new(searchInputState)
                 .flex_1()
                 .h_full()
-                .text_size(13)
+                .when(Boolean(activeFonts?.uiFont), (el) => el.font_family(activeFonts.uiFont))
+                .text_size(sz(13))
                 .text_color(t.foreground)
             : div()
                 .flex_1()
-                .text_size(13)
+                .text_size(sz(13))
                 .text_color(t.dim)
                 .child("Buscar modelos..."),
         ),
@@ -227,7 +236,7 @@ export function renderModelPickerPopover(
           .bg(t.raised ?? t.background)
           .border_b_1()
           .border_color(t.border)
-          .text_size(10.5)
+          .text_size(sz(10.5))
           .text_color(statusMessage ? accent : t.dim)
           .child(
             statusMessage
@@ -270,7 +279,7 @@ export function renderModelPickerPopover(
               div()
                 .flex_1()
                 .min_w(0)
-                .text_size(12.5)
+                .text_size(sz(12.5))
                 .font_medium()
                 .text_color(t.foreground)
                 .child("Perfiles y rutas…"),
@@ -283,7 +292,7 @@ export function renderModelPickerPopover(
                   .py(2)
                   .rounded(8)
                   .bg(reasoningBg)
-                  .text_size(10.5)
+                  .text_size(sz(10.5))
                   .font_medium()
                   .text_color(accent)
                   .child(String(activeProfileName)),
@@ -312,7 +321,7 @@ export function renderModelPickerPopover(
             .child(
               div()
                 .flex_1()
-                .text_size(12)
+                .text_size(sz(12))
                 .text_color(t.muted)
                 .child("Iniciar sesión en otro proveedor…"),
             ),

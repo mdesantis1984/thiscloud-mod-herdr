@@ -3313,10 +3313,12 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
 
   const changelogMd = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, /## \[0\.6\.1\]/);
   assert.match(changelogMd, /## \[0\.6\.0\]/);
   assert.match(changelogMd, /## \[0\.5\.0\]/);
   assert.match(changelogMd, /## \[0\.1\.0\]/);
-  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 6, true);
+  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 7, true);
+  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.6.1");
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("thiscloud-mod"), true);
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("pi"), true);
 
@@ -3792,4 +3794,70 @@ test("TMH-40: changelog uses semver + stackUpdatesState consistency and resolves
   );
   assert.doesNotMatch(mainSrc, /\?\.local\?\.gentleAiVersion/, "main.js must read top-level stackUpdatesState.gentleAiVersion");
   assert.match(settingsSrc, /stackUpdatesState:\s*state\?\.stackUpdatesState/);
+});
+
+test("TMH-44: live UI font scaling helpers, tabs typography resolver, and zero hardcoded text_size in core shells", async () => {
+  const {
+    scaleUiFontSize,
+    createUiFontScaler,
+    resolveUiFontScaler,
+    resolveTypographyStack,
+    UI_FONT_SIZE_LIMITS,
+  } = await import("../mods/thiscloud-gentle-panel/composer/typography-model.js");
+  const { resolveTabsTypography } = await import("../mods/thiscloud-tabs/typography.js");
+
+  // Identity at 13 px baseline
+  assert.equal(scaleUiFontSize(11.5, UI_FONT_SIZE_LIMITS.default), 11.5);
+  assert.equal(scaleUiFontSize(13.2, 13), 13.2);
+  // Proportional scaling with 0.5 px rounding and floor
+  assert.equal(scaleUiFontSize(11.5, 16), 14);
+  assert.equal(scaleUiFontSize(13, 20), 20);
+  assert.equal(scaleUiFontSize(9.5, 10), 8);
+  assert.equal(scaleUiFontSize(9.5, 10, { min: 7.5 }), 7.5);
+  assert.equal(scaleUiFontSize("bad", 16), 16);
+
+  const scaler16 = createUiFontScaler(16);
+  assert.equal(scaler16(12), 15);
+  assert.equal(resolveUiFontScaler({ sz: scaler16 })(12), 15);
+  assert.equal(resolveUiFontScaler({ uiFontSize: 16 })(12), 15);
+  assert.equal(resolveUiFontScaler(null)(12), 12);
+
+  const stack16 = resolveTypographyStack(["Noto Sans", "Lilex"], { uiFont: "Noto Sans", uiFontSize: 16 });
+  assert.equal(typeof stack16.sz, "function");
+  assert.equal(stack16.sz(11.5), 14);
+  assert.equal(stack16.sz(13), 16);
+
+  // thiscloud-tabs typography resolver honors shared prefs over settings and scales sizes
+  const tabsFromShared = resolveTabsTypography(
+    { uiFont: "Noto Sans", uiFontSize: 16 },
+    { ui_font: "IBM Plex Sans", ui_font_size: 13 },
+  );
+  assert.equal(tabsFromShared.uiFont, "Noto Sans");
+  assert.equal(tabsFromShared.uiFontSize, 16);
+  assert.equal(tabsFromShared.sz(12.5), 15.5);
+
+  const tabsFallback = resolveTabsTypography(null, { ui_font: "Inter", ui_font_size: 15 });
+  assert.equal(tabsFallback.uiFont, "Inter");
+  assert.equal(tabsFallback.uiFontSize, 15);
+  assert.equal(tabsFallback.sz(13), 15);
+
+  // Static guard: NO mod view anywhere may hardcode raw numeric `.text_size(12)` literals
+  const walkModJs = (dir) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkModJs(full));
+      else if (ent.isFile() && ent.name.endsWith(".js")) out.push(full);
+    }
+    return out;
+  };
+  const { fileURLToPath } = await import("node:url");
+  const modsRoot = fileURLToPath(new URL("../mods", import.meta.url));
+  const modJsFiles = walkModJs(modsRoot);
+  assert.ok(modJsFiles.length >= 25, "expected full mod JS surface to be audited");
+  for (const absPath of modJsFiles) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const rel = path.relative(modsRoot, absPath);
+    assert.doesNotMatch(src, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/, `mods/${rel} must scale text_size via sz(...) or typeScale`);
+  }
 });

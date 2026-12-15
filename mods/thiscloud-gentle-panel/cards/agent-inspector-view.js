@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { INSPECTOR_SIZE_LIMITS } from "./agent-thread.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -25,6 +26,7 @@ export function renderAgentInspector({
   focusHandle,
   scroll,
   t,
+  fonts = null,
   onCopyPath,
   onCopyMarkdown,
   onToggleExpand,
@@ -33,6 +35,7 @@ export function renderAgentInspector({
   onResizeEnd,
   onClose,
 }) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -59,7 +62,7 @@ export function renderAgentInspector({
     .bg(t.chrome)
     .cursor_grab()
     .child(div().size(8).rounded_full().bg(statusColor).flex_none())
-    .child(div().text_size(13.5).font_semibold().text_color(t.foreground).truncate().flex_1().min_w(0).child(agent.name))
+    .child(div().text_size(sz(13.5)).font_semibold().text_color(t.foreground).truncate().flex_1().min_w(0).child(agent.name))
     .when(Boolean(agent.source), (el) =>
       el.child(
         div()
@@ -67,16 +70,16 @@ export function renderAgentInspector({
           .py(1.5)
           .rounded(5)
           .bg(t.selected)
-          .text_size(10.5)
+          .text_size(sz(10.5))
           .font_medium()
           .text_color(t.accent)
           .flex_none()
           .child(agent.metaText || agent.source),
       ),
     )
-    .child(div().text_size(11.5).font_medium().text_color(statusColor).flex_none().child(statusText))
+    .child(div().text_size(sz(11.5)).font_medium().text_color(statusColor).flex_none().child(statusText))
     .when(Boolean(thread?.stepCount), (el) =>
-      el.child(div().text_size(11).text_color(t.dim).flex_none().child(`${thread.stepCount} pasos`)),
+      el.child(div().text_size(sz(11)).text_color(t.dim).flex_none().child(`${thread.stepCount} pasos`)),
     )
     .when(Boolean(agent.threadPath), (el) =>
       el.child(
@@ -167,13 +170,13 @@ export function renderAgentInspector({
             .w_full()
             .gap(6)
             .items_center()
-            .child(div().text_size(11.5).font_semibold().text_color(iconColor).flex_none().child(glyph))
-            .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child(item.name))
+            .child(div().text_size(sz(11.5)).font_semibold().text_color(iconColor).flex_none().child(glyph))
+            .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child(item.name))
             .when(Boolean(item.detail), (el) =>
-              el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(item.detail)),
+              el.child(div().flex_1().min_w(0).truncate().text_size(sz(11.5)).text_color(t.muted).child(item.detail)),
             )
             .when(item.running, (el) =>
-              el.child(div().text_size(10.5).font_medium().text_color(activeColor).flex_none().child("en curso")),
+              el.child(div().text_size(sz(10.5)).font_medium().text_color(activeColor).flex_none().child("en curso")),
             ),
         )
         .when(Boolean(item.output), (el) =>
@@ -184,7 +187,7 @@ export function renderAgentInspector({
               .py(6)
               .rounded(5)
               .bg(t.background)
-              .text_size(11)
+              .text_size(sz(11))
               .text_color(item.isError ? failColor : t.muted)
               .child(item.output),
           ),
@@ -201,7 +204,7 @@ export function renderAgentInspector({
       .child(
         div()
           .w_full()
-          .text_size(11.8)
+          .text_size(sz(11.8))
           .text_color(item.kind === "thinking" || item.kind === "note" ? t.muted : t.foreground)
           .child(item.text),
       );
@@ -223,8 +226,8 @@ export function renderAgentInspector({
           .border_b(1)
           .border_color(t.border)
           .bg(t.background)
-          .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("TAREA ASIGNADA"))
-          .child(div().text_size(11.5).text_color(t.muted).child(promptText)),
+          .child(div().text_size(sz(10.5)).font_semibold().text_color(t.dim).child("TAREA ASIGNADA"))
+          .child(div().text_size(sz(11.5)).text_color(t.muted).child(promptText)),
       ),
     )
     .when(Boolean(currentStep), (el) =>
@@ -238,8 +241,8 @@ export function renderAgentInspector({
           .border_b(1)
           .border_color(t.border)
           .bg(t.chrome)
-          .child(div().text_size(10.5).font_semibold().text_color(isRunning ? activeColor : t.dim).flex_none().child(isRunning ? "HACIENDO AHORA" : "ÚLTIMO PASO"))
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(currentStep)),
+          .child(div().text_size(sz(10.5)).font_semibold().text_color(isRunning ? activeColor : t.dim).flex_none().child(isRunning ? "HACIENDO AHORA" : "ÚLTIMO PASO"))
+          .child(div().flex_1().min_w(0).truncate().text_size(sz(11.5)).text_color(t.foreground).child(currentStep)),
       ),
     )
     .child(
@@ -254,12 +257,12 @@ export function renderAgentInspector({
         .mode("hover")
         .track_scroll(scroll)
         .when(loading && items.length === 0, (el) =>
-          el.child(div().text_size(12).text_color(t.dim).py(8).child("Cargando hilo del agente…")),
+          el.child(div().text_size(sz(12)).text_color(t.dim).py(8).child("Cargando hilo del agente…")),
         )
         .when(!loading && items.length === 0, (el) =>
           el.child(
             div()
-              .text_size(12)
+              .text_size(sz(12))
               .text_color(t.dim)
               .py(8)
               .child(
@@ -285,6 +288,7 @@ export function renderAgentInspector({
     .border_color(isResizing ? (t.accent ?? t.border) : t.border)
     .shadow_2xl()
     .overflow_hidden()
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();

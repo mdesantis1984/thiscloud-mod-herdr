@@ -1,5 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -13,7 +14,7 @@ function resolveToneColor(tone, t) {
   return t.foreground;
 }
 
-function renderPlanLimitRow(row, t, barWidthPx) {
+function renderPlanLimitRow(row, t, barWidthPx, sz) {
   const color = resolveToneColor(row.tone, t);
   const pct = Math.max(0, Math.min(100, Number(row.percent) || 0));
   const fillPx = pct > 0 ? Math.max(6, Math.round((pct / 100) * barWidthPx)) : 0;
@@ -35,7 +36,7 @@ function renderPlanLimitRow(row, t, barWidthPx) {
             .child(
               div()
                 .flex_none()
-                .text_size(12.5)
+                .text_size(sz(12.5))
                 .text_color(t.muted)
                 .child(row.label),
             )
@@ -44,7 +45,7 @@ function renderPlanLimitRow(row, t, barWidthPx) {
                 div()
                   .min_w(0)
                   .truncate()
-                  .text_size(11)
+                  .text_size(sz(11))
                   .text_color(t.dim)
                   .child(`· ${row.groupName}`),
               ),
@@ -54,7 +55,7 @@ function renderPlanLimitRow(row, t, barWidthPx) {
           el.child(
             div()
               .flex_none()
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .text_color(t.dim)
               .child(row.resetText),
           ),
@@ -62,7 +63,7 @@ function renderPlanLimitRow(row, t, barWidthPx) {
         .child(
           div()
             .flex_none()
-            .text_size(12.5)
+            .text_size(sz(12.5))
             .font_medium()
             .text_color(color)
             .child(row.percentLabel),
@@ -89,7 +90,8 @@ function renderPlanLimitRow(row, t, barWidthPx) {
  * header with gauge icon, title, and "Ver todo →" link; window usage bars sorted shortest-first;
  * and bottom freshness status + optional manual "Actualizar" trigger.
  */
-export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSeeAll, onRefresh }) {
+export function renderPlanLimitsPopover(planModel, t, { fonts = null, refreshing = false, onSeeAll, onRefresh } = {}) {
+  const sz = resolveUiFontScaler(fonts);
   const pm = planModel ?? {};
   const rows = Array.isArray(pm.rows) ? pm.rows : [];
   const providers = Array.isArray(pm.providers) ? pm.providers : [];
@@ -98,6 +100,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
 
   return v_flex()
     .id("thiscloud-composer-plan-limits-popover")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .p(14)
     .gap(12)
@@ -123,7 +126,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(13.5)
+            .text_size(sz(13.5))
             .font_semibold()
             .text_color(t.foreground)
             .child(pm.title || "Límites de uso del plan"),
@@ -135,7 +138,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
             .px(6)
             .py(2)
             .rounded(6)
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.muted)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -150,7 +153,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
         v_flex()
           .w_full()
           .gap(11)
-          .children(rows.map((row) => renderPlanLimitRow(row, t, barWidthPx))),
+          .children(rows.map((row) => renderPlanLimitRow(row, t, barWidthPx, sz))),
       ),
     )
     // Multi-provider mixed profile entries
@@ -174,7 +177,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
                         .flex_1()
                         .min_w(0)
                         .truncate()
-                        .text_size(12)
+                        .text_size(sz(12))
                         .font_semibold()
                         .text_color(t.foreground)
                         .child(entry.title),
@@ -183,13 +186,13 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
                       rowEl.child(
                         div()
                           .flex_none()
-                          .text_size(11)
+                          .text_size(sz(11))
                           .text_color(t.dim)
                           .child(entry.statusText),
                       ),
                     ),
                 )
-                .child(renderPlanLimitRow(entry.row, t, barWidthPx)),
+                .child(renderPlanLimitRow(entry.row, t, barWidthPx, sz)),
             ),
           ),
       ),
@@ -198,7 +201,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
     .when(rows.length === 0 && providers.length === 0, (el) =>
       el.child(
         div()
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(t.muted)
           .child("Sin datos de cuota reportados para este proveedor."),
       ),
@@ -212,7 +215,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
         .justify_between()
         .child(
           div()
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.muted)
             .child(statusText || "actualizado"),
         )
@@ -223,7 +226,7 @@ export function renderPlanLimitsPopover(planModel, t, { refreshing = false, onSe
             .px(7)
             .py(2.5)
             .rounded(6)
-            .text_size(11.5)
+            .text_size(sz(11.5))
             .text_color(refreshing ? t.dim : t.muted)
             .when(!refreshing, (btn) =>
               btn

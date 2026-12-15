@@ -103,6 +103,35 @@ export function normalizeTypographyPrefs(raw = null) {
 }
 
 /**
+ * Scales any base UI font size (authored at the 13 px baseline) proportionally
+ * to the active `uiFontSize`, rounded to clean 0.5 px steps with a sensible floor.
+ */
+export function scaleUiFontSize(basePx, uiFontSize = UI_FONT_SIZE_LIMITS.default, { min = 8 } = {}) {
+  const base = Number(basePx);
+  const clamped = clampUiFontSize(uiFontSize);
+  if (!Number.isFinite(base)) return clamped;
+  if (clamped === UI_FONT_SIZE_LIMITS.default) return base;
+  const scaled = Math.round(base * (clamped / UI_FONT_SIZE_LIMITS.default) * 2) / 2;
+  return Math.max(min, scaled);
+}
+
+/**
+ * Returns a reusable scaler function `(basePx, min?) => scaledPx` bound to `uiFontSize`.
+ */
+export function createUiFontScaler(uiFontSize = UI_FONT_SIZE_LIMITS.default) {
+  const clamped = clampUiFontSize(uiFontSize);
+  return (basePx, min = 8) => scaleUiFontSize(basePx, clamped, { min });
+}
+
+/**
+ * Resolves a font scaler from a `fonts` stack object (or falls back to the 13 px baseline).
+ */
+export function resolveUiFontScaler(fonts = null) {
+  if (typeof fonts?.sz === "function") return fonts.sz;
+  return createUiFontScaler(fonts?.uiFontSize ?? UI_FONT_SIZE_LIMITS.default);
+}
+
+/**
  * Computes a scaled typography scale table relative to the 13 px UI baseline.
  */
 export function scaleTypographyMetrics(baseTypography, uiFontSize = UI_FONT_SIZE_LIMITS.default) {
@@ -244,6 +273,7 @@ export function resolveTypographyStack(availableFonts = [], prefs = null) {
     uiFontSize,
     monoFontSize,
     uiScale: uiFontSize / UI_FONT_SIZE_LIMITS.default,
+    sz: createUiFontScaler(uiFontSize),
     typeScale: scaleTypographyMetrics(DEFAULT_GENTLE_TYPOGRAPHY, uiFontSize),
     isCustomUiFont: Boolean(requestedUi && requestedUi.toLowerCase() !== defaultUiFont.toLowerCase()),
     isCustomMonoFont: Boolean(requestedMono && requestedMono.toLowerCase() !== defaultMonoFont.toLowerCase()),

@@ -8,6 +8,7 @@ import { resolvePermissionModeVisual } from "./permissions-model.js";
 import { resolveProviderColor, splitQualifiedModel } from "./model-picker-model.js";
 import { DEFAULT_VOICE_WAVEFORM_STYLE } from "./voice-waveform-model.js";
 import { renderVoiceWaveformStrip } from "./voice-waveform-view.js";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -106,7 +107,7 @@ function withAlphaHex(color, alphaHex) {
  * 12-frame RGBA PNG sequence animates extended antennas + articulated arms alongside
  * a live theme-colored GPUI electric arc crackling between both antenna tips.
  */
-function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
+function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz) {
   const active = Boolean(mascot?.active);
   const roleColor = resolveMascotColor(mascot?.accentRole, t, doneColor, warnColor);
   const iconPath = mascot?.icon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-orchestrator-idle.png";
@@ -194,7 +195,7 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
           .bottom(22)
           .right(2)
           .min_w(18)
-          .h(18)
+          .min_h(18)
           .px(4)
           .rounded_full()
           .bg(roleColor)
@@ -203,7 +204,7 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
           .flex()
           .items_center()
           .justify_center()
-          .text_size(9.5)
+          .text_size(sz(9.5))
           .font_bold()
           .text_color(t.background ?? "#140b13")
           .child(String(badgeCount)),
@@ -228,7 +229,7 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
           .child(
             div()
               .truncate()
-              .text_size(9.5)
+              .text_size(sz(9.5))
               .font_semibold()
               .text_color(roleColor)
               .child(mascot.roleTitle),
@@ -247,13 +248,15 @@ function renderAttachmentPreviewStrip(
   attachments,
   t,
   warnColor,
-  { onRemoveAttachment, onTranscribeAttachment },
+  { fonts = null, onRemoveAttachment, onTranscribeAttachment },
 ) {
   const items = Array.isArray(attachments) ? attachments : [];
   if (!items.length) return div();
+  const sz = resolveUiFontScaler(fonts);
 
   return h_flex()
     .id("thiscloud-composer-attachments-strip")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .flex_wrap()
     .max_w(736)
     .px(8)
@@ -270,14 +273,15 @@ function renderAttachmentPreviewStrip(
         const idx = typeof item.index === "number" && item.index > 0 ? item.index : 1;
         const removeBtn = div()
           .id(`composer-att-remove-${item.uid}`)
-          .size(18)
+          .min_w(18)
+          .min_h(18)
           .flex_none()
           .flex()
           .items_center()
           .justify_center()
           .rounded(9)
           .bg("#1a101acc")
-          .text_size(11.5)
+          .text_size(sz(11.5))
           .font_semibold()
           .text_color(t.foreground)
           .cursor_pointer()
@@ -313,7 +317,7 @@ function renderAttachmentPreviewStrip(
           : v_flex()
               .relative()
               .w_full()
-              .h(70)
+              .min_h(70)
               .px(8)
               .pt(10)
               .pb(6)
@@ -326,7 +330,7 @@ function renderAttachmentPreviewStrip(
                 div()
                   .w_full()
                   .truncate()
-                  .text_size(10.5)
+                  .text_size(sz(10.5))
                   .font_medium()
                   .text_color(t.foreground)
                   .child(item.name),
@@ -341,7 +345,7 @@ function renderAttachmentPreviewStrip(
                     .bg(t.raised ?? t.hover)
                     .border(1)
                     .border_color(pillBg)
-                    .text_size(9)
+                    .text_size(sz(9))
                     .font_semibold()
                     .text_color(pillBg)
                     .cursor_pointer()
@@ -356,8 +360,9 @@ function renderAttachmentPreviewStrip(
 
         const footer = h_flex()
           .w_full()
-          .h(24)
+          .min_h(24)
           .px(6)
+          .py(2)
           .gap(5)
           .items_center()
           .bg(t.raised ?? t.chrome ?? t.background)
@@ -370,7 +375,7 @@ function renderAttachmentPreviewStrip(
               .py(0.5)
               .rounded(4)
               .bg(pillBg)
-              .text_size(9.5)
+              .text_size(sz(9.5))
               .font_semibold()
               .text_color(t.background)
               .child(`#${idx}`),
@@ -380,7 +385,7 @@ function renderAttachmentPreviewStrip(
               .flex_1()
               .min_w(0)
               .truncate()
-              .text_size(10)
+              .text_size(sz(10))
               .font_medium()
               .text_color(t.foreground)
               .child(item.label),
@@ -406,7 +411,8 @@ function renderAttachmentPreviewStrip(
  * Renders the upward-anchored quick actions dropdown menu in the composer toolbar
  * (Nueva sesión, Recargar, Configuración, Salir).
  */
-export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { onPickAction }) {
+export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { fonts = null, onPickAction } = {}) {
+  const sz = resolveUiFontScaler(fonts);
   const colorByTone = {
     accent: t.accent ?? t.selected,
     done: doneColor,
@@ -417,6 +423,7 @@ export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { onP
 
   return v_flex()
     .id("thiscloud-composer-quick-menu")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .p(6)
     .gap(2)
@@ -429,7 +436,7 @@ export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { onP
       div()
         .px(8)
         .py(3)
-        .text_size(10)
+        .text_size(sz(10))
         .font_semibold()
         .text_color(t.dim)
         .child("ACCIONES RÁPIDAS"),
@@ -469,7 +476,7 @@ export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { onP
               .gap(1)
               .child(
                 div()
-                  .text_size(12)
+                  .text_size(sz(12))
                   .font_medium()
                   .text_color(isDanger ? dangerColor : t.foreground)
                   .child(item.label),
@@ -477,7 +484,7 @@ export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { onP
               .child(
                 div()
                   .truncate()
-                  .text_size(9.5)
+                  .text_size(sz(9.5))
                   .text_color(t.dim)
                   .child(item.subtitle),
               ),
@@ -490,7 +497,8 @@ export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { onP
  * Renders the floating dropdown menu anchored directly above the paperclip button
  * with dedicated icon options for Image, Audio, and Video.
  */
-export function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
+export function renderAttachMenuPopup(t, doneColor, warnColor, { fonts = null, onPickKind } = {}) {
+  const sz = resolveUiFontScaler(fonts);
   const colorByKind = {
     image: t.accent ?? t.selected,
     audio: doneColor,
@@ -499,6 +507,7 @@ export function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
 
   return v_flex()
     .id("thiscloud-composer-attach-menu")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .p(6)
     .gap(2)
@@ -511,7 +520,7 @@ export function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
       div()
         .px(8)
         .py(3)
-        .text_size(10)
+        .text_size(sz(10))
         .font_semibold()
         .text_color(t.dim)
         .child("Adjuntar archivo"),
@@ -550,7 +559,7 @@ export function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
               .gap(1)
               .child(
                 div()
-                  .text_size(12)
+                  .text_size(sz(12))
                   .font_medium()
                   .text_color(t.foreground)
                   .child(opt.label),
@@ -558,7 +567,7 @@ export function renderAttachMenuPopup(t, doneColor, warnColor, { onPickKind }) {
               .child(
                 div()
                   .truncate()
-                  .text_size(9.5)
+                  .text_size(sz(9.5))
                   .text_color(t.dim)
                   .child(opt.subtitle),
               ),
@@ -577,13 +586,15 @@ function renderTranscriptionProgressStrip(
   doneColor,
   warnColor,
   dangerColor,
-  { onDismissTranscribe, onCopyTranscribeOutput },
+  { fonts = null, onDismissTranscribe, onCopyTranscribeOutput },
 ) {
   const jobs = Array.isArray(transcriptionBanner?.jobs) ? transcriptionBanner.jobs : [];
   if (!jobs.length) return div();
+  const sz = resolveUiFontScaler(fonts);
 
   return v_flex()
     .id("thiscloud-composer-transcribe-strip")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .max_w(736)
     .gap(6)
@@ -638,7 +649,7 @@ function renderTranscriptionProgressStrip(
                   .child(
                     div()
                       .truncate()
-                      .text_size(11.5)
+                      .text_size(sz(11.5))
                       .font_semibold()
                       .text_color(t.foreground)
                       .child(job.isDone ? `✓ ${job.label} transcrito` : `Transcribiendo ${job.label}`),
@@ -651,7 +662,7 @@ function renderTranscriptionProgressStrip(
                         .py(0.5)
                         .rounded(4)
                         .bg(t.raised ?? t.hover)
-                        .text_size(9)
+                        .text_size(sz(9))
                         .font_semibold()
                         .text_color(accent)
                         .child(job.deviceBadge),
@@ -661,7 +672,7 @@ function renderTranscriptionProgressStrip(
                     el.child(
                       div()
                         .flex_none()
-                        .text_size(10)
+                        .text_size(sz(10))
                         .text_color(t.dim)
                         .child(job.timeRangeText),
                     ),
@@ -670,7 +681,7 @@ function renderTranscriptionProgressStrip(
               .child(
                 div()
                   .truncate()
-                  .text_size(10)
+                  .text_size(sz(10))
                   .text_color(job.isError ? dangerColor : t.muted)
                   .child(
                     job.isError
@@ -698,9 +709,9 @@ function renderTranscriptionProgressStrip(
                 )
                 .child(
                   div()
-                    .w(32)
+                    .min_w(32)
                     .text_right()
-                    .text_size(10.5)
+                    .text_size(sz(10.5))
                     .font_semibold()
                     .text_color(accent)
                     .child(job.percentText),
@@ -716,7 +727,7 @@ function renderTranscriptionProgressStrip(
                 .py(3)
                 .rounded(7)
                 .bg(t.raised ?? t.hover)
-                .text_size(10)
+                .text_size(sz(10))
                 .font_medium()
                 .text_color(doneColor)
                 .cursor_pointer()
@@ -731,13 +742,14 @@ function renderTranscriptionProgressStrip(
             row.child(
               div()
                 .id(`composer-transcribe-dismiss-${job.jobId}`)
-                .size(20)
+                .min_w(20)
+                .min_h(20)
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(6)
-                .text_size(12)
+                .text_size(sz(12))
                 .text_color(t.muted)
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -758,13 +770,15 @@ function renderTranscriptionProgressStrip(
  * soft-tinted rounded icon tiles, active surface highlight + accent checkmark,
  * and persistence footer.
  */
-export function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
+export function renderPermissionsPopover(permissionsModel, t, { fonts = null, onPickMode } = {}) {
+  const sz = resolveUiFontScaler(fonts);
   const pm = permissionsModel ?? {};
   const modes = Array.isArray(pm.modes) ? pm.modes : [];
   const activeRowId = pm.activeRowId ?? pm.currentId ?? "normal";
 
   return v_flex()
     .id("thiscloud-composer-permissions-menu")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .p(6)
     .gap(2)
@@ -778,7 +792,7 @@ export function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
         .px(10)
         .pt(6)
         .pb(4)
-        .text_size(11)
+        .text_size(sz(11))
         .font_semibold()
         .text_color(t.dim)
         .child("PERMISOS"),
@@ -819,14 +833,14 @@ export function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
               .gap(2)
               .child(
                 div()
-                  .text_size(13)
+                  .text_size(sz(13))
                   .font_semibold()
                   .text_color(t.foreground)
                   .child(mode.label),
               )
               .child(
                 div()
-                  .text_size(12)
+                  .text_size(sz(12))
                   .text_color(t.muted)
                   .child(mode.description),
               ),
@@ -849,7 +863,7 @@ export function renderPermissionsPopover(permissionsModel, t, { onPickMode }) {
         .pb(4)
         .border_t_1()
         .border_color(t.border)
-        .text_size(11)
+        .text_size(sz(11))
         .text_color(t.dim)
         .child(pm.footerText || "Se aplica ahora a esta conversación y a las nuevas."),
     );
@@ -863,6 +877,7 @@ export function renderComposerBar(
   model,
   t,
   {
+    fonts = null,
     mascot,
     voice,
     voiceWaveformStyle = DEFAULT_VOICE_WAVEFORM_STYLE,
@@ -916,6 +931,7 @@ export function renderComposerBar(
     onSyncCursorRange,
   },
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
@@ -1067,7 +1083,8 @@ export function renderComposerBar(
             .min_w(0)
             .min_h(0)
             .overflow_hidden()
-            .text_size(13.2)
+            .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
+            .text_size(sz(13.2))
             .text_color(t.foreground),
         ),
     )
@@ -1125,7 +1142,7 @@ export function renderComposerBar(
                   .px(3.5)
                   .rounded(6)
                   .bg(t.accent ?? t.selected)
-                  .text_size(8.5)
+                  .text_size(sz(8.5, 7.5))
                   .font_semibold()
                   .text_color(t.background)
                   .child(String(attachmentList.length)),
@@ -1157,6 +1174,9 @@ export function renderComposerBar(
           const dotColor = resolveProviderColor(provider, t);
           return h_flex()
             .id("composer-model-pill")
+            .flex_initial()
+            .min_w(0)
+            .overflow_hidden()
             .px(7)
             .py(3.5)
             .gap(6)
@@ -1170,8 +1190,8 @@ export function renderComposerBar(
               onOpenModelPicker?.(e, cx);
             })
             .child(div().size(8).rounded(4).flex_none().bg(dotColor))
-            .child(div().text_size(12.5).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
-            .child(div().text_size(11).text_color(t.muted).child("▾"));
+            .child(div().min_w(0).truncate().text_size(sz(12.5)).font_medium().text_color(t.accent ?? t.foreground).child(model.modelLabel))
+            .child(div().flex_none().text_size(sz(11)).text_color(t.muted).child("▾"));
         })())
         // Reasoning effort selector trigger (opens "ESFUERZO" slider popover)
         .child((() => {
@@ -1180,6 +1200,7 @@ export function renderComposerBar(
           const effTip = effortModel?.tooltip ?? `Esfuerzo de razonamiento: ${effName}`;
           return h_flex()
             .id("composer-effort-pill")
+            .flex_none()
             .px(7)
             .py(3.5)
             .gap(5)
@@ -1193,8 +1214,8 @@ export function renderComposerBar(
               cx.stop_propagation();
               onOpenEffort?.(e, cx);
             })
-            .child(svg(effIcon).size(17))
-            .child(div().text_size(12.5).text_color(t.muted).child(effName));
+            .child(svg(effIcon).size(17).flex_none())
+            .child(div().text_size(sz(12.5)).text_color(t.muted).child(effName));
         })())
         // Plan usage limits gauge percentage (clickable — opens "Límites de uso del plan" popover)
         .when(Boolean(model.planLimits?.hasWindows), (el) => {
@@ -1220,7 +1241,7 @@ export function renderComposerBar(
                 onOpenPlanLimits?.(e, cx);
               })
               .child(svg("mods/thiscloud-gentle-panel/icons/gauge.svg").size(17))
-              .child(div().text_size(12.5).font_medium().text_color(planTone).child(model.planLimits.triggerLabel || model.planLimits.percentLabel)),
+              .child(div().text_size(sz(12.5)).font_medium().text_color(planTone).child(model.planLimits.triggerLabel || model.planLimits.percentLabel)),
           );
         })
         // Compact status pill ONLY while starting/stopping (never duplicates live text streaming in the input)
@@ -1241,7 +1262,7 @@ export function renderComposerBar(
                 div()
                   .min_w(0)
                   .truncate()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .font_medium()
                   .text_color(t.foreground)
                   .child(voice?.stopping ? "Finalizando…" : (voice?.preview || "Preparando micrófono…")),
@@ -1269,7 +1290,7 @@ export function renderComposerBar(
                 div()
                   .min_w(0)
                   .truncate()
-                  .text_size(11)
+                  .text_size(sz(11))
                   .font_medium()
                   .text_color(dangerColor)
                   .child(String(voice.error)),
@@ -1287,7 +1308,7 @@ export function renderComposerBar(
               .items_center()
               .rounded(7)
               .bg(t.raised ?? t.hover)
-              .child(div().text_size(11).font_semibold().text_color(warnColor).child("! Consola")),
+              .child(div().text_size(sz(11)).font_semibold().text_color(warnColor).child("! Consola")),
           ),
         )
         // Live working / subagent status pill (shown only while working and not dictating)
@@ -1312,7 +1333,7 @@ export function renderComposerBar(
                 div()
                   .min_w(0)
                   .truncate()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .font_medium()
                   .text_color(mascotColor)
                   .child(mascot.label),
@@ -1341,7 +1362,7 @@ export function renderComposerBar(
               onOpenQuickMenu?.(e, cx);
             })
             .child(svg("mods/thiscloud-gentle-panel/icons/zap.svg").size(13).text_color(t.accent ?? t.foreground))
-            .child(div().text_size(9.5).text_color(t.muted).child("▴")),
+            .child(div().text_size(sz(9.5)).text_color(t.muted).child("▴")),
         )
         // Right toolbar group: Context ring gauge + rounded Cost pill + circular Send/Stop button
         .child(
@@ -1378,7 +1399,7 @@ export function renderComposerBar(
               cx.stop_propagation();
               (onOpenUsagePopover ?? onOpenContextPopover)?.(e, cx);
             })
-            .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(model.costShort)),
+            .child(div().text_size(sz(12.5)).font_medium().text_color(t.foreground).child(model.costShort)),
         )
         // #5 Send / Stop circular button
         .child(
@@ -1446,7 +1467,7 @@ export function renderComposerBar(
           .hover((s) => s.bg(t.hover))
           .on_mouse_down("left", stopMouseDown)
           .on_click((_e, cx) => onOpenChanges?.(cx))
-          .child(div().text_size(12).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
+          .child(div().text_size(sz(12)).font_medium().text_color(warnColor).child(`± ${model.changesCount}`)),
       ),
     )
     .child(
@@ -1521,7 +1542,7 @@ export function renderComposerBar(
                           selectedIndex: autocomplete?.selectedIndex ?? 0,
                         },
                         t,
-                        { onPick: onAutocompletePick, scrollHandle: autocompleteScroll },
+                        { fonts, onPick: onAutocompletePick, scrollHandle: autocompleteScroll },
                       ),
                     ),
                 ),
@@ -1534,13 +1555,14 @@ export function renderComposerBar(
                     doneColor,
                     warnColor,
                     dangerColor,
-                    { onDismissTranscribe, onCopyTranscribeOutput },
+                    { fonts, onDismissTranscribe, onCopyTranscribeOutput },
                   ),
                 ),
               )
               .when(hasAttachments, (col) =>
                 col.child(
                   renderAttachmentPreviewStrip(attachmentList, t, warnColor, {
+                    fonts,
                     onRemoveAttachment,
                     onTranscribeAttachment,
                   }),
@@ -1553,6 +1575,7 @@ export function renderComposerBar(
 
   return h_flex()
     .id("thiscloud-gentle-composer-root")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .size_full()
     .px(16)
     .pt(3)
@@ -1575,7 +1598,7 @@ export function renderComposerBar(
             .min_h(0)
             .gap(10)
             .items_stretch()
-            .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick))
+            .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz))
             .child(composerColumn),
         ),
     );
