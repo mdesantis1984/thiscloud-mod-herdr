@@ -117,7 +117,7 @@ export function resolveRailSectionClick(currentSection, drawerOpen, clickedSecti
  * Computes compact indicator badges for the right Activity Rail from live
  * `desktop-feed/v1` snapshot and `thiscloud.bridge-feed/v1` companion payloads.
  */
-export function buildRailBadges(snapshot, companion = null, fallbackMcp = []) {
+export function buildRailBadges(snapshot, companion = null, fallbackMcp = [], mcpState = null) {
   const changesCount = Array.isArray(snapshot?.changes?.files) ? snapshot.changes.files.length : 0;
 
   // Real desktop-feed/v1 todo items use `state` (`pending` | `in_progress` | `done` | `completed` | `cancelled`).
@@ -149,16 +149,18 @@ export function buildRailBadges(snapshot, companion = null, fallbackMcp = []) {
   const compActive = compActiveCount > 0 || isActiveAgentState(companion?.state);
   const runningAgentsTotal = Math.max(gentleActiveCount, gentleRunningItems) + compRunningSubs + (compActive && compRunningSubs === 0 ? Math.max(1, compActiveCount) : 0);
 
+  const liveMcp = Array.isArray(mcpState?.servers) ? mcpState.servers : [];
   const compMcp = Array.isArray(companion?.mcpServers) ? companion.mcpServers : [];
-  const activeMcpCount = compMcp.length > 0
-    ? compMcp.filter((m) => m && m.enabled !== false).length
-    : (Array.isArray(fallbackMcp) ? fallbackMcp.filter((m) => m && m.enabled !== false).length : 0);
+  const sourceMcp = liveMcp.length > 0 ? liveMcp : (compMcp.length > 0 ? compMcp : (Array.isArray(fallbackMcp) ? fallbackMcp : []));
+  const activeMcpServers = sourceMcp.filter((m) => m && m.enabled !== false);
+  const activeMcpCount = activeMcpServers.length;
+  const hasMcpProblem = activeMcpServers.some((m) => m.state === "failed" || m.state === "error" || m.state === "needs-auth");
 
   return {
     changes: changesCount > 0 ? { count: changesCount, tone: "warning" } : null,
     todos: activeTodosCount > 0 ? { count: activeTodosCount, tone: "accent" } : null,
     agents: runningAgentsTotal > 0 ? { count: runningAgentsTotal, tone: "done" } : null,
-    mcp: activeMcpCount > 0 ? { count: activeMcpCount, tone: "done" } : null,
+    mcp: activeMcpCount > 0 ? { count: activeMcpCount, tone: hasMcpProblem ? "warning" : "done" } : null,
   };
 }
 

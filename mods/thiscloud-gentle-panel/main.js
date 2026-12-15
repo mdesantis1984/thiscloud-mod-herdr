@@ -40,6 +40,7 @@ import {
   dispatchMultimodalPrompt,
   dispatchSetPermissionMode,
   dispatchThiscloudClearProfile,
+  dispatchThiscloudMcpAction,
   dispatchThiscloudReloadCredentials,
   dispatchThiscloudSetModel,
   dispatchThiscloudSetPermissionMode,
@@ -214,6 +215,7 @@ import {
   parseCommandsCatalogSnapshot,
   parseDesktopSnapshot,
   parseExtensionStatusesSnapshot,
+  parseMcpStateSnapshot,
   resolveRoots,
 } from "./feed.js";
 import { matchSessionSnapshot, normalizePath } from "./matcher.js";
@@ -224,8 +226,14 @@ import { renderAgentsCard } from "./cards/agents-view.js";
 import { renderChangesCard } from "./cards/changes-view.js";
 import { renderStatsCard } from "./cards/stats-view.js";
 import { renderIntegrationsCard } from "./cards/integrations-view.js";
-import { parseMcpConfigFallback } from "./cards/mcp-model.js";
+import {
+  buildMcpServersCardModel,
+  parseMcpConfigFallback,
+  validateTimeoutInput,
+  validateToolExposurePattern,
+} from "./cards/mcp-model.js";
 import { renderMcpServersCard } from "./cards/mcp-view.js";
+import { renderMcpInspectorWindow } from "./cards/mcp-inspector-view.js";
 import { resolveEditorLanguage } from "./cards/file-icons.js";
 import {
   FILE_VIEWER_SIZE_LIMITS,
@@ -534,6 +542,7 @@ const SHARED_FEED_CACHE = {
   companions: new Map(),
   extensionStatuses: new Map(),
   commandsCatalogs: new Map(),
+  mcpStates: new Map(),
   terminalMeta: new Map(),
   optimisticPermission: new Map(),
   optimisticEffort: new Map(),
@@ -1014,6 +1023,57 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    const inspectMcp = props()?.inspectMcp ?? null;
+    if (inspectMcp) {
+      this.gentleFonts = this.resolveHostFonts();
+      const toolSearchInput = InputState.new({ placeholder: "Buscar tool por nombre, descripción o modo…" });
+      const rulePatternInput = InputState.new({ placeholder: "ej. get_*, delete_* o nombre exacto" });
+      const timeoutInput = InputState.new({ placeholder: "60" });
+      const descriptionInput = InputState.new({ placeholder: "Descripción en una oración para prompt / codemode" });
+      this.mcpInspectorModal = {
+        snapshot: inspectMcp.snapshot ?? null,
+        sessionId: inspectMcp.sessionId ?? inspectMcp.snapshot?.identity?.sessionId ?? null,
+        agentDir: inspectMcp.agentDir ?? inspectMcp.snapshot?.identity?.agentDir ?? null,
+        serverName: inspectMcp.serverName ?? null,
+        mcpState: inspectMcp.mcpState ?? null,
+        fallbackServers: Array.isArray(inspectMcp.fallbackServers) ? inspectMcp.fallbackServers : [],
+        companion: inspectMcp.companion ?? null,
+        toolSearch: "",
+        toolSearchInput,
+        rulePatternInput,
+        timeoutInput,
+        descriptionInput,
+        newRuleExposure: "direct",
+        busy: false,
+        statusMessage: null,
+        errorMessage: null,
+        width: 820,
+        height: 620,
+        fonts: this.gentleFonts,
+        focus: cx.focus_handle(),
+        sidebarScroll: ScrollHandle.new(),
+        contentScroll: ScrollHandle.new(),
+        syncedServerKey: null,
+      };
+      toolSearchInput.on("change", (_e, innerCx) => {
+        const next = toolSearchInput.value();
+        if (next !== this.mcpInspectorModal.toolSearch) {
+          this.mcpInspectorModal.toolSearch = next;
+          innerCx.notify();
+        }
+      });
+      this.syncMcpInspectorInputs(this.mcpInspectorModal);
+      this.mcpInspectorModal.focus.focus();
+      if (!checking()) {
+        this.refreshMcpInspectorState(cx);
+        cx.timer.every(750, (innerCx) => {
+          if (window()?.active === false) return;
+          this.refreshMcpInspectorState(innerCx);
+        });
+      }
+      return;
+    }
+
     const inspectSessions = props()?.inspectSessions ?? null;
     if (inspectSessions) {
       const initialSize = loadSessionsModalSize();
@@ -1129,6 +1189,7 @@ export default class ThiscloudGentlePanel extends View {
     if (this.railMode) {
       this.snapshots = SHARED_FEED_CACHE.snapshots;
       this.companions = SHARED_FEED_CACHE.companions;
+      this.mcpStates = SHARED_FEED_CACHE.mcpStates;
       this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
       this.fallbackMcpServers = [];
       this.roots = [];
@@ -1335,6 +1396,7 @@ export default class ThiscloudGentlePanel extends View {
     this.companions = SHARED_FEED_CACHE.companions;
     this.extensionStatuses = SHARED_FEED_CACHE.extensionStatuses;
     this.commandsCatalogs = SHARED_FEED_CACHE.commandsCatalogs;
+    this.mcpStates = SHARED_FEED_CACHE.mcpStates;
     this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
     this.oddFileCache = new Map();
     this.agentLiveSteps = new Map();
@@ -1352,6 +1414,20 @@ export default class ThiscloudGentlePanel extends View {
     this.copiedChangeTimer = null;
     this.changesShowAll = false;
     this.mcpShowDisabled = false;
+    this.mcpFilter = "all";
+    this.mcpSearch = "";
+    this.mcpSearchInput = InputState.new({ placeholder: "Buscar servidor MCP…" });
+    this.mcpSearchInput.on("change", (_e, innerCx) => {
+      const next = this.mcpSearchInput.value();
+      if (next !== this.mcpSearch) {
+        this.mcpSearch = next;
+        innerCx.notify();
+      }
+    });
+    this.mcpExpandedServer = null;
+    this.mcpBusyServer = null;
+    this.mcpStatusMessage = null;
+    this.mcpErrorMessage = null;
     this.mcpFallbackCache = new Map();
     this.fallbackMcpServers = [];
     this.refreshingUsage = false;
@@ -6154,6 +6230,7 @@ export default class ThiscloudGentlePanel extends View {
     for (const root of roots) {
       wanted.add(`${root}/desktop/sessions`);
       wanted.add(`${root}/desktop/bridge`);
+      wanted.add(`${root}/desktop/thiscloud-mcp`);
     }
     for (const [dir, handle] of this.watchers) {
       if (!wanted.has(dir)) {
@@ -6315,17 +6392,157 @@ export default class ThiscloudGentlePanel extends View {
     const agentDir = snapshot?.identity?.agentDir;
     const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? targetCwd ?? "";
     if (!agentDir) return [];
-    const cacheKey = `${agentDir}|${cwd}`;
+    const cleanAgentDir = agentDir.replace(/\/+$/, "");
+    const otherRoots = (Array.isArray(this.roots) ? this.roots : [])
+      .map((r) => String(r || "").replace(/\/+$/, ""))
+      .filter((r) => r && r !== cleanAgentDir);
+    const cacheKey = `${cleanAgentDir}|${cwd}|${otherRoots.join(",")}`;
     const cached = this.mcpFallbackCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 15_000) return cached.items;
 
-    const [globalRaw, projectRaw] = await Promise.all([
-      readTextFile(`${agentDir.replace(/\/+$/, "")}/mcp.json`).catch(() => null),
+    const [globalRaw, projectRaw, ...otherRaws] = await Promise.all([
+      readTextFile(`${cleanAgentDir}/mcp.json`).catch(() => null),
       cwd ? readTextFile(`${cwd.replace(/\/+$/, "")}/.pi/mcp.json`).catch(() => null) : Promise.resolve(null),
+      ...otherRoots.map((root) =>
+        readTextFile(`${root}/mcp.json`)
+          .then((rawJson) => ({ rawJson, sourceLabel: root.includes("gentle-shell-work") ? "Home: work" : "Catálogo" }))
+          .catch(() => null),
+      ),
     ]);
-    const items = parseMcpConfigFallback(globalRaw, projectRaw);
+    const items = parseMcpConfigFallback(globalRaw, projectRaw, otherRaws.filter(Boolean));
     this.mcpFallbackCache.set(cacheKey, { at: Date.now(), items });
     return items;
+  }
+
+  getMcpInspectorServers(modal) {
+    const built = buildMcpServersCardModel(modal.companion, modal.fallbackServers, {
+      mcpState: modal.mcpState,
+      showDisabled: true,
+    });
+    return built.allServers;
+  }
+
+  syncMcpInspectorInputs(modal) {
+    if (!modal) return;
+    const allServers = this.getMcpInspectorServers(modal);
+    const srv = allServers.find((s) => s.name === modal.serverName) ?? allServers[0] ?? null;
+    if (!srv) return;
+    if (!modal.serverName) modal.serverName = srv.name;
+    const key = `${srv.name}|${srv.timeout}|${srv.description}`;
+    if (modal.syncedServerKey === key) return;
+    modal.syncedServerKey = key;
+    modal.timeoutInput.set_value(String(srv.timeout ?? 60));
+    modal.descriptionInput.set_value(srv.description ?? "");
+  }
+
+  refreshMcpInspectorState(cx) {
+    const modal = this.mcpInspectorModal;
+    if (!modal || !modal.agentDir || !modal.sessionId) return;
+    const slug = /^[A-Za-z0-9_-]{1,128}$/.test(modal.sessionId) ? modal.sessionId : null;
+    const cached = SHARED_FEED_CACHE.mcpStates?.get(modal.sessionId) ?? null;
+    if (cached && cached.updatedAt !== modal.mcpState?.updatedAt) {
+      modal.mcpState = cached;
+      this.syncMcpInspectorInputs(modal);
+      cx.notify();
+    }
+    if (!slug) return;
+    const statePath = `${modal.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-mcp/${slug}.json`;
+    cx.spawn(async (innerCx) => {
+      const raw = await readTextFile(statePath).catch(() => null);
+      const parsed = parseMcpStateSnapshot(raw);
+      if (parsed && this.mcpInspectorModal === modal) {
+        modal.mcpState = parsed;
+        SHARED_FEED_CACHE.mcpStates.set(parsed.sessionId, parsed);
+        this.syncMcpInspectorInputs(modal);
+        innerCx.notify();
+      }
+    });
+  }
+
+  openMcpInspectorModal(snapshot, server, companion, mcpState) {
+    if (!snapshot) return;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-mcp-inspector",
+      props: {
+        inspectMcp: {
+          snapshot,
+          sessionId: snapshot.identity?.sessionId ?? null,
+          agentDir: snapshot.identity?.agentDir ?? null,
+          serverName: server?.name ?? null,
+          mcpState: mcpState ?? null,
+          fallbackServers: this.fallbackMcpServers ?? [],
+          companion: companion ?? null,
+        },
+      },
+    });
+  }
+
+  handleMcpAction(snapshot, kind, args, cx, { serverName = null, successText = null, modal = null } = {}) {
+    if (!snapshot) return;
+    if (modal) {
+      modal.busy = true;
+      modal.errorMessage = null;
+      modal.statusMessage = null;
+    } else {
+      this.mcpBusyServer = serverName;
+      this.mcpErrorMessage = null;
+      this.mcpStatusMessage = null;
+    }
+    cx.notify();
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const dispatched = await dispatchThiscloudMcpAction(snapshot, kind, args, writeTextFile);
+        if (!dispatched.ok) {
+          const msg = `No se pudo enviar la acción MCP (${dispatched.reason || "error"}).`;
+          if (modal) modal.errorMessage = msg;
+          else this.mcpErrorMessage = msg;
+          return;
+        }
+        const receipt = await waitForActionResult(dispatched.outboxPath, readTextFile, {
+          timeoutMs: 3200,
+          intervalMs: 60,
+          cx: innerCx,
+        });
+        if (!receipt.ok && !receipt.timedOut) {
+          const msg = receipt.error?.message || "No se pudo aplicar el cambio MCP en esta sesión.";
+          if (modal) modal.errorMessage = msg;
+          else this.mcpErrorMessage = msg;
+        } else if (receipt.timedOut) {
+          const msg = "La sesión no respondió a tiempo. Probá /reload si la extensión MCP no estaba cargada.";
+          if (modal) modal.errorMessage = msg;
+          else this.mcpErrorMessage = msg;
+        } else {
+          const msg = successText || receipt.result?.message || "Cambio aplicado en esta sesión.";
+          if (modal) modal.statusMessage = msg;
+          else this.mcpStatusMessage = msg;
+        }
+      } catch (err) {
+        const msg = String(err?.message ?? err ?? "Error aplicando configuración MCP");
+        if (modal) modal.errorMessage = msg;
+        else this.mcpErrorMessage = msg;
+      } finally {
+        if (modal) {
+          modal.busy = false;
+          this.refreshMcpInspectorState(innerCx);
+        } else {
+          this.mcpBusyServer = null;
+          this.scheduleRefresh(innerCx, false);
+        }
+        innerCx.notify();
+        innerCx.timer.after(2600, (laterCx) => {
+          if (modal) {
+            modal.statusMessage = null;
+          } else {
+            this.mcpStatusMessage = null;
+          }
+          laterCx.notify();
+        });
+      }
+    });
   }
 
   scheduleRefresh(cx, forceMeta) {
@@ -6349,6 +6566,7 @@ export default class ThiscloudGentlePanel extends View {
         const companions = new Map();
         const extensionStatuses = new Map();
         const commandsCatalogs = new Map();
+        const mcpStates = new Map();
 
         for (const root of roots) {
           const sessionsDir = `${root}/desktop/sessions`;
@@ -6406,6 +6624,19 @@ export default class ThiscloudGentlePanel extends View {
             const parsed = parseCommandsCatalogSnapshot(raw);
             if (parsed) commandsCatalogs.set(parsed.sessionId, parsed);
           }
+
+          const mcpStateDir = `${root}/desktop/thiscloud-mcp`;
+          let mcpFiles = [];
+          try {
+            mcpFiles = (await readdir(mcpStateDir)).filter((name) => name.endsWith(".json"));
+          } catch {
+            mcpFiles = [];
+          }
+          for (const name of mcpFiles) {
+            const raw = await readTextFile(`${mcpStateDir}/${name}`).catch(() => null);
+            const parsed = parseMcpStateSnapshot(raw);
+            if (parsed) mcpStates.set(parsed.sessionId, parsed);
+          }
         }
 
         const pidMap = await this.resolveAlivePids([
@@ -6413,6 +6644,7 @@ export default class ThiscloudGentlePanel extends View {
           ...[...companions.values()].map((c) => c.pid),
           ...[...extensionStatuses.values()].map((e) => e.pid),
           ...[...commandsCatalogs.values()].map((c) => c.pid),
+          ...[...mcpStates.values()].map((m) => m.pid),
         ]);
         const liveSnapshots = pidMap
           ? loaded.filter((s) => !Number.isInteger(s.identity?.pid) || pidMap.get(s.identity.pid) !== false)
@@ -6431,6 +6663,11 @@ export default class ThiscloudGentlePanel extends View {
           for (const [sid, entry] of commandsCatalogs) {
             if (Number.isInteger(entry.pid) && pidMap.get(entry.pid) === false) {
               commandsCatalogs.delete(sid);
+            }
+          }
+          for (const [sid, entry] of mcpStates) {
+            if (Number.isInteger(entry.pid) && pidMap.get(entry.pid) === false) {
+              mcpStates.delete(sid);
             }
           }
         }
@@ -6516,10 +6753,12 @@ export default class ThiscloudGentlePanel extends View {
         this.companions = companions;
         this.extensionStatuses = extensionStatuses;
         this.commandsCatalogs = commandsCatalogs;
+        this.mcpStates = mcpStates;
         SHARED_FEED_CACHE.snapshots = liveSnapshots;
         SHARED_FEED_CACHE.companions = companions;
         SHARED_FEED_CACHE.extensionStatuses = extensionStatuses;
         SHARED_FEED_CACHE.commandsCatalogs = commandsCatalogs;
+        SHARED_FEED_CACHE.mcpStates = mcpStates;
         SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
         cx.timer.after(1, (cx) => {
           this.ensureWatchers(roots, cx);
@@ -7284,6 +7523,208 @@ export default class ThiscloudGentlePanel extends View {
       });
     }
 
+    if (this.mcpInspectorModal) {
+      const modal = this.mcpInspectorModal;
+      const allServers = this.getMcpInspectorServers(modal);
+      modal.hasLiveControl = Boolean(modal.mcpState && Array.isArray(modal.mcpState.servers));
+      modal.autoEnableCodemode = modal.mcpState ? modal.mcpState.autoEnableCodemode !== false : true;
+      return renderMcpInspectorWindow(modal, allServers, t, {
+        onSelectServer: (name, innerCx) => {
+          modal.serverName = name;
+          modal.syncedServerKey = null;
+          modal.errorMessage = null;
+          modal.statusMessage = null;
+          this.syncMcpInspectorInputs(modal);
+          innerCx.notify();
+        },
+        onToggleEnabled: (srv, enabled, innerCx) => {
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { enabled } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: enabled ? `${srv.name} habilitado en esta sesión.` : `${srv.name} deshabilitado en esta sesión.`,
+              modal,
+            },
+          );
+        },
+        onSelectExposure: (srv, exposure, innerCx) => {
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { exposure } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: `Exposición de ${srv.name} cambiada a ${exposure} en esta sesión.`,
+              modal,
+            },
+          );
+        },
+        onSelectProtocol: (srv, protocol, innerCx) => {
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { protocol } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: `Protocolo de ${srv.name} ajustado a ${protocol}.`,
+              modal,
+            },
+          );
+        },
+        onApplyTimeout: (srv, rawVal, innerCx) => {
+          const v = validateTimeoutInput(rawVal);
+          if (!v.ok) {
+            modal.errorMessage = v.error;
+            innerCx.notify();
+            return;
+          }
+          modal.timeoutInput.set_value(String(v.value));
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { timeout: v.value } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: `Timeout de ${srv.name} ajustado a ${v.value}s.`,
+              modal,
+            },
+          );
+        },
+        onApplyDescription: (srv, rawDesc, innerCx) => {
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { description: String(rawDesc ?? "").trim() } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: `Descripción de ${srv.name} actualizada para esta sesión.`,
+              modal,
+            },
+          );
+        },
+        onSelectNewRuleExposure: (exp, innerCx) => {
+          modal.newRuleExposure = exp;
+          innerCx.notify();
+        },
+        onAddToolRule: (srv, rawPattern, exposure, innerCx) => {
+          const check = validateToolExposurePattern(rawPattern);
+          if (!check.ok) {
+            modal.errorMessage = check.error;
+            innerCx.notify();
+            return;
+          }
+          const nextMap = { ...(srv.toolExposure ?? {}), [check.pattern]: exposure };
+          modal.rulePatternInput.set_value("");
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { toolExposure: nextMap } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: `Regla ${check.pattern} → ${exposure} agregada en esta sesión.`,
+              modal,
+            },
+          );
+        },
+        onUpdateToolRule: (srv, pattern, exposure, innerCx) => {
+          const nextMap = { ...(srv.toolExposure ?? {}), [pattern]: exposure };
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { toolExposure: nextMap } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: `Regla ${pattern} actualizada a ${exposure}.`,
+              modal,
+            },
+          );
+        },
+        onRemoveToolRule: (srv, pattern, innerCx) => {
+          const nextMap = { ...(srv.toolExposure ?? {}) };
+          delete nextMap[pattern];
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { toolExposure: nextMap } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: `Regla ${pattern} eliminada.`,
+              modal,
+            },
+          );
+        },
+        onSetSingleToolExposure: (srv, toolName, exposureOrNull, innerCx) => {
+          const nextMap = { ...(srv.toolExposure ?? {}) };
+          if (exposureOrNull === null) delete nextMap[toolName];
+          else nextMap[toolName] = exposureOrNull;
+          this.handleMcpAction(
+            modal.snapshot,
+            "set_server",
+            { name: srv.name, patch: { toolExposure: nextMap } },
+            innerCx,
+            {
+              serverName: srv.name,
+              successText: exposureOrNull === null
+                ? `${toolName} ahora hereda la exposición del servidor.`
+                : `${toolName} → ${exposureOrNull} en esta sesión.`,
+              modal,
+            },
+          );
+        },
+        onReconnect: (srv, innerCx) => {
+          this.handleMcpAction(modal.snapshot, "reconnect", { name: srv.name }, innerCx, {
+            serverName: srv.name,
+            successText: `Reconexión solicitada para ${srv.name}.`,
+            modal,
+          });
+        },
+        onLogin: (srv, innerCx) => {
+          this.handleMcpAction(modal.snapshot, "login", { name: srv.name }, innerCx, {
+            serverName: srv.name,
+            successText: `Inicio de sesión OAuth abierto para ${srv.name}.`,
+            modal,
+          });
+        },
+        onLogout: (srv, innerCx) => {
+          this.handleMcpAction(modal.snapshot, "logout", { name: srv.name }, innerCx, {
+            serverName: srv.name,
+            successText: `Sesión OAuth cerrada para ${srv.name}.`,
+            modal,
+          });
+        },
+        onResetServer: (srv, innerCx) => {
+          this.handleMcpAction(modal.snapshot, "reset_server", { name: srv.name }, innerCx, {
+            serverName: srv.name,
+            successText: `${srv.name} restablecido a sus defaults.`,
+            modal,
+          });
+        },
+        onToggleAutoCodemode: (nextVal, innerCx) => {
+          this.handleMcpAction(modal.snapshot, "set_auto_enable_codemode", { value: nextVal }, innerCx, {
+            successText: `autoEnableCodemode ${nextVal ? "activado" : "desactivado"} para esta sesión.`,
+            modal,
+          });
+        },
+        onRefresh: (innerCx) => {
+          this.handleMcpAction(modal.snapshot, "refresh", {}, innerCx, {
+            successText: "Catálogo y estado MCP actualizados.",
+            modal,
+          });
+        },
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
     if (this.railMode) {
       const ctx = readFocusedContext();
       const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
@@ -7302,11 +7743,12 @@ export default class ThiscloudGentlePanel extends View {
       };
       const { snapshot } = matchSessionSnapshot(target, this.snapshots);
       const companion = snapshot ? (this.companions.get(snapshot.identity.sessionId) ?? null) : null;
+      const railMcpState = snapshot ? (this.mcpStates?.get(snapshot.identity.sessionId) ?? null) : null;
       const panelNode = findLayoutNode(layout(), "panel");
       const drawerOpen = Boolean(panelNode && !panelNode.hidden);
       const railShared = shared(RAIL_STATE_SHARED_KEY);
       const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
-      const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers);
+      const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers, railMcpState);
       const currentZoom = readHerdrZoom(settings());
       const stackUpdatesState = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       const stackUpdateBadge = buildStackUpdatesViewModel(stackUpdatesState).railBadge;
@@ -7878,6 +8320,9 @@ export default class ThiscloudGentlePanel extends View {
       this.lastTerminalKey = termKey;
       this.changesShowAll = false;
       this.mcpShowDisabled = false;
+      this.mcpExpandedServer = null;
+      this.mcpErrorMessage = null;
+      this.mcpStatusMessage = null;
       cx.timer.after(1, (cx) => this.scheduleRefresh(cx, true));
     }
 
@@ -8115,13 +8560,86 @@ export default class ThiscloudGentlePanel extends View {
           extensionStatuses: extStatuses,
         });
       } else {
+        const mcpState = snapshot?.identity?.sessionId
+          ? (this.mcpStates?.get(snapshot.identity.sessionId) ?? null)
+          : null;
         cardEl = renderMcpServersCard(companion, this.fallbackMcpServers, t, {
           collapsed: false,
           showDisabled: Boolean(this.mcpShowDisabled),
+          mcpState,
+          filter: this.mcpFilter,
+          search: this.mcpSearch,
+          searchInput: this.mcpSearchInput,
+          expandedServer: this.mcpExpandedServer,
+          busyServer: this.mcpBusyServer,
+          statusMessage: this.mcpStatusMessage,
+          errorMessage: this.mcpErrorMessage,
           onToggle: () => {},
-          onToggleDisabled: (_e, cx) => {
+          onToggleDisabled: (_e, innerCx) => {
             this.mcpShowDisabled = !this.mcpShowDisabled;
-            cx.notify();
+            innerCx.notify();
+          },
+          onSelectFilter: (nextFilter, innerCx) => {
+            this.mcpFilter = nextFilter;
+            innerCx.notify();
+          },
+          onToggleExpandServer: (serverName, innerCx) => {
+            this.mcpExpandedServer = this.mcpExpandedServer === serverName ? null : serverName;
+            innerCx.notify();
+          },
+          onToggleServerEnabled: (srv, enabled, innerCx) => {
+            this.handleMcpAction(snapshot, "set_server", { name: srv.name, patch: { enabled } }, innerCx, {
+              serverName: srv.name,
+              successText: enabled ? `${srv.name} habilitado en esta sesión.` : `${srv.name} deshabilitado en esta sesión.`,
+            });
+          },
+          onSetServerExposure: (srv, exposure, innerCx) => {
+            this.handleMcpAction(snapshot, "set_server", { name: srv.name, patch: { exposure } }, innerCx, {
+              serverName: srv.name,
+              successText: `Exposición de ${srv.name} → ${exposure}.`,
+            });
+          },
+          onReconnectServer: (srv, innerCx) => {
+            this.handleMcpAction(snapshot, "reconnect", { name: srv.name }, innerCx, {
+              serverName: srv.name,
+              successText: `Reconectando ${srv.name}…`,
+            });
+          },
+          onLoginServer: (srv, innerCx) => {
+            this.handleMcpAction(snapshot, "login", { name: srv.name }, innerCx, {
+              serverName: srv.name,
+              successText: `Login OAuth iniciado para ${srv.name}.`,
+            });
+          },
+          onLogoutServer: (srv, innerCx) => {
+            this.handleMcpAction(snapshot, "logout", { name: srv.name }, innerCx, {
+              serverName: srv.name,
+              successText: `OAuth cerrado para ${srv.name}.`,
+            });
+          },
+          onResetServer: (srv, innerCx) => {
+            this.handleMcpAction(snapshot, "reset_server", { name: srv.name }, innerCx, {
+              serverName: srv.name,
+              successText: `${srv.name} restablecido a defaults.`,
+            });
+          },
+          onResetAll: (innerCx) => {
+            this.handleMcpAction(snapshot, "reset_all", {}, innerCx, {
+              successText: "Todos los overrides MCP de esta sesión fueron restablecidos.",
+            });
+          },
+          onToggleAutoCodemode: (nextVal, innerCx) => {
+            this.handleMcpAction(snapshot, "set_auto_enable_codemode", { value: nextVal }, innerCx, {
+              successText: `Auto-codemode ${nextVal ? "activado" : "desactivado"} en esta sesión.`,
+            });
+          },
+          onRefresh: (_e, innerCx) => {
+            this.handleMcpAction(snapshot, "refresh", {}, innerCx, {
+              successText: "Catálogo MCP actualizado.",
+            });
+          },
+          onOpenInspector: (srv) => {
+            this.openMcpInspectorModal(snapshot, srv, companion, mcpState);
           },
         });
       }

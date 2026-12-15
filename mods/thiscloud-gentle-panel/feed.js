@@ -2,6 +2,7 @@ export const DESKTOP_FEED_SCHEMA = "gentle-shell.desktop-feed/v1";
 export const BRIDGE_FEED_SCHEMA = "thiscloud.bridge-feed/v1";
 export const EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
 export const COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
+export const MCP_STATE_SCHEMA = "thiscloud.mcp-state/v1";
 export const MAX_AGENT_ROOTS = 8;
 
 function trimTrailingSlash(p) {
@@ -223,6 +224,112 @@ export function parseCommandsCatalogSnapshot(rawJson) {
     sessionId: data.sessionId,
     pid: typeof data.pid === "number" && Number.isInteger(data.pid) ? data.pid : null,
     commands,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+  };
+}
+
+/**
+ * Parses a live per-session MCP state snapshot (`thiscloud.mcp-state/v1`)
+ * emitted by `thiscloud-herdr-mcp.js`.
+ */
+export function parseMcpStateSnapshot(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let data;
+  try {
+    data = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object" || data.schema !== MCP_STATE_SCHEMA) return null;
+  if (typeof data.sessionId !== "string" || !data.sessionId) return null;
+
+  const sanitizeMap = (raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof k === "string" && k.trim() && typeof v === "string" && v.trim()) {
+        out[k.trim()] = v.trim();
+      }
+    }
+    return out;
+  };
+
+  const servers = Array.isArray(data.servers)
+    ? data.servers
+        .filter((s) => s && typeof s === "object" && typeof s.name === "string" && s.name.trim())
+        .map((s) => ({
+          name: s.name.trim(),
+          namespace: typeof s.namespace === "string" ? s.namespace : s.name.trim().replace(/-/g, "_"),
+          transport: s.transport === "http" || s.transport === "stdio" ? s.transport : null,
+          enabled: s.enabled !== false,
+          defaultEnabled: s.defaultEnabled !== false,
+          hasSessionOverride: Boolean(s.hasSessionOverride),
+          overrideFields: Array.isArray(s.overrideFields)
+            ? s.overrideFields.filter((f) => typeof f === "string")
+            : [],
+          state: typeof s.state === "string" ? s.state : (s.enabled !== false ? "connecting" : "disabled"),
+          exposure: typeof s.exposure === "string" ? s.exposure : "codemode",
+          defaultExposure: typeof s.defaultExposure === "string" ? s.defaultExposure : "codemode",
+          toolExposure: sanitizeMap(s.toolExposure),
+          defaultToolExposure: sanitizeMap(s.defaultToolExposure),
+          timeout: typeof s.timeout === "number" && Number.isFinite(s.timeout) ? s.timeout : 60,
+          defaultTimeout: typeof s.defaultTimeout === "number" && Number.isFinite(s.defaultTimeout) ? s.defaultTimeout : 60,
+          protocol: s.protocol === "2026-07-28" ? "2026-07-28" : "auto",
+          defaultProtocol: s.defaultProtocol === "2026-07-28" ? "2026-07-28" : "auto",
+          description: typeof s.description === "string" ? s.description : "",
+          defaultDescription: typeof s.defaultDescription === "string" ? s.defaultDescription : "",
+          instructions: typeof s.instructions === "string" && s.instructions.trim() ? s.instructions.trim() : null,
+          hasResources: Boolean(s.hasResources),
+          usesOAuth: Boolean(s.usesOAuth),
+          usesProviderAuth: Boolean(s.usesProviderAuth),
+          providerAuthName: typeof s.providerAuthName === "string" && s.providerAuthName.trim() ? s.providerAuthName.trim() : null,
+          sourceScope: typeof s.sourceScope === "string" ? s.sourceScope : "global",
+          sourceLabel: typeof s.sourceLabel === "string" && s.sourceLabel.trim() ? s.sourceLabel.trim() : "Global",
+          projectOverride: Boolean(s.projectOverride),
+          readOnly: Boolean(s.readOnly),
+          error: typeof s.error === "string" && s.error.trim() ? s.error.trim() : null,
+          errorKind: typeof s.errorKind === "string" && s.errorKind.trim() ? s.errorKind.trim() : null,
+          toolCount: typeof s.toolCount === "number" && Number.isFinite(s.toolCount) ? s.toolCount : null,
+          tools: Array.isArray(s.tools)
+            ? s.tools
+                .filter((t) => t && typeof t === "object" && typeof t.name === "string" && t.name.trim())
+                .map((t) => ({
+                  name: t.name.trim(),
+                  piToolName: typeof t.piToolName === "string" ? t.piToolName : `mcp__${s.name.trim().replace(/-/g, "_")}__${t.name.trim()}`,
+                  description: typeof t.description === "string" ? t.description : "",
+                  effectiveExposure: typeof t.effectiveExposure === "string" ? t.effectiveExposure : "codemode",
+                  isToolOverride: Boolean(t.isToolOverride),
+                  matchedPattern: typeof t.matchedPattern === "string" ? t.matchedPattern : null,
+                  demoted: Boolean(t.demoted),
+                  annotations: {
+                    readOnly: Boolean(t.annotations?.readOnly),
+                    destructive: Boolean(t.annotations?.destructive),
+                    idempotent: Boolean(t.annotations?.idempotent),
+                    openWorld: Boolean(t.annotations?.openWorld),
+                  },
+                }))
+            : [],
+        }))
+    : [];
+
+  return {
+    schema: data.schema,
+    sessionId: data.sessionId,
+    pid: typeof data.pid === "number" && Number.isInteger(data.pid) ? data.pid : null,
+    cwd: typeof data.cwd === "string" ? data.cwd : null,
+    projectTrusted: Boolean(data.projectTrusted),
+    autoEnableCodemode: data.autoEnableCodemode !== false,
+    defaultAutoEnableCodemode: data.defaultAutoEnableCodemode !== false,
+    codemodeActive: Boolean(data.codemodeActive),
+    codemodeAvailable: Boolean(data.codemodeAvailable),
+    toolSearchActive: Boolean(data.toolSearchActive),
+    toolSearchAvailable: Boolean(data.toolSearchAvailable),
+    resourceToolsActive: Boolean(data.resourceToolsActive),
+    sessionOverrideCount: typeof data.sessionOverrideCount === "number" && Number.isFinite(data.sessionOverrideCount)
+      ? Math.max(0, Math.round(data.sessionOverrideCount))
+      : 0,
+    errors: Array.isArray(data.errors) ? data.errors.filter((e) => typeof e === "string" && e.trim()) : [],
+    servers,
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
   };
 }

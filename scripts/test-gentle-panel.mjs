@@ -5,9 +5,11 @@ import path from "node:path";
 
 import {
   EXTENSION_STATUSES_SCHEMA,
+  MCP_STATE_SCHEMA,
   parseBridgeCompanion,
   parseDesktopSnapshot,
   parseExtensionStatusesSnapshot,
+  parseMcpStateSnapshot,
   resolveRoots,
 } from "../mods/thiscloud-gentle-panel/feed.js";
 import { matchSessionSnapshot } from "../mods/thiscloud-gentle-panel/matcher.js";
@@ -35,10 +37,24 @@ import {
   clampInspectorSize,
   computeResizedInspectorSize,
 } from "../mods/thiscloud-gentle-panel/cards/agent-thread.js";
-import { desktopSessionSlug, buildCancelSubagentAction, buildRefreshUsageAction, buildInboxActionPath } from "../mods/thiscloud-gentle-panel/actions.js";
+import {
+  desktopSessionSlug,
+  buildCancelSubagentAction,
+  buildRefreshUsageAction,
+  buildInboxActionPath,
+  buildThiscloudMcpAction,
+  buildMcpInboxPath,
+  THISCLOUD_MCP_ACTION_SCHEMA,
+} from "../mods/thiscloud-gentle-panel/actions.js";
 import { buildStatsCardModel } from "../mods/thiscloud-gentle-panel/cards/stats-model.js";
 import { buildIntegrationsCardModel } from "../mods/thiscloud-gentle-panel/cards/integrations-model.js";
-import { buildMcpServersCardModel, parseMcpConfigFallback } from "../mods/thiscloud-gentle-panel/cards/mcp-model.js";
+import {
+  buildMcpServersCardModel,
+  buildMcpInspectorModel,
+  parseMcpConfigFallback,
+  validateTimeoutInput,
+  validateToolExposurePattern,
+} from "../mods/thiscloud-gentle-panel/cards/mcp-model.js";
 import { resolveFileIcon, resolveEditorLanguage } from "../mods/thiscloud-gentle-panel/cards/file-icons.js";
 import {
   propagateGitMarks,
@@ -1530,4 +1546,88 @@ test("file-viewer-model classifies images/svg/markdown/html/code, fits image asp
   const pyFmt = formatSourceText("def f():  \r\n    return 1   \r\n", "python", "a.py");
   assert.equal(pyFmt.ok, true);
   assert.equal(pyFmt.text, "def f():\n    return 1\n");
+});
+
+test("parseMcpStateSnapshot, buildThiscloudMcpAction, buildMcpServersCardModel (live) and buildMcpInspectorModel support full per-session Pi MCP config", () => {
+  const live = parseMcpStateSnapshot(
+    JSON.stringify({
+      schema: MCP_STATE_SCHEMA,
+      sessionId: "sess_live_1",
+      autoEnableCodemode: false,
+      defaultAutoEnableCodemode: true,
+      codemodeActive: false,
+      toolSearchActive: true,
+      resourceToolsActive: true,
+      sessionOverrideCount: 2,
+      servers: [
+        {
+          name: "thiscloudCenter",
+          transport: "http",
+          enabled: true,
+          defaultEnabled: true,
+          hasSessionOverride: true,
+          overrideFields: ["exposure", "toolExposure"],
+          state: "connected",
+          exposure: "deferred",
+          defaultExposure: "codemode",
+          toolExposure: { "delete_*": "hidden", todo_tasks_list: "direct" },
+          timeout: 120,
+          protocol: "2026-07-28",
+          description: "Thiscloud Center",
+          hasResources: true,
+          usesOAuth: false,
+          sourceScope: "global",
+          sourceLabel: "Global",
+          toolCount: 2,
+          tools: [
+            { name: "todo_tasks_list", description: "List tasks", effectiveExposure: "direct", isToolOverride: true },
+            { name: "delete_task", description: "Delete task", effectiveExposure: "hidden", isToolOverride: true, matchedPattern: "delete_*" },
+          ],
+        },
+        {
+          name: "jira-work",
+          transport: "http",
+          enabled: false,
+          defaultEnabled: false,
+          hasSessionOverride: false,
+          state: "disabled",
+          exposure: "codemode",
+          usesOAuth: true,
+          sourceScope: "catalog",
+          sourceLabel: "Home: work",
+          tools: [],
+        },
+      ],
+    }),
+  );
+  assert.ok(live);
+  assert.equal(live.autoEnableCodemode, false);
+  assert.equal(live.servers.length, 2);
+
+  const cardModel = buildMcpServersCardModel(null, [], { mcpState: live, showDisabled: true });
+  assert.equal(cardModel.hasLiveControl, true);
+  assert.equal(cardModel.totalActiveCount, 1);
+  assert.equal(cardModel.totalDisabledCount, 1);
+  assert.equal(cardModel.sessionOverrideCount, 2);
+  assert.equal(cardModel.activeServers[0].hasSessionOverride, true);
+  assert.equal(cardModel.activeServers[0].toolOverrideCount, 2);
+  assert.equal(cardModel.visibleDisabled[0].sourceLabel, "Home: work");
+
+  const inspector = buildMcpInspectorModel(cardModel.activeServers[0], { toolSearch: "delete" });
+  assert.equal(inspector.allToolsCount, 2);
+  assert.equal(inspector.filteredTools.length, 1);
+  assert.equal(inspector.filteredTools[0].name, "delete_task");
+  assert.equal(inspector.rules.length, 2);
+
+  assert.equal(validateToolExposurePattern("get_*").ok, true);
+  assert.equal(validateToolExposurePattern("bad pattern").ok, false);
+  assert.equal(validateTimeoutInput("120").value, 120);
+  assert.equal(validateTimeoutInput("0").ok, false);
+
+  const act = buildThiscloudMcpAction("sess_live_1", "set_server", { name: "jira-work", patch: { enabled: true } });
+  assert.equal(act.schema, THISCLOUD_MCP_ACTION_SCHEMA);
+  assert.match(buildMcpInboxPath("/home/tester/.gentle-shell/agent", "sess_live_1", act.id), /thiscloud-mcp-inbox\/sess_live_1\//);
+
+  const badges = buildRailBadges({}, null, [], live);
+  assert.deepEqual(badges.mcp, { count: 1, tone: "done" });
 });
