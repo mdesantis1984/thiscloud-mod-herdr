@@ -1,70 +1,151 @@
-# Thiscloud Shell para Herdr
+# Thiscloud Mod Herdr
 
-> **Tu terminal, con la marca y los temas de Thiscloud.**
+> **Tu escritorio Herdr para Gentle Shell Pi y Pi puro: composer nativo GPUI, barra lateral de sesiones/MCP y dictado de voz offline autocontenido.**
 
-Mod de Herdr basado en Gentle Shell, con la marca de Thiscloud, seis presets de tema de Thiscloud Center y un selector dentro de la aplicación.
+Extensión open source para [Herdr](https://herdr.dev) basada en [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell). Funciona tanto con **Gentle Shell Pi** (multi-home) como con **Pi puro** (`@earendil-works/pi-coding-agent` standalone), sin modificar binarios de terceros e incorporando su propio motor de dictado offline (`Parakeet CPU` / `Whisper` / `Moonshine`).
 
-[Documentación](docs/README.md) · [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) · [Herdr](https://herdr.dev)
+[Documentación](docs/README.md) · [Arquitectura](docs/architecture.md) · [Skill para agentes](skill/thiscloud-mod-herdr/SKILL.md) · [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) · [Herdr](https://herdr.dev) · [Español](README.md) | [English](README.en.md)
 
-[![CI](https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml) `estado: v0.2.0` · `versión publicada: v0.2.0` · MIT · español
+[![CI](https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml) `versión en paquete: 0.5.0` · `Node >= 22` · `MIT` · `UI en español rioplatense`
 
-## Qué es
+## El problema y qué resuelve
 
-Thiscloud Shell para Herdr es un fork de la carpeta `herdr/` de Gentle Shell: conserva la base de mods, layout y atajos de teclado, y le suma la marca de Thiscloud, seis presets de tema de Thiscloud Center (con colores y tipografía) y un selector dentro de la aplicación para elegir el preset activo. Toda la interfaz y la documentación están en español rioplatense.
+Usar agentes Pi en terminal suele obligarte a elegir entre productividad en TUI o visibilidad de escritorio (subagentes paralelos, adjuntos multimedia, historial de prompts, servidores MCP por sesión y dictado por voz). **Thiscloud Mod Herdr** lleva esa experiencia nativa a Herdr Desktop:
 
-El proyecto está en desarrollo y todavía no se publicó: no hay versiones, instalador ni paquetes disponibles.
+- **Compatible con Gentle Shell Pi y Pi puro**: en Gentle Shell lee el feed nativo `gentle-shell.desktop-feed/v1`; en Pi puro activa un fallback ligero (`0600`) en `thiscloud-herdr-tui-sync.js` que se mantiene completamente dormido si Gentle Shell ya está presente.
+- **Voz y transcripción offline integradas**: trae el motor de dictado local en `extensions/thiscloud-herdr-voice/` (Parakeet TDT 0.6B v3 int8 en CPU con 0 MB de VRAM por defecto) y transcripción de audio/video con `faster-whisper`, aislados fuera del cgroup de Herdr.
+- **Cero mutación de binarios de terceros**: todo se instala en `~/.config/herdr-app/` y en los homes descubiertos de Pi/Gentle Shell, con `--dry-run`, `--status` y `--uninstall` reversibles.
+- **Desacoplado de puentes externos**: si instalás por separado el bridge opcional `pi-bridge-cli-agy` (`agy`), Proveedores e Integraciones detectan el CLI oficial y habilitan iniciar/cerrar sesión sin tocar `auth.json`; si no lo tenés, esa sección no aparece.
 
-## Qué está disponible hoy
+## Estado del proyecto
 
-| Superficie | Estado real |
+| Dimensión | Estado actual |
 | --- | --- |
-| Repositorio y gobierno | Plantillas de issues y de PR, política de PR, CI, LabSecurity y documentación base. |
-| Layout `thiscloud-herdr` y barra lateral derecha (`42px`) | Barra fija de iconos con 8 secciones dedicadas (`Archivos`, `Cambios`, `To Do`, `Agentes`, `Estadísticas`, `Integraciones`, `MCP Servers`, `Sesiones`) y 3 accesos a modales (`Perfiles`, `Proveedores`, `Uso`). |
-| Composer nativo de Herdr (`thiscloud-gentle-panel`) | Mascota 3D animada, dictado por voz (`F8`), menú de adjuntos (`Imagen`, `Audio`, `Video`) con transcripción local `faster-whisper` y ETA en vivo, permisos (`Normal`, `Auto`, `YOLO`, `SUPER YOLO`), selector de esfuerzo, límites del plan y modal de Uso. |
-| Selector de modelos, Gestor de perfiles y Proveedores | Cambio de modelo en vivo (`thiscloud.set-model/v1`), edición lossless/renombrado de `profiles.json` (`0600`) con `apply_profile`, y gestión nativa de `Proveedores` (OAuth y Claves de API vía `ModelRuntime`). |
-| Tema `rosefall-pink` y sincronización TUI | Tema oficial integrado y extensión `thiscloud-herdr-tui-sync.js` que oculta paneles duplicados del TUI sin perder el composer al colapsar el cajón. |
-| Instalación local (`npm run install:herdr`) | Instalador multi-home (descubre automáticamente los homes de `~/.gentle-shell/config.json` y admite `--agent-dir` repetible) con `--dry-run`, `--status` y `--uninstall`, validado con `npm run check` y `herdr-app check`. |
+| **Implementado** | Layout `thiscloud-herdr`, mods `thiscloud-gentle-panel` y `thiscloud-tabs`, tema `rosefall-pink`, soporte Gentle Shell Pi + Pi puro, extensiones Pi (`tui-sync`, `mcp`, `transcribe`, `voice`), actualizador estructurado del stack Gentle y `scripts/setup-voice.mjs`. |
+| **Verificado** | `npm run check` (`146/146` tests unitarios + validación de enlaces Markdown), `herdr-app check` sobre ambos mods, pruebas visuales en instancia aislada `Xvfb`, y gate AppSec (LabSecurity: 0 bloqueantes, 0 secretos). |
+| **Publicado** | Rama de integración `develop` (`package.json` `0.5.0`). Promoción a `main` y tag de release público pendientes de confirmación final. |
+| **Pendiente** | Múltiples presets de tema adicionales y selector de tema dentro de la app (hoy se distribuye únicamente `rosefall-pink`). |
 
-## Cómo encaja
+## Prueba rápida
 
-```mermaid
-flowchart LR
-  A[Aplicación Herdr] --> B[Mods thiscloud-*]
-  B --> C[Feeds de Gentle Shell]
-  D[Temas de Thiscloud] --> E[Selector dentro de la aplicación]
-  E --> A
+Requisitos: **Herdr Desktop**, **Node.js >= 22**, y **Gentle Shell Pi** o **Pi puro** (`@earendil-works/pi-coding-agent`).
+
+```bash
+git clone https://github.com/mdesantis1984/thiscloud-mod-herdr.git
+cd thiscloud-mod-herdr
+
+# 1. Validar tests y documentación
+npm run check
+
+# 2. Instalar mods, layout, tema y extensiones (multi-home: ~/.gentle-shell/* y ~/.pi/agent)
+npm run install:herdr
+node scripts/install.mjs --status
+
+# 3. Verificar carga y render en Herdr
+herdr-app check ~/.config/herdr-app/mods/thiscloud-gentle-panel
+herdr-app check ~/.config/herdr-app/mods/thiscloud-tabs
+
+# 4. (Opcional) Activar dictado por voz offline en CPU (Parakeet TDT v3 int8, ~641 MB)
+npm run setup:voice
 ```
 
-Los mods `thiscloud-*` leen los mismos feeds de datos que escribe la extensión de Pi de Gentle Shell; por eso las rutas de datos de Gentle Shell no se renombran.
+**Señales observables de éxito:**
+
+- `npm run check` termina con `fail 0` y `Enlaces locales de Markdown: OK`.
+- `node scripts/install.mjs --status` muestra `Status: installed` y `ok` en layout, tema, mods, atajo `f8` y runtime de voz.
+- `herdr-app check` finaliza con código `0` y `herdr-app status` reporta `"errors": []`.
+- Al abrir Herdr en el layout `thiscloud-herdr` con una pestaña de `gentle-shell` o `pi`, aparecen el composer inferior, la barra lateral derecha (`42px`) y el dictado con `F8`.
+
+## Arquitectura y compatibilidad
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#6e7781", "textColor": "#1f2328", "edgeLabelBackground": "#ffffff"}}}%%
+flowchart LR
+  UI["Herdr Desktop<br/>thiscloud-gentle-panel + thiscloud-tabs"]:::client
+  SYNC["Extensiones Pi<br/>tui-sync + mcp + transcribe"]:::bridge
+  VOICE["Motor de voz offline<br/>herdr-voice-bridge + pi-voice.slice"]:::bridge
+  GS["Gentle Shell Pi<br/>~/.gentle-shell/agent"]:::provider
+  PI["Pi puro<br/>~/.pi/agent"]:::provider
+  AGY["Antigravity CLI (opcional)<br/>agy login/logout"]:::provider
+  STATE["Feeds locales 0600<br/>desktop-feed/v1 + bridge-feed/v1"]:::data
+
+  UI <--> STATE
+  SYNC <--> STATE
+  GS --> SYNC
+  PI --> SYNC
+  UI <--> VOICE
+  UI -. detección opcional .-> AGY
+
+  classDef client fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b
+  classDef bridge fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef provider fill:#fff7ed,stroke:#d97706,color:#7c2d12
+  classDef data fill:#f3f4f6,stroke:#4b5563,color:#111827
+```
+
+| Entorno | Nivel de soporte | Detalle |
+| --- | --- | --- |
+| **Gentle Shell Pi** | Completo | Composer, subagentes, permisos, esfuerzo, modelos, perfiles, proveedores, MCP por sesión, sesiones, voz y actualizador del stack. |
+| **Pi puro (`pi`)** | Completo para capacidades base de Pi | Fallback `desktop-feed/v1` automático, composer, adjuntos, transcripción, voz offline, MCP por sesión, sesiones (`pi`), modelos y proveedores standalone. Las pantallas exclusivas de Gentle (`Perfiles`, `Actualizaciones`, `Modo de revisión`) degradan sin romper la UI. |
+| **Voz offline (`F8` / micrófono)** | Integrado | Incluido en `extensions/thiscloud-herdr-voice/`; corre aislado en `pi-voice.slice` bajo Linux systemd y usa `Parakeet CPU` por defecto (`0 MB` VRAM). |
+| **`pi-bridge-cli-agy` (`agy`)** | Opcional y separado | No es requisito. Solo se muestra en Proveedores / Integraciones si `agy` está instalado o el bridge está configurado. |
+
+Consultá el detalle completo en [Arquitectura](docs/architecture.md).
+
+## Usarlo desde un agente
+
+Este repositorio incluye un skill portable en [`skill/thiscloud-mod-herdr/`](skill/thiscloud-mod-herdr/SKILL.md) para que cualquier agente instale, valide y diagnostique el mod siguiendo sus invariantes.
+
+Enlazalo en tu agente preferido:
+
+```bash
+# Claude Code
+ln -s "$PWD/skill/thiscloud-mod-herdr" "$HOME/.claude/skills/thiscloud-mod-herdr"
+
+# Codex CLI
+ln -s "$PWD/skill/thiscloud-mod-herdr" "$HOME/.codex/skills/thiscloud-mod-herdr"
+
+# Directorio estándar multi-agente
+ln -s "$PWD/skill/thiscloud-mod-herdr" "$HOME/.agents/skills/thiscloud-mod-herdr"
+```
+
+Prompt listo para copiar y pegar:
+
+```text
+Usa el skill local en skill/thiscloud-mod-herdr/SKILL.md para instalar Thiscloud Mod Herdr en mi máquina, validar que los mods carguen sin errores con herdr-app check y comprobar si el motor de voz offline requiere ejecutar npm run setup:voice.
+```
+
+## Capacidades y límites
+
+- **Incluye**: composer nativo con avatar animado y rotación multi-agente + contador numérico, historial persistente de prompts, autocompletado `/`/`@`/`!`, adjuntos (`Imagen`, `Audio`, `Video`) con transcripción local `faster-whisper` (CPU/GPU automático), panel lateral (`Archivos`, `Cambios`, `To Do`, `Agentes`, `Estadísticas`, `Integraciones`, `MCP Servers`, `Sesiones`), modales flotantes (`Perfiles`, `Proveedores`, `Uso`, `Configuración`) y dictado offline con onda espectral.
+- **Límites explícitos**:
+  - Solo incluye el tema `rosefall-pink` (no hay selector multi-tema todavía).
+  - La interfaz está escrita en español rioplatense; los archivos de código y tests están en inglés.
+  - Los pesos de modelos ASR (`Parakeet` ~641 MB, `faster-whisper`) no se versionan en Git: se descargan localmente bajo demanda mediante `npm run setup:voice` o al transcribir un adjunto.
+  - El aislamiento por cgroup (`systemd-run --slice=pi-voice.slice`) aplica en Linux con `systemd --user`; en otros entornos el bridge cae limpiamente a ejecución directa de Node.
 
 ## Recorrer el repositorio
 
 | Ruta | Responsabilidad |
 | --- | --- |
-| `mods/` | Mods `thiscloud-*` de Herdr (en incorporación). |
-| `layouts/` | Layout `thiscloud-shell` (en incorporación). |
-| `themes/` | Temas de Herdr con los presets de Thiscloud (en incorporación). |
-| `scripts/` | Política de PR y comprobación de enlaces de la documentación. |
-| `docs/` | Documentación del repositorio y gobierno. |
-| `.github/` | Issues, CI y gobierno del repositorio. |
+| `mods/thiscloud-gentle-panel/` | Composer GPUI, barra lateral derecha, cards, modales flotantes, iconos y lógica de feeds. |
+| `mods/thiscloud-tabs/` | Barra de pestañas y publicación del estado del panel activo hacia las sesiones Pi. |
+| `layouts/` | Layout `thiscloud-herdr.json` para Herdr Desktop. |
+| `themes/` | Tema `rosefall-pink.json`. |
+| `extensions/` | Extensiones Pi: `thiscloud-herdr-tui-sync.js`, `thiscloud-herdr-mcp.js`, `thiscloud-herdr-transcribe/` y `thiscloud-herdr-voice/`. |
+| `scripts/` | Instalador (`install.mjs`), bootstrap de voz (`setup-voice.mjs`), puente de voz (`herdr-voice-bridge.mjs`), actualizador (`herdr-stack-updater.mjs`), checks y 8 suites de tests. |
+| `skill/thiscloud-mod-herdr/` | Skill portable para agentes con referencias de instalación y diagnóstico. |
+| `docs/` | Índice bilingüe, arquitectura detallada y gobierno del repositorio. |
+| `.github/` | Plantillas de issues/PR, política de PR y workflows de CI. |
 
-La [guía de documentación](docs/README.md) indica qué páginas existen. Antes de contribuir, consultá [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md) y el [gobierno del repositorio](docs/governance.md).
+Antes de contribuir revisá [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md) y el [gobierno del repositorio](docs/governance.md).
 
-## Agradecimientos
+## Agradecimientos y licencia
 
-Thiscloud Shell para Herdr se construye sobre trabajo abierto que merece crédito explícito:
+Este proyecto se apoya en trabajo abierto que merece reconocimiento explícito:
 
-- [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) es la base de este mod. Gracias a su creador, [Gentleman Programming](https://github.com/Gentleman-Programming) (Alan Buscaglia), por publicarlo como software abierto.
-- [Herdr](https://herdr.dev) es la aplicación que este mod extiende.
-- Pi, de Mario Zechner, es la base sobre la que se construye Gentle Shell; su licencia MIT original se conserva en [`LICENSE`](LICENSE).
-- Node.js y GitHub Actions hacen posible la cadena verificable de desarrollo y entrega.
+- [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) (Alan Buscaglia / Gentleman Programming) como base original del mod de Herdr.
+- [Herdr](https://herdr.dev) como escritorio terminal GPUI extensible.
+- Pi (Mario Zechner) como motor base de agentes sobre el que operan tanto Pi puro como Gentle Shell.
+- Lucide Icons (ISC), Picovoice PvRecorder (Apache-2.0), k2-fsa `sherpa-onnx` (Apache-2.0), NVIDIA Parakeet TDT (CC-BY-4.0) y `faster-whisper` / `CTranslate2` (MIT).
 
-Las licencias y procedencias aplicables viven junto a cada paquete o recurso. Este agradecimiento no reemplaza sus textos legales.
-
-## Licencia
-
-Este proyecto se distribuye bajo la licencia MIT. Los derechos de autor son «Copyright (c) 2026 Thiscloud» y el aviso original «Copyright (c) 2025 Mario Zechner», que se conserva. Consultá el texto completo en [`LICENSE`](LICENSE) y la procedencia de lo redistribuido en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-## Participar
-
-Las contribuciones son bienvenidas cuando respetan la base de Gentle Shell, la accesibilidad y la evidencia ejecutable. Empezá por un [issue](https://github.com/mdesantis1984/thiscloud-mod-herdr/issues) y seguí el flujo de [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Distribuido bajo licencia **MIT** (`Copyright (c) 2026 Thiscloud` conservando `Copyright (c) 2025 Mario Zechner`). Ver [`LICENSE`](LICENSE) y [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
