@@ -3140,3 +3140,70 @@ test("TMH-30 (T2): stack-updates-model parses live run progress, errors, GitHub 
   assert.match(mainSrc, /herdr-stack-updater\.mjs/);
   assert.match(mainSrc, /parseGitHubCompareNotes\(/);
 });
+
+test("TMH-33: bundled thiscloud-herdr-voice loads cleanly and resolveVoicePluginDir prioritizes ready bundled runtime", async () => {
+  const { parseSetupVoiceArgs, isParakeetModelReady } = await import("./setup-voice.mjs");
+  const bundledDir = path.resolve(import.meta.dirname, "..", "extensions", "thiscloud-herdr-voice");
+  assert.equal(fs.existsSync(path.join(bundledDir, "controller.mjs")), true);
+  assert.equal(fs.existsSync(path.join(bundledDir, "voice_server.py")), true);
+  const bundledMods = loadVoicePluginModules(bundledDir);
+  assert.equal(typeof bundledMods.Controller, "function");
+  assert.equal(typeof bundledMods.FallbackTransport, "function");
+  assert.equal(typeof bundledMods.capture, "function");
+  assert.equal(typeof bundledMods.resolvePvRecorder, "function");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-voice-resolve-"));
+  try {
+    const deployedVoice = path.join(tmp, "deployed-voice");
+    const legacyVoice = path.join(tmp, "legacy-voice-to-text");
+    const agentDir = path.join(tmp, "agent");
+    fs.mkdirSync(deployedVoice, { recursive: true });
+    fs.mkdirSync(legacyVoice, { recursive: true });
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(deployedVoice, "controller.mjs"), "export {};\n");
+    fs.writeFileSync(path.join(legacyVoice, "controller.mjs"), "export {};\n");
+    fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [legacyVoice] }));
+
+    // Neither has pvrecorder -> prefers bundled deployedVoice first
+    assert.equal(
+      resolveVoicePluginDir(agentDir, null, { bundledDirs: [deployedVoice] }),
+      fs.realpathSync(deployedVoice),
+    );
+
+    // Legacy has pvrecorder while bundled does not -> falls back to ready legacy without breaking existing users
+    const legacyPv = path.join(legacyVoice, "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(legacyPv, { recursive: true });
+    fs.writeFileSync(path.join(legacyPv, "package.json"), JSON.stringify({ version: "1.2.9" }));
+    assert.equal(
+      resolveVoicePluginDir(agentDir, null, { bundledDirs: [deployedVoice] }),
+      fs.realpathSync(legacyVoice),
+    );
+
+    // Once bundled has pvrecorder -> prefers bundled over legacy
+    const deployedPv = path.join(deployedVoice, "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(deployedPv, { recursive: true });
+    fs.writeFileSync(path.join(deployedPv, "package.json"), JSON.stringify({ version: "1.2.9" }));
+    assert.equal(
+      resolveVoicePluginDir(agentDir, null, { bundledDirs: [deployedVoice] }),
+      fs.realpathSync(deployedVoice),
+    );
+
+    // setup-voice.mjs arg parsing and model readiness helper
+    const parsed = parseSetupVoiceArgs(
+      ["--dry-run", "--skip-model", "--target", path.join(tmp, "herdr"), "--parakeet-home", path.join(tmp, "pk")],
+      {},
+      tmp,
+    );
+    assert.equal(parsed.dryRun, true);
+    assert.equal(parsed.skipModel, true);
+    assert.equal(isParakeetModelReady(path.join(tmp, "pk")), false);
+    const modelDir = path.join(tmp, "pk", "models", "parakeet-tdt-0.6b-v3-int8");
+    fs.mkdirSync(modelDir, { recursive: true });
+    for (const f of ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]) {
+      fs.writeFileSync(path.join(modelDir, f), "ok");
+    }
+    assert.equal(isParakeetModelReady(path.join(tmp, "pk")), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

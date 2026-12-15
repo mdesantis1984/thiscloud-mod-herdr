@@ -244,3 +244,33 @@ test("TMH-32: install.mjs auto-discovers vanilla Pi (~/.pi/agent) when Gentle Sh
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-33: install.mjs deploys bundled voice runtime preserving node_modules and cleans it on --uninstall", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-voice-"));
+  try {
+    const target = path.join(tmp, "herdr");
+    const agent = path.join(tmp, "agent");
+    fs.mkdirSync(agent, { recursive: true });
+
+    runInstall(["--target", target, "--agent-dir", agent]);
+    const voiceDir = path.join(target, "data", "thiscloud-herdr-voice");
+    assert.equal(fs.existsSync(path.join(voiceDir, "controller.mjs")), true);
+    assert.equal(fs.existsSync(path.join(voiceDir, "voice_server.py")), true);
+
+    // Simulate installed pvrecorder in node_modules and verify reinstall preserves it
+    const pvDir = path.join(voiceDir, "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(pvDir, { recursive: true });
+    fs.writeFileSync(path.join(pvDir, "package.json"), JSON.stringify({ version: "1.2.9" }));
+
+    runInstall(["--target", target, "--agent-dir", agent]);
+    assert.equal(fs.existsSync(path.join(pvDir, "package.json")), true);
+
+    const statusOut = runInstall(["--status", "--target", target, "--agent-dir", agent]);
+    assert.match(statusOut, /voice runtime .*ok \(pvrecorder ready\)/);
+
+    runInstall(["--uninstall", "--target", target, "--agent-dir", agent]);
+    assert.equal(fs.existsSync(voiceDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
