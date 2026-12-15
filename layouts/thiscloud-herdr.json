@@ -2,7 +2,6 @@
   "id": "root",
   "title": "Thiscloud Herdr",
   "theme": "rosefall-pink",
-  "ui_font": "IBM Plex Sans",
   "type": "row",
   "cloned_from": {
     "name": "main",
