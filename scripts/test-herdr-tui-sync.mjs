@@ -1273,6 +1273,8 @@ test("TMH-32: vanilla Pi desktop-feed/v1 fallback writes 0600 snapshot in standa
     const snap = buildVanillaDesktopFeedSnapshot(fakeCtx, fakePi, { agentDir: "/home/tester/.pi/agent", working: true });
     assert.equal(snap.schema, "gentle-shell.desktop-feed/v1");
     assert.equal(snap.source, VANILLA_DESKTOP_FEED_SOURCE);
+    assert.equal(snap.project.cwd, "/workspace/demo");
+    assert.equal(snap.project.name, "demo");
     assert.equal(snap.cost.total, 0.042);
     assert.equal(writeVanillaDesktopFeedSnapshot(tmp, "sess-vanilla-1", snap, { GENTLE_SHELL_HOME: "/home/tester/.gentle-shell" }), false);
 
