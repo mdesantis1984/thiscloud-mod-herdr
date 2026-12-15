@@ -11,6 +11,7 @@ import {
   renderFloatingWindowExpandButton,
   renderFloatingWindowResizeHandles,
 } from "../ui/gentle-window-kit.js";
+import { resolveUiFontScaler } from "./typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -69,6 +70,7 @@ export function renderProfilesModal(
     height = null,
     isExpanded = false,
     isResizing = false,
+    fonts = null,
   },
   t,
   {
@@ -101,6 +103,7 @@ export function renderProfilesModal(
     onClose,
   } = {},
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a8b8";
   const doneColor = resolveDoneColor(t);
   const warnColor = t.working ?? t.ansi3 ?? "#f59e0b";
@@ -134,7 +137,8 @@ export function renderProfilesModal(
   // ── Header ────────────────────────────────────────────────────────
   const header = h_flex()
     .w_full()
-    .h(52)
+    .min_h(52)
+    .py(8)
     .flex_none()
     .px(18)
     .gap(12)
@@ -156,7 +160,7 @@ export function renderProfilesModal(
         )
         .child(
           div()
-            .text_size(15)
+            .text_size(sz(15))
             .font_semibold()
             .text_color(t.foreground)
             .child("Perfiles"),
@@ -164,7 +168,7 @@ export function renderProfilesModal(
         .child(
           div()
             .truncate()
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(t.muted)
             .child("Modelos y esfuerzo por rol (orchestrator y subagentes)"),
         ),
@@ -182,7 +186,7 @@ export function renderProfilesModal(
           .child(div().size(6).rounded(3).bg(doneColor))
           .child(
             div()
-              .text_size(11)
+              .text_size(sz(11))
               .font_medium()
               .text_color(doneColor)
               .child(`Sesión: ${sessionProfileName}`),
@@ -219,7 +223,7 @@ export function renderProfilesModal(
         .justify_center()
         .rounded(7)
         .cursor_pointer()
-        .text_size(16)
+        .text_size(sz(16))
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Cerrar (Esc)")
@@ -263,7 +267,7 @@ export function renderProfilesModal(
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(12.5)
+            .text_size(sz(12.5))
             .font_medium()
             .text_color(isSelected ? accent : t.foreground)
             .child(name),
@@ -308,7 +312,7 @@ export function renderProfilesModal(
         .justify_between()
         .child(
           div()
-            .text_size(10.5)
+            .text_size(sz(10.5))
             .font_semibold()
             .text_color(t.dim)
             .child(`PERFILES (${profileNames.length})`),
@@ -327,7 +331,7 @@ export function renderProfilesModal(
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onStartNew?.(cx))
             .child(div().text_color(accent).child(svg("mods/thiscloud-gentle-panel/icons/plus.svg").size(12)))
-            .child(div().text_size(11).font_medium().text_color(t.foreground).child("Nuevo")),
+            .child(div().text_size(sz(11)).font_medium().text_color(t.foreground).child("Nuevo")),
         ),
     )
     // Inline create/duplicate input bar
@@ -345,7 +349,7 @@ export function renderProfilesModal(
           .border_color(t.border)
           .child(
             div()
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .font_semibold()
               .text_color(accent)
               .child(
@@ -359,7 +363,8 @@ export function renderProfilesModal(
           .child(
             div()
               .w_full()
-              .h(30)
+              .min_h(30)
+              .py(3)
               .px(8)
               .flex()
               .items_center()
@@ -369,8 +374,13 @@ export function renderProfilesModal(
               .bg(t.background)
               .child(
                 nameInputState
-                  ? Input.new(nameInputState).flex_1().h_full().text_size(12).text_color(t.foreground)
-                  : div().text_size(12).text_color(t.dim).child("Nombre del perfil"),
+                  ? Input.new(nameInputState)
+                      .flex_1()
+                      .min_w(0)
+                      .text_size(sz(12))
+                      .text_color(t.foreground)
+                      .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                  : div().text_size(sz(12)).text_color(t.dim).child("Nombre del perfil"),
               ),
           )
           .child(
@@ -385,7 +395,7 @@ export function renderProfilesModal(
                   .py(3)
                   .rounded(6)
                   .cursor_pointer()
-                  .text_size(11)
+                  .text_size(sz(11))
                   .text_color(t.muted)
                   .hover((s) => s.bg(t.hover))
                   .on_mouse_down("left", stopMouseDown)
@@ -400,7 +410,7 @@ export function renderProfilesModal(
                   .rounded(6)
                   .bg(accent)
                   .cursor_pointer()
-                  .text_size(11)
+                  .text_size(sz(11))
                   .font_semibold()
                   .text_color(t.background)
                   .hover((s) => s.opacity(0.9))
@@ -432,7 +442,7 @@ export function renderProfilesModal(
             .bg(dangerTint)
             .child(
               div()
-                .text_size(11)
+                .text_size(sz(11))
                 .font_medium()
                 .text_color(dangerColor)
                 .child(`¿Eliminar "${confirmDeleteName}"?`),
@@ -449,7 +459,7 @@ export function renderProfilesModal(
                     .py(3)
                     .rounded(6)
                     .cursor_pointer()
-                    .text_size(11)
+                    .text_size(sz(11))
                     .text_color(t.foreground)
                     .hover((s) => s.bg(t.hover))
                     .on_mouse_down("left", stopMouseDown)
@@ -464,7 +474,7 @@ export function renderProfilesModal(
                     .rounded(6)
                     .bg(dangerColor)
                     .cursor_pointer()
-                    .text_size(11)
+                    .text_size(sz(11))
                     .font_semibold()
                     .text_color(t.background)
                     .hover((s) => s.opacity(0.9))
@@ -501,7 +511,7 @@ export function renderProfilesModal(
                 )
                 .tooltip("Renombrar perfil seleccionado")
                 .child(div().text_color(t.muted).child(svg("mods/thiscloud-gentle-panel/icons/edit.svg").size(12)))
-                .child(div().text_size(10.5).text_color(activeProfile ? t.foreground : t.dim).child("Renombrar")),
+                .child(div().text_size(sz(10.5)).text_color(activeProfile ? t.foreground : t.dim).child("Renombrar")),
             )
             .child(
               h_flex()
@@ -523,7 +533,7 @@ export function renderProfilesModal(
                 )
                 .tooltip("Duplicar perfil seleccionado")
                 .child(div().text_color(t.muted).child(svg("mods/thiscloud-gentle-panel/icons/copy-content.svg").size(12)))
-                .child(div().text_size(10.5).text_color(activeProfile ? t.foreground : t.dim).child("Duplicar")),
+                .child(div().text_size(sz(10.5)).text_color(activeProfile ? t.foreground : t.dim).child("Duplicar")),
             )
             .child(
               h_flex()
@@ -593,7 +603,7 @@ export function renderProfilesModal(
                 .child(
                   div()
                     .truncate()
-                    .text_size(12.5)
+                    .text_size(sz(12.5))
                     .when(row.isOrchestrator, (el) => el.font_semibold())
                     .text_color(row.isOrchestrator ? accent : t.foreground)
                     .child(row.label),
@@ -624,11 +634,11 @@ export function renderProfilesModal(
                     .flex_1()
                     .min_w(0)
                     .truncate()
-                    .text_size(12)
+                    .text_size(sz(12))
                     .text_color(row.model ? t.foreground : t.dim)
                     .child(row.modelDisplay),
                 )
-                .child(div().text_size(10).text_color(t.dim).child(isEditingModel ? "▴" : "▾")),
+                .child(div().text_size(sz(10)).text_color(t.dim).child(isEditingModel ? "▴" : "▾")),
             )
             // Effort interactive cell
             .child(
@@ -652,12 +662,12 @@ export function renderProfilesModal(
                 .on_click((_e, cx) => onToggleCellEditor?.(row.role, "effort", cx))
                 .child(
                   div()
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .font_medium()
                     .text_color(effortColor)
                     .child(row.thinkingDisplay),
                 )
-                .child(div().text_size(10).text_color(t.dim).child(isEditingEffort ? "▴" : "▾")),
+                .child(div().text_size(sz(10)).text_color(t.dim).child(isEditingEffort ? "▴" : "▾")),
             ),
         )
         // Inline Model selector drawer for this row
@@ -681,7 +691,8 @@ export function renderProfilesModal(
                   .child(
                     h_flex()
                       .flex_1()
-                      .h(28)
+                      .min_h(28)
+                      .py(2)
                       .px(8)
                       .gap(6)
                       .items_center()
@@ -692,8 +703,13 @@ export function renderProfilesModal(
                       .child(div().text_color(t.dim).child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(12)))
                       .child(
                         modelFilterInputState
-                          ? Input.new(modelFilterInputState).flex_1().h_full().text_size(11.5).text_color(t.foreground)
-                          : div().text_size(11.5).text_color(t.dim).child("Filtrar modelos..."),
+                          ? Input.new(modelFilterInputState)
+                              .flex_1()
+                              .min_w(0)
+                              .text_size(sz(11.5))
+                              .text_color(t.foreground)
+                              .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                          : div().text_size(sz(11.5)).text_color(t.dim).child("Filtrar modelos..."),
                       ),
                   )
                   .child(
@@ -704,7 +720,7 @@ export function renderProfilesModal(
                       .rounded(6)
                       .bg(raisedBg)
                       .cursor_pointer()
-                      .text_size(11)
+                      .text_size(sz(11))
                       .text_color(t.muted)
                       .hover((s) => s.bg(t.hover).text_color(t.foreground))
                       .on_mouse_down("left", stopMouseDown)
@@ -720,7 +736,7 @@ export function renderProfilesModal(
                         .rounded(6)
                         .bg(accentTint)
                         .cursor_pointer()
-                        .text_size(11)
+                        .text_size(sz(11))
                         .font_medium()
                         .text_color(accent)
                         .hover((s) => s.opacity(0.9))
@@ -760,13 +776,13 @@ export function renderProfilesModal(
                             .flex_1()
                             .min_w(0)
                             .truncate()
-                            .text_size(11.5)
+                            .text_size(sz(11.5))
                             .when(isCurrent, (el) => el.font_medium())
                             .text_color(isCurrent ? accent : t.foreground)
                             .child(`${m.name}  ·  ${m.qualifiedId}`),
                         )
                         .when(Boolean(m.contextBadge), (el) =>
-                          el.child(div().text_size(10).text_color(t.dim).child(m.contextBadge)),
+                          el.child(div().text_size(sz(10)).text_color(t.dim).child(m.contextBadge)),
                         )
                         .when(isCurrent, (el) =>
                           el.child(div().text_color(accent).child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(12))),
@@ -801,7 +817,7 @@ export function renderProfilesModal(
                     .rounded(7)
                     .cursor_pointer()
                     .bg(isCurrent ? accent : raisedBg)
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .font_medium()
                     .text_color(isCurrent ? t.background : resolveEffortColor(opt.id, t))
                     .hover((s) => s.opacity(0.9))
@@ -820,7 +836,7 @@ export function renderProfilesModal(
                     .rounded(7)
                     .bg(accentTint)
                     .cursor_pointer()
-                    .text_size(11)
+                    .text_size(sz(11))
                     .font_medium()
                     .text_color(accent)
                     .hover((s) => s.opacity(0.9))
@@ -851,7 +867,7 @@ export function renderProfilesModal(
         .border_color(t.border)
         .child(
           div()
-            .text_size(14)
+            .text_size(sz(14))
             .font_semibold()
             .text_color(t.foreground)
             .child(activeProfile || "Sin perfil seleccionado"),
@@ -882,7 +898,7 @@ export function renderProfilesModal(
               .py(2)
               .rounded(6)
               .bg(withAlphaHex(warnColor, "22"))
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .font_medium()
               .text_color(warnColor)
               .child("★ Predeterminado"),
@@ -895,7 +911,7 @@ export function renderProfilesModal(
               .py(2)
               .rounded(6)
               .bg(doneTint)
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .font_medium()
               .text_color(doneColor)
               .child("En esta sesión"),
@@ -905,7 +921,7 @@ export function renderProfilesModal(
         .when(Boolean(workflowCfg), (el) =>
           el.child(
             div()
-              .text_size(11)
+              .text_size(sz(11))
               .text_color(t.dim)
               .child(
                 `${workflowCfg.orchestratorMode || "organic"}${workflowCfg.controlledEngineering ? " · controlled" : ""}`,
@@ -927,14 +943,14 @@ export function renderProfilesModal(
           .border_color(warnColor)
           .child(
             div()
-              .text_size(12)
+              .text_size(sz(12))
               .font_semibold()
               .text_color(warnColor)
               .child(pendingConfirmation.title || "Confirmar aplicación del perfil"),
           )
           .child(
             div()
-              .text_size(11.5)
+              .text_size(sz(11.5))
               .text_color(t.foreground)
               .child(pendingConfirmation.message || "Gentle Shell requiere confirmación para aplicar este perfil."),
           )
@@ -949,7 +965,7 @@ export function renderProfilesModal(
                   .py(4)
                   .rounded(7)
                   .cursor_pointer()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .text_color(t.muted)
                   .hover((s) => s.bg(t.hover))
                   .on_mouse_down("left", stopMouseDown)
@@ -964,7 +980,7 @@ export function renderProfilesModal(
                   .rounded(7)
                   .bg(warnColor)
                   .cursor_pointer()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .font_semibold()
                   .text_color(t.background)
                   .hover((s) => s.opacity(0.9))
@@ -986,9 +1002,9 @@ export function renderProfilesModal(
         .items_center()
         .border_b_1()
         .border_color(t.border)
-        .child(div().w(180).flex_none().text_size(10.5).font_semibold().text_color(t.dim).child("AGENTE"))
-        .child(div().flex_1().text_size(10.5).font_semibold().text_color(t.dim).child("MODELO"))
-        .child(div().w(104).flex_none().text_size(10.5).font_semibold().text_color(t.dim).child("ESFUERZO")),
+        .child(div().w(180).flex_none().text_size(sz(10.5)).font_semibold().text_color(t.dim).child("AGENTE"))
+        .child(div().flex_1().text_size(sz(10.5)).font_semibold().text_color(t.dim).child("MODELO"))
+        .child(div().w(104).flex_none().text_size(sz(10.5)).font_semibold().text_color(t.dim).child("ESFUERZO")),
     )
     .child(
       errorMessage && !doc
@@ -998,8 +1014,8 @@ export function renderProfilesModal(
             .justify_center()
             .p(24)
             .gap(6)
-            .child(div().text_size(13).font_semibold().text_color(dangerColor).child("No se pudo leer profiles.json"))
-            .child(div().text_size(11.5).text_color(t.muted).child(errorMessage))
+            .child(div().text_size(sz(13)).font_semibold().text_color(dangerColor).child("No se pudo leer profiles.json"))
+            .child(div().text_size(sz(11.5)).text_color(t.muted).child(errorMessage))
         : tableScroll,
     );
 
@@ -1014,7 +1030,8 @@ export function renderProfilesModal(
 
   const footer = h_flex()
     .w_full()
-    .h(56)
+    .min_h(56)
+    .py(8)
     .flex_none()
     .px(16)
     .gap(8)
@@ -1031,7 +1048,7 @@ export function renderProfilesModal(
         .border(1)
         .border_color(t.border)
         .cursor_pointer()
-        .text_size(12)
+        .text_size(sz(12))
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Quitar el perfil fijado en esta sesión")
@@ -1046,7 +1063,7 @@ export function renderProfilesModal(
           .py(3)
           .rounded(7)
           .bg(withAlphaHex(warnColor, "22"))
-          .text_size(11)
+          .text_size(sz(11))
           .font_medium()
           .text_color(warnColor)
           .child("Sin guardar"),
@@ -1057,7 +1074,7 @@ export function renderProfilesModal(
         .flex_1()
         .min_w(0)
         .truncate()
-        .text_size(11.5)
+        .text_size(sz(11.5))
         .text_color(footerToneColor)
         .child(statusMessage || (errorMessage ?? "")),
     )
@@ -1076,7 +1093,7 @@ export function renderProfilesModal(
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onSetDefault?.(activeProfile, cx)),
         )
-        .text_size(12)
+        .text_size(sz(12))
         .text_color(activeProfile && activeProfile !== defaultProfileName ? t.foreground : t.dim)
         .child("Predeterminado"),
     )
@@ -1096,7 +1113,7 @@ export function renderProfilesModal(
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onSave?.(cx)),
         )
-        .text_size(12)
+        .text_size(sz(12))
         .font_medium()
         .text_color(isDirty ? accent : t.dim)
         .child(isSaving ? "Guardando…" : "Guardar"),
@@ -1108,7 +1125,7 @@ export function renderProfilesModal(
         .py(6)
         .rounded(8)
         .cursor_pointer()
-        .text_size(12)
+        .text_size(sz(12))
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
@@ -1138,7 +1155,7 @@ export function renderProfilesModal(
         )
         .child(
           div()
-            .text_size(12)
+            .text_size(sz(12))
             .font_semibold()
             .text_color(activeProfile ? t.background : t.dim)
             .child(isApplying ? "Aplicando…" : "Usar en esta sesión"),
@@ -1156,6 +1173,7 @@ export function renderProfilesModal(
     .bg(surfaceBg)
     .shadow_2xl()
     .overflow_hidden()
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .when(Boolean(focusHandle), (el) => el.track_focus(focusHandle))
     .on_key_down((e, cx) => onKeyDown?.(e, cx))
     .when(typeof onResizeMove === "function", (el) => el.on_window_mouse_move((e, cx) => onResizeMove(e, cx)))

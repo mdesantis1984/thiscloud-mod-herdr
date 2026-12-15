@@ -37,6 +37,7 @@ import {
   MONO_FONT_SIZE_LIMITS,
   UI_FONT_SIZE_LIMITS,
   buildFontOptionsCatalog,
+  resolveUiFontScaler,
 } from "./typography-model.js";
 import {
   CUSTOM_THEME_ID,
@@ -58,10 +59,12 @@ function renderSettingsSidebar(
     expandedGroups = {},
     searchQuery = "",
     searchInputState = null,
+    fonts = null,
   },
   t,
   { onToggleGroup, onSelectPage },
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const categories = filterSettingsCategories(searchQuery);
 
   return v_flex()
@@ -91,7 +94,7 @@ function renderSettingsSidebar(
           .bg(t.input ?? t.background)
           .on_mouse_down("left", stopMouseDown)
           .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(13).text_color(t.muted))
-          .child(Input.new(searchInputState).flex_1().min_w(0)),
+          .child(Input.new(searchInputState).flex_1().min_w(0).when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont)).text_size(sz(12.5))),
       ),
     )
     .child(
@@ -128,7 +131,7 @@ function renderSettingsSidebar(
                       .child(svg(group.icon).size(14))
                       .child(
                         div()
-                          .text_size(12.5)
+                          .text_size(sz(12.5))
                           .font_medium()
                           .truncate()
                           .child(group.label),
@@ -159,7 +162,7 @@ function renderSettingsSidebar(
                           .rounded(8)
                           .cursor_pointer()
                           .when(selected, (el) => el.bg(t.selected ?? t.raised))
-                          .text_size(12.5)
+                          .text_size(sz(12.5))
                           .font_medium()
                           .text_color(selected ? t.foreground : t.muted)
                           .hover((s) => s.bg(selected ? (t.selected ?? t.raised) : t.hover).text_color(t.foreground))
@@ -182,6 +185,7 @@ function renderVoiceWaveformPage(
   { onSelectVoiceWaveformStyle },
 ) {
   const activeStyle = normalizeVoiceWaveformStyle(voiceWaveformStyle);
+  const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a1b5";
 
   return v_flex()
@@ -234,14 +238,14 @@ function renderVoiceWaveformPage(
                       .gap(2)
                       .child(
                         div()
-                          .text_size(13.5)
+                          .text_size(sz(13.5))
                           .font_semibold()
                           .text_color(t.foreground)
                           .child(opt.label),
                       )
                       .child(
                         div()
-                          .text_size(12)
+                          .text_size(sz(12))
                           .text_color(t.muted)
                           .child(opt.description),
                       ),
@@ -304,7 +308,8 @@ function renderGentleShellPage({ infoRows = [], healthOk = true }, t, fonts) {
     );
 }
 
-function renderThemePreviewCard(preset, isActive, t, { onSelectTheme }) {
+function renderThemePreviewCard(preset, isActive, t, { onSelectTheme, fonts = null }) {
+  const sz = resolveUiFontScaler(fonts);
   const p = preset.preview;
   return v_flex()
     .id(`settings-theme-card-${preset.id}`)
@@ -384,12 +389,12 @@ function renderThemePreviewCard(preset, isActive, t, { onSelectTheme }) {
             ),
         )
         .when(isActive, (el) =>
-          el.child(div().text_size(10).font_semibold().text_color(t.accent ?? p.accent).child("Activo")),
+          el.child(div().text_size(sz(10)).font_semibold().text_color(t.accent ?? p.accent).child("Activo")),
         ),
     )
     .child(
       div()
-        .text_size(12)
+        .text_size(sz(12))
         .font_semibold()
         .text_color(t.foreground)
         .truncate()
@@ -419,6 +424,7 @@ function renderThemesPage(
     onResetDefaultTheme,
   },
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? "#8ccf7e";
   const dangerColor = t.blocked ?? "#e06c75";
@@ -437,10 +443,10 @@ function renderThemesPage(
         .id(`settings-theme-row-${i}`)
         .w_full()
         .gap(10)
-        .child(renderThemePreviewCard(left, activeThemeId === left.id, t, { onSelectTheme }))
+        .child(renderThemePreviewCard(left, activeThemeId === left.id, t, { onSelectTheme, fonts }))
         .child(
           right
-            ? renderThemePreviewCard(right, activeThemeId === right.id, t, { onSelectTheme })
+            ? renderThemePreviewCard(right, activeThemeId === right.id, t, { onSelectTheme, fonts })
             : div().flex_1(),
         ),
     );
@@ -482,7 +488,7 @@ function renderThemesPage(
                     .bg(t.input ?? t.background)
                     .on_mouse_down("left", stopMouseDown)
                     .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(13).text_color(t.muted))
-                    .child(Input.new(themeSearchInputState).flex_1().min_w(0)),
+                    .child(Input.new(themeSearchInputState).flex_1().min_w(0).when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont)).text_size(sz(12.5))),
                 ),
               )
               .child(
@@ -501,7 +507,7 @@ function renderThemesPage(
                         .border_color(selected ? accent : t.border)
                         .bg(selected ? (t.selected ?? t.raised) : (t.chrome ?? t.background))
                         .cursor_pointer()
-                        .text_size(11.5)
+                        .text_size(sz(11.5))
                         .font_medium()
                         .text_color(selected ? t.foreground : t.muted)
                         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -516,7 +522,7 @@ function renderThemesPage(
               : [
                   div()
                     .py(12)
-                    .text_size(12)
+                    .text_size(sz(12))
                     .text_color(t.muted)
                     .child("No hay temas que coincidan con ese filtro."),
                 ]),
@@ -540,7 +546,7 @@ function renderThemesPage(
               .gap(8)
               .items_center()
               .flex_wrap()
-              .child(div().text_size(11.5).text_color(t.muted).child("Acento en vivo:"))
+              .child(div().text_size(sz(11.5)).text_color(t.muted).child("Acento en vivo:"))
               .children(
                 THEME_ACCENT_SWATCHES.map((sw) =>
                   div()
@@ -573,7 +579,7 @@ function renderThemesPage(
                     .border_color(t.border)
                     .bg(t.input ?? t.background)
                     .on_mouse_down("left", stopMouseDown)
-                    .child(Input.new(themeAccentInputState).flex_1().min_w(0)),
+                    .child(Input.new(themeAccentInputState).flex_1().min_w(0).when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont)).text_size(sz(12.5))),
                 ),
               )
               .child(
@@ -630,7 +636,7 @@ function renderThemesPage(
                     .border(1)
                     .border_color(doneColor)
                     .bg(t.raised ?? t.chrome)
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .text_color(doneColor)
                     .child(themeStatusMsg),
                 ]
@@ -644,7 +650,7 @@ function renderThemesPage(
                     .border(1)
                     .border_color(dangerColor)
                     .bg(t.raised ?? t.chrome)
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .text_color(dangerColor)
                     .child(themeErrorMsg),
                 ]
@@ -1172,10 +1178,11 @@ function renderReviewModeSettingsPage(
   { onRequestReviewToggle, onConfirmReviewToggle, onCancelReviewConfirm },
 ) {
   const vm = reviewModeViewModel;
+  const sz = resolveUiFontScaler(fonts);
   const warnColor = t.working ?? t.ansi3 ?? "#e5c07b";
   const children = [
     div()
-      .text_size(12.5)
+      .text_size(sz(12.5))
       .text_color(t.muted)
       .child(vm?.summary ?? "Consultando estado…"),
     renderGentleActionRow(
@@ -1216,7 +1223,7 @@ function renderReviewModeSettingsPage(
         .bg(t.background ?? t.raised)
         .child(
           div()
-            .text_size(12.5)
+            .text_size(sz(12.5))
             .text_color(t.foreground)
             .child(
               buildReviewConfirmationPrompt(reviewPendingConfirm.scope, reviewPendingConfirm.nextEnabled, {
@@ -1337,6 +1344,7 @@ function resolveToneColor(tone, t) {
 }
 
 function renderRunStepRow(step, t, fonts) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
   const warnColor = t.inProgress ?? t.ansi3 ?? "#e5c07b";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
@@ -1373,7 +1381,7 @@ function renderRunStepRow(step, t, fonts) {
       div()
         .w(14)
         .flex_none()
-        .text_size(12)
+        .text_size(sz(12))
         .font_semibold()
         .text_color(glyphColor)
         .child(glyph),
@@ -1386,7 +1394,7 @@ function renderRunStepRow(step, t, fonts) {
         .child(
           div()
             .truncate()
-            .text_size(12)
+            .text_size(sz(12))
             .when(step.status === "running" || step.status === "failed", (el) => el.font_semibold())
             .text_color(labelColor)
             .child(step.label),
@@ -1395,7 +1403,7 @@ function renderRunStepRow(step, t, fonts) {
           el.child(
             div()
               .truncate()
-              .text_size(11)
+              .text_size(sz(11))
               .text_color(step.status === "failed" ? dangerColor : t.muted)
               .child(step.summary),
           ),
@@ -1405,7 +1413,7 @@ function renderRunStepRow(step, t, fonts) {
       el.child(
         div()
           .flex_none()
-          .text_size(11)
+          .text_size(sz(11))
           .text_color(t.muted)
           .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
           .child(step.durationLabel),
@@ -1421,6 +1429,7 @@ function renderStackUpdateProgressCard(
   { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
 ) {
   const toneColor = resolveToneColor(runVm.tone, t);
+  const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
@@ -1464,7 +1473,7 @@ function renderStackUpdateProgressCard(
             .gap(2)
             .child(
               div()
-                .text_size(13.5)
+                .text_size(sz(13.5))
                 .font_semibold()
                 .text_color(t.foreground)
                 .child(runVm.title),
@@ -1472,7 +1481,7 @@ function renderStackUpdateProgressCard(
             .child(
               div()
                 .truncate()
-                .text_size(12)
+                .text_size(sz(12))
                 .text_color(t.muted)
                 .child(runVm.subtitle),
             ),
@@ -1481,7 +1490,7 @@ function renderStackUpdateProgressCard(
           el.child(
             div()
               .flex_none()
-              .text_size(11.5)
+              .text_size(sz(11.5))
               .text_color(t.muted)
               .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
               .child(runVm.elapsedLabel),
@@ -1566,7 +1575,7 @@ function renderStackUpdateProgressCard(
           .bg(t.background ?? t.chrome)
           .child(
             div()
-              .text_size(12)
+              .text_size(sz(12))
               .font_semibold()
               .text_color(dangerColor)
               .child(
@@ -1585,7 +1594,7 @@ function renderStackUpdateProgressCard(
                     .items_center()
                     .child(
                       div()
-                        .text_size(12)
+                        .text_size(sz(12))
                         .font_semibold()
                         .text_color(t.foreground)
                         .child(`• ${fs.label}`),
@@ -1593,7 +1602,7 @@ function renderStackUpdateProgressCard(
                     .when(typeof fs.exitCode === "number", (row) =>
                       row.child(
                         div()
-                          .text_size(11)
+                          .text_size(sz(11))
                           .text_color(dangerColor)
                           .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
                           .child(`(exit ${fs.exitCode})`),
@@ -1603,7 +1612,7 @@ function renderStackUpdateProgressCard(
                 .when(Boolean(fs.errorSnippet), (col) =>
                   col.child(
                     div()
-                      .text_size(11)
+                      .text_size(sz(11))
                       .text_color(t.muted)
                       .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
                       .child(fs.errorSnippet),
@@ -1628,7 +1637,7 @@ function renderStackUpdateProgressCard(
           .bg(t.surface ?? t.background ?? t.chrome)
           .child(
             div()
-              .text_size(11.5)
+              .text_size(sz(11.5))
               .font_semibold()
               .text_color(t.muted)
               .child("Resumen de versiones (antes → después)"),
@@ -1642,13 +1651,13 @@ function renderStackUpdateProgressCard(
                 .justify_between()
                 .child(
                   div()
-                    .text_size(12)
+                    .text_size(sz(12))
                     .text_color(t.foreground)
                     .child(d.label),
                 )
                 .child(
                   div()
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .text_color(d.changed ? doneColor : t.muted)
                     .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
                     .child(d.changed ? `${d.before} → ${d.after}` : `${d.after} (sin cambios)`),
@@ -1672,7 +1681,7 @@ function renderStackUpdateProgressCard(
           .bg(t.surface ?? t.background ?? t.chrome)
           .child(
             div()
-              .text_size(11.5)
+              .text_size(sz(11.5))
               .font_semibold()
               .text_color(t.muted)
               .child("Extensiones actualizadas"),
@@ -1686,14 +1695,14 @@ function renderStackUpdateProgressCard(
                 .justify_between()
                 .child(
                   div()
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .text_color(t.foreground)
                     .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
                     .child(`${pkg.name} (${pkg.home})`),
                 )
                 .child(
                   div()
-                    .text_size(11.5)
+                    .text_size(sz(11.5))
                     .text_color(doneColor)
                     .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
                     .child(`${pkg.from} → ${pkg.to}`),
@@ -1735,7 +1744,7 @@ function renderStackUpdateProgressCard(
                 div()
                   .flex_1()
                   .min_w(0)
-                  .text_size(11)
+                  .text_size(sz(11))
                   .font_semibold()
                   .text_color(runVm.isRunning ? t.foreground : t.muted)
                   .child(
@@ -1754,7 +1763,7 @@ function renderStackUpdateProgressCard(
                   .border(1)
                   .border_color(followEofActive ? accent : t.border)
                   .bg(followEofActive ? t.selected : (t.background ?? t.chrome))
-                  .text_size(10.5)
+                  .text_size(sz(10.5))
                   .font_semibold()
                   .text_color(followEofActive ? accent : t.muted)
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -1782,7 +1791,7 @@ function renderStackUpdateProgressCard(
                 el.child(
                   div()
                     .w_full()
-                    .text_size(11)
+                    .text_size(sz(11))
                     .text_color(t.dim)
                     .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
                     .child("Esperando salida en vivo de la instalación…"),
@@ -1804,7 +1813,7 @@ function renderStackUpdateProgressCard(
                     return div()
                       .w_full()
                       .min_w(0)
-                      .text_size(11)
+                      .text_size(sz(11))
                       .when(isSection, (tx) => tx.font_semibold())
                       .text_color(lineColor)
                       .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
@@ -1867,6 +1876,7 @@ function renderIntegrationModuleRow(
   t,
   fonts,
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const monoFont = fonts?.monoFont ?? null;
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
@@ -1911,7 +1921,7 @@ function renderIntegrationModuleRow(
             .items_center()
             .child(
               div()
-                .text_size(12.5)
+                .text_size(sz(12.5))
                 .font_semibold()
                 .text_color(t.foreground)
                 .child(title),
@@ -1920,14 +1930,14 @@ function renderIntegrationModuleRow(
         )
         .child(
           div()
-            .text_size(11.5)
+            .text_size(sz(11.5))
             .text_color(t.muted)
             .child(subtitle),
         )
         .when(Boolean(detail), (col) =>
           col.child(
             div()
-              .text_size(11)
+              .text_size(sz(11))
               .text_color(t.dim ?? t.muted)
               .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
               .child(detail),
@@ -1973,6 +1983,7 @@ function renderStackUpdatesPage(
     error: stackUpdatesError,
     runState: stackUpdateRun,
   });
+  const sz = resolveUiFontScaler(fonts);
   const runVm = buildStackUpdateRunViewModel(stackUpdateRun);
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
@@ -2001,7 +2012,7 @@ function renderStackUpdatesPage(
           .border(1)
           .border_color(dangerColor)
           .bg(t.surface ?? t.chrome)
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(dangerColor)
           .child(`No se pudo consultar GitHub: ${vm.error}`),
       ),
@@ -2017,7 +2028,7 @@ function renderStackUpdatesPage(
           .border(1)
           .border_color(doneColor)
           .bg(t.surface ?? t.chrome)
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(doneColor)
           .child(stackUpgradeLaunched),
       ),
@@ -2061,7 +2072,7 @@ function renderStackUpdatesPage(
               )
               .child(
                 div()
-                  .text_size(12)
+                  .text_size(sz(12))
                   .text_color(t.foreground)
                   .child("GitHub limitó la consulta sin sesión (60 req/h por IP). Con GitHub CLI (gh auth login) pasás a 5.000 req/h."),
               ),
@@ -2100,7 +2111,7 @@ function renderStackUpdatesPage(
               .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(15).text_color(accent))
               .child(
                 div()
-                  .text_size(13.5)
+                  .text_size(sz(13.5))
                   .font_semibold()
                   .text_color(t.foreground)
                   .child(vm.headline),
@@ -2108,7 +2119,7 @@ function renderStackUpdatesPage(
           )
           .child(
             div()
-              .text_size(12)
+              .text_size(sz(12))
               .text_color(t.muted)
               .child(vm.description),
           )
@@ -2126,7 +2137,7 @@ function renderStackUpdatesPage(
                 .bg(t.background ?? t.chrome)
                 .child(
                   div()
-                    .text_size(12)
+                    .text_size(sz(12))
                     .text_color(t.foreground)
                     .child(
                       stackUpgradePending.scope === "gentle-shell"
@@ -2232,7 +2243,7 @@ function renderStackUpdatesPage(
               .child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(15).text_color(doneColor))
               .child(
                 div()
-                  .text_size(12.5)
+                  .text_size(sz(12.5))
                   .text_color(t.foreground)
                   .child("Todo el stack (Gentle Shell, Gentle AI y Engram) está actualizado en main."),
               ),
@@ -2279,7 +2290,7 @@ function renderStackUpdatesPage(
               .justify_between()
               .child(
                 div()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .text_color(t.muted)
                   .child("El historial de cambios y notas por versión vive en Novedades y changelog."),
               )
@@ -2330,6 +2341,7 @@ function renderHerdrAndModUpdatesPage(
   },
 ) {
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const sz = resolveUiFontScaler(fonts);
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
   const modInfo = versionInventory?.thiscloudMod ?? null;
   const herdrInfo = versionInventory?.herdr ?? null;
@@ -2359,7 +2371,7 @@ function renderHerdrAndModUpdatesPage(
           .border(1)
           .border_color(dangerColor)
           .bg(t.surface ?? t.chrome)
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(dangerColor)
           .child(stackUpdatesError),
       ),
@@ -2375,7 +2387,7 @@ function renderHerdrAndModUpdatesPage(
           .border(1)
           .border_color(doneColor)
           .bg(t.surface ?? t.chrome)
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(doneColor)
           .child(stackUpgradeLaunched),
       ),
@@ -2391,7 +2403,7 @@ function renderHerdrAndModUpdatesPage(
           .border(1)
           .border_color(doneColor)
           .bg(t.surface ?? t.chrome)
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(doneColor)
           .child(profileActionNotice),
       ),
@@ -2545,6 +2557,7 @@ function renderIntegrationsInstallPage(
   { onLaunchInstallProfile, onSetupVoiceOffline, onLaunchGithubLogin, onVerifyGithubAuth, onGoToUpdates },
 ) {
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const sz = resolveUiFontScaler(fonts);
   const gentleInstalled = Boolean(versionInventory?.gentleShell?.installed);
   const piInstalled = Boolean(versionInventory?.pi?.installed);
   const voiceReady = Boolean(versionInventory?.thiscloudMod?.voiceReady);
@@ -2587,7 +2600,7 @@ function renderIntegrationsInstallPage(
           .border(1)
           .border_color(doneColor)
           .bg(t.surface ?? t.chrome)
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(doneColor)
           .child(noticeText),
       ),
@@ -2770,6 +2783,7 @@ function renderChangelogPage(
     loading: changelogLoading,
     error: changelogError,
   });
+  const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? "#8ccf7e";
   const warnColor = t.working ?? "#e5c07b";
@@ -2830,7 +2844,7 @@ function renderChangelogPage(
               .border_color(active ? accent : t.border)
               .bg(active ? (t.selected ?? t.raised) : (t.chrome ?? t.background))
               .cursor_pointer()
-              .text_size(11.5)
+              .text_size(sz(11.5))
               .font_medium()
               .text_color(active ? t.foreground : t.muted)
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -2862,7 +2876,7 @@ function renderChangelogPage(
             .gap(2)
             .child(
               div()
-                .text_size(12.5)
+                .text_size(sz(12.5))
                 .font_medium()
                 .text_color(t.foreground)
                 .child(
@@ -2875,7 +2889,7 @@ function renderChangelogPage(
             )
             .child(
               div()
-                .text_size(11)
+                .text_size(sz(11))
                 .text_color(t.muted)
                 .child(
                   [
@@ -2959,7 +2973,7 @@ function renderChangelogPage(
           .border(1)
           .border_color(doneColor)
           .bg(t.raised ?? t.chrome)
-          .text_size(11.5)
+          .text_size(sz(11.5))
           .text_color(doneColor)
           .child(githubAuthNotice),
       ),
@@ -2968,7 +2982,7 @@ function renderChangelogPage(
       el.child(
         div()
           .py(18)
-          .text_size(12.5)
+          .text_size(sz(12.5))
           .text_color(t.muted)
           .child(`Consultando novedades oficiales de ${vm.product.label} en GitHub…`),
       ),
@@ -2996,7 +3010,7 @@ function renderChangelogPage(
               )
               .child(
                 div()
-                  .text_size(12.5)
+                  .text_size(sz(12.5))
                   .font_semibold()
                   .text_color(dangerColor)
                   .child(errorObj.title),
@@ -3005,7 +3019,7 @@ function renderChangelogPage(
           .when(Boolean(errorObj.reason), (box) =>
             box.child(
               div()
-                .text_size(12)
+                .text_size(sz(12))
                 .font_medium()
                 .text_color(t.foreground)
                 .child(errorObj.reason),
@@ -3014,7 +3028,7 @@ function renderChangelogPage(
           .when(Boolean(errorObj.explanation), (box) =>
             box.child(
               div()
-                .text_size(11.5)
+                .text_size(sz(11.5))
                 .text_color(t.muted)
                 .child(errorObj.explanation),
             ),
@@ -3060,7 +3074,7 @@ function renderChangelogPage(
                       .bg(t.background ?? t.chrome)
                       .border(1)
                       .border_color(t.border)
-                      .text_size(11)
+                      .text_size(sz(11))
                       .text_color(t.muted)
                       .font_family(monoFont)
                       .child(errorObj.loginCommand || GITHUB_LOGIN_COMMAND),
@@ -3093,14 +3107,14 @@ function renderChangelogPage(
                   .child(
                     div()
                       .font_family(monoFont)
-                      .text_size(20)
+                      .text_size(sz(20))
                       .font_bold()
                       .text_color(t.foreground)
                       .truncate()
                       .child(release.version),
                   )
                   .when(Boolean(release.dateLabel), (el) =>
-                    el.child(div().text_size(11.5).text_color(t.muted).child(release.dateLabel)),
+                    el.child(div().text_size(sz(11.5)).text_color(t.muted).child(release.dateLabel)),
                   )
                   .when(release.mark === "running", (el) =>
                     el.child(renderGentleBadge({ label: "✓ En uso", tone: "done" }, t, fonts)),
@@ -3117,7 +3131,7 @@ function renderChangelogPage(
                   .gap(10)
                   .child(
                     div()
-                      .text_size(14)
+                      .text_size(sz(14))
                       .font_semibold()
                       .text_color(t.foreground)
                       .child(release.title),
@@ -3130,7 +3144,7 @@ function renderChangelogPage(
                         .gap(6)
                         .child(
                           div()
-                            .text_size(12)
+                            .text_size(sz(12))
                             .font_semibold()
                             .text_color(t.muted)
                             .child(mod.label),
@@ -3152,7 +3166,7 @@ function renderChangelogPage(
                                   .border(1)
                                   .border_color(t.border)
                                   .bg(t.chrome ?? t.background)
-                                  .text_size(10)
+                                  .text_size(sz(10))
                                   .font_semibold()
                                   .text_color(kindColor(item.kind))
                                   .child(item.kindLabel),
@@ -3161,7 +3175,7 @@ function renderChangelogPage(
                                 div()
                                   .flex_1()
                                   .min_w(0)
-                                  .text_size(12)
+                                  .text_size(sz(12))
                                   .text_color(t.foreground)
                                   .child(item.text),
                               ),
@@ -3471,6 +3485,7 @@ export function renderSettingsModal(
           expandedGroups: state?.expandedGroups ?? {},
           searchQuery: state?.searchQuery ?? "",
           searchInputState: state?.searchInputState ?? null,
+          fonts,
         },
         t,
         { onToggleGroup, onSelectPage },

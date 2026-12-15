@@ -8,6 +8,7 @@ import {
   resolveParentDir,
   summarizeRepoChanges,
 } from "./diff-parser.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -43,6 +44,7 @@ export function renderDiffInspector({
   treeScroll,
   diffScroll,
   t,
+  fonts = null,
   onSelectFile,
   onToggleDir,
   onSetFilter,
@@ -58,6 +60,10 @@ export function renderDiffInspector({
   onResizeEnd,
   onClose,
 }) {
+  const sz = resolveUiFontScaler(fonts);
+  const monoFont = fonts?.monoFont ?? "monospace";
+  const codeSize = fonts?.monoFontSize ?? sz(12);
+  const codeGutterSize = Math.max(9, codeSize - 1);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -95,7 +101,7 @@ export function renderDiffInspector({
         .py(1)
         .rounded(4)
         .bg(t.selected)
-        .text_size(10.5)
+        .text_size(sz(10.5))
         .font_semibold()
         .text_color(t.accent)
         .flex_none()
@@ -106,7 +112,7 @@ export function renderDiffInspector({
         .flex_1()
         .min_w(0)
         .truncate()
-        .text_size(13)
+        .text_size(sz(13))
         .font_semibold()
         .text_color(t.foreground)
         .tooltip(selectedPath || "")
@@ -119,10 +125,10 @@ export function renderDiffInspector({
           .items_center()
           .flex_none()
           .when(addedCount > 0, (row) =>
-            row.child(div().text_size(11.5).font_semibold().text_color(doneColor).child(`+${addedCount}`)),
+            row.child(div().text_size(sz(11.5)).font_semibold().text_color(doneColor).child(`+${addedCount}`)),
           )
           .when(deletedCount > 0, (row) =>
-            row.child(div().text_size(11.5).font_semibold().text_color(failColor).child(`-${deletedCount}`)),
+            row.child(div().text_size(sz(11.5)).font_semibold().text_color(failColor).child(`-${deletedCount}`)),
           ),
       ),
     )
@@ -142,7 +148,7 @@ export function renderDiffInspector({
             .py(2)
             .rounded(4)
             .cursor_pointer()
-            .text_size(10.5)
+            .text_size(sz(10.5))
             .font_medium()
             .bg(viewMode === "split" ? t.selected : t.background)
             .text_color(viewMode === "split" ? t.foreground : t.muted)
@@ -157,7 +163,7 @@ export function renderDiffInspector({
             .py(2)
             .rounded(4)
             .cursor_pointer()
-            .text_size(10.5)
+            .text_size(sz(10.5))
             .font_medium()
             .bg(viewMode === "unified" ? t.selected : t.background)
             .text_color(viewMode === "unified" ? t.foreground : t.muted)
@@ -247,7 +253,7 @@ export function renderDiffInspector({
       .py(2.5)
       .rounded(5)
       .cursor_pointer()
-      .text_size(10.5)
+      .text_size(sz(10.5))
       .font_medium()
       .bg(active ? t.selected : t.background)
       .text_color(active ? t.foreground : t.muted)
@@ -273,9 +279,9 @@ export function renderDiffInspector({
         .hover((s) => s.bg(t.hover))
         .on_mouse_down("left", stopMouseDown)
         .on_click((_e, cx) => onToggleDir?.(row.key, cx))
-        .child(div().text_size(10).text_color(t.dim).flex_none().child(row.collapsed ? "▸" : "▾"))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(row.label))
-        .child(div().text_size(10).text_color(t.dim).flex_none().child(String(row.fileCount)));
+        .child(div().text_size(sz(10)).text_color(t.dim).flex_none().child(row.collapsed ? "▸" : "▾"))
+        .child(div().flex_1().min_w(0).truncate().text_size(sz(11)).font_medium().text_color(t.muted).child(row.label))
+        .child(div().text_size(sz(10)).text_color(t.dim).flex_none().child(String(row.fileCount)));
     }
 
     const active = row.path === selectedPath;
@@ -296,9 +302,9 @@ export function renderDiffInspector({
       .on_click((_e, cx) => onSelectFile?.(row.path, cx))
       .child(
         div()
-          .w(12)
+          .min_w(12)
           .flex_none()
-          .text_size(10.5)
+          .text_size(sz(10.5))
           .font_semibold()
           .text_color(toneColor(row.tone))
           .child(row.badge),
@@ -308,19 +314,19 @@ export function renderDiffInspector({
           .flex_1()
           .min_w(0)
           .truncate()
-          .text_size(11)
+          .text_size(sz(11))
           .font_medium()
           .text_color(active ? t.foreground : t.muted)
           .child(row.name),
       )
       .when(Boolean(row.addedText), (el) =>
-        el.child(div().text_size(10).text_color(doneColor).flex_none().child(row.addedText)),
+        el.child(div().text_size(sz(10)).text_color(doneColor).flex_none().child(row.addedText)),
       )
       .when(Boolean(row.deletedText), (el) =>
-        el.child(div().text_size(10).text_color(failColor).flex_none().child(row.deletedText)),
+        el.child(div().text_size(sz(10)).text_color(failColor).flex_none().child(row.deletedText)),
       )
       .when(row.isBinaryOrUncounted, (el) =>
-        el.child(div().text_size(10).text_color(t.dim).flex_none().child("bin")),
+        el.child(div().text_size(sz(10)).text_color(t.dim).flex_none().child("bin")),
       );
   };
 
@@ -358,7 +364,7 @@ export function renderDiffInspector({
         .mode("hover")
         .track_scroll(treeScroll)
         .when(flatTree.length === 0, (el) =>
-          el.child(div().p(8).text_size(11).text_color(t.dim).child("Sin archivos en este filtro.")),
+          el.child(div().p(8).text_size(sz(11)).text_color(t.dim).child("Sin archivos en este filtro.")),
         )
         .when(flatTree.length > 0, (el) => el.children(flatTree.map(renderTreeRow))),
     );
@@ -402,7 +408,7 @@ export function renderDiffInspector({
               .border(1)
               .border_color(t.border)
               .cursor_pointer()
-              .text_size(11)
+              .text_size(sz(11))
               .font_semibold()
               .text_color(t.foreground)
               .hover((s) => s.bg(t.hover).text_color(t.accent ?? t.foreground))
@@ -420,7 +426,7 @@ export function renderDiffInspector({
               .py(2)
               .rounded(5)
               .bg(t.selected)
-              .text_size(11)
+              .text_size(sz(11))
               .font_medium()
               .text_color(t.accent ?? t.foreground)
               .flex_none()
@@ -434,7 +440,7 @@ export function renderDiffInspector({
               .py(2)
               .rounded(5)
               .bg(t.chrome)
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .font_medium()
               .text_color(syncLabel === "al día" ? doneColor : t.muted)
               .flex_none()
@@ -452,7 +458,7 @@ export function renderDiffInspector({
               .border(1)
               .border_color(t.border)
               .cursor_pointer()
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .font_semibold()
               .text_color(pr.state === "OPEN" ? doneColor : t.accent ?? t.muted)
               .hover((s) => s.bg(t.hover))
@@ -469,9 +475,9 @@ export function renderDiffInspector({
             .gap(6)
             .items_center()
             .flex_none()
-            .child(div().text_size(10.8).text_color(t.muted).child(`${repoSummary.fileCount} archivos`))
-            .child(div().text_size(10.8).font_semibold().text_color(repoSummary.added > 0 ? doneColor : t.dim).child(`+${repoSummary.added}`))
-            .child(div().text_size(10.8).font_semibold().text_color(repoSummary.deleted > 0 ? failColor : t.dim).child(`-${repoSummary.deleted}`)),
+            .child(div().text_size(sz(10.8)).text_color(t.muted).child(`${repoSummary.fileCount} archivos`))
+            .child(div().text_size(sz(10.8)).font_semibold().text_color(repoSummary.added > 0 ? doneColor : t.dim).child(`+${repoSummary.added}`))
+            .child(div().text_size(sz(10.8)).font_semibold().text_color(repoSummary.deleted > 0 ? failColor : t.dim).child(`-${repoSummary.deleted}`)),
         ),
     )
     .when(Boolean(absFilePath), (el) =>
@@ -491,7 +497,7 @@ export function renderDiffInspector({
               .rounded(4)
               .bg(t.chrome)
               .cursor_pointer()
-              .text_size(10.8)
+              .text_size(sz(10.8))
               .text_color(copiedKind === "absPath" ? doneColor : t.muted)
               .hover((s) => s.bg(t.hover).text_color(copiedKind === "absPath" ? doneColor : t.foreground))
               .tooltip(copiedKind === "absPath" ? "Ubicación absoluta copiada" : `${absFilePath} (clic para copiar ubicación)`)
@@ -507,7 +513,7 @@ export function renderDiffInspector({
                 .py(2)
                 .rounded(4)
                 .cursor_pointer()
-                .text_size(10.5)
+                .text_size(sz(10.5))
                 .font_medium()
                 .text_color(t.muted)
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -526,7 +532,7 @@ export function renderDiffInspector({
                 .py(2)
                 .rounded(4)
                 .cursor_pointer()
-                .text_size(10.5)
+                .text_size(sz(10.5))
                 .font_medium()
                 .text_color(t.accent ?? t.muted)
                 .hover((s) => s.bg(t.hover))
@@ -544,7 +550,7 @@ export function renderDiffInspector({
                 .py(1.5)
                 .rounded(4)
                 .bg(t.selected)
-                .text_size(10.5)
+                .text_size(sz(10.5))
                 .font_medium()
                 .text_color(stageLabel === "untracked" ? t.muted : stageLabel === "deleted" ? failColor : t.accent)
                 .flex_none()
@@ -556,7 +562,7 @@ export function renderDiffInspector({
               div()
                 .max_w(320)
                 .truncate()
-                .text_size(10.5)
+                .text_size(sz(10.5))
                 .text_color(t.dim)
                 .tooltip(`Último commit: ${lastCommit}`)
                 .flex_none()
@@ -574,7 +580,7 @@ export function renderDiffInspector({
         .bg(t.chrome)
         .px(6)
         .py(1.5)
-        .child(div().text_size(11).text_color(t.dim).child(" "));
+        .child(div().font_family(monoFont).text_size(codeSize).text_color(t.dim).child(" "));
     }
     const isDel = cell.kind === "del";
     const isAdd = cell.kind === "add";
@@ -590,21 +596,23 @@ export function renderDiffInspector({
       .items_start()
       .child(
         div()
-          .w(38)
+          .min_w(38)
           .flex_none()
           .px(5)
           .py(1.5)
           .bg(gutterBg)
-          .text_size(10.5)
+          .font_family(monoFont)
+          .text_size(codeGutterSize)
           .text_color(t.dim)
           .child(cell.lineNo !== null && cell.lineNo !== undefined ? String(cell.lineNo) : ""),
       )
       .child(
         div()
-          .w(14)
+          .min_w(14)
           .flex_none()
           .py(1.5)
-          .text_size(11)
+          .font_family(monoFont)
+          .text_size(codeSize)
           .font_semibold()
           .text_color(signColor)
           .child(sign),
@@ -615,7 +623,8 @@ export function renderDiffInspector({
           .min_w(0)
           .pr(6)
           .py(1.5)
-          .text_size(11.2)
+          .font_family(monoFont)
+          .text_size(codeSize)
           .text_color(isDel || isAdd ? t.foreground : t.muted)
           .child(cell.text || " "),
       );
@@ -631,7 +640,8 @@ export function renderDiffInspector({
         .bg(HUNK_BG)
         .border_y(1)
         .border_color(t.border)
-        .text_size(10.8)
+        .font_family(monoFont)
+        .text_size(codeGutterSize)
         .font_medium()
         .text_color(t.accent ?? t.muted)
         .child(row.hunkHeader || "@@");
@@ -656,7 +666,8 @@ export function renderDiffInspector({
         .bg(HUNK_BG)
         .border_y(1)
         .border_color(t.border)
-        .text_size(10.8)
+        .font_family(monoFont)
+        .text_size(codeGutterSize)
         .font_medium()
         .text_color(t.accent ?? t.muted)
         .child(row.text || "@@");
@@ -675,32 +686,35 @@ export function renderDiffInspector({
       .items_start()
       .child(
         div()
-          .w(36)
+          .min_w(36)
           .flex_none()
           .px(4)
           .py(1.5)
           .bg(gutterBg)
-          .text_size(10.5)
+          .font_family(monoFont)
+          .text_size(codeGutterSize)
           .text_color(t.dim)
           .child(row.oldLineNo !== null ? String(row.oldLineNo) : ""),
       )
       .child(
         div()
-          .w(36)
+          .min_w(36)
           .flex_none()
           .px(4)
           .py(1.5)
           .bg(gutterBg)
-          .text_size(10.5)
+          .font_family(monoFont)
+          .text_size(codeGutterSize)
           .text_color(t.dim)
           .child(row.newLineNo !== null ? String(row.newLineNo) : ""),
       )
       .child(
         div()
-          .w(16)
+          .min_w(16)
           .flex_none()
           .py(1.5)
-          .text_size(11)
+          .font_family(monoFont)
+          .text_size(codeSize)
           .font_semibold()
           .text_color(signColor)
           .child(sign),
@@ -711,7 +725,8 @@ export function renderDiffInspector({
           .min_w(0)
           .pr(8)
           .py(1.5)
-          .text_size(11.2)
+          .font_family(monoFont)
+          .text_size(codeSize)
           .text_color(isDel || isAdd ? t.foreground : t.muted)
           .child(row.text || " "),
       );
@@ -739,7 +754,7 @@ export function renderDiffInspector({
               .min_w(0)
               .px(10)
               .py(4)
-              .text_size(10)
+              .text_size(sz(10))
               .font_semibold()
               .text_color(t.dim)
               .child("ANTES (HEAD)"),
@@ -751,7 +766,7 @@ export function renderDiffInspector({
               .min_w(0)
               .px(10)
               .py(4)
-              .text_size(10)
+              .text_size(sz(10))
               .font_semibold()
               .text_color(t.dim)
               .child("DESPUÉS (WORKING TREE)"),
@@ -768,20 +783,20 @@ export function renderDiffInspector({
         .mode("hover")
         .track_scroll(diffScroll)
         .when(Boolean(diffState?.loading), (el) =>
-          el.child(div().p(16).text_size(12).text_color(t.dim).child("Cargando diff del archivo…")),
+          el.child(div().p(16).text_size(sz(12)).text_color(t.dim).child("Cargando diff del archivo…")),
         )
         .when(!diffState?.loading && Boolean(diffState?.error), (el) =>
-          el.child(div().p(16).text_size(12).text_color(failColor).child(diffState.error)),
+          el.child(div().p(16).text_size(sz(12)).text_color(failColor).child(diffState.error)),
         )
         .when(!diffState?.loading && !diffState?.error && Boolean(parsed?.isBinary), (el) =>
           el.child(
             v_flex()
               .p(18)
               .gap(4)
-              .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child("Archivo binario o demasiado grande"))
+              .child(div().text_size(sz(12.5)).font_semibold().text_color(t.foreground).child("Archivo binario o demasiado grande"))
               .child(
                 div()
-                  .text_size(11.5)
+                  .text_size(sz(11.5))
                   .text_color(t.muted)
                   .child(diffState?.notice || "No se puede mostrar un diff de texto línea por línea para este archivo."),
               ),
@@ -791,7 +806,7 @@ export function renderDiffInspector({
           el.child(
             div()
               .p(16)
-              .text_size(12)
+              .text_size(sz(12))
               .text_color(t.dim)
               .child(diffState?.notice || "Sin diferencias de contenido para mostrar en este archivo."),
           ),
@@ -806,7 +821,7 @@ export function renderDiffInspector({
                   .py(8)
                   .border_t(1)
                   .border_color(t.border)
-                  .text_size(11)
+                  .text_size(sz(11))
                   .text_color(t.dim)
                   .child("Vista truncada para mantener fluidez. Usá «Copiar diff» para el parche completo."),
               ),
@@ -827,6 +842,7 @@ export function renderDiffInspector({
     .border_color(isResizing ? (t.accent ?? t.border) : t.border)
     .shadow_2xl()
     .overflow_hidden()
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();
