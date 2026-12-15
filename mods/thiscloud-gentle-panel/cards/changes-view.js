@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildChangesCardModel } from "./changes-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 /**
  * Renders Card 3 (`Changes`) natively in GPUI, fed by Gentle Shell `desktop-feed/v1`:
@@ -12,8 +13,9 @@ import { buildChangesCardModel } from "./changes-model.js";
 export function renderChangesCard(
   snapshot,
   t,
-  { collapsed, showAll, copiedPath, onToggle, onToggleShowAll, onOpenChangesTab, onInspectFile, onCopyFilePath },
+  { fonts = null, collapsed, showAll, copiedPath, onToggle, onToggleShowAll, onOpenChangesTab, onInspectFile, onCopyFilePath },
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const model = buildChangesCardModel(snapshot, { showAll });
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
@@ -38,12 +40,12 @@ export function renderChangesCard(
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
-    .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child(model.title))
+    .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
+    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child(model.title))
     .child(div().flex_1().h(1).mx(4).bg(t.border))
     .child(
       div()
-        .text_size(11)
+        .text_size(sz(11))
         .font_medium()
         .text_color(model.isClean ? doneColor : model.isScanning ? t.dim : activeColor)
         .flex_none()
@@ -68,9 +70,9 @@ export function renderChangesCard(
       .on_click((_e, cx) => onInspectFile?.(file, cx))
       .child(
         div()
-          .w(14)
+          .min_w(14)
           .flex_none()
-          .text_size(11)
+          .text_size(sz(11))
           .font_semibold()
           .text_color(badgeColor)
           .child(file.badge),
@@ -80,18 +82,18 @@ export function renderChangesCard(
           .flex_1()
           .min_w(0)
           .truncate()
-          .text_size(11.5)
+          .text_size(sz(11.5))
           .text_color(t.foreground)
           .child(file.path),
       )
       .when(Boolean(file.addedText), (el) =>
-        el.child(div().text_size(10.5).font_medium().text_color(doneColor).flex_none().child(file.addedText)),
+        el.child(div().text_size(sz(10.5)).font_medium().text_color(doneColor).flex_none().child(file.addedText)),
       )
       .when(Boolean(file.deletedText), (el) =>
-        el.child(div().text_size(10.5).font_medium().text_color(failColor).flex_none().child(file.deletedText)),
+        el.child(div().text_size(sz(10.5)).font_medium().text_color(failColor).flex_none().child(file.deletedText)),
       )
       .when(file.isBinaryOrUncounted, (el) =>
-        el.child(div().text_size(10.5).text_color(t.dim).flex_none().child("bin")),
+        el.child(div().text_size(sz(10.5)).text_color(t.dim).flex_none().child("bin")),
       )
       .child(
         div()
@@ -125,9 +127,9 @@ export function renderChangesCard(
       .rounded(5)
       .items_center()
       .tooltip(wt.root)
-      .child(div().text_size(10.5).text_color(t.accent).flex_none().child("⎇"))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(wt.label))
-      .child(div().text_size(10.5).text_color(t.dim).flex_none().child(wt.filesLabel));
+      .child(div().text_size(sz(10.5)).text_color(t.accent).flex_none().child("⎇"))
+      .child(div().flex_1().min_w(0).truncate().text_size(sz(11)).text_color(t.muted).child(wt.label))
+      .child(div().text_size(sz(10.5)).text_color(t.dim).flex_none().child(wt.filesLabel));
 
   const body = v_flex()
     .w_full()
@@ -144,9 +146,9 @@ export function renderChangesCard(
           .gap(6)
           .items_center()
           .when(model.isClean && Boolean(snapshot), (row) =>
-            row.child(div().text_size(11.5).text_color(doneColor).flex_none().child("✓")),
+            row.child(div().text_size(sz(11.5)).text_color(doneColor).flex_none().child("✓")),
           )
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(model.emptyText))
+          .child(div().flex_1().min_w(0).truncate().text_size(sz(11.5)).text_color(t.dim).child(model.emptyText))
           .when(Boolean(model.branch), (row) =>
             row.child(
               div()
@@ -154,7 +156,7 @@ export function renderChangesCard(
                 .py(1)
                 .rounded(4)
                 .bg(t.chrome)
-                .text_size(10.5)
+                .text_size(sz(10.5))
                 .text_color(t.muted)
                 .flex_none()
                 .child(model.branch),
@@ -178,14 +180,14 @@ export function renderChangesCard(
                 .flex_none()
                 .child(
                   div()
-                    .text_size(12)
+                    .text_size(sz(12))
                     .font_semibold()
                     .text_color(model.hasAdditions ? doneColor : t.muted)
                     .child(model.addedText),
                 )
                 .child(
                   div()
-                    .text_size(12)
+                    .text_size(sz(12))
                     .font_semibold()
                     .text_color(model.hasDeletions ? failColor : t.muted)
                     .child(model.deletedText),
@@ -201,7 +203,7 @@ export function renderChangesCard(
                   .py(1)
                   .rounded(4)
                   .bg(t.chrome)
-                  .text_size(10)
+                  .text_size(sz(10))
                   .text_color(t.muted)
                   .tooltip(model.branch)
                   .child(`⎇ ${model.branch}`),
@@ -216,7 +218,7 @@ export function renderChangesCard(
                   .py(2)
                   .rounded(5)
                   .cursor_pointer()
-                  .text_size(10.8)
+                  .text_size(sz(10.8))
                   .font_medium()
                   .text_color(t.muted)
                   .flex_none()
@@ -240,7 +242,7 @@ export function renderChangesCard(
               .py(3.5)
               .rounded(5)
               .cursor_pointer()
-              .text_size(11)
+              .text_size(sz(11))
               .font_medium()
               .text_color(t.accent ?? t.muted)
               .hover((s) => s.bg(t.hover))
@@ -253,7 +255,7 @@ export function renderChangesCard(
           box.child(
             div()
               .px(6)
-              .text_size(10.5)
+              .text_size(sz(10.5))
               .text_color(t.dim)
               .child("Lista recortada al límite de 200 archivos del snapshot."),
           ),
@@ -271,7 +273,7 @@ export function renderChangesCard(
           .child(
             div()
               .px(4)
-              .text_size(10)
+              .text_size(sz(10))
               .font_semibold()
               .text_color(t.dim)
               .child("WORKTREES"),
@@ -282,6 +284,7 @@ export function renderChangesCard(
 
   return v_flex()
     .id("card-changes")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .rounded(10)
     .border(1)

@@ -7,12 +7,14 @@ import {
   filterAndSortSessions,
   formatSessionsCountBadge,
 } from "./sessions-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
 }
 
-function renderRenameBar({ renamingSession, renameInput, renameError, doneColor, failColor, t, onConfirmRename, onCancelRename }) {
+function renderRenameBar({ renamingSession, renameInput, renameError, doneColor, failColor, t, fonts = null, sz, onConfirmRename, onCancelRename }) {
+  const scale = sz ?? resolveUiFontScaler(fonts);
   return v_flex()
     .id("sessions-rename-box")
     .w_full()
@@ -31,7 +33,7 @@ function renderRenameBar({ renamingSession, renameInput, renameError, doneColor,
         onCancelRename?.(cx);
       }
     })
-    .child(div().text_size(10.5).font_semibold().text_color(t.muted).child(`Renombrar sesión (${renamingSession.shortId})`))
+    .child(div().text_size(scale(10.5)).font_semibold().text_color(t.muted).child(`Renombrar sesión (${renamingSession.shortId})`))
     .child(
       h_flex()
         .w_full()
@@ -41,7 +43,7 @@ function renderRenameBar({ renamingSession, renameInput, renameError, doneColor,
           div()
             .flex_1()
             .min_w(0)
-            .h(26)
+            .h(Math.max(26, Math.round(scale(11.4) + 15)))
             .px(7)
             .flex()
             .items_center()
@@ -50,7 +52,15 @@ function renderRenameBar({ renamingSession, renameInput, renameError, doneColor,
             .border_color(t.border)
             .bg(t.background)
             .on_mouse_down("left", stopMouseDown)
-            .child(Input.new(renameInput).flex_1().min_w(0).h_full().text_size(11.4).text_color(t.foreground)),
+            .child(
+              Input.new(renameInput)
+                .flex_1()
+                .min_w(0)
+                .h_full()
+                .text_size(scale(11.4))
+                .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                .text_color(t.foreground),
+            ),
         )
         .child(
           div()
@@ -60,7 +70,7 @@ function renderRenameBar({ renamingSession, renameInput, renameError, doneColor,
             .rounded(5)
             .bg(t.selected)
             .cursor_pointer()
-            .text_size(10.8)
+            .text_size(scale(10.8))
             .font_semibold()
             .text_color(doneColor)
             .on_mouse_down("left", stopMouseDown)
@@ -74,7 +84,7 @@ function renderRenameBar({ renamingSession, renameInput, renameError, doneColor,
             .py(3.5)
             .rounded(5)
             .cursor_pointer()
-            .text_size(10.8)
+            .text_size(scale(10.8))
             .text_color(t.muted)
             .hover((s) => s.bg(t.hover))
             .on_mouse_down("left", stopMouseDown)
@@ -83,11 +93,12 @@ function renderRenameBar({ renamingSession, renameInput, renameError, doneColor,
         ),
     )
     .when(Boolean(renameError), (errBox) =>
-      errBox.child(div().text_size(10.4).text_color(failColor).child(renameError)),
+      errBox.child(div().text_size(scale(10.4)).text_color(failColor).child(renameError)),
     );
 }
 
-function renderTrashConfirmBar({ confirmingTrash, failColor, t, onConfirmTrash, onCancelTrash }) {
+function renderTrashConfirmBar({ confirmingTrash, failColor, t, sz, onConfirmTrash, onCancelTrash }) {
+  const scale = sz ?? resolveUiFontScaler(null);
   return v_flex()
     .id("sessions-trash-confirm")
     .w_full()
@@ -99,7 +110,7 @@ function renderTrashConfirmBar({ confirmingTrash, failColor, t, onConfirmTrash, 
     .bg(t.chrome)
     .child(
       div()
-        .text_size(11)
+        .text_size(scale(11))
         .font_semibold()
         .text_color(failColor)
         .child(`¿Mover «${confirmingTrash.displayTitle}» a la papelera?`),
@@ -109,7 +120,7 @@ function renderTrashConfirmBar({ confirmingTrash, failColor, t, onConfirmTrash, 
         .w_full()
         .gap(6)
         .items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(10.2).text_color(t.dim).child("Se mueve el archivo .jsonl a la papelera del sistema (recuperable)."))
+        .child(div().flex_1().min_w(0).truncate().text_size(scale(10.2)).text_color(t.dim).child("Se mueve el archivo .jsonl a la papelera del sistema (recuperable)."))
         .child(
           div()
             .id("sessions-trash-yes")
@@ -118,7 +129,7 @@ function renderTrashConfirmBar({ confirmingTrash, failColor, t, onConfirmTrash, 
             .rounded(5)
             .bg(t.selected)
             .cursor_pointer()
-            .text_size(10.5)
+            .text_size(scale(10.5))
             .font_semibold()
             .text_color(failColor)
             .hover((s) => s.bg(t.hover))
@@ -133,7 +144,7 @@ function renderTrashConfirmBar({ confirmingTrash, failColor, t, onConfirmTrash, 
             .py(3)
             .rounded(5)
             .cursor_pointer()
-            .text_size(10.5)
+            .text_size(scale(10.5))
             .text_color(t.muted)
             .hover((s) => s.bg(t.hover))
             .on_mouse_down("left", stopMouseDown)
@@ -155,11 +166,13 @@ function renderSessionItem({
   activeColor,
   failColor,
   t,
+  sz,
   onResumeSession,
   onStartRename,
   onRequestTrash,
   onOpenSessionMenu,
 }) {
+  const scale = sz ?? resolveUiFontScaler(null);
   const trashCheck = canTrashSession(sess, liveSessionIds);
   const isLive = !trashCheck.allowed;
   const isCopied = copiedId === sess.id;
@@ -234,7 +247,7 @@ function renderSessionItem({
                 .flex_1()
                 .min_w(0)
                 .truncate()
-                .text_size(compact ? 11.3 : 12.2)
+                .text_size(scale(compact ? 11.3 : 12.2))
                 .font_medium()
                 .text_color(isCopied ? doneColor : t.foreground)
                 .child(sess.displayTitle),
@@ -246,7 +259,7 @@ function renderSessionItem({
                   .py(0.5)
                   .rounded(4)
                   .bg(t.selected)
-                  .text_size(9.5)
+                  .text_size(scale(9.5, 7.5))
                   .font_semibold()
                   .text_color(doneColor)
                   .flex_none()
@@ -260,7 +273,7 @@ function renderSessionItem({
                   .py(0.5)
                   .rounded(4)
                   .bg(t.chrome)
-                  .text_size(9.5)
+                  .text_size(scale(9.5, 7.5))
                   .text_color(t.muted)
                   .flex_none()
                   .child(sess.projectLabel),
@@ -272,7 +285,7 @@ function renderSessionItem({
             div()
               .w_full()
               .truncate()
-              .text_size(compact ? 10.2 : 10.8)
+              .text_size(scale(compact ? 10.2 : 10.8))
               .text_color(t.dim)
               .child(subtitle),
           ),
@@ -281,7 +294,7 @@ function renderSessionItem({
     .when(Boolean(rightMeta), (el) =>
       el.child(
         div()
-          .text_size(compact ? 9.8 : 10.8)
+          .text_size(scale(compact ? 9.8 : 10.8, 7.5))
           .text_color(t.muted)
           .flex_none()
           .child(rightMeta),
@@ -345,6 +358,7 @@ function renderSessionItem({
  * Renders Card 8 (`Sessions`) inside the `Gentle Shell` right panel.
  */
 export function renderSessionsCard({
+  fonts = null,
   sessions,
   hasMore,
   activeSessionId,
@@ -378,6 +392,7 @@ export function renderSessionsCard({
   onCancelTrash,
   onOpenSessionMenu,
 }) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -418,8 +433,8 @@ export function renderSessionsCard({
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
-    .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child("Sessions"))
+    .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
+    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child("Sessions"))
     .child(div().flex_1().h(1).mx(4).bg(t.border))
     .child(
       div()
@@ -427,7 +442,7 @@ export function renderSessionsCard({
         .py(0.5)
         .rounded(4)
         .bg(t.chrome)
-        .text_size(10.2)
+        .text_size(sz(10.2))
         .font_medium()
         .text_color(t.muted)
         .flex_none()
@@ -438,14 +453,14 @@ export function renderSessionsCard({
     .child(
       div()
         .id("sessions-refresh")
-        .size(21)
+        .size(Math.max(21, Math.round(sz(11) + 10)))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(5)
         .cursor_pointer()
-        .text_size(11)
+        .text_size(sz(11))
         .font_medium()
         .text_color(loading ? activeColor : t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -466,7 +481,7 @@ export function renderSessionsCard({
       .py(2)
       .rounded(5)
       .cursor_pointer()
-      .text_size(10.2)
+      .text_size(sz(10.2))
       .font_medium()
       .bg(active ? t.selected : t.chrome)
       .text_color(active ? t.foreground : t.muted)
@@ -493,7 +508,7 @@ export function renderSessionsCard({
             .id("sessions-search-box")
             .flex_1()
             .min_w(0)
-            .h(27)
+            .h(Math.max(27, Math.round(sz(11.2) + 16)))
             .px(7)
             .gap(5)
             .items_center()
@@ -504,7 +519,15 @@ export function renderSessionsCard({
             .cursor_text()
             .on_mouse_down("left", stopMouseDown)
             .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(15).flex_none().text_color(t.dim))
-            .child(Input.new(searchInput).flex_1().min_w(0).h_full().text_size(11.2).text_color(t.foreground))
+            .child(
+              Input.new(searchInput)
+                .flex_1()
+                .min_w(0)
+                .h_full()
+                .text_size(sz(11.2))
+                .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                .text_color(t.foreground),
+            )
             .when(Boolean(searchQuery), (box) =>
               box.child(
                 div()
@@ -536,6 +559,8 @@ export function renderSessionsCard({
           doneColor,
           failColor,
           t,
+          fonts,
+          sz,
           onConfirmRename,
           onCancelRename,
         }),
@@ -547,13 +572,14 @@ export function renderSessionsCard({
           confirmingTrash,
           failColor,
           t,
+          sz,
           onConfirmTrash,
           onCancelTrash,
         }),
       ),
     )
     .when(Boolean(error), (box) =>
-      box.child(div().px(4).py(2).text_size(10.8).text_color(failColor).child(error)),
+      box.child(div().px(4).py(2).text_size(sz(10.8)).text_color(failColor).child(error)),
     )
     .child(
       v_flex()
@@ -567,14 +593,14 @@ export function renderSessionsCard({
         .mode("hover")
         .track_scroll(listScroll)
         .when(loading && rows.length === 0, (list) =>
-          list.child(div().px(4).py(6).text_size(11.2).text_color(t.dim).child("Cargando sesiones…")),
+          list.child(div().px(4).py(6).text_size(sz(11.2)).text_color(t.dim).child("Cargando sesiones…")),
         )
         .when(!loading && rows.length === 0, (list) =>
           list.child(
             div()
               .px(4)
               .py(6)
-              .text_size(11.2)
+              .text_size(sz(11.2))
               .text_color(t.dim)
               .child(searchQuery ? "Sin sesiones que coincidan con la búsqueda." : "No hay sesiones guardadas en este proyecto."),
           ),
@@ -594,6 +620,7 @@ export function renderSessionsCard({
                 activeColor,
                 failColor,
                 t,
+                sz,
                 onResumeSession,
                 onStartRename,
                 onRequestTrash,
@@ -606,6 +633,7 @@ export function renderSessionsCard({
 
   return v_flex()
     .id("card-sessions")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .when(fullHeight, (el) => el.flex_1().min_h(0))
     .when(!fullHeight, (el) => el.rounded(10).border(1).border_color(t.border))
@@ -642,6 +670,7 @@ export function renderSessionsModal({
   focusHandle,
   listScroll,
   t,
+  fonts = null,
   onSetScope,
   onRefresh,
   onClearSearch,
@@ -661,6 +690,7 @@ export function renderSessionsModal({
   onResizeEnd,
   onClose,
 }) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -683,9 +713,9 @@ export function renderSessionsModal({
     .bg(t.chrome)
     .cursor_grab()
     .child(svg("mods/thiscloud-gentle-panel/icons/files/folder.svg").size(18).flex_none().text_color(t.accent ?? t.foreground))
-    .child(div().text_size(14).font_semibold().text_color(t.foreground).flex_none().child("Sesiones"))
+    .child(div().text_size(sz(14)).font_semibold().text_color(t.foreground).flex_none().child("Sesiones"))
     .when(Boolean(cwd), (el) =>
-      el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(cwd).child(cwd)),
+      el.child(div().flex_1().min_w(0).truncate().text_size(sz(11.5)).text_color(t.dim).tooltip(cwd).child(cwd)),
     )
     .when(!cwd, (el) => el.child(div().flex_1()))
     .child(
@@ -696,7 +726,7 @@ export function renderSessionsModal({
         .bg(t.background)
         .border(1)
         .border_color(t.border)
-        .text_size(11)
+        .text_size(sz(11))
         .font_medium()
         .text_color(t.muted)
         .flex_none()
@@ -755,7 +785,7 @@ export function renderSessionsModal({
       .on_mouse_down("left", stopMouseDown)
       .on_click((_e, cx) => onSetScope?.(id, cx))
       .child(svg(iconPath).size(16).flex_none())
-      .child(div().text_size(11.5).font_medium().child(label));
+      .child(div().text_size(sz(11.5)).font_medium().child(label));
   };
 
   const toolbar = h_flex()
@@ -770,7 +800,7 @@ export function renderSessionsModal({
         .id("sessions-modal-search")
         .flex_1()
         .min_w(0)
-        .h(32)
+        .h(Math.max(32, Math.round(sz(12) + 20)))
         .px(10)
         .gap(7)
         .items_center()
@@ -780,7 +810,15 @@ export function renderSessionsModal({
         .bg(t.chrome)
         .cursor_text()
         .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(16).flex_none().text_color(t.dim))
-        .child(Input.new(searchInput).flex_1().min_w(0).h_full().text_size(12).text_color(t.foreground))
+        .child(
+          Input.new(searchInput)
+            .flex_1()
+            .min_w(0)
+            .h_full()
+            .text_size(sz(12))
+            .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+            .text_color(t.foreground),
+        )
         .when(Boolean(searchQuery), (box) =>
           box.child(
             div()
@@ -805,7 +843,7 @@ export function renderSessionsModal({
     .child(
       div()
         .id("sessions-modal-refresh")
-        .size(30)
+        .size(Math.max(30, Math.round(sz(13) + 17)))
         .flex_none()
         .flex()
         .items_center()
@@ -815,7 +853,7 @@ export function renderSessionsModal({
         .border_color(t.border)
         .bg(t.chrome)
         .cursor_pointer()
-        .text_size(13)
+        .text_size(sz(13))
         .text_color(loading ? activeColor : t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Actualizar sesiones")
@@ -840,8 +878,8 @@ export function renderSessionsModal({
         .gap(10)
         .items_center()
         .flex_1()
-        .child(div().text_size(10.8).text_color(t.dim).child("↵ abrir la primera coincidencia"))
-        .child(div().text_size(10.8).text_color(t.dim).child("esc cerrar")),
+        .child(div().text_size(sz(10.8)).text_color(t.dim).child("↵ abrir la primera coincidencia"))
+        .child(div().text_size(sz(10.8)).text_color(t.dim).child("esc cerrar")),
     )
     .child(
       h_flex()
@@ -860,11 +898,12 @@ export function renderSessionsModal({
         .on_mouse_down("left", stopMouseDown)
         .on_click((_e, cx) => onNewSession?.(cx))
         .child(svg("mods/thiscloud-gentle-panel/icons/plus.svg").size(16).flex_none())
-        .child(div().text_size(11.8).font_semibold().child("Nueva sesión")),
+        .child(div().text_size(sz(11.8)).font_semibold().child("Nueva sesión")),
     );
 
   return v_flex()
     .id("sessions-modal-window")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .relative()
     .track_focus(focusHandle)
     .w(width)
@@ -899,7 +938,7 @@ export function renderSessionsModal({
         .child(
           div()
             .px(4)
-            .text_size(10.2)
+            .text_size(sz(10.2))
             .font_semibold()
             .text_color(t.dim)
             .child(scope === "project" ? "ESTE PROYECTO" : "TODOS LOS PROYECTOS"),
@@ -913,6 +952,8 @@ export function renderSessionsModal({
               doneColor,
               failColor,
               t,
+              fonts,
+              sz,
               onConfirmRename,
               onCancelRename,
             }),
@@ -924,13 +965,14 @@ export function renderSessionsModal({
               confirmingTrash,
               failColor,
               t,
+              sz,
               onConfirmTrash,
               onCancelTrash,
             }),
           ),
         )
         .when(Boolean(error), (box) =>
-          box.child(div().px(4).py(2).text_size(11).text_color(failColor).child(error)),
+          box.child(div().px(4).py(2).text_size(sz(11)).text_color(failColor).child(error)),
         )
         .child(
           v_flex()
@@ -943,13 +985,13 @@ export function renderSessionsModal({
             .mode("hover")
             .track_scroll(listScroll)
             .when(loading && rows.length === 0, (list) =>
-              list.child(div().p(12).text_size(12).text_color(t.dim).child("Cargando sesiones…")),
+              list.child(div().p(12).text_size(sz(12)).text_color(t.dim).child("Cargando sesiones…")),
             )
             .when(!loading && rows.length === 0, (list) =>
               list.child(
                 div()
                   .p(12)
-                  .text_size(12)
+                  .text_size(sz(12))
                   .text_color(t.dim)
                   .child(searchQuery ? "Sin sesiones que coincidan con la búsqueda." : "No hay sesiones guardadas."),
               ),
@@ -970,6 +1012,7 @@ export function renderSessionsModal({
                       activeColor,
                       failColor,
                       t,
+                      sz,
                       onResumeSession,
                       onStartRename,
                       onRequestTrash,
@@ -990,7 +1033,7 @@ export function renderSessionsModal({
                       .flex()
                       .items_center()
                       .justify_center()
-                      .text_size(11.2)
+                      .text_size(sz(11.2))
                       .font_medium()
                       .text_color(t.accent ?? t.muted)
                       .hover((s) => s.bg(t.hover))

@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { buildTodoContentCopyText, buildTodosCardModel, resolveDoneColor } from "./todos-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 /**
  * Renders Card 1 (`To Do`) natively in GPUI:
@@ -10,7 +11,8 @@ import { buildTodoContentCopyText, buildTodosCardModel, resolveDoneColor } from 
  *       └ live progress note
  *     ○ Pending task
  */
-export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFile, projectLabel, onToggle, onCopy }) {
+export function renderTodosCard(snapshot, t, { fonts = null, collapsed, copiedKind, oddTaskFile, projectLabel, onToggle, onCopy }) {
+  const sz = resolveUiFontScaler(fonts);
   const model = buildTodosCardModel(snapshot, { oddTaskFile });
   const activeColor = t.accent ?? "#e05697";
   const doneColor = resolveDoneColor(t);
@@ -57,10 +59,10 @@ export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFil
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
-    .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child(model.title))
+    .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
+    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child(model.title))
     .child(div().flex_1().h(1).mx(4).bg(t.border))
-    .child(div().text_size(11.5).font_medium().text_color(t.foreground).flex_none().mr(2).child(model.counterText))
+    .child(div().text_size(sz(11.5)).font_medium().text_color(t.foreground).flex_none().mr(2).child(model.counterText))
     .child(
       actionButton({
         id: "todo-copy-url",
@@ -95,8 +97,8 @@ export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFil
             .w_full()
             .gap(6)
             .items_start()
-            .child(div().text_size(12).text_color(highlightColor).flex_none().child(item.glyph))
-            .child(div().flex_1().min_w(0).text_size(12.2).font_medium().text_color(highlightColor).child(item.title)),
+            .child(div().text_size(sz(12)).text_color(highlightColor).flex_none().child(item.glyph))
+            .child(div().flex_1().min_w(0).text_size(sz(12.2)).font_medium().text_color(highlightColor).child(item.title)),
         )
         .when(Boolean(item.note), (el) =>
           el.child(
@@ -105,8 +107,8 @@ export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFil
               .pl(14)
               .gap(5)
               .items_start()
-              .child(div().text_size(11.5).text_color(t.dim).flex_none().child("└"))
-              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(item.note)),
+              .child(div().text_size(sz(11.5)).text_color(t.dim).flex_none().child("└"))
+              .child(div().flex_1().min_w(0).text_size(sz(11.5)).text_color(t.muted).child(item.note)),
           ),
         );
     }
@@ -118,13 +120,13 @@ export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFil
         .gap(6)
         .py(1.5)
         .items_center()
-        .child(div().text_size(12).font_semibold().text_color(doneColor).flex_none().child(item.glyph))
+        .child(div().text_size(sz(12)).font_semibold().text_color(doneColor).flex_none().child(item.glyph))
         .child(
           div()
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(12)
+            .text_size(sz(12))
             .text_color(doneColor)
             .child(item.title),
         );
@@ -136,13 +138,13 @@ export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFil
       .gap(6)
       .py(1.5)
       .items_center()
-      .child(div().text_size(11.5).text_color(t.dim).flex_none().child(item.glyph))
+      .child(div().text_size(sz(11.5)).text_color(t.dim).flex_none().child(item.glyph))
       .child(
         div()
           .flex_1()
           .min_w(0)
           .truncate()
-          .text_size(12)
+          .text_size(sz(12))
           .text_color(item.isCancelled ? t.dim : t.muted)
           .child(item.title),
       );
@@ -155,15 +157,16 @@ export function renderTodosCard(snapshot, t, { collapsed, copiedKind, oddTaskFil
     .pb(9)
     .gap(3)
     .when(model.items.length === 0, (el) =>
-      el.child(div().text_size(11.5).text_color(t.dim).py(2).child(model.emptyText)),
+      el.child(div().text_size(sz(11.5)).text_color(t.dim).py(2).child(model.emptyText)),
     )
     .when(model.items.length > 0, (el) => el.children(model.items.map(renderItem)))
     .when(model.truncated, (el) =>
-      el.child(div().text_size(10.5).text_color(t.dim).pt(2).child("… list truncated")),
+      el.child(div().text_size(sz(10.5)).text_color(t.dim).pt(2).child("… list truncated")),
     );
 
   return v_flex()
     .id("card-todos")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .rounded(8)
     .border(1)

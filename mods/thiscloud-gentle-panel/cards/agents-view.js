@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildAgentsCardModel } from "./agents-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 /**
  * Renders Card 2 (`Agents`) natively in GPUI, showing Gentle Shell subagents (`desktop-feed/v1`)
@@ -11,8 +12,9 @@ export function renderAgentsCard(
   snapshot,
   companion,
   t,
-  { collapsed, cancellingIds, liveStepsById, historicalTasks, homeDir, onToggle, onCancelAgent, onInspectAgent },
+  { fonts = null, collapsed, cancellingIds, liveStepsById, historicalTasks, homeDir, onToggle, onCancelAgent, onInspectAgent },
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const model = buildAgentsCardModel(snapshot, companion, { liveStepsById, historicalTasks, homeDir });
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
@@ -29,12 +31,12 @@ export function renderAgentsCard(
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
-    .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child(model.title))
+    .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
+    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child(model.title))
     .child(div().flex_1().h(1).mx(4).bg(t.border))
     .child(
       div()
-        .text_size(11)
+        .text_size(sz(11))
         .font_medium()
         .text_color(model.isActive ? activeColor : t.muted)
         .flex_none()
@@ -70,13 +72,13 @@ export function renderAgentsCard(
           .w_full()
           .gap(6)
           .items_center()
-          .child(div().text_size(11.5).font_semibold().text_color(rowColor).flex_none().child(agent.glyph))
+          .child(div().text_size(sz(11.5)).font_semibold().text_color(rowColor).flex_none().child(agent.glyph))
           .child(
             div()
               .flex_1()
               .min_w(0)
               .truncate()
-              .text_size(12)
+              .text_size(sz(12))
               .when(agent.isRunning, (el) => el.font_medium())
               .text_color(agent.isRunning || agent.isCompleted ? rowColor : agent.isFailed ? failColor : t.muted)
               .child(agent.name),
@@ -88,7 +90,7 @@ export function renderAgentsCard(
                 .py(0.5)
                 .rounded(4)
                 .bg(t.selected)
-                .text_size(9.5)
+                .text_size(sz(9.5, 7.5))
                 .font_medium()
                 .text_color(t.accent)
                 .flex_none()
@@ -96,7 +98,7 @@ export function renderAgentsCard(
             ),
           )
           .when(Boolean(agent.spendText), (el) =>
-            el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(agent.spendText)),
+            el.child(div().text_size(sz(10.5)).text_color(t.dim).flex_none().child(agent.spendText)),
           )
           .when(agent.canCancel, (el) =>
             el.child(
@@ -125,7 +127,7 @@ export function renderAgentsCard(
                 .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(16)),
             ),
           )
-          .child(div().text_size(11).text_color(t.dim).flex_none().child("›")),
+          .child(div().text_size(sz(11)).text_color(t.dim).flex_none().child("›")),
       )
       .when(Boolean(agent.step || agent.metaText), (el) =>
         el.child(
@@ -135,10 +137,10 @@ export function renderAgentsCard(
             .gap(6)
             .items_center()
             .when(Boolean(agent.step), (row) =>
-              row.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(agent.step)),
+              row.child(div().flex_1().min_w(0).truncate().text_size(sz(11)).text_color(t.muted).child(agent.step)),
             )
             .when(Boolean(agent.metaText), (row) =>
-              row.child(div().text_size(10.5).text_color(t.dim).flex_none().child(agent.metaText)),
+              row.child(div().text_size(sz(10.5)).text_color(t.dim).flex_none().child(agent.metaText)),
             ),
         ),
       );
@@ -157,9 +159,9 @@ export function renderAgentsCard(
           .w_full()
           .gap(6)
           .items_center()
-          .child(div().text_size(10.5).font_semibold().text_color(t.accent).child("agy-cli live"))
+          .child(div().text_size(sz(10.5)).font_semibold().text_color(t.accent).child("agy-cli live"))
           .when(model.bridgeActive.length > 0, (el) =>
-            el.child(div().text_size(10.5).text_color(t.dim).child(`${model.bridgeActive.length} active`)),
+            el.child(div().text_size(sz(10.5)).text_color(t.dim).child(`${model.bridgeActive.length} active`)),
           ),
       )
       .children(
@@ -171,16 +173,16 @@ export function renderAgentsCard(
             .items_center()
             .child(
               div()
-                .text_size(11)
+                .text_size(sz(11))
                 .text_color(item.kind === "subagent" ? (t.accent ?? activeColor) : activeColor)
                 .flex_none()
                 .child(item.kind === "subagent" ? "◈" : "▸"),
             )
             .when(Boolean(item.toolKind && item.kind !== "subagent"), (el) =>
-              el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(`${item.toolKind} ·`)),
+              el.child(div().text_size(sz(10.5)).text_color(t.dim).flex_none().child(`${item.toolKind} ·`)),
             )
-            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(item.name))
-            .child(div().text_size(10.5).text_color(t.dim).flex_none().child(item.elapsedText)),
+            .child(div().flex_1().min_w(0).truncate().text_size(sz(11.5)).text_color(t.foreground).child(item.name))
+            .child(div().text_size(sz(10.5)).text_color(t.dim).flex_none().child(item.elapsedText)),
         ),
       )
       .children(
@@ -192,7 +194,7 @@ export function renderAgentsCard(
             .items_center()
             .child(
               div()
-                .text_size(11)
+                .text_size(sz(11))
                 .text_color(item.isFailed ? failColor : doneColor)
                 .flex_none()
                 .child(item.glyph),
@@ -202,11 +204,11 @@ export function renderAgentsCard(
                 .flex_1()
                 .min_w(0)
                 .truncate()
-                .text_size(11)
+                .text_size(sz(11))
                 .text_color(item.isFailed ? failColor : t.muted)
                 .child(item.name),
             )
-            .child(div().text_size(10.5).text_color(t.dim).flex_none().child(item.durationText)),
+            .child(div().text_size(sz(10.5)).text_color(t.dim).flex_none().child(item.durationText)),
         ),
       );
 
@@ -217,13 +219,14 @@ export function renderAgentsCard(
     .pb(9)
     .gap(3)
     .when(!model.hasAnyContent, (el) =>
-      el.child(div().text_size(11.5).text_color(t.dim).py(2).child(model.emptyText)),
+      el.child(div().text_size(sz(11.5)).text_color(t.dim).py(2).child(model.emptyText)),
     )
     .when(model.agents.length > 0, (el) => el.children(model.agents.map(renderAgentRow)))
     .when(model.bridgeActive.length > 0 || model.bridgeRecent.length > 0, (el) => el.child(renderBridgeSection()));
 
   return v_flex()
     .id("card-agents")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .rounded(8)
     .border(1)

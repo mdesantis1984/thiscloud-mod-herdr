@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildFilesTreeRows, propagateGitMarks } from "./files-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 /**
  * Renders Card 7 (`Files`) natively in GPUI inside the `Gentle Shell` panel:
@@ -11,6 +12,7 @@ import { buildFilesTreeRows, propagateGitMarks } from "./files-model.js";
  * - Adds color-coded tech/tool/folder iconography mapped by extension, filename, and folder.
  */
 export function renderFilesCard({
+  fonts = null,
   rootLabel,
   hasRoot,
   loading,
@@ -43,6 +45,7 @@ export function renderFilesCard({
   onOpenFile,
   onOpenRowMenu,
 }) {
+  const sz = resolveUiFontScaler(fonts);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -92,10 +95,10 @@ export function renderFilesCard({
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
-    .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child("Files"))
+    .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
+    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child("Files"))
     .when(Boolean(rootLabel), (el) =>
-      el.child(div().text_size(10.5).text_color(t.dim).truncate().min_w(0).flex_1().child(rootLabel)),
+      el.child(div().text_size(sz(10.5)).text_color(t.dim).truncate().min_w(0).flex_1().child(rootLabel)),
     )
     .when(!rootLabel, (el) => el.child(div().flex_1().h(1).mx(4).bg(t.border)))
     .when(hasRoot, (el) =>
@@ -143,9 +146,9 @@ export function renderFilesCard({
       .when(!row.isSearchResult, (el) =>
         el.child(
           div()
-            .w(10)
+            .min_w(10)
             .flex_none()
-            .text_size(9.5)
+            .text_size(sz(9.5, 7.5))
             .text_color(t.dim)
             .child(row.dir ? (row.open ? "▾" : "▸") : ""),
         ),
@@ -160,7 +163,7 @@ export function renderFilesCard({
           .child(
             div()
               .truncate()
-              .text_size(11.3)
+              .text_size(sz(11.3))
               .font_medium()
               .text_color(isCopied ? doneColor : row.hidden ? t.muted : t.foreground)
               .child(row.name),
@@ -171,7 +174,7 @@ export function renderFilesCard({
                 .flex_1()
                 .min_w(0)
                 .truncate()
-                .text_size(10)
+                .text_size(sz(10))
                 .text_color(t.dim)
                 .child(row.dirLabel),
             ),
@@ -184,7 +187,7 @@ export function renderFilesCard({
             .py(0.5)
             .rounded(3)
             .bg(t.chrome)
-            .text_size(8.8)
+            .text_size(sz(8.8, 7.5))
             .font_semibold()
             .text_color(row.iconColor)
             .flex_none()
@@ -210,7 +213,7 @@ export function renderFilesCard({
     .pt(2)
     .gap(5)
     .when(!hasRoot, (el) =>
-      el.child(div().px(4).py(4).text_size(11.5).text_color(t.dim).child("Sin carpeta activa en este panel")),
+      el.child(div().px(4).py(4).text_size(sz(11.5)).text_color(t.dim).child("Sin carpeta activa en este panel")),
     )
     .when(hasRoot, (el) =>
       el
@@ -218,7 +221,7 @@ export function renderFilesCard({
           h_flex()
             .id("files-search-box")
             .w_full()
-            .h(27)
+            .h(Math.max(27, Math.round(sz(11.2) + 16)))
             .px(7)
             .gap(5)
             .items_center()
@@ -229,7 +232,15 @@ export function renderFilesCard({
             .cursor_text()
             .on_mouse_down("left", stop)
             .child(svg("mods/thiscloud-gentle-panel/icons/search.svg").size(16).flex_none().text_color(t.dim))
-            .child(Input.new(searchInput).flex_1().min_w(0).h_full().text_size(11.2).text_color(t.foreground))
+            .child(
+              Input.new(searchInput)
+                .flex_1()
+                .min_w(0)
+                .h_full()
+                .text_size(sz(11.2))
+                .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                .text_color(t.foreground),
+            )
             .when(Boolean(searchQuery), (box) =>
               box.child(
                 div()
@@ -269,7 +280,7 @@ export function renderFilesCard({
                   onCancelInline?.(cx);
                 }
               })
-              .child(div().text_size(10).font_semibold().text_color(t.muted).child(inlineLabel))
+              .child(div().text_size(sz(10)).font_semibold().text_color(t.muted).child(inlineLabel))
               .child(
                 h_flex()
                   .w_full()
@@ -279,7 +290,7 @@ export function renderFilesCard({
                     div()
                       .flex_1()
                       .min_w(0)
-                      .h(25)
+                      .h(Math.max(25, Math.round(sz(11.2) + 14)))
                       .px(6)
                       .flex()
                       .items_center()
@@ -288,7 +299,15 @@ export function renderFilesCard({
                       .border_color(t.border)
                       .bg(t.background)
                       .on_mouse_down("left", stop)
-                      .child(Input.new(inlineInput).flex_1().min_w(0).h_full().text_size(11.2).text_color(t.foreground)),
+                      .child(
+                        Input.new(inlineInput)
+                          .flex_1()
+                          .min_w(0)
+                          .h_full()
+                          .text_size(sz(11.2))
+                          .when(Boolean(fonts?.uiFont), (inp) => inp.font_family(fonts.uiFont))
+                          .text_color(t.foreground),
+                      ),
                   )
                   .child(
                     div()
@@ -298,7 +317,7 @@ export function renderFilesCard({
                       .rounded(5)
                       .bg(t.selected)
                       .cursor_pointer()
-                      .text_size(10.5)
+                      .text_size(sz(10.5))
                       .font_semibold()
                       .text_color(doneColor)
                       .on_mouse_down("left", stop)
@@ -312,7 +331,7 @@ export function renderFilesCard({
                       .py(3)
                       .rounded(5)
                       .cursor_pointer()
-                      .text_size(10.5)
+                      .text_size(sz(10.5))
                       .text_color(t.muted)
                       .hover((s) => s.bg(t.hover))
                       .on_mouse_down("left", stop)
@@ -321,12 +340,12 @@ export function renderFilesCard({
                   ),
               )
               .when(Boolean(inlineError), (errBox) =>
-                errBox.child(div().text_size(10.2).text_color(failColor).child(inlineError)),
+                errBox.child(div().text_size(sz(10.2)).text_color(failColor).child(inlineError)),
               ),
           ),
         )
         .when(Boolean(error), (box) =>
-          box.child(div().px(4).py(3).text_size(10.8).text_color(failColor).child(error)),
+          box.child(div().px(4).py(3).text_size(sz(10.8)).text_color(failColor).child(error)),
         )
         .child(
           v_flex()
@@ -340,14 +359,14 @@ export function renderFilesCard({
             .mode("hover")
             .track_scroll(treeScroll)
             .when(loading && rows.length === 0, (list) =>
-              list.child(div().px(4).py(6).text_size(11.2).text_color(t.dim).child("Cargando archivos…")),
+              list.child(div().px(4).py(6).text_size(sz(11.2)).text_color(t.dim).child("Cargando archivos…")),
             )
             .when(!loading && rows.length === 0, (list) =>
               list.child(
                 div()
                   .px(4)
                   .py(6)
-                  .text_size(11.2)
+                  .text_size(sz(11.2))
                   .text_color(t.dim)
                   .child(searchQuery ? "Sin coincidencias para esa búsqueda." : "Carpeta vacía."),
               ),
@@ -358,6 +377,7 @@ export function renderFilesCard({
 
   return v_flex()
     .id("card-files")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .when(fullHeight, (el) => el.flex_1().min_h(0))
     .when(!fullHeight, (el) => el.rounded(10).border(1).border_color(t.border))
@@ -370,12 +390,14 @@ export function renderFilesCard({
 /**
  * Renders popup menus for Card 7 (`⋯` workspace options menu and right-click file/folder context menu).
  */
-export function renderFilesPopupMenu({ items, focusHandle, t, onPick, onClose }) {
+export function renderFilesPopupMenu({ items, focusHandle, t, fonts = null, onPick, onClose }) {
+  const sz = resolveUiFontScaler(fonts);
   const failColor = t.blocked ?? "#f87171";
   const doneColor = resolveDoneColor(t);
 
   return v_flex()
     .id("files-popup-menu")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .track_focus(focusHandle)
     .w_full()
     .p(5)
@@ -418,15 +440,15 @@ export function renderFilesPopupMenu({ items, focusHandle, t, onPick, onClose })
               .flex_1()
               .min_w(0)
               .truncate()
-              .text_size(11.8)
+              .text_size(sz(11.8))
               .text_color(item.danger ? failColor : t.foreground)
               .child(item.label),
           )
           .when(Boolean(item.checked), (el) =>
-            el.child(div().text_size(11).font_semibold().text_color(doneColor).flex_none().child("✓")),
+            el.child(div().text_size(sz(11)).font_semibold().text_color(doneColor).flex_none().child("✓")),
           )
           .when(Boolean(item.hint), (el) =>
-            el.child(div().text_size(10).text_color(t.dim).flex_none().child(item.hint)),
+            el.child(div().text_size(sz(10)).text_color(t.dim).flex_none().child(item.hint)),
           );
       }),
     );

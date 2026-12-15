@@ -4,6 +4,7 @@ import { resolveDoneColor } from "./todos-model.js";
 import { buildIntegrationsCardModel } from "./integrations-model.js";
 import { renderGentleIcon } from "../ui/gentle-window-kit.js";
 import { resolveBrandIcon } from "../ui/brand-icons-model.js";
+import { resolveUiFontScaler } from "../composer/typography-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -17,8 +18,9 @@ export function renderIntegrationsCard(
   snapshot,
   companion,
   t,
-  { collapsed, onToggle, extensionStatuses = null, onQuickAction = null },
+  { fonts = null, collapsed, onToggle, extensionStatuses = null, onQuickAction = null },
 ) {
+  const sz = resolveUiFontScaler(fonts);
   const model = buildIntegrationsCardModel(snapshot, companion, extensionStatuses);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
@@ -42,10 +44,10 @@ export function renderIntegrationsCard(
     .cursor_pointer()
     .hover((s) => s.bg(t.hover))
     .on_click(onToggle)
-    .child(div().text_size(11).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
-    .child(div().text_size(11.5).font_semibold().text_color(t.foreground).flex_none().child(model.title))
+    .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
+    .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child(model.title))
     .child(div().flex_1().h(1).mx(4).bg(t.border))
-    .child(div().text_size(11).font_medium().text_color(t.muted).flex_none().child(model.countLabel));
+    .child(div().text_size(sz(11)).font_medium().text_color(t.muted).flex_none().child(model.countLabel));
 
   const renderItem = (item, idx) => {
     const color = toneColor(item.tone);
@@ -64,7 +66,7 @@ export function renderIntegrationsCard(
             .gap(6)
             .items_center()
             .child(div().size(6).rounded_full().bg(color).flex_none())
-            .child(div().text_size(11).font_medium().text_color(t.muted).flex_none().child("permissions"))
+            .child(div().text_size(sz(11)).font_medium().text_color(t.muted).flex_none().child("permissions"))
             .child(div().flex_1())
             .when(Boolean(item.badge), (el) =>
               el.child(
@@ -73,7 +75,7 @@ export function renderIntegrationsCard(
                   .py(1)
                   .rounded(4)
                   .bg(t.selected)
-                  .text_size(9.8)
+                  .text_size(sz(9.8, 7.5))
                   .font_semibold()
                   .text_color(color)
                   .flex_none()
@@ -82,7 +84,7 @@ export function renderIntegrationsCard(
             ),
         )
         .when(Boolean(item.detail), (el) =>
-          el.child(div().pl(12).text_size(10.8).text_color(t.dim).child(item.detail)),
+          el.child(div().pl(12).text_size(sz(10.8)).text_color(t.dim).child(item.detail)),
         );
     }
 
@@ -109,14 +111,14 @@ export function renderIntegrationsCard(
         ),
       )
       .when(!brand, (el) => el.child(div().size(6).rounded_full().bg(color).flex_none()))
-      .child(div().text_size(11.2).font_medium().text_color(t.foreground).flex_none().child(item.label))
+      .child(div().text_size(sz(11.2)).font_medium().text_color(t.foreground).flex_none().child(item.label))
       .when(Boolean(item.detail), (el) =>
         el.child(
           div()
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(11)
+            .text_size(sz(11))
             .text_color(item.kind === "engram" ? doneColor : (action ? activeColor : t.muted))
             .tooltip(item.detail)
             .child(item.detail),
@@ -134,7 +136,7 @@ export function renderIntegrationsCard(
             .border_color(t.accent ?? activeColor)
             .bg(t.raised ?? t.chrome)
             .cursor_pointer()
-            .text_size(10.5)
+            .text_size(sz(10.5))
             .font_semibold()
             .text_color(t.accent ?? t.foreground)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -153,12 +155,13 @@ export function renderIntegrationsCard(
     .pt(2)
     .gap(4)
     .when(model.items.length === 0, (el) =>
-      el.child(div().px(4).py(4).text_size(11.5).text_color(t.dim).child(model.emptyText || "No active integrations")),
+      el.child(div().px(4).py(4).text_size(sz(11.5)).text_color(t.dim).child(model.emptyText || "No active integrations")),
     )
     .when(model.items.length > 0, (el) => el.children(model.items.map(renderItem)));
 
   return v_flex()
     .id("card-integrations")
+    .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .w_full()
     .rounded(10)
     .border(1)
