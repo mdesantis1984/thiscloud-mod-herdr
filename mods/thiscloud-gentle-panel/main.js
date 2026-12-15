@@ -142,6 +142,10 @@ import {
 } from "./composer/stack-updates-model.js";
 import { renderSettingsModal } from "./composer/settings-modal-view.js";
 import {
+  CHANGELOG_PRODUCTS,
+  parseGitHubReleasesToChangelog,
+} from "./composer/changelog-model.js";
+import {
   ACTIVE_THEME_SHARED_KEY,
   CUSTOM_THEME_ID,
   applyThemeColorOverrides,
@@ -1207,6 +1211,11 @@ export default class ThiscloudGentlePanel extends View {
         stackUpgradeLaunched: null,
         stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null,
         stackUpdateLogExpanded: null,
+        changelogProductId: "thiscloud-mod",
+        remoteChangelogs: {},
+        changelogLoading: false,
+        changelogError: null,
+        herdrVersion: null,
         focus: cx.focus_handle(),
         ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.settings),
         restoreSize: null,
@@ -2430,6 +2439,68 @@ export default class ThiscloudGentlePanel extends View {
         await this.writeJsonFileCas(settingsPath, `${JSON.stringify(doc, null, 2)}\n`);
       } catch {
         // Ignore settings write error cleanly.
+      }
+      innerCx.notify();
+    });
+  }
+
+  loadProductChangelog(productId, cx, { force = false } = {}) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const prod = CHANGELOG_PRODUCTS.find((p) => p.id === productId);
+    if (!prod || prod.apiKind !== "github-releases-or-commits" || !prod.repo) {
+      sm.changelogLoading = false;
+      sm.changelogError = null;
+      cx.notify();
+      return;
+    }
+    if (!force && Array.isArray(sm.remoteChangelogs?.[prod.id]) && sm.remoteChangelogs[prod.id].length > 0) {
+      sm.changelogLoading = false;
+      sm.changelogError = null;
+      cx.notify();
+      return;
+    }
+    sm.changelogLoading = true;
+    sm.changelogError = null;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        let parsed = [];
+        const relRes = await exec(
+          "curl",
+          ["-fsSL", "--max-time", "6", "-H", "Accept: application/vnd.github+json", `https://api.github.com/repos/${prod.repo}/releases?per_page=6`],
+          { timeoutMs: 8000 },
+        ).catch(() => null);
+        if (relRes?.code === 0 && relRes.stdout) {
+          parsed = parseGitHubReleasesToChangelog(relRes.stdout, prod.label);
+        }
+        if (parsed.length === 0) {
+          const comRes = await exec(
+            "curl",
+            ["-fsSL", "--max-time", "6", "-H", "Accept: application/vnd.github+json", `https://api.github.com/repos/${prod.repo}/commits?per_page=15`],
+            { timeoutMs: 8000 },
+          ).catch(() => null);
+          if (comRes?.code === 0 && comRes.stdout) {
+            parsed = parseGitHubReleasesToChangelog(comRes.stdout, prod.label);
+          }
+        }
+        if (this.settingsModal) {
+          if (parsed.length > 0) {
+            this.settingsModal.remoteChangelogs = {
+              ...(this.settingsModal.remoteChangelogs ?? {}),
+              [prod.id]: parsed,
+            };
+            this.settingsModal.changelogError = null;
+          } else {
+            this.settingsModal.changelogError = `No se pudieron obtener las notas oficiales de ${prod.label} desde GitHub.`;
+          }
+          this.settingsModal.changelogLoading = false;
+        }
+      } catch (err) {
+        if (this.settingsModal) {
+          this.settingsModal.changelogLoading = false;
+          this.settingsModal.changelogError = `Error al consultar GitHub: ${err?.message ?? err}`;
+        }
       }
       innerCx.notify();
     });
@@ -7896,6 +7967,18 @@ export default class ThiscloudGentlePanel extends View {
           stackUpgradeLaunched: sm.stackUpgradeLaunched,
           stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun,
           stackUpdateLogExpanded: sm.stackUpdateLogExpanded,
+          changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
+          installedVersions: {
+            "thiscloud-mod": "0.6.0-next",
+            "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleShellVersion ?? null,
+            "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleAiVersion ?? null,
+            engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.engramVersion ?? null,
+            pi: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.piVersion ?? null,
+            herdr: sm.herdrVersion ?? null,
+          },
+          remoteChangelogs: sm.remoteChangelogs ?? {},
+          changelogLoading: Boolean(sm.changelogLoading),
+          changelogError: sm.changelogError ?? null,
           width: sm.width,
           height: sm.height,
           isExpanded: isFloatingWindowExpanded(sm, FLOATING_WINDOW_PRESETS.settings),
@@ -7936,6 +8019,8 @@ export default class ThiscloudGentlePanel extends View {
               if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
                 this.checkStackUpdates(innerCx, { force: true });
               }
+            } else if (pageId === "updates.changelog") {
+              this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
             }
             innerCx.notify();
           },
@@ -7969,6 +8054,17 @@ export default class ThiscloudGentlePanel extends View {
           onFontSizeDecrease: (innerCx) => this.handleAdjustTerminalFontSize(-1, innerCx),
           onFontSizeIncrease: (innerCx) => this.handleAdjustTerminalFontSize(1, innerCx),
           onCheckStackUpdates: (innerCx) => this.checkStackUpdates(innerCx, { force: true }),
+          onSelectChangelogProduct: (prodId, innerCx) => {
+            sm.changelogProductId = prodId;
+            this.loadProductChangelog(prodId, innerCx);
+          },
+          onRefreshChangelog: (prodId, innerCx) => this.loadProductChangelog(prodId, innerCx, { force: true }),
+          onOpenHerdrWhatsNew: () => run("app.whats_new"),
+          onGoToUpdates: (innerCx) => {
+            sm.activePage = "updates.stack";
+            this.pollStackUpdateRun(innerCx);
+            innerCx.notify();
+          },
           onRequestStackUpgrade: (scope, innerCx) => {
             sm.stackUpgradePending = { scope };
             sm.stackUpgradeLaunched = null;
