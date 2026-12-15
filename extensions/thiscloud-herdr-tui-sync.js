@@ -1257,6 +1257,7 @@ export function parseHerdrPanelState(raw) {
     }
     return {
       schema: HERDR_PANEL_STATE_SCHEMA,
+      appHome: typeof parsed.appHome === "string" && parsed.appHome.trim() ? parsed.appHome.trim() : null,
       activePanel: typeof parsed.activePanel === "string" ? parsed.activePanel : null,
       gentleShellActive: Boolean(parsed.gentleShellActive),
       composerActive: Boolean(parsed.composerActive),
@@ -1269,6 +1270,22 @@ export function parseHerdrPanelState(raw) {
   } catch {
     return null;
   }
+}
+
+function isTempSandboxPath(dirPath) {
+  return typeof dirPath === "string" && /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(dirPath.trim());
+}
+
+/**
+ * True when a `herdr-panel-state.json` snapshot was written by a temporary sandbox
+ * Herdr instance (`/tmp/...` or `/var/tmp/...`) while this terminal belongs to a
+ * live non-sandbox Herdr core socket, so live sessions never get unsuppressed by sandboxes.
+ */
+export function isForeignSandboxPanelState(state, env = process.env) {
+  if (!state || !isTempSandboxPath(state.appHome)) return false;
+  const sock = typeof env?.HC_TERMINAL_SOCKET === "string" ? env.HC_TERMINAL_SOCKET.trim() : "";
+  if (!sock) return false;
+  return !isTempSandboxPath(sock);
 }
 
 export function isRunningInsideHerdr(env = process.env) {
@@ -2564,12 +2581,15 @@ export default function thiscloudHerdrTuiSync(pi) {
       if (!force && stat.mtimeMs === lastMtimeMs) return;
       lastMtimeMs = stat.mtimeMs;
       const parsed = parseHerdrPanelState(fs.readFileSync(statePath, "utf8"));
+      // Ignore momentary torn/empty reads during concurrent writeTextFile updates
+      // and never let a foreign /tmp sandbox snapshot overwrite a live session's state.
+      if (!parsed || isForeignSandboxPanelState(parsed)) return;
       controller.setSuppressed(
         isHerdrGentleShellPanelActive(parsed),
         isHerdrComposerActive(parsed),
       );
-    } catch {
-      if (lastMtimeMs !== 0 || force) {
+    } catch (err) {
+      if (err?.code === "ENOENT" && (lastMtimeMs !== 0 || force)) {
         lastMtimeMs = 0;
         controller.setSuppressed(false, false);
       }

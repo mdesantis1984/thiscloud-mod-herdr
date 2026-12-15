@@ -132,6 +132,8 @@ export default class ThiscloudTabs extends View {
 
   publishPanelState(space, activePanel, allPanes, composerActive, cx, railVisible = false) {
     if (checking()) return;
+    const homeDir = home();
+    const appHomeDir = appHome();
     const payload = buildHerdrPanelState({
       activeSpaceId: space?.id ?? null,
       activePanel,
@@ -140,6 +142,7 @@ export default class ThiscloudTabs extends View {
       savedPanelsMap: savedPanels(),
       composerActive: Boolean(composerActive),
       railVisible: Boolean(railVisible),
+      appHome: appHomeDir,
     });
     const sig = JSON.stringify({
       activePanel: payload.activePanel,
@@ -153,8 +156,6 @@ export default class ThiscloudTabs extends View {
     if (sig === this.lastPanelStateSig) return;
     this.lastPanelStateSig = sig;
 
-    const homeDir = home();
-    const appHomeDir = appHome();
     const serialized = `${JSON.stringify(payload)}\n`;
     cx.spawn(async () => {
       const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
@@ -162,14 +163,25 @@ export default class ThiscloudTabs extends View {
         readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
         cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
       ]);
-      const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig);
+      const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig, appHomeDir);
       await Promise.all(
         targets.map(async (target) => {
           const agentRoot = target.replace(/\/desktop\/herdr-panel-state\.json$/, "");
-          const exists = await readdir(agentRoot).then(() => true, () => false);
+          let exists = false;
+          try {
+            await readdir(agentRoot);
+            exists = true;
+          } catch {
+            exists = false;
+          }
           if (!exists) return;
           for (let attempt = 0; attempt < 2; attempt += 1) {
-            const current = await readTextFile(target).catch(() => null);
+            let current = null;
+            try {
+              current = await readTextFile(target);
+            } catch {
+              current = null;
+            }
             try {
               await writeTextFile(target, serialized, current);
               return;

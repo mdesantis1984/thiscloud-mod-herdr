@@ -1298,3 +1298,98 @@ test("TMH-32: vanilla Pi desktop-feed/v1 fallback writes 0600 snapshot in standa
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-41: sandbox herdr-panel-state isolation blocks real-home writes and foreign sandbox overrides", async () => {
+  const {
+    buildHerdrPanelState,
+    isTempSandboxPath,
+    resolveHerdrPanelStatePaths,
+  } = await import("../mods/thiscloud-tabs/panel-state.js");
+  const {
+    isForeignSandboxPanelState,
+    parseHerdrPanelState,
+  } = await import("../extensions/thiscloud-herdr-tui-sync.js");
+
+  const tmpBase = os.tmpdir();
+  const varTmpBase = path.join(path.sep, "var", "tmp");
+  const sandboxHerdrHome = path.join(tmpBase, "herdr-sandbox-99", "herdr-app");
+  const sandboxAgentDir = path.join(tmpBase, "herdr-sandbox-99", "agent-tmp");
+  const sandboxExclusiveDir = path.join(tmpBase, "sb", "agent-tmp");
+  const sandboxSock = path.join(tmpBase, "herdr-sandbox-99", "run", "herdr-core", "default.sock");
+
+  assert.equal(isTempSandboxPath(path.join(tmpBase, "herdr-sandbox-test", "herdr-app")), true);
+  assert.equal(isTempSandboxPath(path.join(varTmpBase, "herdr-sandbox", "herdr-app")), true);
+  assert.equal(isTempSandboxPath("/home/user/.config/herdr-app"), false);
+
+  const launcherCfg = JSON.stringify({
+    provisioned: {
+      "/home/user/.gentle-shell/agent": { at: "2026-12-15T16:00:00Z" },
+      "/home/user/.gentle-shell-work/agent": { at: "2026-12-15T16:01:00Z" },
+    },
+  });
+
+  // 1. Exclusive override returns ONLY the declared sandbox roots
+  const exclusivePaths = resolveHerdrPanelStatePaths(
+    "/home/user",
+    JSON.stringify({ exclusive: true, roots: [sandboxExclusiveDir] }),
+    launcherCfg,
+    "/home/user/.config/herdr-app",
+  );
+  assert.deepEqual(exclusivePaths, [`${sandboxExclusiveDir}/desktop/herdr-panel-state.json`]);
+
+  // 2. Even WITHOUT gentle-shell-roots.json, a temp appHome NEVER writes into real user home
+  const tempWithoutOverride = resolveHerdrPanelStatePaths(
+    "/home/user",
+    null,
+    launcherCfg,
+    sandboxHerdrHome,
+  );
+  assert.deepEqual(tempWithoutOverride, []);
+
+  const tempWithRootsList = resolveHerdrPanelStatePaths(
+    "/home/user",
+    JSON.stringify([sandboxAgentDir]),
+    launcherCfg,
+    sandboxHerdrHome,
+  );
+  assert.deepEqual(tempWithRootsList, [`${sandboxAgentDir}/desktop/herdr-panel-state.json`]);
+
+  // 3. Normal live appHome still writes to all discovered homes
+  const livePaths = resolveHerdrPanelStatePaths(
+    "/home/user",
+    null,
+    launcherCfg,
+    "/home/user/.config/herdr-app",
+  );
+  assert.ok(livePaths.includes("/home/user/.gentle-shell/agent/desktop/herdr-panel-state.json"));
+  assert.ok(livePaths.includes("/home/user/.gentle-shell-work/agent/desktop/herdr-panel-state.json"));
+
+  // 4. buildHerdrPanelState includes appHome and tui-sync rejects foreign sandbox state on live socket
+  const sandboxPayload = buildHerdrPanelState({
+    activePanel: "gentle-shell",
+    composerActive: false,
+    appHome: sandboxHerdrHome,
+  });
+  const parsedSandbox = parseHerdrPanelState(JSON.stringify(sandboxPayload));
+  assert.equal(parsedSandbox.appHome, sandboxHerdrHome);
+  assert.equal(
+    isForeignSandboxPanelState(parsedSandbox, { HC_TERMINAL_SOCKET: "/run/user/1000/herdr-core/default.sock" }),
+    true,
+  );
+  // Inside the same sandbox socket, sandbox state is accepted normally
+  assert.equal(
+    isForeignSandboxPanelState(parsedSandbox, { HC_TERMINAL_SOCKET: sandboxSock }),
+    false,
+  );
+  // Live appHome state is accepted on live socket
+  const livePayload = buildHerdrPanelState({
+    activePanel: "gentle-shell",
+    composerActive: true,
+    appHome: "/home/user/.config/herdr-app",
+  });
+  const parsedLive = parseHerdrPanelState(JSON.stringify(livePayload));
+  assert.equal(
+    isForeignSandboxPanelState(parsedLive, { HC_TERMINAL_SOCKET: "/run/user/1000/herdr-core/default.sock" }),
+    false,
+  );
+});
