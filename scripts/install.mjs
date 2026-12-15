@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,10 +9,21 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MANIFEST_NAME = ".thiscloud-mod-herdr-manifest.json";
 
 const LAYOUTS = ["thiscloud-herdr.json"];
-const THEMES = ["rosefall-pink.json"];
+const THEMES = [
+  "rosefall-pink.json",
+  "gentleman-cute.json",
+  "gentleman-sexy.json",
+  "gentle.json",
+  "gentle-light.json",
+  "studio.json",
+  "studio-light.json",
+  "clay.json",
+  "clay-light.json",
+];
 const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js", "thiscloud-herdr-mcp.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
+export const BUNDLED_VOICE_DATA_SUBDIR = path.join("data", "thiscloud-herdr-voice");
 export const PI_BUILTIN_MCP_OPTOUT = "-builtin:mcp";
 export const HERDR_LAYOUT_KEY_SECTION = "layout:thiscloud-herdr";
 export const HERDR_VOICE_KEY = "f8";
@@ -181,6 +193,12 @@ export function discoverAgentDirs(homeDir = os.homedir(), targetDir = null, env 
     push(defaultAgentDir, false);
   }
 
+  // Vanilla Pi (`@earendil-works/pi-coding-agent`) default home — auto-discovered when present
+  const vanillaPiAgentDir = path.join(homeDir, ".pi", "agent");
+  if (isExistingDir(vanillaPiAgentDir)) {
+    push(vanillaPiAgentDir, false);
+  }
+
   const launcherConfigPath = path.join(homeDir, ".gentle-shell", "config.json");
   try {
     if (fs.existsSync(launcherConfigPath)) {
@@ -293,6 +311,21 @@ function copyDirClean(src, dest) {
   });
 }
 
+function copyDirPreserveNodeModules(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(dest, { withFileTypes: true })) {
+    if (entry.name === "node_modules") continue;
+    fs.rmSync(path.join(dest, entry.name), { recursive: true, force: true });
+  }
+  fs.cpSync(src, dest, {
+    recursive: true,
+    filter: (sourcePath) => {
+      const base = path.basename(sourcePath);
+      return base !== "node_modules" && base !== "__pycache__";
+    },
+  });
+}
+
 function showStatus(target, agentDirs) {
   const manifestPath = path.join(target, MANIFEST_NAME);
   const layoutExists = LAYOUTS.every((f) => fs.existsSync(path.join(target, "layouts", f)));
@@ -313,6 +346,14 @@ function showStatus(target, agentDirs) {
   }
   console.log(
     `  keys.json ${HERDR_LAYOUT_KEY_SECTION}.${HERDR_VOICE_KEY}: ${hasManagedVoiceKeybinding(target) ? "ok" : "missing"}`,
+  );
+  const voiceDir = path.join(target, BUNDLED_VOICE_DATA_SUBDIR);
+  const voiceOk = fs.existsSync(path.join(voiceDir, "controller.mjs"));
+  const pvRecorderOk = fs.existsSync(
+    path.join(voiceDir, "node_modules", "@picovoice", "pvrecorder-node", "package.json"),
+  );
+  console.log(
+    `  voice runtime ${voiceDir}: ${voiceOk ? (pvRecorderOk ? "ok (pvrecorder ready)" : "ok (run npm run setup:voice)") : "missing"}`,
   );
   for (const agentDir of agentDirs) {
     for (const ext of PI_EXTENSIONS) {
@@ -344,6 +385,7 @@ function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
     ...LAYOUTS.map((f) => path.join(target, "layouts", f)),
     ...THEMES.map((f) => path.join(target, "themes", f)),
     ...MODS.map((m) => path.join(target, "mods", m)),
+    path.join(target, BUNDLED_VOICE_DATA_SUBDIR),
     ...uninstallAgentDirs.flatMap((agentDir) => [
       ...PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)),
       ...PI_EXTENSION_DIRS.map((dir) => path.join(agentDir, "extensions", dir)),
@@ -418,9 +460,24 @@ function install(target, agentDirs, dryRun) {
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-voice-bridge.mjs"),
     },
     {
+      kind: "file",
+      src: path.join(REPO_ROOT, "scripts", "herdr-stack-updater.mjs"),
+      dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-stack-updater.mjs"),
+    },
+    {
+      kind: "file",
+      src: path.join(REPO_ROOT, "scripts", "bootstrap.mjs"),
+      dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-bootstrap.mjs"),
+    },
+    {
       kind: "dir",
       src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-transcribe"),
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "transcribe"),
+    },
+    {
+      kind: "dir-preserve-node-modules",
+      src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-voice"),
+      dest: path.join(target, BUNDLED_VOICE_DATA_SUBDIR),
     },
     ...agentDirs.flatMap((agentDir) => [
       ...PI_EXTENSIONS.map((ext) => ({
@@ -447,6 +504,8 @@ function install(target, agentDirs, dryRun) {
     if (step.kind === "file") {
       fs.mkdirSync(path.dirname(step.dest), { recursive: true });
       fs.copyFileSync(step.src, step.dest);
+    } else if (step.kind === "dir-preserve-node-modules") {
+      copyDirPreserveNodeModules(step.src, step.dest);
     } else {
       copyDirClean(step.src, step.dest);
     }
@@ -486,8 +545,26 @@ function install(target, agentDirs, dryRun) {
   }
 
   if (!dryRun) {
+    let pkgVersion = "0.5.0";
+    try {
+      pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version || pkgVersion;
+    } catch {
+      // Keep default version.
+    }
+    let commit = null;
+    try {
+      commit = execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "--short", "HEAD"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || null;
+    } catch {
+      commit = null;
+    }
     const manifest = {
       name: "thiscloud-mod-herdr",
+      version: pkgVersion,
+      commit,
+      repoRoot: REPO_ROOT,
       installedAt: new Date().toISOString(),
       layouts: LAYOUTS,
       themes: THEMES,

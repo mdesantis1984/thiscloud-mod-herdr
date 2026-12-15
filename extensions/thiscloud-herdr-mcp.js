@@ -871,7 +871,11 @@ export async function processMcpActionFile(filePath, outboxDir, expectedSessionI
 function resolveAgentDir(env = process.env) {
   const explicit = env.PI_CODING_AGENT_DIR?.trim();
   if (explicit) return path.resolve(explicit);
-  return path.join(os.homedir(), ".gentle-shell", "agent");
+  const gentleDir = path.join(os.homedir(), ".gentle-shell", "agent");
+  const vanillaDir = path.join(os.homedir(), ".pi", "agent");
+  if (fs.existsSync(gentleDir)) return gentleDir;
+  if (fs.existsSync(vanillaDir)) return vanillaDir;
+  return gentleDir;
 }
 
 function isCodemodeTool(tool) {

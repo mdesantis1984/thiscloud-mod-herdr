@@ -33,6 +33,7 @@ test("install.mjs --dry-run writes nothing; install copies layout and mods witho
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-tabs/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/main.js")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/herdr-stack-updater.mjs")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/transcribe/runner.mjs")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/transcribe/herdr-transcribe.py")), true);
     assert.equal(fs.existsSync(path.join(tmp, "mods/thiscloud-gentle-panel/cards/todos-view.js")), true);
@@ -222,6 +223,116 @@ test("install.mjs safely adds -builtin:mcp to existing agent settings.json and r
     const afterB = JSON.parse(fs.readFileSync(settingsB, "utf8"));
     assert.deepEqual(afterA.extensions, ["-builtin:codemode"]);
     assert.deepEqual(afterB.extensions, ["+builtin:mcp"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TMH-32: install.mjs auto-discovers vanilla Pi (~/.pi/agent) when Gentle Shell is not installed", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-vanilla-pi-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const vanillaAgent = path.join(fakeHome, ".pi", "agent");
+    fs.mkdirSync(vanillaAgent, { recursive: true });
+
+    const out = runInstall([], { HOME: fakeHome, PI_CODING_AGENT_DIR: "" });
+    assert.match(out, /\/\.pi\/agent\/extensions\/thiscloud-herdr-tui-sync\.js/);
+    assert.equal(fs.existsSync(path.join(vanillaAgent, "extensions", "thiscloud-herdr-tui-sync.js")), true);
+    assert.equal(fs.existsSync(path.join(vanillaAgent, "extensions", "thiscloud-herdr-mcp.js")), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, ".gentle-shell", "agent")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TMH-33: install.mjs deploys bundled voice runtime preserving node_modules and cleans it on --uninstall", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-voice-"));
+  try {
+    const target = path.join(tmp, "herdr");
+    const agent = path.join(tmp, "agent");
+    fs.mkdirSync(agent, { recursive: true });
+
+    runInstall(["--target", target, "--agent-dir", agent]);
+    const voiceDir = path.join(target, "data", "thiscloud-herdr-voice");
+    assert.equal(fs.existsSync(path.join(voiceDir, "controller.mjs")), true);
+    assert.equal(fs.existsSync(path.join(voiceDir, "voice_server.py")), true);
+
+    // Simulate installed pvrecorder in node_modules and verify reinstall preserves it
+    const pvDir = path.join(voiceDir, "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(pvDir, { recursive: true });
+    fs.writeFileSync(path.join(pvDir, "package.json"), JSON.stringify({ version: "1.2.9" }));
+
+    runInstall(["--target", target, "--agent-dir", agent]);
+    assert.equal(fs.existsSync(path.join(pvDir, "package.json")), true);
+
+    const statusOut = runInstall(["--status", "--target", target, "--agent-dir", agent]);
+    assert.match(statusOut, /voice runtime .*ok \(pvrecorder ready\)/);
+
+    runInstall(["--uninstall", "--target", target, "--agent-dir", agent]);
+    assert.equal(fs.existsSync(voiceDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TMH-35 Unit 4: bootstrap.mjs supports dual profiles (pi / gentle), --status --json, and manifest tracks version/commit", async () => {
+  const { parseBootstrapArgs, buildBootstrapPlan, collectUnifiedVersionInventory } = await import("./bootstrap.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-bootstrap-"));
+  try {
+    const target = path.join(tmp, "herdr");
+    const agent = path.join(tmp, "agent");
+    fs.mkdirSync(agent, { recursive: true });
+    runInstall(["--target", target, "--agent-dir", agent]);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(target, ".thiscloud-mod-herdr-manifest.json"), "utf8"));
+    assert.equal(typeof manifest.version, "string");
+    assert.equal(manifest.themes.length, 9);
+    assert.equal(fs.existsSync(path.join(target, "mods", "thiscloud-gentle-panel", "herdr-bootstrap.mjs")), true);
+
+    const inv = collectUnifiedVersionInventory(target);
+    assert.equal(inv.schema, "thiscloud.version-inventory/v1");
+    assert.equal(inv.thiscloudMod.installed, true);
+
+    const piOpts = parseBootstrapArgs(["--profile", "pi", "--with-voice", "--dry-run", "--target", target], {}, tmp);
+    const piSteps = buildBootstrapPlan(piOpts, { herdr: { installed: true }, gentleShell: { installed: false } });
+    assert.equal(piSteps.some((s) => s.id === "install-pi"), true);
+    assert.equal(piSteps.some((s) => s.id === "install-thiscloud-mod"), true);
+    assert.equal(piSteps.some((s) => s.id === "setup-voice"), true);
+
+    const gentleOpts = parseBootstrapArgs(["--profile", "gentle", "--update-mod", "--dry-run", "--target", target], {}, tmp);
+    const gentleSteps = buildBootstrapPlan(gentleOpts, { herdr: { installed: false }, gentleShell: { installed: true } });
+    assert.equal(gentleSteps.some((s) => s.id === "herdr-check"), true);
+    assert.equal(gentleSteps.some((s) => s.id === "update-mod-git"), true);
+    assert.equal(gentleSteps.some((s) => s.id === "upgrade-gentle-stack"), true);
+
+    assert.throws(() => parseBootstrapArgs(["--profile", "invalid"], {}, tmp), /--profile must be/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TMH-43: probeGitPullReadiness distinguishes no_upstream, dirty, and clean tracked repos", async () => {
+  const { probeGitPullReadiness } = await import("./bootstrap.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-gitready-"));
+  try {
+    const bare = path.join(tmp, "remote.git");
+    const repo = path.join(tmp, "local");
+    execFileSync("git", ["init", "--bare", "-q", bare]);
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "Test"]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "test@example.com"]);
+    fs.writeFileSync(path.join(repo, "README.md"), "hi\n");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
+
+    assert.deepEqual(probeGitPullReadiness(repo), { ready: false, reason: "no_upstream" });
+
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", bare]);
+    execFileSync("git", ["-C", repo, "push", "-q", "-u", "origin", "main"]);
+    assert.deepEqual(probeGitPullReadiness(repo), { ready: true, reason: null });
+
+    fs.writeFileSync(path.join(repo, "README.md"), "modified\n");
+    assert.deepEqual(probeGitPullReadiness(repo), { ready: false, reason: "dirty" });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

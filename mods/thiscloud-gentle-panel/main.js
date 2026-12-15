@@ -93,9 +93,11 @@ import {
 } from "./composer/composer-model.js";
 import {
   renderAttachMenuPopup,
+  renderQuickMenuPopup,
   renderComposerBar,
   renderPermissionsPopover,
 } from "./composer/composer-view.js";
+import { resolveComposerQuickMenuItem } from "./composer/quick-menu-model.js";
 import { MASCOT_ACTIVE_FRAME_INTERVAL_MS, resolveMascotState } from "./composer/mascot-model.js";
 import {
   DEFAULT_VOICE_WAVEFORM_STYLE,
@@ -127,15 +129,49 @@ import {
   STACK_UPDATES_STORAGE_KEY,
   STACK_UPDATES_TTL_MS,
   STACK_UPDATE_REPOS,
+  STACK_UPDATE_RUN_SHARED_KEY,
   buildStackUpdatesViewModel,
-  buildStackUpgradeScript,
+  compareCommitSha,
   isStackUpdatesCacheFresh,
   normalizeFullSha,
   parseChannelStateJson,
   parseCliVersionLine,
   parseGentleShellVersionJson,
+  parseGitHubCompareNotes,
+  parseStackUpdateRunState,
 } from "./composer/stack-updates-model.js";
 import { renderSettingsModal } from "./composer/settings-modal-view.js";
+import {
+  CHANGELOG_PRODUCTS,
+  parseGitHubReleasesToChangelog,
+} from "./composer/changelog-model.js";
+import {
+  GITHUB_API_CACHE_STORAGE_KEY,
+  GITHUB_AUTH_TTL_MS,
+  GITHUB_CHANGELOG_CACHE_TTL_MS,
+  buildGithubErrorNotice,
+  isGithubCacheFresh,
+  parseGhAuthStatus,
+  parseHttpResponseWithHeaders,
+  upsertGithubCacheEntry,
+} from "./composer/github-client-model.js";
+import {
+  ACTIVE_THEME_SHARED_KEY,
+  CUSTOM_THEME_ID,
+  applyThemeColorOverrides,
+  isValidHexColor,
+  parseImportedThemeJson,
+  serializeThemeForExport,
+} from "./composer/themes-model.js";
+import {
+  MONO_FONT_SIZE_LIMITS,
+  TYPOGRAPHY_PREFS_SHARED_KEY,
+  TYPOGRAPHY_PREFS_STORAGE_KEY,
+  UI_FONT_SIZE_LIMITS,
+  clampMonoFontSize,
+  clampUiFontSize,
+  normalizeTypographyPrefs,
+} from "./composer/typography-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
@@ -322,6 +358,74 @@ const SESSIONS_PAGE_SIZE = 50;
 const MAX_VIEWER_FILE_BYTES = 512 * 1024;
 const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.v1")] ??= new Map());
 const COMPOSER_POPUP_ACTION_KEY = "thiscloud.composer.popupAction.v1";
+const GITHUB_AUTH_SHARED_KEY = "thiscloud.githubAuthStatus.v1";
+const DISMISSED_STACK_RUN_STORAGE_KEY = "thiscloud.stackUpdates.dismissedRunId.v1";
+const SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY = "thiscloud.settingsModal.activePage.v1";
+
+function loadSettingsReloadPage() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  } catch {}
+  return null;
+}
+
+function saveSettingsReloadPage(pageId) {
+  if (checking()) return;
+  try {
+    if (pageId) localStorage.setItem(SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY, String(pageId));
+    else localStorage.removeItem(SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY);
+  } catch {}
+}
+
+function loadGithubApiCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GITHUB_API_CACHE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function saveGithubApiCache(cacheMap) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(GITHUB_API_CACHE_STORAGE_KEY, JSON.stringify(cacheMap ?? {}));
+  } catch {}
+}
+
+function loadDismissedStackRunId() {
+  try {
+    const raw = localStorage.getItem(DISMISSED_STACK_RUN_STORAGE_KEY);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  } catch {}
+  return null;
+}
+
+function saveDismissedStackRunId(runId) {
+  if (checking()) return;
+  try {
+    if (runId) localStorage.setItem(DISMISSED_STACK_RUN_STORAGE_KEY, String(runId));
+    else localStorage.removeItem(DISMISSED_STACK_RUN_STORAGE_KEY);
+  } catch {}
+}
+
+function loadTypographyPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TYPOGRAPHY_PREFS_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") return normalizeTypographyPrefs(raw);
+  } catch {}
+  return normalizeTypographyPrefs(null);
+}
+
+function saveTypographyPrefs(prefs) {
+  const normalized = normalizeTypographyPrefs({ ...(prefs ?? {}), updatedAt: Date.now() });
+  if (!checking()) {
+    try {
+      localStorage.setItem(TYPOGRAPHY_PREFS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {}
+  }
+  return normalized;
+}
 
 function loadFloatingWindowSize(preset) {
   try {
@@ -570,6 +674,7 @@ function saveStackUpdatesCache(state) {
 }
 
 let COMPOSER_ACTION_KEYS_BOUND = false;
+let FILE_VIEWER_KEYS_BOUND = false;
 
 function makeAttachmentUid() {
   return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -638,6 +743,15 @@ export default class ThiscloudGentlePanel extends View {
       this.attachMenuPopover = {
         open: true,
         originId: attachMenuPopover.originId ?? null,
+      };
+      return;
+    }
+
+    const quickMenuPopover = props()?.quickMenuPopover ?? null;
+    if (quickMenuPopover) {
+      this.quickMenuPopover = {
+        open: true,
+        originId: quickMenuPopover.originId ?? null,
       };
       return;
     }
@@ -866,6 +980,12 @@ export default class ThiscloudGentlePanel extends View {
       searchInput.focus();
       if (!checking()) {
         this.loadProvidersModalList(cx);
+        const autoLogin = providersModal.autoStartLogin ?? null;
+        if (autoLogin?.id) {
+          cx.timer.after(10, (innerCx) => {
+            this.startProvidersModalLogin(autoLogin, autoLogin.authType || "cli_bridge", innerCx);
+          });
+        }
       }
       return;
     }
@@ -972,6 +1092,7 @@ export default class ThiscloudGentlePanel extends View {
       this.gentleFonts = this.resolveHostFonts();
       const initialSize = loadFileViewerSize();
       const fileKind = classifyViewerFile(inspectFile.relPath ?? "");
+      const isLogStream = Boolean(inspectFile.followTail || inspectFile.readOnlyLog);
       this.fileViewer = {
         cwd: inspectFile.cwd ?? null,
         relPath: inspectFile.relPath ?? "",
@@ -981,6 +1102,15 @@ export default class ThiscloudGentlePanel extends View {
         hasGitChange: Boolean(inspectFile.hasGitChange),
         language: resolveEditorLanguage(inspectFile.relPath ?? ""),
         fileKind,
+        isLogStream,
+        followTail: isLogStream ? inspectFile.followTail !== false : false,
+        logLines: [],
+        logRawText: "",
+        logLastKey: "",
+        logScroll: ScrollHandle.new(),
+        logTailTimer: null,
+        logScrollTimer: null,
+        logPollInFlight: false,
         viewMode: fileKind.defaultMode,
         softWrap: loadFileViewerSoftWrap(),
         editorState: null,
@@ -1006,8 +1136,28 @@ export default class ThiscloudGentlePanel extends View {
         focus: cx.focus_handle(),
       };
       this.fileViewer.focus.focus();
+      if (!checking() && !FILE_VIEWER_KEYS_BOUND && typeof cx?.bind_keys === "function") {
+        try {
+          cx.bind_keys([
+            { keystroke: "escape", action: "thiscloud_file_viewer_close", context: "ThiscloudFileViewer" },
+            { keystroke: "escape", action: "thiscloud_file_viewer_close", context: "ThiscloudFileViewer > Input" },
+            { keystroke: "escape", action: "thiscloud_file_viewer_close", context: "ThiscloudFileViewer > Editor" },
+          ]);
+          FILE_VIEWER_KEYS_BOUND = true;
+        } catch (err) {
+          console.error("[thiscloud-gentle-panel] fileViewer bind_keys failed:", err);
+        }
+      }
       if (!checking()) {
-        this.loadFileViewerContent(cx);
+        if (isLogStream) {
+          this.loadFileViewerLogStream(cx, { initial: true });
+          this.fileViewer.logTailTimer = cx.timer.every(450, (innerCx) => {
+            if (!this.fileViewer?.isLogStream) return;
+            this.loadFileViewerLogStream(innerCx);
+          });
+        } else {
+          this.loadFileViewerContent(cx);
+        }
       }
       return;
     }
@@ -1142,16 +1292,43 @@ export default class ThiscloudGentlePanel extends View {
     if (settingsModal) {
       this.gentleFonts = this.resolveHostFonts();
       const searchInputState = InputState.new({ placeholder: "Buscar un ajuste…" });
+      const themeSearchInputState = InputState.new({ placeholder: "Buscar temas…" });
+      const themeAccentInputState = InputState.new({ placeholder: "#f4a1b5" });
+      const fontSearchInputState = InputState.new({ placeholder: "Buscar fuente instalada…" });
       const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
       const cachedUpdates = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
+      const currentSettings = settings() ?? {};
+      const activeThemeId = shared(ACTIVE_THEME_SHARED_KEY) ?? currentSettings.theme ?? "rosefall-pink";
+      const restoredSettingsPage = loadSettingsReloadPage();
+      const resolvedSettingsPage = restoredSettingsPage ?? settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE;
+      saveSettingsReloadPage(resolvedSettingsPage);
       this.settingsModal = {
         agentDir: settingsModal.agentDir ?? `${home()}/.gentle-shell/agent`,
         cwd: settingsModal.cwd ?? null,
         snapshot: settingsModal.snapshot ?? null,
-        activePage: settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE,
-        expandedGroups: { general: true, appearance: true, agents: true, models: false, updates: true },
+        activePage: resolvedSettingsPage,
+        expandedGroups: { general: true, appearance: true, agents: true, models: false, integrations: true, updates: true },
         searchQuery: "",
         searchInputState,
+        activeThemeId,
+        themeSearchQuery: "",
+        themeSearchInputState,
+        themeModeFilter: "all",
+        themeAccentInputState,
+        themeStatusMsg: null,
+        themeErrorMsg: null,
+        openFontPicker: null,
+        fontSearchQuery: "",
+        fontSearchInputState,
+        fontListScroll: ScrollHandle.new(),
+        availableFonts: (() => {
+          try {
+            return typeof fonts === "function" ? fonts() : [];
+          } catch {
+            return [];
+          }
+        })(),
+        typographyStatusMsg: null,
         voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
         previewPhase: 1.4,
         infoRows: [],
@@ -1166,6 +1343,23 @@ export default class ThiscloudGentlePanel extends View {
         stackUpdatesError: null,
         stackUpgradePending: null,
         stackUpgradeLaunched: null,
+        stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null,
+        dismissedStackRunId: loadDismissedStackRunId(),
+        stackUpdateLogExpanded: restoredSettingsPage === "updates.herdr" || restoredSettingsPage === "updates.stack" ? true : null,
+        updateLogScroll: ScrollHandle.new(),
+        updateLogFollowEof: true,
+        lastUpdateLogSig: "",
+        updateLogScrollTimer: null,
+        changelogProductId: "thiscloud-mod",
+        remoteChangelogs: {},
+        changelogMetaByProduct: {},
+        changelogLoading: false,
+        changelogError: null,
+        githubAuth: shared(GITHUB_AUTH_SHARED_KEY) ?? null,
+        githubAuthNotice: null,
+        herdrVersion: null,
+        versionInventory: null,
+        profileActionNotice: null,
         focus: cx.focus_handle(),
         ...loadFloatingWindowSize(FLOATING_WINDOW_PRESETS.settings),
         restoreSize: null,
@@ -1179,8 +1373,33 @@ export default class ThiscloudGentlePanel extends View {
           innerCx.notify();
         }
       });
+      themeSearchInputState.on("change", (_e, innerCx) => {
+        const next = themeSearchInputState.value() ?? "";
+        if (next !== this.settingsModal.themeSearchQuery) {
+          this.settingsModal.themeSearchQuery = next;
+          innerCx.notify();
+        }
+      });
+      fontSearchInputState.on("change", (_e, innerCx) => {
+        const next = fontSearchInputState.value() ?? "";
+        if (next !== this.settingsModal.fontSearchQuery) {
+          this.settingsModal.fontSearchQuery = next;
+          innerCx.notify();
+        }
+      });
       if (!checking()) {
         this.loadSettingsModalState(cx);
+        this.loadVersionInventory(cx);
+        this.probeGithubAuthStatus(cx);
+        this.pollStackUpdateRun(cx);
+        cx.timer.every(400, (innerCx) => {
+          const sm = this.settingsModal;
+          if (!sm) return;
+          const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+          if (sm.activePage === "updates.stack" || sm.activePage === "updates.herdr" || activeRun?.status === "running") {
+            this.pollStackUpdateRun(innerCx);
+          }
+        });
       }
       return;
     }
@@ -1202,9 +1421,16 @@ export default class ThiscloudGentlePanel extends View {
       this.lastSnapshotByTerminal = new Map();
       this.lastTerminalKey = "";
       this.loading = false;
+      this.railUpdatePollTick = 0;
       if (!checking()) {
         this.scheduleRefresh(cx, true);
+        this.pollStackUpdateRun(cx);
         cx.timer.every(2000, (innerCx) => {
+          this.railUpdatePollTick = (this.railUpdatePollTick ?? 0) + 1;
+          const runNow = shared(STACK_UPDATE_RUN_SHARED_KEY);
+          if (runNow?.status === "running" || this.railUpdatePollTick % 5 === 0) {
+            this.pollStackUpdateRun(innerCx);
+          }
           if (window()?.active === false) return;
           this.scheduleRefresh(innerCx, false);
         });
@@ -1796,6 +2022,63 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  handleComposerQuickMenuClick(event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const width = 268;
+    const height = 248;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: { quickMenuPopover: { open: true, originId: this.composerOriginId } },
+    });
+  }
+
+  handleComposerPickQuickAction(actionId, cx) {
+    const item = resolveComposerQuickMenuItem(actionId);
+    if (!item) return;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    if (item.action === "open-settings") {
+      this.handleComposerOpenSettingsModal(snapshot, ctx);
+      return;
+    }
+    if (item.action === "submit-command" && item.command) {
+      const cmd = item.command;
+      const targetTerminal = ctx?.terminal ?? null;
+      cx.spawn(async (innerCx) => {
+        let delivered = false;
+        if (snapshot) {
+          const res = await dispatchSubmitCommand(snapshot, cmd, writeTextFile);
+          if (res.ok && res.outboxPath) {
+            const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 60,
+              cx: innerCx,
+            });
+            if (receipt?.ok) delivered = true;
+          }
+        }
+        if (!delivered && targetTerminal) {
+          await hc(["send", targetTerminal, cmd]).catch(() => {});
+        }
+        this.scheduleRefresh(innerCx, true);
+      });
+    }
+  }
+
   handleComposerCloseAttachMenu(cx) {
     if (!this.composerAttachMenuOpen) return;
     this.composerAttachMenuOpen = false;
@@ -2042,11 +2325,31 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   resolveHostFonts() {
+    let hostFonts = [];
     try {
-      return resolveGentleFontStack(typeof fonts === "function" ? fonts() : []);
+      hostFonts = typeof fonts === "function" ? fonts() : [];
     } catch {
-      return resolveGentleFontStack([]);
+      hostFonts = [];
     }
+    let prefs = null;
+    try {
+      const sh = shared(TYPOGRAPHY_PREFS_SHARED_KEY);
+      prefs = sh && typeof sh === "object" ? normalizeTypographyPrefs(sh) : loadTypographyPrefs();
+    } catch {
+      prefs = loadTypographyPrefs();
+    }
+    try {
+      const cur = typeof settings === "function" ? settings() : null;
+      if (cur && typeof cur === "object") {
+        if (prefs.updatedAt === 0 && typeof cur.font_size === "number" && Number.isFinite(cur.font_size)) {
+          prefs.monoFontSize = clampMonoFontSize(cur.font_size);
+        }
+        if (prefs.updatedAt === 0 && typeof cur.ui_font_size === "number" && Number.isFinite(cur.ui_font_size)) {
+          prefs.uiFontSize = clampUiFontSize(cur.ui_font_size);
+        }
+      }
+    } catch {}
+    return resolveGentleFontStack(hostFonts, prefs);
   }
 
   async queryGentleAiReviewMode(operation, { cwd = null, scope = null } = {}) {
@@ -2175,6 +2478,7 @@ export default class ThiscloudGentlePanel extends View {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(ctx ?? readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     const cwd = activeSnap?.project?.cwd ?? activeSnap?.identity?.realCwd ?? ctx?.cwd ?? readFocusedContext()?.cwd ?? null;
+    saveSettingsReloadPage(null);
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "window",
@@ -2192,7 +2496,510 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  loadSettingsModalState(cx) {
+  async writeJsonFileCas(filePath, content) {
+    const existing = await readTextFile(filePath).catch(() => null);
+    try {
+      await writeTextFile(filePath, content, existing ?? null);
+    } catch {
+      const latest = await readTextFile(filePath).catch(() => null);
+      await writeTextFile(filePath, content, latest ?? null);
+    }
+  }
+
+  handleSelectHerdrTheme(themeId, cx) {
+    const sm = this.settingsModal;
+    if (!sm || typeof themeId !== "string" || !themeId.trim()) return;
+    const cleanId = themeId.trim();
+    sm.activeThemeId = cleanId;
+    sm.themeErrorMsg = null;
+    sm.themeStatusMsg = `Tema «${cleanId}» aplicado en vivo.`;
+    setShared(ACTIVE_THEME_SHARED_KEY, cleanId);
+    run("app.theme", { name: cleanId });
+    cx.notify();
+  }
+
+  handleApplyLiveAccentColor(hexRaw, cx) {
+    const sm = this.settingsModal;
+    if (!sm) return;
+    if (!isValidHexColor(hexRaw)) {
+      sm.themeErrorMsg = "Ingresá un color hexadecimal válido (ej. #f4a1b5).";
+      sm.themeStatusMsg = null;
+      cx.notify();
+      return;
+    }
+    const baseId = sm.activeThemeId || "rosefall-pink";
+    sm.themeErrorMsg = null;
+    cx.spawn(async (innerCx) => {
+      try {
+        const basePath = `${appHome()}/themes/${baseId}.json`;
+        const rawBase = await readTextFile(basePath).catch(() => null);
+        const parsedBase = rawBase ? JSON.parse(rawBase) : {};
+        const nextTheme = applyThemeColorOverrides(parsedBase, { accent: hexRaw });
+        const customPath = `${appHome()}/themes/${CUSTOM_THEME_ID}.json`;
+        await this.writeJsonFileCas(customPath, `${JSON.stringify(nextTheme, null, 2)}\n`);
+        sm.activeThemeId = CUSTOM_THEME_ID;
+        sm.themeStatusMsg = `Acento ${hexRaw.trim().toLowerCase()} aplicado en vivo (${CUSTOM_THEME_ID}).`;
+        setShared(ACTIVE_THEME_SHARED_KEY, CUSTOM_THEME_ID);
+        run("app.theme", { name: CUSTOM_THEME_ID });
+      } catch (err) {
+        sm.themeErrorMsg = `No se pudo aplicar el color en vivo: ${err?.message ?? err}`;
+      }
+      innerCx.notify();
+    });
+  }
+
+  handleImportThemeJson(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const files = await pickFiles({ title: "Importar tema JSON (Herdr o Gentle GPUI)", multiple: false });
+        const filePath = Array.isArray(files) && files.length > 0 ? files[0] : null;
+        if (!filePath) return;
+        const raw = await readTextFile(filePath);
+        const parsed = parseImportedThemeJson(raw);
+        if (!parsed.ok) {
+          sm.themeErrorMsg = parsed.error;
+          sm.themeStatusMsg = null;
+          innerCx.notify();
+          return;
+        }
+        const customPath = `${appHome()}/themes/${CUSTOM_THEME_ID}.json`;
+        await this.writeJsonFileCas(customPath, `${JSON.stringify(parsed.theme, null, 2)}\n`);
+        sm.activeThemeId = CUSTOM_THEME_ID;
+        sm.themeErrorMsg = null;
+        sm.themeStatusMsg = `Tema «${parsed.name}» (${parsed.format}) importado y aplicado en vivo.`;
+        setShared(ACTIVE_THEME_SHARED_KEY, CUSTOM_THEME_ID);
+        run("app.theme", { name: CUSTOM_THEME_ID });
+      } catch (err) {
+        sm.themeErrorMsg = `No se pudo importar el tema: ${err?.message ?? err}`;
+        sm.themeStatusMsg = null;
+      }
+      innerCx.notify();
+    });
+  }
+
+  handleExportThemeJson(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const activeId = sm.activeThemeId || "rosefall-pink";
+    cx.spawn(async (innerCx) => {
+      try {
+        const srcPath = `${appHome()}/themes/${activeId}.json`;
+        const raw = await readTextFile(srcPath).catch(() => null);
+        const parsed = raw ? JSON.parse(raw) : {};
+        const exported = serializeThemeForExport(parsed, activeId);
+        const outPath = `${appHome()}/themes/thiscloud-export.json`;
+        await this.writeJsonFileCas(outPath, exported);
+        sm.themeErrorMsg = null;
+        sm.themeStatusMsg = `Tema exportado en ${outPath}`;
+      } catch (err) {
+        sm.themeErrorMsg = `No se pudo exportar el tema: ${err?.message ?? err}`;
+        sm.themeStatusMsg = null;
+      }
+      innerCx.notify();
+    });
+  }
+
+  handleUpdateTypographyPrefs(patch, cx, statusMessage = null) {
+    if (checking()) return;
+    const currentPrefs = (() => {
+      const sh = shared(TYPOGRAPHY_PREFS_SHARED_KEY);
+      return sh && typeof sh === "object" ? normalizeTypographyPrefs(sh) : loadTypographyPrefs();
+    })();
+    const nextPrefs = saveTypographyPrefs({ ...currentPrefs, ...(patch ?? {}) });
+    setShared(TYPOGRAPHY_PREFS_SHARED_KEY, nextPrefs);
+    this.gentleFonts = this.resolveHostFonts();
+    if (this.settingsModal) {
+      if (statusMessage !== null) this.settingsModal.typographyStatusMsg = statusMessage;
+      cx?.notify?.();
+    }
+    cx.spawn(async (innerCx) => {
+      try {
+        const settingsPath = `${appHome()}/settings.json`;
+        const raw = await readTextFile(settingsPath).catch(() => "{}");
+        const doc = raw && raw.trim() ? JSON.parse(raw) : {};
+        if (nextPrefs.uiFont) doc.ui_font = nextPrefs.uiFont;
+        else delete doc.ui_font;
+        doc.ui_font_size = nextPrefs.uiFontSize;
+        if (nextPrefs.monoFont) doc.font_family = nextPrefs.monoFont;
+        else delete doc.font_family;
+        doc.font_size = nextPrefs.monoFontSize;
+        await this.writeJsonFileCas(settingsPath, `${JSON.stringify(doc, null, 2)}\n`);
+      } catch {
+        // Ignore settings write error cleanly.
+      }
+      this.gentleFonts = this.resolveHostFonts();
+      innerCx.notify();
+    });
+  }
+
+  handleAdjustUiFontSize(delta, cx) {
+    const live = this.resolveHostFonts();
+    const nextSize = clampUiFontSize((live.uiFontSize ?? UI_FONT_SIZE_LIMITS.default) + delta);
+    this.handleUpdateTypographyPrefs({ uiFontSize: nextSize }, cx, `Tamaño de interfaz actualizado a ${nextSize} px.`);
+  }
+
+  handleAdjustTerminalFontSize(delta, cx) {
+    const live = this.resolveHostFonts();
+    const curSettings = typeof settings === "function" ? settings() : null;
+    const baseSize = typeof curSettings?.font_size === "number" && Number.isFinite(curSettings.font_size)
+      ? Math.round(curSettings.font_size)
+      : (live.monoFontSize ?? MONO_FONT_SIZE_LIMITS.default);
+    const nextSize = clampMonoFontSize(baseSize + delta);
+    this.handleUpdateTypographyPrefs({ monoFontSize: nextSize }, cx, `Tamaño monospace / terminal actualizado a ${nextSize} px.`);
+  }
+
+  handleResetTypographyPrefs(cx) {
+    if (checking()) return;
+    run("app.zoom_reset");
+    if (this.settingsModal) {
+      this.settingsModal.openFontPicker = null;
+      this.settingsModal.fontSearchQuery = "";
+      this.settingsModal.fontSearchInputState?.set_value?.("");
+    }
+    this.handleUpdateTypographyPrefs(
+      {
+        uiFont: null,
+        monoFont: null,
+        uiFontSize: UI_FONT_SIZE_LIMITS.default,
+        monoFontSize: MONO_FONT_SIZE_LIMITS.default,
+      },
+      cx,
+      "Tipografía restablecida a los valores por defecto (IBM Plex Sans 13 px + Lilex 15 px).",
+    );
+  }
+
+  loadVersionInventory(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const scriptPath = `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
+        const res = await exec("node", [scriptPath, "--status", "--json", "--target", appHome()], { timeoutMs: 8000 }).catch(() => null);
+        if (res?.code === 0 && res.stdout && this.settingsModal) {
+          const inv = JSON.parse(res.stdout);
+          this.settingsModal.versionInventory = inv;
+          if (inv?.herdr?.version) this.settingsModal.herdrVersion = inv.herdr.version;
+          innerCx.notify();
+        }
+      } catch {
+        // Ignore probe failures cleanly.
+      }
+    });
+  }
+
+  handleLaunchInstallProfile(profile, cx) {
+    const sm = this.settingsModal;
+    if (!sm || (profile !== "pi" && profile !== "gentle")) return;
+    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
+    const scriptPath = repoRoot
+      ? `${repoRoot}/scripts/bootstrap.mjs`
+      : `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
+    const argv = ["node", scriptPath, "--profile", profile, "--update-mod", "--target", appHome()];
+    if (repoRoot) argv.push("--repo-root", repoRoot);
+    run("tab.new", {
+      name: profile === "pi" ? "Instalar Thiscloud + Pi" : "Instalar Thiscloud + Gentle",
+      argv,
+    });
+    sm.profileActionNotice = `Pestaña abierta para instalar/actualizar el perfil «${profile === "pi" ? "Thiscloud Mod + Pi" : "Thiscloud Mod + Gentle Stack"}».`;
+    cx.notify();
+  }
+
+  handleUpdateThiscloudMod(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot ?? null;
+    saveSettingsReloadPage("updates.herdr");
+    sm.profileActionNotice = null;
+    sm.stackUpdatesError = null;
+    this.launchStackUpgrade("thiscloud-mod", cx, {
+      repoRoot,
+      targetDir: appHome(),
+    });
+  }
+
+  handleSetupVoiceOffline(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
+    const voiceScript = repoRoot
+      ? `${repoRoot}/scripts/setup-voice.mjs`
+      : `${appHome()}/mods/thiscloud-gentle-panel/setup-voice.mjs`;
+    run("tab.new", {
+      name: "Configurar voz offline",
+      argv: ["node", voiceScript],
+    });
+    sm.profileActionNotice = "Pestaña «Configurar voz offline» abierta en Herdr.";
+    cx.notify();
+  }
+
+  probeGithubAuthStatus(cx, { force = false } = {}) {
+    if (checking()) return Promise.resolve(null);
+    const cached = shared(GITHUB_AUTH_SHARED_KEY) ?? this.settingsModal?.githubAuth ?? null;
+    if (!force && cached && Number.isFinite(cached.checkedAt) && Date.now() - cached.checkedAt < GITHUB_AUTH_TTL_MS) {
+      if (this.settingsModal && this.settingsModal.githubAuth !== cached) {
+        this.settingsModal.githubAuth = cached;
+        cx?.notify?.();
+      }
+      return Promise.resolve(cached);
+    }
+    return new Promise((resolve) => {
+      cx.spawn(async (innerCx) => {
+        let status = null;
+        try {
+          const res = await exec("gh", ["auth", "status"], { timeout: 5000 }).catch(() => null);
+          status = parseGhAuthStatus(res?.stdout ?? "", res?.stderr ?? "", typeof res?.code === "number" ? res.code : 127);
+        } catch {
+          status = parseGhAuthStatus("", "not found", 127);
+        }
+        setShared(GITHUB_AUTH_SHARED_KEY, status);
+        if (this.settingsModal) {
+          this.settingsModal.githubAuth = status;
+          innerCx.notify();
+        }
+        resolve(status);
+      });
+    });
+  }
+
+  handleLaunchGithubLogin(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    run("tab.new", {
+      name: "Iniciar sesión en GitHub",
+      argv: ["gh", "auth", "login", "--web", "-h", "github.com"],
+    });
+    sm.githubAuthNotice = "Pestaña «Iniciar sesión en GitHub» abierta. Completá el login en el navegador y presioná «Verificar sesión» para pasar a 5.000 req/h.";
+    cx.notify();
+  }
+
+  async fetchGithubApi(endpoint, { accept = "application/vnd.github+json", force = false, ttlMs = GITHUB_CHANGELOG_CACHE_TTL_MS, authStatus = null } = {}) {
+    const cacheKey = `${accept}|${endpoint}`;
+    const cacheMap = loadGithubApiCache();
+    const cachedEntry = cacheMap[cacheKey] ?? null;
+
+    if (!force && isGithubCacheFresh(cachedEntry, ttlMs)) {
+      return {
+        ok: true,
+        body: cachedEntry.body,
+        fromCache: true,
+        notModified: false,
+        stale: false,
+        source: cachedEntry.source ?? "cache",
+        rateLimited: false,
+        rateLimitReset: null,
+        status: 200,
+      };
+    }
+
+    const etag = cachedEntry?.etag ?? null;
+    const tryGhFirst = authStatus ? Boolean(authStatus.loggedIn) : true;
+    let parsedResp = null;
+    let usedSource = "anonymous";
+
+    if (tryGhFirst) {
+      const ghArgs = ["api", "-i", "-H", `Accept: ${accept}`];
+      if (etag) ghArgs.push("-H", `If-None-Match: ${etag}`);
+      ghArgs.push(endpoint);
+      const ghRes = await exec("gh", ghArgs, { timeout: 9000 }).catch(() => null);
+      if (ghRes && typeof ghRes.stdout === "string" && /^HTTP\/\d/i.test(ghRes.stdout.trimStart())) {
+        const candidate = parseHttpResponseWithHeaders(ghRes.stdout);
+        if (candidate.status !== 401) {
+          parsedResp = candidate;
+          usedSource = "gh";
+        }
+      }
+    }
+
+    if (!parsedResp) {
+      const curlArgs = [
+        "-sS",
+        "-L",
+        "-i",
+        "--max-time",
+        "7",
+        "-H",
+        `Accept: ${accept}`,
+        "-H",
+        "User-Agent: thiscloud-mod-herdr",
+      ];
+      if (etag) curlArgs.push("-H", `If-None-Match: ${etag}`);
+      curlArgs.push(`https://api.github.com/${endpoint}`);
+      const curlRes = await exec("curl", curlArgs, { timeout: 9000 }).catch(() => null);
+      if (curlRes && typeof curlRes.stdout === "string" && curlRes.stdout.length > 0) {
+        parsedResp = parseHttpResponseWithHeaders(curlRes.stdout);
+        usedSource = "anonymous";
+      }
+    }
+
+    if (parsedResp?.status === 304 && cachedEntry?.body) {
+      const refreshed = upsertGithubCacheEntry(cacheMap, cacheKey, {
+        ...cachedEntry,
+        etag: parsedResp.etag || cachedEntry.etag,
+        fetchedAt: Date.now(),
+        source: usedSource,
+      });
+      saveGithubApiCache(refreshed);
+      return {
+        ok: true,
+        body: cachedEntry.body,
+        fromCache: true,
+        notModified: true,
+        stale: false,
+        source: usedSource,
+        rateLimited: false,
+        rateLimitReset: parsedResp.rateLimitReset,
+        status: 304,
+      };
+    }
+
+    if (parsedResp && parsedResp.status >= 200 && parsedResp.status < 300 && parsedResp.body) {
+      const nextCache = upsertGithubCacheEntry(cacheMap, cacheKey, {
+        etag: parsedResp.etag,
+        body: parsedResp.body,
+        fetchedAt: Date.now(),
+        source: usedSource,
+      });
+      saveGithubApiCache(nextCache);
+      return {
+        ok: true,
+        body: parsedResp.body,
+        fromCache: false,
+        notModified: false,
+        stale: false,
+        source: usedSource,
+        rateLimited: false,
+        rateLimitReset: parsedResp.rateLimitReset,
+        status: parsedResp.status,
+      };
+    }
+
+    if (cachedEntry?.body) {
+      return {
+        ok: true,
+        body: cachedEntry.body,
+        fromCache: true,
+        notModified: false,
+        stale: true,
+        source: cachedEntry.source ?? usedSource,
+        rateLimited: Boolean(parsedResp?.isRateLimited),
+        rateLimitReset: parsedResp?.rateLimitReset ?? null,
+        status: parsedResp?.status ?? 0,
+      };
+    }
+
+    return {
+      ok: false,
+      body: "",
+      fromCache: false,
+      notModified: false,
+      stale: false,
+      source: usedSource,
+      rateLimited: Boolean(parsedResp?.isRateLimited),
+      rateLimitReset: parsedResp?.rateLimitReset ?? null,
+      status: parsedResp?.status ?? 0,
+    };
+  }
+
+  handleDismissStackUpdateRun(cx) {
+    const sm = this.settingsModal;
+    if (!sm) return;
+    const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+    if (activeRun?.runId && activeRun.status !== "running") {
+      sm.dismissedStackRunId = activeRun.runId;
+      saveDismissedStackRunId(activeRun.runId);
+      cx.notify();
+    }
+  }
+
+  loadProductChangelog(productId, cx, { force = false } = {}) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const prod = CHANGELOG_PRODUCTS.find((p) => p.id === productId);
+    if (!prod || prod.apiKind !== "github-releases-or-commits" || !prod.repo) {
+      sm.changelogLoading = false;
+      sm.changelogError = null;
+      cx.notify();
+      return;
+    }
+    if (!force && Array.isArray(sm.remoteChangelogs?.[prod.id]) && sm.remoteChangelogs[prod.id].length > 0) {
+      sm.changelogLoading = false;
+      sm.changelogError = null;
+      cx.notify();
+      return;
+    }
+    sm.changelogLoading = true;
+    sm.changelogError = null;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const authStatus = await this.probeGithubAuthStatus(innerCx);
+        let parsed = [];
+        let lastResp = null;
+        const relResp = await this.fetchGithubApi(`repos/${prod.repo}/releases?per_page=6`, {
+          force,
+          ttlMs: GITHUB_CHANGELOG_CACHE_TTL_MS,
+          authStatus,
+        });
+        lastResp = relResp;
+        if (relResp.ok && relResp.body) {
+          parsed = parseGitHubReleasesToChangelog(relResp.body, prod.label);
+        }
+        if (parsed.length === 0 && !relResp.rateLimited) {
+          const comResp = await this.fetchGithubApi(`repos/${prod.repo}/commits?per_page=15`, {
+            force,
+            ttlMs: GITHUB_CHANGELOG_CACHE_TTL_MS,
+            authStatus,
+          });
+          lastResp = comResp;
+          if (comResp.ok && comResp.body) {
+            parsed = parseGitHubReleasesToChangelog(comResp.body, prod.label);
+          }
+        }
+        if (this.settingsModal) {
+          if (parsed.length > 0) {
+            this.settingsModal.remoteChangelogs = {
+              ...(this.settingsModal.remoteChangelogs ?? {}),
+              [prod.id]: parsed,
+            };
+            this.settingsModal.changelogMetaByProduct = {
+              ...(this.settingsModal.changelogMetaByProduct ?? {}),
+              [prod.id]: {
+                fromCache: Boolean(lastResp?.fromCache),
+                notModified: Boolean(lastResp?.notModified),
+                stale: Boolean(lastResp?.stale),
+                source: lastResp?.source ?? (authStatus?.loggedIn ? "gh" : "anonymous"),
+                checkedAt: Date.now(),
+              },
+            };
+            this.settingsModal.changelogError = null;
+          } else {
+            this.settingsModal.changelogError = buildGithubErrorNotice({
+              productLabel: prod.label,
+              rateLimited: Boolean(lastResp?.rateLimited),
+              rateLimitReset: lastResp?.rateLimitReset ?? null,
+              authStatus,
+            });
+          }
+          this.settingsModal.changelogLoading = false;
+        }
+      } catch (err) {
+        if (this.settingsModal) {
+          this.settingsModal.changelogLoading = false;
+          this.settingsModal.changelogError = buildGithubErrorNotice({
+            productLabel: prod.label,
+            rateLimited: false,
+            authStatus: this.settingsModal.githubAuth,
+            rawError: `Error al consultar GitHub: ${err?.message ?? err}`,
+          });
+        }
+      }
+      innerCx.notify();
+    });
+  }
+
+  loadSettingsModalState(cx, { skipUpdateCheck = false } = {}) {
     const sm = this.settingsModal;
     if (!sm || checking()) return;
     sm.reviewLoading = true;
@@ -2240,13 +3047,15 @@ export default class ThiscloudGentlePanel extends View {
       sm.healthOk = modelsPresent;
       innerCx.notify();
     });
-    this.checkStackUpdates(cx, { force: !isStackUpdatesCacheFresh(sm.stackUpdatesState) });
+    if (!skipUpdateCheck) {
+      this.checkStackUpdates(cx, { force: !isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes });
+    }
   }
 
   checkStackUpdates(cx, { force = false } = {}) {
     if (checking() || this.stackUpdatesCheckInFlight) return;
     const cached = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
-    if (!force && isStackUpdatesCacheFresh(cached)) {
+    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes) {
       if (this.settingsModal) {
         this.settingsModal.stackUpdatesState = cached;
         this.settingsModal.stackUpdatesChecking = false;
@@ -2261,24 +3070,16 @@ export default class ThiscloudGentlePanel extends View {
       this.settingsModal.stackUpdatesError = null;
       cx?.notify?.();
     }
-    const fetchMainSha = async (repo) => {
+    const fetchMainSha = async (repo, authStatus) => {
       try {
-        const res = await exec(
-          "curl",
-          [
-            "-fsSL",
-            "-m",
-            "6",
-            "-H",
-            "Accept: application/vnd.github.sha",
-            "-H",
-            "User-Agent: thiscloud-mod-herdr",
-            `https://api.github.com/repos/${repo}/commits/main`,
-          ],
-          { timeout: 8000 },
-        );
-        if (res && res.code === 0) {
-          return normalizeFullSha(res.stdout);
+        const res = await this.fetchGithubApi(`repos/${repo}/commits/main`, {
+          accept: "application/vnd.github.sha",
+          force,
+          ttlMs: STACK_UPDATES_TTL_MS,
+          authStatus,
+        });
+        if (res.ok && res.body) {
+          return normalizeFullSha(res.body);
         }
       } catch {
         // Ignore network errors cleanly.
@@ -2286,30 +3087,81 @@ export default class ThiscloudGentlePanel extends View {
       return null;
     };
 
+    const fetchRepoNotes = async (repo, installedSha, latestSha, fallbackNotes = null, authStatus = null) => {
+      if (!latestSha) return fallbackNotes;
+      const cmp = compareCommitSha(installedSha, latestSha);
+      const endpoint = cmp.hasUpdate && installedSha
+        ? `repos/${repo}/compare/${encodeURIComponent(installedSha)}...${encodeURIComponent(latestSha)}`
+        : `repos/${repo}/commits?sha=main&per_page=6`;
+      try {
+        const res = await this.fetchGithubApi(endpoint, {
+          accept: "application/vnd.github+json",
+          force,
+          ttlMs: STACK_UPDATES_TTL_MS,
+          authStatus,
+        });
+        if (res.ok && res.body) {
+          const parsed = parseGitHubCompareNotes(
+            res.body,
+            repo,
+            cmp.hasUpdate ? installedSha : null,
+            latestSha,
+          );
+          if (parsed) return parsed;
+        }
+      } catch {
+        // Ignore transient GitHub errors cleanly.
+      }
+      return fallbackNotes;
+    };
+
     cx.spawn(async (innerCx) => {
       try {
+        const authStatus = await this.probeGithubAuthStatus(innerCx);
+        const channelRaw = await readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null);
+        const channelInfo = parseChannelStateJson(channelRaw);
+        const channelGentleAiBin = channelInfo.gentleAiCommit && /^[0-9a-f]{40}$/i.test(channelInfo.gentleAiCommit)
+          ? `${home()}/.pi/gentle-ai/main/gentle-ai/${channelInfo.gentleAiCommit}/gentle-ai`
+          : null;
+        const probeGentleAiVersion = async () => {
+          if (channelGentleAiBin) {
+            const mainRes = await exec(channelGentleAiBin, ["--version"], { timeout: 4000 }).catch(() => null);
+            if (mainRes?.code === 0 && mainRes.stdout) return mainRes;
+          }
+          return exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null);
+        };
         const [
           shellVerRes,
           gentleAiVerRes,
           engramVerRes,
-          channelRaw,
           latestShellSha,
           latestGentleAiSha,
           latestEngramSha,
         ] = await Promise.all([
           exec("gentle-shell", ["--version", "--json"], { timeout: 5000 }).catch(() => null),
-          exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null),
+          probeGentleAiVersion(),
           exec("engram", ["--version"], { timeout: 4000 }).catch(() => null),
-          readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null),
-          fetchMainSha(STACK_UPDATE_REPOS.gentleShell),
-          fetchMainSha(STACK_UPDATE_REPOS.gentleAi),
-          fetchMainSha(STACK_UPDATE_REPOS.engram),
+          fetchMainSha(STACK_UPDATE_REPOS.gentleShell, authStatus),
+          fetchMainSha(STACK_UPDATE_REPOS.gentleAi, authStatus),
+          fetchMainSha(STACK_UPDATE_REPOS.engram, authStatus),
         ]);
 
         const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
         const gentleAiInfo = gentleAiVerRes?.code === 0 ? parseCliVersionLine(gentleAiVerRes.stdout, "gentle-ai") : null;
         const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
-        const channelInfo = parseChannelStateJson(channelRaw);
+
+        const resolvedShellCommit = channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null;
+        const resolvedGentleAiCommit = channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null;
+        const resolvedEngramCommit = engramInfo?.commit ?? cached?.engramCommit ?? null;
+        const resolvedLatestShell = latestShellSha ?? cached?.latestShellSha ?? null;
+        const resolvedLatestAi = latestGentleAiSha ?? cached?.latestGentleAiSha ?? null;
+        const resolvedLatestEngram = latestEngramSha ?? cached?.latestEngramSha ?? null;
+
+        const [shellNotes, aiNotes, engramNotes] = await Promise.all([
+          fetchRepoNotes(STACK_UPDATE_REPOS.gentleShell, resolvedShellCommit, resolvedLatestShell, cached?.releaseNotes?.gentleShell ?? null, authStatus),
+          fetchRepoNotes(STACK_UPDATE_REPOS.gentleAi, resolvedGentleAiCommit, resolvedLatestAi, cached?.releaseNotes?.gentleAi ?? null, authStatus),
+          fetchRepoNotes(STACK_UPDATE_REPOS.engram, resolvedEngramCommit, resolvedLatestEngram, cached?.releaseNotes?.engram ?? null, authStatus),
+        ]);
 
         const nextState = {
           channel: channelInfo.channel,
@@ -2317,12 +3169,17 @@ export default class ThiscloudGentlePanel extends View {
           piVersion: shellInfo?.pi ?? cached?.piVersion ?? null,
           gentleAiVersion: gentleAiInfo?.version ?? cached?.gentleAiVersion ?? null,
           engramVersion: engramInfo?.version ?? cached?.engramVersion ?? null,
-          shellCommit: channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null,
-          gentleAiCommit: channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null,
-          engramCommit: engramInfo?.commit ?? cached?.engramCommit ?? null,
-          latestShellSha: latestShellSha ?? cached?.latestShellSha ?? null,
-          latestGentleAiSha: latestGentleAiSha ?? cached?.latestGentleAiSha ?? null,
-          latestEngramSha: latestEngramSha ?? cached?.latestEngramSha ?? null,
+          shellCommit: resolvedShellCommit,
+          gentleAiCommit: resolvedGentleAiCommit,
+          engramCommit: resolvedEngramCommit,
+          latestShellSha: resolvedLatestShell,
+          latestGentleAiSha: resolvedLatestAi,
+          latestEngramSha: resolvedLatestEngram,
+          releaseNotes: {
+            gentleShell: shellNotes,
+            gentleAi: aiNotes,
+            engram: engramNotes,
+          },
           checkedAt: Date.now(),
         };
 
@@ -2349,40 +3206,238 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  launchStackUpgrade(scope, cx) {
-    if (checking()) return;
-    const sm = this.settingsModal;
-    if (sm) {
-      sm.stackUpgradePending = null;
-      sm.stackUpgradeLaunched = "Iniciando actualización del stack en una nueva pestaña de Herdr…";
-      cx.notify();
-    }
+  pollStackUpdateRun(cx) {
+    if (checking() || this.stackUpdatePollInFlight) return;
+    this.stackUpdatePollInFlight = true;
+    const statePath = `${home()}/.gentle-shell/update-logs/current-run.json`;
+    const refreshedRunKey = "thiscloud.stackUpdates.refreshedRunId.v1";
+
     cx.spawn(async (innerCx) => {
-      const defaultAgentDir = `${home()}/.gentle-shell/agent`;
-      const extraHomes = [];
       try {
-        const cfgRaw = await readTextFile(`${home()}/.gentle-shell/config.json`).catch(() => null);
-        if (cfgRaw) {
-          const parsed = JSON.parse(cfgRaw);
-          if (parsed?.provisioned && typeof parsed.provisioned === "object") {
-            for (const dir of Object.keys(parsed.provisioned)) {
-              if (typeof dir === "string" && dir.startsWith("/") && dir.replace(/\/+$/, "") !== defaultAgentDir) {
-                extraHomes.push(dir);
-              }
+        const raw = await readTextFile(statePath).catch(() => null);
+        const parsed = parseStackUpdateRunState(raw);
+        const prevShared = shared(STACK_UPDATE_RUN_SHARED_KEY);
+        if (!parsed) {
+          if (this.settingsModal && this.settingsModal.stackUpdateRun) {
+            this.settingsModal.stackUpdateRun = null;
+            innerCx.notify();
+          }
+          return;
+        }
+
+        const prevLastLine = prevShared?.recentLogLines?.[prevShared.recentLogLines.length - 1] ?? "";
+        const nextLastLine = parsed.recentLogLines?.[parsed.recentLogLines.length - 1] ?? "";
+        const prevKey = prevShared
+          ? `${prevShared.runId}|${prevShared.status}|${prevShared.percent}|${prevShared.updatedAt}|${prevShared.recentLogLines?.length ?? 0}|${prevLastLine}`
+          : "";
+        const nextKey = `${parsed.runId}|${parsed.status}|${parsed.percent}|${parsed.updatedAt}|${parsed.recentLogLines?.length ?? 0}|${nextLastLine}`;
+
+        if (parsed.status === "running") {
+          this.stackUpdateObservedRunningId = parsed.runId ?? "__running__";
+          setShared("thiscloud.stackUpdates.activeRunId.v1", parsed.runId ?? "__running__");
+        }
+
+        const wasObservedRunning = Boolean(
+          this.stackUpdateObservedRunningId
+          || shared("thiscloud.stackUpdates.activeRunId.v1"),
+        );
+
+        if (prevKey !== nextKey) {
+          setShared(STACK_UPDATE_RUN_SHARED_KEY, parsed);
+        }
+        if (this.settingsModal) {
+          const sm = this.settingsModal;
+          const smPrev = sm.stackUpdateRun;
+          const smPrevLast = smPrev?.recentLogLines?.[smPrev.recentLogLines.length - 1] ?? "";
+          const smChanged = !smPrev
+            || smPrev.runId !== parsed.runId
+            || smPrev.status !== parsed.status
+            || smPrev.percent !== parsed.percent
+            || smPrev.updatedAt !== parsed.updatedAt
+            || (smPrev.recentLogLines?.length ?? 0) !== (parsed.recentLogLines?.length ?? 0)
+            || smPrevLast !== nextLastLine;
+          const nextLogSig = `${parsed.runId ?? ""}|${parsed.recentLogLines?.length ?? 0}|${nextLastLine}`;
+          const logChanged = nextLogSig !== sm.lastUpdateLogSig;
+          if (smChanged) {
+            sm.stackUpdateRun = parsed;
+            sm.stackUpgradeLaunched = null;
+            innerCx.notify();
+          }
+          if (logChanged && (parsed.recentLogLines?.length ?? 0) > 0) {
+            sm.lastUpdateLogSig = nextLogSig;
+            if (sm.updateLogFollowEof !== false) {
+              this.scrollSettingsUpdateLogToEof(innerCx);
             }
           }
+        } else if (prevKey !== nextKey) {
+          innerCx.notify();
         }
-      } catch {
-        // Ignore malformed launcher config.
+
+        // Auto-refresh full versions, GitHub state, release notes & Activity Rail badge when run finishes
+        const preLaunchRunId = shared("thiscloud.stackUpdates.preLaunchRunId.v1");
+        const isStalePreLaunch = (this.stackUpdateObservedRunningId === "__launching__"
+          || shared("thiscloud.stackUpdates.activeRunId.v1") === "__launching__")
+          && Boolean(preLaunchRunId)
+          && parsed.runId === preLaunchRunId;
+
+        if (
+          parsed.status !== "running"
+          && parsed.runId
+          && wasObservedRunning
+          && !isStalePreLaunch
+          && shared(refreshedRunKey) !== parsed.runId
+        ) {
+          setShared(refreshedRunKey, parsed.runId);
+          setShared("thiscloud.stackUpdates.activeRunId.v1", null);
+          setShared("thiscloud.stackUpdates.preLaunchRunId.v1", null);
+          this.stackUpdateObservedRunningId = null;
+          this.checkStackUpdates(innerCx, { force: true });
+          if (this.settingsModal) {
+            this.loadVersionInventory(innerCx);
+            this.loadSettingsModalState(innerCx, { skipUpdateCheck: true });
+          }
+        }
+      } finally {
+        this.stackUpdatePollInFlight = false;
       }
-      const script = buildStackUpgradeScript({ scope, extraHomes });
-      const title = scope === "gentle-shell" ? "Actualizar Gentle Shell (main)" : "Actualizar stack (main)";
-      run("tab.new", {
-        name: title,
-        argv: ["bash", "-lc", script],
-      });
-      if (this.settingsModal) {
-        this.settingsModal.stackUpgradeLaunched = `Pestaña «${title}» abierta en Herdr. Al finalizar, presioná «Buscar actualizaciones» para refrescar el estado.`;
+    });
+  }
+
+  scrollSettingsUpdateLogToEof(cx) {
+    const sm = this.settingsModal;
+    if (!sm || sm.updateLogFollowEof === false || !sm.updateLogScroll) return;
+    const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+    const lines = Array.isArray(activeRun?.recentLogLines) ? activeRun.recentLogLines : [];
+    if (lines.length === 0) return;
+    const lastIdx = lines.length - 1;
+    try {
+      sm.updateLogScroll.scroll_to_item?.(lastIdx);
+    } catch {
+      // Ignore if handle was released.
+    }
+    if (checking() || !cx?.timer?.after) return;
+    sm.updateLogScrollTimer?.cancel?.();
+    sm.updateLogScrollTimer = cx.timer.after(30, (innerCx) => {
+      const curSm = this.settingsModal;
+      if (!curSm || curSm.updateLogFollowEof === false || !curSm.updateLogScroll) return;
+      curSm.updateLogScrollTimer = null;
+      const curRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? curSm.stackUpdateRun;
+      const curLines = Array.isArray(curRun?.recentLogLines) ? curRun.recentLogLines : [];
+      if (curLines.length === 0) return;
+      try {
+        curSm.updateLogScroll.scroll_to_item?.(curLines.length - 1);
+      } catch {
+        // Ignore if handle was released.
+      }
+      innerCx.notify();
+    });
+  }
+
+  openStackUpdateLog(logPath) {
+    if (!logPath || typeof logPath !== "string") return;
+    const dirIdx = logPath.lastIndexOf("/");
+    const dir = dirIdx > 0 ? logPath.slice(0, dirIdx) : `${home()}/.gentle-shell/update-logs`;
+    const file = basenameOfPath(logPath);
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-file-viewer",
+      props: {
+        inspectFile: {
+          cwd: dir,
+          relPath: file,
+          absPath: logPath,
+          branch: null,
+          changeFiles: [],
+          hasGitChange: false,
+          followTail: true,
+          readOnlyLog: true,
+        },
+      },
+    });
+  }
+
+  launchStackUpgrade(scope, cx, opts = {}) {
+    if (checking()) return;
+    const sm = this.settingsModal;
+    const isModScope = scope === "thiscloud-mod";
+    const currentRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm?.stackUpdateRun ?? null;
+    if (currentRun?.status === "running") {
+      if (sm) {
+        sm.stackUpgradePending = null;
+        sm.stackUpgradeLaunched = isModScope
+          ? "Ya hay una actualización en curso."
+          : "Ya hay una actualización del stack en curso.";
+        cx.notify();
+      }
+      return;
+    }
+
+    if (sm) {
+      sm.stackUpgradePending = null;
+      sm.stackUpdatesError = null;
+      sm.stackUpdateLogExpanded = true;
+      sm.stackUpgradeLaunched = isModScope
+        ? "Iniciando actualización de Thiscloud Mod en segundo plano…"
+        : "Iniciando actualización del stack en segundo plano…";
+      cx.notify();
+    }
+
+    cx.spawn(async (innerCx) => {
+      const logDir = `${home()}/.gentle-shell/update-logs`;
+      const repoRoot = isModScope ? (opts.repoRoot ?? sm?.versionInventory?.thiscloudMod?.repoRoot ?? null) : null;
+      const targetDir = isModScope ? (opts.targetDir ?? appHome()) : null;
+      const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
+      const rawNotes = !isModScope
+        ? (shared(STACK_UPDATES_SHARED_KEY) ?? sm?.stackUpdatesState)?.releaseNotes ?? null
+        : null;
+      const diffNotes = rawNotes && typeof rawNotes === "object"
+        ? Object.fromEntries(Object.entries(rawNotes).filter(([, v]) => v && v.isDiff && Array.isArray(v.commits) && v.commits.length > 0))
+        : null;
+      let notesPath = "";
+      if (diffNotes && Object.keys(diffNotes).length > 0) {
+        const candidate = `${logDir}/prefetched-notes-${Date.now()}.json`;
+        try {
+          await exec("mkdir", ["-p", logDir], { timeout: 3000 }).catch(() => null);
+          await writeTextFile(candidate, JSON.stringify(diffNotes), null);
+          notesPath = candidate;
+        } catch {
+          notesPath = "";
+        }
+      }
+
+      setShared("thiscloud.stackUpdates.preLaunchRunId.v1", currentRun?.runId ?? null);
+      this.stackUpdateObservedRunningId = "__launching__";
+      setShared("thiscloud.stackUpdates.activeRunId.v1", "__launching__");
+
+      const runnerArgs = [updaterScript, "--scope", scope];
+      if (notesPath) runnerArgs.push("--notes-file", notesPath);
+      if (targetDir) runnerArgs.push("--target", targetDir);
+      if (repoRoot) runnerArgs.push("--repo-root", repoRoot);
+      const launchCmd = 'logdir="$1"; shift; mkdir -p "$logdir" && nohup node "$@" </dev/null >/dev/null 2>&1 &';
+      const launchArgs = ["-c", launchCmd, "_", logDir, ...runnerArgs];
+
+      try {
+        const res = await exec("sh", launchArgs, { timeout: 6000 });
+        if (res && res.code !== 0) {
+          if (this.settingsModal) {
+            this.settingsModal.stackUpdatesError = `No se pudo iniciar el actualizador (exit ${res.code}).`;
+            this.settingsModal.stackUpgradeLaunched = null;
+          }
+          setShared("thiscloud.stackUpdates.activeRunId.v1", null);
+          this.stackUpdateObservedRunningId = null;
+        } else {
+          innerCx.timer.after(350, (pollCx) => this.pollStackUpdateRun(pollCx));
+          innerCx.timer.after(1100, (pollCx) => this.pollStackUpdateRun(pollCx));
+        }
+      } catch (err) {
+        if (this.settingsModal) {
+          this.settingsModal.stackUpdatesError = `No se pudo iniciar el actualizador: ${String(err?.message ?? err)}`;
+          this.settingsModal.stackUpgradeLaunched = null;
+        }
+        setShared("thiscloud.stackUpdates.activeRunId.v1", null);
+        this.stackUpdateObservedRunningId = null;
       }
       innerCx.notify();
     });
@@ -2546,7 +3601,7 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerOpenProvidersModal(snapshot) {
+  handleComposerOpenProvidersModal(snapshot, { autoStartLogin = null } = {}) {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     openOverlay({
@@ -2559,7 +3614,19 @@ export default class ThiscloudGentlePanel extends View {
           snapshot: activeSnap ?? null,
           agentDir,
           originId: this.composerOriginId,
+          autoStartLogin,
         },
+      },
+    });
+  }
+
+  handleIntegrationQuickAction(snapshot, action) {
+    if (!action || action.id !== "agy-login") return;
+    this.handleComposerOpenProvidersModal(snapshot, {
+      autoStartLogin: {
+        id: action.providerId || "agy-cli",
+        name: action.providerName || "Antigravity CLI",
+        authType: action.authType || "cli_bridge",
       },
     });
   }
@@ -2726,7 +3793,9 @@ export default class ThiscloudGentlePanel extends View {
       if (cur.authUrl?.url && cur.authUrl.url !== this.providersModal.openedAuthUrl) {
         if (/^https?:\/\//i.test(cur.authUrl.url)) {
           this.providersModal.openedAuthUrl = cur.authUrl.url;
-          innerCx.open_url(cur.authUrl.url);
+          if (!cur.authUrl.autoOpenedByCli) {
+            innerCx.open_url(cur.authUrl.url);
+          }
         }
       }
       if (cur.prompt && cur.prompt.id !== this.providersModal.lastPromptId) {
@@ -2741,7 +3810,11 @@ export default class ThiscloudGentlePanel extends View {
         this.stopProvidersModalPolling();
         this.cleanupProvidersRunDir(cur.runDir, innerCx);
         if (cur.ok) {
-          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          if (cur.authType === "cli_bridge") {
+            setShared("thiscloud.bridgeAuth.updated.v1", { provider: cur.provider, t: Date.now() });
+          } else {
+            this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          }
           this.loadProvidersModalList(innerCx);
         }
       }
@@ -2818,7 +3891,11 @@ export default class ThiscloudGentlePanel extends View {
         if (parsed.ok) {
           this.providersModal.statusMessage = `Sesión cerrada en ${provider.name}.`;
           this.providersModal.statusTone = "success";
-          this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          if (provider.kind === "cli_bridge") {
+            setShared("thiscloud.bridgeAuth.updated.v1", { provider: provider.id, t: Date.now() });
+          } else {
+            this.reloadSessionCredentialsAfterAuthChange(innerCx);
+          }
           this.loadProvidersModalList(innerCx);
         } else {
           this.providersModal.statusMessage = parsed.error || "No se pudo cerrar la sesión.";
@@ -5110,6 +6187,91 @@ export default class ThiscloudGentlePanel extends View {
     exec("rm", ["-f", "--", staged], { timeout: 2000 }).catch(() => {});
   }
 
+  scrollFileViewerLogToEof(cx) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.isLogStream || !fv.followTail || !fv.logScroll) return;
+    const count = Array.isArray(fv.logLines) ? fv.logLines.length : 0;
+    if (count === 0) return;
+    const lastIdx = count - 1;
+    try {
+      fv.logScroll.scroll_to_item?.(lastIdx);
+    } catch {
+      // Ignore if handle was released.
+    }
+    if (checking() || !cx?.timer?.after) return;
+    fv.logScrollTimer?.cancel?.();
+    fv.logScrollTimer = cx.timer.after(30, (innerCx) => {
+      const curFv = this.fileViewer;
+      if (!curFv || !curFv.isLogStream || !curFv.followTail || !curFv.logScroll) return;
+      curFv.logScrollTimer = null;
+      const curCount = Array.isArray(curFv.logLines) ? curFv.logLines.length : 0;
+      if (curCount === 0) return;
+      try {
+        curFv.logScroll.scroll_to_item?.(curCount - 1);
+      } catch {
+        // Ignore if handle was released.
+      }
+      innerCx.notify();
+    });
+  }
+
+  loadFileViewerLogStream(cx, { initial = false } = {}) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.absPath || fv.logPollInFlight) return;
+    fv.logPollInFlight = true;
+    cx.spawn(async (innerCx) => {
+      try {
+        const sizeRes = await exec("stat", ["-c", "%s", fv.absPath], { timeout: 2000 }).catch(() => null);
+        const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
+        let text = null;
+        if (Number.isFinite(byteSize) && byteSize > MAX_VIEWER_FILE_BYTES) {
+          const tailRes = await exec("tail", ["-c", String(MAX_VIEWER_FILE_BYTES), fv.absPath], { timeout: 3000 }).catch(() => null);
+          if (tailRes?.code === 0) {
+            text = tailRes.stdout ?? "";
+          }
+        } else {
+          text = await readTextFile(fv.absPath).catch(() => null);
+        }
+        if (text === null) {
+          if (initial) {
+            fv.error = "No se pudo leer este log todavía (puede no existir o estar bloqueado).";
+          }
+          return;
+        }
+        const normalized = text.replace(/\r/g, "");
+        const lines = normalized.split("\n");
+        if (lines.length > 0 && lines[lines.length - 1] === "") {
+          lines.pop();
+        }
+        const lastLine = lines.length > 0 ? lines[lines.length - 1] : "";
+        const nextKey = `${Number.isFinite(byteSize) ? byteSize : normalized.length}|${lines.length}|${lastLine}`;
+        if (initial || nextKey !== fv.logLastKey) {
+          fv.logLastKey = nextKey;
+          fv.logRawText = normalized;
+          fv.originalText = normalized;
+          fv.logLines = lines;
+          fv.error = null;
+          fv.loading = false;
+          innerCx.notify();
+          if (fv.followTail && lines.length > 0) {
+            this.scrollFileViewerLogToEof(innerCx);
+          }
+        } else if (fv.loading) {
+          fv.loading = false;
+          innerCx.notify();
+        }
+      } catch {
+        if (initial) {
+          fv.error = "Error al abrir este log.";
+          fv.loading = false;
+          innerCx.notify();
+        }
+      } finally {
+        fv.logPollInFlight = false;
+      }
+    });
+  }
+
   loadFileViewerContent(cx) {
     const fv = this.fileViewer;
     if (!fv || !fv.absPath) return;
@@ -5760,7 +6922,18 @@ export default class ThiscloudGentlePanel extends View {
     const parsed = [];
     const nowMs = Date.now();
     for (const filePath of candidateFiles) {
-      const raw = await readTextFile(filePath).catch(() => null);
+      let raw = await readTextFile(filePath).catch(() => null);
+      if (!raw) {
+        // Fallback for >1 MiB JSONL sessions exceeding Herdr's readTextFile cap: read bounded head + tail
+        const sliceRes = await exec(
+          "sh",
+          ["-c", 'head -c 65536 -- "$1" && printf "\\n" && tail -c 65536 -- "$1"', "_", filePath],
+          { timeout: 3000 },
+        ).catch(() => null);
+        if (sliceRes?.code === 0 && sliceRes.stdout) {
+          raw = sliceRes.stdout;
+        }
+      }
       if (!raw) continue;
       const summary = parseSessionSummary(raw, filePath, { nowMs });
       if (summary) parsed.push(summary);
@@ -5847,8 +7020,16 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  resolveSessionCliBin(hintPath = "") {
+    const p = typeof hintPath === "string" ? hintPath : "";
+    if (p.includes("/.pi/agent/")) return "pi";
+    const firstRoot = this.roots?.[0] ?? "";
+    if (firstRoot.endsWith("/.pi/agent")) return "pi";
+    return "gentle-shell";
+  }
+
   handleNewSession(folder) {
-    const argv = buildNewSessionArgv();
+    const argv = buildNewSessionArgv(this.resolveSessionCliBin());
     run("tab.new", {
       ...(folder ? { folder } : {}),
       argv,
@@ -5872,7 +7053,7 @@ export default class ThiscloudGentlePanel extends View {
 
   handleResumeSession(session, mode) {
     if (!session?.filePath) return;
-    const argv = buildResumeSessionArgv(session.filePath, mode);
+    const argv = buildResumeSessionArgv(session.filePath, mode, this.resolveSessionCliBin(session.filePath));
     if (!argv) return;
     const tabTitle = (session.displayTitle || session.shortId || "Gentle Shell").slice(0, 48);
     run("tab.new", {
@@ -6832,6 +8013,29 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.quickMenuPopover) {
+      const qp = this.quickMenuPopover;
+      const doneColor = t.done ?? "#4ade80";
+      const warnColor = t.inProgress ?? "#e5c07b";
+      const dangerColor = t.blocked ?? "#e06c75";
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, {
+            onPickAction: (actionId) => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: qp.originId ?? null,
+                type: "pick-quick-action",
+                actionId,
+              });
+              closeOverlay(props().overlay);
+            },
+          }),
+        );
+    }
+
     if (this.usageModal) {
       const um = this.usageModal;
       const subscription = buildUsageSubscriptionCards(um.activeSnapshot, um.snapshots, {
@@ -7153,7 +8357,13 @@ export default class ThiscloudGentlePanel extends View {
           onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(pm, axis, e, innerCx),
           onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pm, FLOATING_WINDOW_PRESETS.profiles, e, innerCx),
           onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
-          onClose: () => closeOverlay(props().overlay),
+          onClose: () => {
+            sm.updateLogScrollTimer?.cancel?.();
+            sm.updateLogScroll?.release?.();
+            sm.fontListScroll?.release?.();
+            this.settingsModal = null;
+            closeOverlay(props().overlay);
+          },
         },
       );
     }
@@ -7288,7 +8498,13 @@ export default class ThiscloudGentlePanel extends View {
               });
               innerCx.notify();
             },
-            onClose: () => closeOverlay(props().overlay),
+            onClose: () => {
+            sm.updateLogScrollTimer?.cancel?.();
+            sm.updateLogScroll?.release?.();
+            sm.fontListScroll?.release?.();
+            this.settingsModal = null;
+            closeOverlay(props().overlay);
+          },
           }),
         );
     }
@@ -7351,17 +8567,39 @@ export default class ThiscloudGentlePanel extends View {
 
     if (this.settingsModal) {
       const sm = this.settingsModal;
+      this.gentleFonts = this.resolveHostFonts();
       const reviewVm = buildReviewModeViewModel(sm.reviewState, {
         hasRepo: Boolean(sm.cwd),
         loading: sm.reviewLoading,
         error: sm.reviewError,
       });
+      const curSettings = settings() ?? {};
+      const zoomPercent = Math.round((readHerdrZoom(curSettings) || 1) * 100);
+      const terminalFontSize = this.gentleFonts?.monoFontSize
+        ?? (typeof curSettings.font_size === "number" ? Math.round(curSettings.font_size) : 15);
+      const uiFontSize = this.gentleFonts?.uiFontSize ?? UI_FONT_SIZE_LIMITS.default;
       return renderSettingsModal(
         {
           activePage: sm.activePage,
           expandedGroups: sm.expandedGroups,
           searchQuery: sm.searchQuery,
           searchInputState: sm.searchInputState,
+          activeThemeId: shared(ACTIVE_THEME_SHARED_KEY) ?? sm.activeThemeId ?? "rosefall-pink",
+          themeSearchQuery: sm.themeSearchQuery ?? "",
+          themeSearchInputState: sm.themeSearchInputState ?? null,
+          themeModeFilter: sm.themeModeFilter ?? "all",
+          themeAccentInputState: sm.themeAccentInputState ?? null,
+          themeStatusMsg: sm.themeStatusMsg ?? null,
+          themeErrorMsg: sm.themeErrorMsg ?? null,
+          availableFonts: sm.availableFonts ?? [],
+          openFontPicker: sm.openFontPicker ?? null,
+          fontSearchQuery: sm.fontSearchQuery ?? "",
+          fontSearchInputState: sm.fontSearchInputState ?? null,
+          fontListScroll: sm.fontListScroll ?? null,
+          typographyStatusMsg: sm.typographyStatusMsg ?? null,
+          zoomPercent,
+          uiFontSize,
+          terminalFontSize,
           voiceWaveformStyle: sm.voiceWaveformStyle,
           previewPhase: sm.previewPhase,
           infoRows: sm.infoRows,
@@ -7374,6 +8612,28 @@ export default class ThiscloudGentlePanel extends View {
           stackUpdatesError: sm.stackUpdatesError,
           stackUpgradePending: sm.stackUpgradePending,
           stackUpgradeLaunched: sm.stackUpgradeLaunched,
+          stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun,
+          dismissedStackRunId: sm.dismissedStackRunId ?? null,
+          stackUpdateLogExpanded: sm.stackUpdateLogExpanded,
+          updateLogScroll: sm.updateLogScroll,
+          updateLogFollowEof: sm.updateLogFollowEof !== false,
+          githubAuth: shared(GITHUB_AUTH_SHARED_KEY) ?? sm.githubAuth ?? null,
+          githubAuthNotice: sm.githubAuthNotice ?? null,
+          versionInventory: sm.versionInventory ?? null,
+          profileActionNotice: sm.profileActionNotice ?? null,
+          changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
+          changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
+          installedVersions: {
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.0",
+            "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
+            "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
+            engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
+            pi: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.piVersion ?? sm.versionInventory?.pi?.version ?? null,
+            herdr: sm.herdrVersion ?? sm.versionInventory?.herdr?.version ?? null,
+          },
+          remoteChangelogs: sm.remoteChangelogs ?? {},
+          changelogLoading: Boolean(sm.changelogLoading),
+          changelogError: sm.changelogError ?? null,
           width: sm.width,
           height: sm.height,
           isExpanded: isFloatingWindowExpanded(sm, FLOATING_WINDOW_PRESETS.settings),
@@ -7393,7 +8653,17 @@ export default class ThiscloudGentlePanel extends View {
             } else if (sm.stackUpgradePending) {
               sm.stackUpgradePending = null;
               innerCx.notify();
+            } else if (sm.openFontPicker) {
+              sm.openFontPicker = null;
+              sm.fontSearchQuery = "";
+              sm.fontSearchInputState?.set_value?.("");
+              innerCx.notify();
             } else {
+              sm.updateLogScrollTimer?.cancel?.();
+              sm.updateLogScroll?.release?.();
+              sm.fontListScroll?.release?.();
+              saveSettingsReloadPage(null);
+              this.settingsModal = null;
               closeOverlay(props().overlay);
             }
           },
@@ -7407,21 +8677,139 @@ export default class ThiscloudGentlePanel extends View {
           },
           onSelectPage: (pageId, innerCx) => {
             sm.activePage = pageId;
+            saveSettingsReloadPage(pageId);
             sm.reviewPendingConfirm = null;
             sm.stackUpgradePending = null;
-            if (pageId === "updates.stack" && !isStackUpdatesCacheFresh(sm.stackUpdatesState)) {
-              this.checkStackUpdates(innerCx, { force: true });
+            if (pageId === "updates.stack") {
+              this.pollStackUpdateRun(innerCx);
+              this.scrollSettingsUpdateLogToEof(innerCx);
+              this.loadVersionInventory(innerCx);
+              if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
+                this.checkStackUpdates(innerCx, { force: true });
+              }
+            } else if (pageId === "updates.herdr") {
+              this.pollStackUpdateRun(innerCx);
+              this.scrollSettingsUpdateLogToEof(innerCx);
+              this.loadVersionInventory(innerCx);
+              this.probeGithubAuthStatus(innerCx);
+            } else if (pageId === "integrations.install") {
+              this.loadVersionInventory(innerCx);
+              this.probeGithubAuthStatus(innerCx);
+            } else if (pageId === "updates.changelog") {
+              this.loadVersionInventory(innerCx);
+              this.probeGithubAuthStatus(innerCx);
+              this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
             }
             innerCx.notify();
           },
           onRefresh: (_e, innerCx) => {
             this.loadSettingsModalState(innerCx);
             if (sm.activePage === "updates.stack") {
+              this.pollStackUpdateRun(innerCx);
               this.checkStackUpdates(innerCx, { force: true });
+            } else if (sm.activePage === "updates.herdr") {
+              this.pollStackUpdateRun(innerCx);
+              this.loadVersionInventory(innerCx);
             }
           },
-          onClose: () => closeOverlay(props().overlay),
-          onCheckStackUpdates: (innerCx) => this.checkStackUpdates(innerCx, { force: true }),
+          onClose: () => {
+            sm.updateLogScrollTimer?.cancel?.();
+            sm.updateLogScroll?.release?.();
+            sm.fontListScroll?.release?.();
+            saveSettingsReloadPage(null);
+            this.settingsModal = null;
+            closeOverlay(props().overlay);
+          },
+          onSelectTheme: (themeId, innerCx) => this.handleSelectHerdrTheme(themeId, innerCx),
+          onSetThemeModeFilter: (mode, innerCx) => {
+            sm.themeModeFilter = mode;
+            innerCx.notify();
+          },
+          onPickAccentSwatch: (hex, innerCx) => {
+            sm.themeAccentInputState?.set_value?.(hex);
+            this.handleApplyLiveAccentColor(hex, innerCx);
+          },
+          onApplyCustomAccent: (innerCx) => {
+            const hex = sm.themeAccentInputState?.value?.() ?? "";
+            this.handleApplyLiveAccentColor(hex, innerCx);
+          },
+          onImportTheme: (innerCx) => this.handleImportThemeJson(innerCx),
+          onExportTheme: (innerCx) => this.handleExportThemeJson(innerCx),
+          onResetDefaultTheme: (innerCx) => this.handleSelectHerdrTheme("rosefall-pink", innerCx),
+          onZoomOut: (innerCx) => { run("app.zoom_out"); innerCx.notify(); },
+          onZoomReset: (innerCx) => { run("app.zoom_reset"); innerCx.notify(); },
+          onZoomIn: (innerCx) => { run("app.zoom_in"); innerCx.notify(); },
+          onUiFontSizeDecrease: (innerCx) => this.handleAdjustUiFontSize(-1, innerCx),
+          onUiFontSizeIncrease: (innerCx) => this.handleAdjustUiFontSize(1, innerCx),
+          onFontSizeDecrease: (innerCx) => this.handleAdjustTerminalFontSize(-1, innerCx),
+          onFontSizeIncrease: (innerCx) => this.handleAdjustTerminalFontSize(1, innerCx),
+          onToggleFontPicker: (kind, innerCx) => {
+            const next = sm.openFontPicker === kind ? null : kind;
+            sm.openFontPicker = next;
+            sm.fontSearchQuery = "";
+            sm.fontSearchInputState?.set_value?.("");
+            if (next) {
+              try {
+                const liveList = typeof fonts === "function" ? fonts() : [];
+                if (Array.isArray(liveList) && liveList.length > 0) sm.availableFonts = liveList;
+              } catch {}
+              sm.fontSearchInputState?.focus?.();
+            }
+            innerCx.notify();
+          },
+          onSelectUiFont: (fontName, innerCx) => {
+            sm.openFontPicker = null;
+            sm.fontSearchQuery = "";
+            sm.fontSearchInputState?.set_value?.("");
+            this.handleUpdateTypographyPrefs({ uiFont: fontName }, innerCx, `Fuente de interfaz cambiada a ${fontName}.`);
+          },
+          onSelectMonoFont: (fontName, innerCx) => {
+            sm.openFontPicker = null;
+            sm.fontSearchQuery = "";
+            sm.fontSearchInputState?.set_value?.("");
+            this.handleUpdateTypographyPrefs({ monoFont: fontName }, innerCx, `Fuente monospace cambiada a ${fontName}.`);
+          },
+          onResetTypography: (innerCx) => this.handleResetTypographyPrefs(innerCx),
+          onCheckStackUpdates: (innerCx) => {
+            this.loadVersionInventory(innerCx);
+            this.checkStackUpdates(innerCx, { force: true });
+          },
+          onLaunchInstallProfile: (profile, innerCx) => this.handleLaunchInstallProfile(profile, innerCx),
+          onUpdateThiscloudMod: (innerCx) => this.handleUpdateThiscloudMod(innerCx),
+          onSetupVoiceOffline: (innerCx) => this.handleSetupVoiceOffline(innerCx),
+          onCheckHerdrUpdates: () => run("app.check_updates"),
+          onLaunchGithubLogin: (innerCx) => this.handleLaunchGithubLogin(innerCx),
+          onVerifyGithubAuth: (innerCx) => {
+            sm.githubAuthNotice = null;
+            this.probeGithubAuthStatus(innerCx, { force: true }).then((st) => {
+              if (st?.loggedIn && sm.activePage === "updates.changelog") {
+                this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx, { force: true });
+              } else if (st?.loggedIn && sm.activePage === "updates.stack") {
+                this.checkStackUpdates(innerCx, { force: true });
+              }
+            });
+          },
+          onDismissUpdateRun: (innerCx) => this.handleDismissStackUpdateRun(innerCx),
+          onOpenChangelog: (innerCx) => {
+            sm.activePage = "updates.changelog";
+            saveSettingsReloadPage("updates.changelog");
+            this.loadVersionInventory(innerCx);
+            this.probeGithubAuthStatus(innerCx);
+            this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
+            innerCx.notify();
+          },
+          onSelectChangelogProduct: (prodId, innerCx) => {
+            sm.changelogProductId = prodId;
+            this.loadProductChangelog(prodId, innerCx);
+          },
+          onRefreshChangelog: (prodId, innerCx) => this.loadProductChangelog(prodId, innerCx, { force: true }),
+          onOpenHerdrWhatsNew: () => run("app.whats_new"),
+          onGoToUpdates: (innerCx) => {
+            sm.activePage = "updates.stack";
+            saveSettingsReloadPage("updates.stack");
+            this.pollStackUpdateRun(innerCx);
+            innerCx.notify();
+          },
           onRequestStackUpgrade: (scope, innerCx) => {
             sm.stackUpgradePending = { scope };
             sm.stackUpgradeLaunched = null;
@@ -7432,6 +8820,32 @@ export default class ThiscloudGentlePanel extends View {
             innerCx.notify();
           },
           onConfirmStackUpgrade: (scope, innerCx) => this.launchStackUpgrade(scope, innerCx),
+          onRetryStackUpgrade: (scope, innerCx) => {
+            if (scope === "thiscloud-mod") {
+              this.handleUpdateThiscloudMod(innerCx);
+            } else {
+              this.launchStackUpgrade(scope || "all", innerCx);
+            }
+          },
+          onOpenUpdateLog: (logPath) => this.openStackUpdateLog(logPath),
+          onToggleUpdateLog: (innerCx) => {
+            const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+            const current = sm.stackUpdateLogExpanded === null
+              ? Boolean(activeRun && (activeRun.status === "running" || activeRun.status === "failed" || activeRun.status === "completed_with_errors"))
+              : Boolean(sm.stackUpdateLogExpanded);
+            sm.stackUpdateLogExpanded = !current;
+            innerCx.notify();
+            if (sm.stackUpdateLogExpanded && sm.updateLogFollowEof !== false) {
+              this.scrollSettingsUpdateLogToEof(innerCx);
+            }
+          },
+          onToggleUpdateLogFollowEof: (innerCx) => {
+            sm.updateLogFollowEof = sm.updateLogFollowEof === false;
+            innerCx.notify();
+            if (sm.updateLogFollowEof) {
+              this.scrollSettingsUpdateLogToEof(innerCx);
+            }
+          },
           onSelectVoiceWaveformStyle: (styleId, innerCx) => {
             const saved = saveVoiceWaveformStyle(styleId);
             sm.voiceWaveformStyle = saved;
@@ -7751,7 +9165,8 @@ export default class ThiscloudGentlePanel extends View {
       const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers, railMcpState);
       const currentZoom = readHerdrZoom(settings());
       const stackUpdatesState = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
-      const stackUpdateBadge = buildStackUpdatesViewModel(stackUpdatesState).railBadge;
+      const stackUpdateRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null;
+      const stackUpdateBadge = buildStackUpdatesViewModel(stackUpdatesState, { runState: stackUpdateRun }).railBadge;
 
       return renderActivityRail(
         { activeSection, drawerOpen, badges, zoom: currentZoom, stackUpdateBadge },
@@ -7811,6 +9226,8 @@ export default class ThiscloudGentlePanel extends View {
           this.handleComposerPickPermissionMode(popupAction.modeId, cx, { fromRender: true });
         } else if (popupAction.type === "pick-attach" && popupAction.kind) {
           this.handleComposerAttachPickKind(popupAction.kind, cx, { fromRender: true });
+        } else if (popupAction.type === "pick-quick-action" && popupAction.actionId) {
+          this.handleComposerPickQuickAction(popupAction.actionId, cx);
         } else if (popupAction.type === "plan-see-all") {
           const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
           this.handleComposerOpenUsageModal(snapNow);
@@ -7932,6 +9349,7 @@ export default class ThiscloudGentlePanel extends View {
       const effectiveVoiceWaveStyle = sharedWaveStyle
         ? normalizeVoiceWaveformStyle(sharedWaveStyle)
         : (this.voiceWaveformStyle ?? DEFAULT_VOICE_WAVEFORM_STYLE);
+      const liveFonts = this.resolveHostFonts();
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
@@ -7965,6 +9383,7 @@ export default class ThiscloudGentlePanel extends View {
         onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
         onOpenEffort: (e) => this.handleComposerEffortClick(snapshot, e),
         onOpenModelPicker: (e) => this.handleComposerModelClick(snapshot, e),
+        onOpenQuickMenu: (e) => this.handleComposerQuickMenuClick(e),
         onOpenChanges: () => {
           const firstFile = snapshot?.changes?.files?.[0] ?? null;
           if (snapshot && firstFile) {
@@ -8016,7 +9435,9 @@ export default class ThiscloudGentlePanel extends View {
         onTabKey: (cx) => this.handleComposerTabKey(cx),
         onEscapeKey: (cx) => this.handleComposerEscapeKey(cx),
         onSyncCursorRange: (_cx, opts) => this.syncComposerCursorRange(opts),
-      });
+      })
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize);
     }
 
     if (this.inspector) {
@@ -8126,14 +9547,26 @@ export default class ThiscloudGentlePanel extends View {
 
     if (this.fileViewer) {
       const fv = this.fileViewer;
+      this.gentleFonts = this.resolveHostFonts();
       const isExpanded = Boolean(fv.restoreSize)
         || (fv.width >= FILE_VIEWER_SIZE_LIMITS.expandedWidth && fv.height >= FILE_VIEWER_SIZE_LIMITS.expandedHeight);
-      const font = fv.editorState ? settings() : null;
+      const rawFont = fv.editorState || fv.isLogStream ? settings() : null;
+      const font = rawFont
+        ? {
+            ...rawFont,
+            font_family: this.gentleFonts?.monoFont ?? rawFont.font_family,
+            font_size: this.gentleFonts?.monoFontSize ?? rawFont.font_size,
+          }
+        : null;
       return renderFileViewer({
         relPath: fv.relPath,
         absPath: fv.absPath,
         language: fv.language,
         fileKind: fv.fileKind,
+        isLogStream: Boolean(fv.isLogStream),
+        followTail: Boolean(fv.followTail),
+        logLines: fv.logLines,
+        logScroll: fv.logScroll,
         viewMode: fv.viewMode,
         softWrap: fv.softWrap,
         editorState: fv.editorState,
@@ -8164,6 +9597,13 @@ export default class ThiscloudGentlePanel extends View {
           innerCx.notify();
         },
         onToggleSoftWrap: (innerCx) => this.handleFileViewerToggleSoftWrap(innerCx),
+        onToggleFollowTail: (innerCx) => {
+          fv.followTail = !fv.followTail;
+          innerCx.notify();
+          if (fv.followTail) {
+            this.scrollFileViewerLogToEof(innerCx);
+          }
+        },
         onFormatCode: (innerCx) => this.handleFileViewerFormatCode(innerCx),
         onImageZoom: (action, innerCx) => this.handleFileViewerImageZoom(action, innerCx),
         onToggleImageBackdrop: (innerCx) => {
@@ -8192,7 +9632,7 @@ export default class ThiscloudGentlePanel extends View {
         },
         onCopyPath: (_e, cx) => this.setFileViewerCopied("path", fv.absPath, cx),
         onCopyContent: (_e, cx) => {
-          const val = fv.editorState?.value?.();
+          const val = fv.isLogStream ? fv.logRawText : fv.editorState?.value?.();
           if (typeof val === "string") this.setFileViewerCopied("content", val, cx);
         },
         onOpenExternal: () => {
@@ -8203,8 +9643,12 @@ export default class ThiscloudGentlePanel extends View {
         onResizeMove: (e, cx) => this.handleFileViewerResizeMove(e, cx),
         onResizeEnd: (cx) => this.handleFileViewerResizeEnd(cx),
         onClose: () => {
+          fv.logTailTimer?.cancel?.();
+          fv.logScrollTimer?.cancel?.();
+          fv.logScroll?.release?.();
           this.cleanupFileViewerPreview(fv);
           fv.editorState?.release?.();
+          this.fileViewer = null;
           closeOverlay(props().overlay);
         },
       });
@@ -8551,6 +9995,11 @@ export default class ThiscloudGentlePanel extends View {
           onRefreshUsage: (provider, cx) => this.handleRefreshUsage(snapshot, provider, cx),
         });
       } else if (activeSection === "integrations") {
+        const bridgeAuthEvt = shared("thiscloud.bridgeAuth.updated.v1");
+        if (!checking() && bridgeAuthEvt?.t && bridgeAuthEvt.t !== this.lastBridgeAuthRefreshToken) {
+          this.lastBridgeAuthRefreshToken = bridgeAuthEvt.t;
+          cx.timer.after(20, (innerCx) => this.scheduleRefresh(innerCx, true));
+        }
         const extStatuses = snapshot?.identity?.sessionId
           ? this.extensionStatuses?.get(snapshot.identity.sessionId)?.statuses ?? null
           : null;
@@ -8558,6 +10007,7 @@ export default class ThiscloudGentlePanel extends View {
           collapsed: false,
           onToggle: () => {},
           extensionStatuses: extStatuses,
+          onQuickAction: (action) => this.handleIntegrationQuickAction(snapshot, action),
         });
       } else {
         const mcpState = snapshot?.identity?.sessionId
@@ -8718,11 +10168,14 @@ export default class ThiscloudGentlePanel extends View {
         ),
       );
 
+    const livePanelFonts = this.resolveHostFonts();
     return v_flex()
       .id("thiscloud-gentle-panel")
       .size_full()
       .min_h(0)
       .bg(t.background)
+      .font_family(livePanelFonts.uiFont)
+      .text_size(livePanelFonts.uiFontSize)
       .when(activeSection !== "files", (el) => el.child(topHeader))
       .child(renderActiveSectionContent())
       .when(Boolean(branchName || changesCount > 0), (el) => el.child(bottomGitFooter));

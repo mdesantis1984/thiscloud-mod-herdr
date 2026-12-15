@@ -2,12 +2,23 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildIntegrationsCardModel } from "./integrations-model.js";
+import { renderGentleIcon } from "../ui/gentle-window-kit.js";
+import { resolveBrandIcon } from "../ui/brand-icons-model.js";
+
+function stopMouseDown(_e, cx) {
+  cx.stop_propagation();
+}
 
 /**
  * Renders Card 5 (`Integrations`) natively in GPUI: permissions, active account/bridge,
  * and Engram memory status, with zero duplication of `MCP Servers`.
  */
-export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onToggle, extensionStatuses = null }) {
+export function renderIntegrationsCard(
+  snapshot,
+  companion,
+  t,
+  { collapsed, onToggle, extensionStatuses = null, onQuickAction = null },
+) {
   const model = buildIntegrationsCardModel(snapshot, companion, extensionStatuses);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
@@ -75,7 +86,8 @@ export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onTo
         );
     }
 
-    const prefix = item.kind === "engram" ? "🧠" : null;
+    const brand = resolveBrandIcon(item.id) ?? resolveBrandIcon(item.kind) ?? resolveBrandIcon(item.label);
+    const action = item.quickAction ?? null;
     return h_flex()
       .id(`integration-row-${idx}`)
       .w_full()
@@ -84,8 +96,19 @@ export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onTo
       .gap(6)
       .rounded(6)
       .items_center()
-      .when(Boolean(prefix), (el) => el.child(div().text_size(11).flex_none().child(prefix)))
-      .when(!prefix, (el) => el.child(div().size(6).rounded_full().bg(color).flex_none()))
+      .when(Boolean(brand), (el) =>
+        el.child(
+          div()
+            .size(16)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(color)
+            .child(renderGentleIcon(brand.path, 13, 15)),
+        ),
+      )
+      .when(!brand, (el) => el.child(div().size(6).rounded_full().bg(color).flex_none()))
       .child(div().text_size(11.2).font_medium().text_color(t.foreground).flex_none().child(item.label))
       .when(Boolean(item.detail), (el) =>
         el.child(
@@ -94,9 +117,31 @@ export function renderIntegrationsCard(snapshot, companion, t, { collapsed, onTo
             .min_w(0)
             .truncate()
             .text_size(11)
-            .text_color(item.kind === "engram" ? doneColor : t.muted)
+            .text_color(item.kind === "engram" ? doneColor : (action ? activeColor : t.muted))
             .tooltip(item.detail)
             .child(item.detail),
+        ),
+      )
+      .when(Boolean(action && typeof onQuickAction === "function"), (el) =>
+        el.child(
+          div()
+            .id(`integration-action-${item.id}`)
+            .flex_none()
+            .px(7)
+            .py(2)
+            .rounded(6)
+            .border(1)
+            .border_color(t.accent ?? activeColor)
+            .bg(t.raised ?? t.chrome)
+            .cursor_pointer()
+            .text_size(10.5)
+            .font_semibold()
+            .text_color(t.accent ?? t.foreground)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(`Ejecutar inicio de sesión oficial para ${item.label}`)
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, cx) => onQuickAction(action, cx))
+            .child(action.label),
         ),
       );
   };

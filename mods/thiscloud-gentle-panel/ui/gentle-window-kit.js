@@ -1,6 +1,13 @@
-import { div, svg } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
+import { isRasterIconPath } from "./brand-icons-model.js";
+import {
+  DEFAULT_GENTLE_TYPOGRAPHY,
+  DEFAULT_MONO_FONT_STACK,
+  DEFAULT_UI_FONT_STACK,
+  resolveTypographyStack,
+} from "../composer/typography-model.js";
 
 /**
  * Reusable custom Gentle Shell GPUI Window, Popover & Typography Design Kit
@@ -13,23 +20,9 @@ import { resolveDoneColor } from "../cards/todos-model.js";
  * - Popover shell: `rounded(16)`, `p(16)`, eyebrow + summary + raised action cards + inline confirm
  */
 
-export const GENTLE_UI_FONT_STACK = [
-  "IBM Plex Sans",
-  "Inter",
-  "Geist",
-  "Noto Sans",
-  "DejaVu Sans",
-  ".SystemUIFont",
-];
+export const GENTLE_UI_FONT_STACK = [...DEFAULT_UI_FONT_STACK];
 
-export const GENTLE_MONO_FONT_STACK = [
-  "Lilex",
-  "IosevkaTerm NF",
-  "Iosevka Term",
-  "JetBrains Mono",
-  "Fira Code",
-  "DejaVu Sans Mono",
-];
+export const GENTLE_MONO_FONT_STACK = [...DEFAULT_MONO_FONT_STACK];
 
 export const GENTLE_WINDOW_SIZES = Object.freeze({
   settings: { width: 980, height: 680 },
@@ -39,61 +32,30 @@ export const GENTLE_WINDOW_SIZES = Object.freeze({
   reviewPopoverConfirm: { width: 356, height: 332 },
 });
 
-export const GENTLE_TYPOGRAPHY = Object.freeze({
-  windowTitle: 14,
-  windowSubtitle: 12,
-  eyebrow: 10.5,
-  breadcrumb: 11.5,
-  pageTitle: 18,
-  pageLead: 12.5,
-  cardTitle: 13.5,
-  rowTitle: 13.5,
-  rowSub: 12,
-  kvLabel: 12.5,
-  kvValue: 12.5,
-  badge: 11,
-  button: 12.5,
-  hint: 12,
-});
+export const GENTLE_TYPOGRAPHY = DEFAULT_GENTLE_TYPOGRAPHY;
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
 }
 
-function normalizeFontSet(availableFonts) {
-  const set = new Set();
-  if (Array.isArray(availableFonts)) {
-    for (const f of availableFonts) {
-      if (typeof f === "string" && f.trim()) {
-        set.add(f.trim().toLowerCase());
-      }
-    }
+/**
+ * Renders either a crisp raster brand mark (`image(path)`) or a theme-tinted
+ * vector icon (`svg(path)`), keeping uniform alignment across cards, rows, and tabs.
+ */
+export function renderGentleIcon(iconPath, size = 14, rasterSize = null) {
+  if (isRasterIconPath(iconPath)) {
+    return image(iconPath).size(rasterSize ?? size).flex_none();
   }
-  return set;
-}
-
-function pickFromStack(stack, availableSet) {
-  if (availableSet.size === 0) return stack[0];
-  for (const candidate of stack) {
-    if (availableSet.has(candidate.toLowerCase())) return candidate;
-  }
-  return stack[0];
+  return svg(iconPath).size(size).flex_none();
 }
 
 /**
- * Resolves the active Gentle GPUI UI sans and monospace font families from the host's
- * installed font list (`fonts()` in Herdr). Always prefers `IBM Plex Sans` + `Lilex`.
+ * Resolves the active Gentle GPUI UI sans and monospace font families and sizes from the host's
+ * installed font list (`fonts()` in Herdr) plus any user typography preferences.
+ * Defaults to `IBM Plex Sans` (13 px) + `Lilex` (15 px).
  */
-export function resolveGentleFontStack(availableFonts = []) {
-  const set = normalizeFontSet(availableFonts);
-  const uiFont = pickFromStack(GENTLE_UI_FONT_STACK, set);
-  const monoFont = pickFromStack(GENTLE_MONO_FONT_STACK, set);
-  return {
-    uiFont,
-    monoFont,
-    hasIbmPlexSans: set.has("ibm plex sans"),
-    hasLilex: set.has("lilex"),
-  };
+export function resolveGentleFontStack(availableFonts = [], prefs = null) {
+  return resolveTypographyStack(availableFonts, prefs);
 }
 
 function resolveToneColor(tone, t) {
@@ -119,6 +81,7 @@ function withAlphaHex(color, alphaHex) {
  * Compact rounded status pill (`Necesita atención`, `Activada`, `Desactivada`, `Default`).
  */
 export function renderGentleBadge({ label, tone = "muted", mono = false }, t, fonts = null) {
+  const ts = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   const toneColor = resolveToneColor(tone, t);
   const bgColor = tone === "muted" ? (t.raised ?? t.hover) : withAlphaHex(toneColor, "20");
   const borderColor = tone === "muted" ? t.border : withAlphaHex(toneColor, "58");
@@ -131,7 +94,7 @@ export function renderGentleBadge({ label, tone = "muted", mono = false }, t, fo
     .bg(bgColor)
     .flex_none()
     .when(mono && Boolean(fonts?.monoFont), (el) => el.font_family(fonts.monoFont))
-    .text_size(GENTLE_TYPOGRAPHY.badge)
+    .text_size(ts.badge)
     .font_medium()
     .text_color(tone === "muted" ? t.muted : toneColor)
     .child(String(label ?? ""));
@@ -141,9 +104,11 @@ export function renderGentleBadge({ label, tone = "muted", mono = false }, t, fo
  * Rounded Gentle GPUI pill button (`Activar`, `Desactivar`, `Confirmar`, `Cancelar`).
  */
 export function renderGentlePillButton(
-  { id, label, variant = "ghost", disabled = false, onClick },
+  { id, label, icon = null, variant = "ghost", disabled = false, onClick },
   t,
+  fonts = null,
 ) {
+  const ts = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   const accent = t.accent ?? t.selected ?? "#f4a1b5";
   const danger = t.blocked ?? t.ansi1 ?? "#e06c75";
   const isPrimary = variant === "primary";
@@ -164,16 +129,18 @@ export function renderGentlePillButton(
       ? danger
       : t.foreground;
 
-  return div()
+  return h_flex()
     .when(Boolean(id), (el) => el.id(id))
-    .px(14)
+    .px(12)
     .py(5.5)
+    .gap(6)
+    .items_center()
     .rounded(10)
     .flex_none()
     .border(1)
     .border_color(border)
     .bg(bg)
-    .text_size(GENTLE_TYPOGRAPHY.button)
+    .text_size(ts.button)
     .font_medium()
     .text_color(fg)
     .when(disabled, (el) => el.opacity(0.45))
@@ -188,6 +155,7 @@ export function renderGentlePillButton(
         .on_mouse_down("left", stopMouseDown)
         .on_click((e, cx) => onClick?.(e, cx)),
     )
+    .when(Boolean(icon), (el) => el.child(renderGentleIcon(icon, 13.5, 15)))
     .child(String(label ?? ""));
 }
 
@@ -200,6 +168,7 @@ export function renderGentleSurfaceCard(
   t,
   fonts = null,
 ) {
+  const ts = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   const validChildren = Array.isArray(children) ? children.filter(Boolean) : [];
   return v_flex()
     .when(Boolean(id), (el) => el.id(id))
@@ -236,7 +205,7 @@ export function renderGentleSurfaceCard(
                     .items_center()
                     .justify_center()
                     .text_color(t.accent ?? t.foreground)
-                    .child(svg(icon).size(14)),
+                    .child(renderGentleIcon(icon, 14, 18)),
                 ),
               )
               .child(
@@ -246,7 +215,7 @@ export function renderGentleSurfaceCard(
                   .when(Boolean(title), (col) =>
                     col.child(
                       div()
-                        .text_size(GENTLE_TYPOGRAPHY.cardTitle)
+                        .text_size(ts.cardTitle)
                         .font_semibold()
                         .text_color(t.foreground)
                         .truncate()
@@ -256,7 +225,7 @@ export function renderGentleSurfaceCard(
                   .when(Boolean(subtitle), (col) =>
                     col.child(
                       div()
-                        .text_size(GENTLE_TYPOGRAPHY.rowSub)
+                        .text_size(ts.rowSub)
                         .text_color(t.muted)
                         .child(String(subtitle)),
                     ),
@@ -279,6 +248,7 @@ export function renderGentleKeyValueRow(
   t,
   fonts = null,
 ) {
+  const ts = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   return h_flex()
     .w_full()
     .py(9)
@@ -289,7 +259,7 @@ export function renderGentleKeyValueRow(
       div()
         .w(188)
         .flex_none()
-        .text_size(GENTLE_TYPOGRAPHY.kvLabel)
+        .text_size(ts.kvLabel)
         .text_color(t.muted)
         .child(String(label ?? "")),
     )
@@ -307,7 +277,7 @@ export function renderGentleKeyValueRow(
               .flex_1()
               .truncate()
               .when(mono && Boolean(fonts?.monoFont), (txt) => txt.font_family(fonts.monoFont))
-              .text_size(GENTLE_TYPOGRAPHY.kvValue)
+              .text_size(ts.kvValue)
               .text_color(t.foreground)
               .child(String(value)),
           ),
@@ -317,7 +287,7 @@ export function renderGentleKeyValueRow(
             div()
               .min_w(0)
               .flex_1()
-              .text_size(GENTLE_TYPOGRAPHY.rowSub)
+              .text_size(ts.rowSub)
               .text_color(t.muted)
               .child(String(note)),
           ),
@@ -341,7 +311,9 @@ export function renderGentleActionRow(
     onAction,
   },
   t,
+  fonts = null,
 ) {
+  const ts = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   return h_flex()
     .when(Boolean(id), (el) => el.id(id))
     .w_full()
@@ -359,7 +331,7 @@ export function renderGentleActionRow(
         .gap(2)
         .child(
           div()
-            .text_size(GENTLE_TYPOGRAPHY.rowTitle)
+            .text_size(ts.rowTitle)
             .font_medium()
             .text_color(t.foreground)
             .child(String(title ?? "")),
@@ -367,7 +339,7 @@ export function renderGentleActionRow(
         .when(Boolean(subtitle), (col) =>
           col.child(
             div()
-              .text_size(GENTLE_TYPOGRAPHY.rowSub)
+              .text_size(ts.rowSub)
               .text_color(t.muted)
               .child(String(subtitle)),
           ),
@@ -575,7 +547,7 @@ export function renderGentleWindowShell(
             .child(
               div()
                 .flex_none()
-                .text_size(GENTLE_TYPOGRAPHY.windowTitle)
+                .text_size((fonts?.typeScale ?? GENTLE_TYPOGRAPHY).windowTitle)
                 .font_semibold()
                 .text_color(t.foreground)
                 .child(String(title)),
@@ -586,7 +558,7 @@ export function renderGentleWindowShell(
                   .min_w(0)
                   .flex_1()
                   .truncate()
-                  .text_size(GENTLE_TYPOGRAPHY.windowSubtitle)
+                  .text_size((fonts?.typeScale ?? GENTLE_TYPOGRAPHY).windowSubtitle)
                   .text_color(t.muted)
                   .child(String(subtitle)),
               ),
@@ -700,6 +672,7 @@ export function renderGentlePopoverShell(
   { id = "thiscloud-gentle-popover", eyebrow = "", summary = "", hint = "", fonts = null, children = [] },
   t,
 ) {
+  const ts = fonts?.typeScale ?? GENTLE_TYPOGRAPHY;
   const uiFont = fonts?.uiFont ?? GENTLE_UI_FONT_STACK[0];
   const validChildren = Array.isArray(children) ? children.filter(Boolean) : [];
   return v_flex()
@@ -717,7 +690,7 @@ export function renderGentlePopoverShell(
     .when(Boolean(eyebrow), (el) =>
       el.child(
         div()
-          .text_size(GENTLE_TYPOGRAPHY.eyebrow)
+          .text_size(ts.eyebrow)
           .font_semibold()
           .text_color(t.muted)
           .child(String(eyebrow).toUpperCase()),
@@ -727,7 +700,7 @@ export function renderGentlePopoverShell(
       el.child(
         div()
           .pb(4)
-          .text_size(13)
+          .text_size(fonts?.uiFontSize ?? 13)
           .text_color(t.muted)
           .child(String(summary)),
       ),
@@ -737,7 +710,7 @@ export function renderGentlePopoverShell(
       el.child(
         div()
           .pt(4)
-          .text_size(GENTLE_TYPOGRAPHY.hint)
+          .text_size(ts.hint)
           .text_color(t.muted)
           .child(String(hint)),
       ),

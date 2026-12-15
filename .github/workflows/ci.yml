@@ -24,8 +24,8 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22.22.1
-      - name: Probar la política de PR y las comprobaciones de documentación
-        run: node --test scripts/test-pr-policy.mjs scripts/test-docs.mjs
+      - name: Ejecutar todas las suites de pruebas
+        run: npm run test
       - name: Verificar los enlaces locales de la documentación
         run: node scripts/check-docs.mjs
       - name: Comprobar los espacios en blanco del parche

@@ -8,13 +8,22 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+function resolveDefaultAgentDir() {
+  if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
+  const gentleDir = path.join(os.homedir(), ".gentle-shell", "agent");
+  if (fs.existsSync(gentleDir)) return gentleDir;
+  const vanillaDir = path.join(os.homedir(), ".pi", "agent");
+  if (fs.existsSync(vanillaDir)) return vanillaDir;
+  return gentleDir;
+}
+
 function parseArgs(argv) {
   const opts = {
     stateFile: null,
     stopFile: null,
     cancelFile: null,
     resultFile: null,
-    agentDir: process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".gentle-shell", "agent"),
+    agentDir: resolveDefaultAgentDir(),
     pluginDir: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -87,29 +96,90 @@ export function resolveVoiceBridgeTranscript({ finalText = "", lastSpokenPreview
   return "";
 }
 
+function hasVoiceController(dir) {
+  return typeof dir === "string" && Boolean(dir) && fs.existsSync(path.join(dir, "controller.mjs"));
+}
+
+function hasPvRecorderInstalled(dir) {
+  return (
+    typeof dir === "string" &&
+    Boolean(dir) &&
+    fs.existsSync(path.join(dir, "node_modules", "@picovoice", "pvrecorder-node", "package.json"))
+  );
+}
+
 /**
- * Resolves the user's installed `PI Voice To Text` plugin directory dynamically from
- * `<agentDir>/settings.json` packages list (with a safe fallback check).
+ * Returns default candidate directories for the bundled `thiscloud-herdr-voice` runtime.
+ * Covers both an installed Herdr layout (`<herdrHome>/data/thiscloud-herdr-voice`) and a
+ * direct repository checkout (`<repo>/extensions/thiscloud-herdr-voice`).
  */
-export function resolveVoicePluginDir(agentDir, explicitDir = null) {
-  if (explicitDir && fs.existsSync(path.join(explicitDir, "controller.mjs"))) {
+export function getBundledVoiceCandidateDirs(env = process.env, homeDir = os.homedir(), scriptDir = import.meta.dirname) {
+  const candidates = [];
+  const push = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (!candidates.includes(resolved)) candidates.push(resolved);
+  };
+  if (scriptDir) {
+    // Installed under <herdrHome>/mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs
+    push(path.join(scriptDir, "..", "..", "data", "thiscloud-herdr-voice"));
+    // Repo checkout under <repo>/scripts/herdr-voice-bridge.mjs
+    push(path.join(scriptDir, "..", "extensions", "thiscloud-herdr-voice"));
+  }
+  const herdrHome = env.HERDR_APP_HOME || path.join(homeDir, ".config", "herdr-app");
+  push(path.join(herdrHome, "data", "thiscloud-herdr-voice"));
+  return candidates;
+}
+
+/**
+ * Resolves the voice runtime directory dynamically:
+ * 1. Explicit `--plugin-dir` override.
+ * 2. Bundled `thiscloud-herdr-voice` runtime (deployed `<herdrHome>/data/thiscloud-herdr-voice`
+ *    or repo `extensions/thiscloud-herdr-voice`).
+ * 3. Legacy external `PI Voice To Text` entry in `<agentDir>/settings.json`.
+ * Among valid candidates, prefers the first one that already has `@picovoice/pvrecorder-node`
+ * installed so existing environments keep working without interruption.
+ */
+export function resolveVoicePluginDir(agentDir, explicitDir = null, options = {}) {
+  if (explicitDir && hasVoiceController(explicitDir)) {
     return fs.realpathSync(path.resolve(explicitDir));
   }
-  const settingsPath = path.join(agentDir, "settings.json");
-  try {
-    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-    const pkgs = Array.isArray(settings?.packages) ? settings.packages : [];
-    for (const pkg of pkgs) {
-      if (typeof pkg !== "string" || !/voice\s*to\s*text/i.test(pkg)) continue;
-      const resolved = path.isAbsolute(pkg) ? pkg : path.resolve(agentDir, pkg);
-      if (fs.existsSync(path.join(resolved, "controller.mjs"))) {
-        return fs.realpathSync(resolved);
-      }
-    }
-  } catch {
-    // Ignore malformed or missing settings.json.
+  const bundledCandidates = Array.isArray(options.bundledDirs)
+    ? options.bundledDirs
+    : getBundledVoiceCandidateDirs(options.env, options.homeDir, options.scriptDir);
+
+  const valid = [];
+  const seen = new Set();
+  const pushValid = (dir) => {
+    if (!hasVoiceController(dir)) return;
+    const real = fs.realpathSync(path.resolve(dir));
+    if (seen.has(real)) return;
+    seen.add(real);
+    valid.push(real);
+  };
+
+  for (const dir of bundledCandidates) {
+    pushValid(dir);
   }
-  return null;
+
+  if (agentDir) {
+    const settingsPath = path.join(agentDir, "settings.json");
+    try {
+      const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+      const pkgs = Array.isArray(settings?.packages) ? settings.packages : [];
+      for (const pkg of pkgs) {
+        if (typeof pkg !== "string" || !/voice[\s_-]*to[\s_-]*text|thiscloud-herdr-voice/i.test(pkg)) continue;
+        const resolved = path.isAbsolute(pkg) ? pkg : path.resolve(agentDir, pkg);
+        pushValid(resolved);
+      }
+    } catch {
+      // Ignore malformed or missing settings.json.
+    }
+  }
+
+  const ready = valid.find((dir) => hasPvRecorderInstalled(dir));
+  if (ready) return ready;
+  return valid[0] ?? null;
 }
 
 export function loadVoicePluginModules(pluginDir) {
@@ -194,7 +264,11 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const pluginDir = resolveVoicePluginDir(opts.agentDir, opts.pluginDir);
   if (!pluginDir) {
-    const out = { ok: false, text: "", error: "No se encontró el paquete PI Voice To Text en settings.json" };
+    const out = {
+      ok: false,
+      text: "",
+      error: "No se encontró el motor de voz integrado (corré `npm run install:herdr` y `npm run setup:voice`)",
+    };
     writeState(opts.stateFile, { state: "error", error: out.error });
     writeJsonAtomic(opts.resultFile, out, 0o600);
     exitAfterStdout(out, 1);

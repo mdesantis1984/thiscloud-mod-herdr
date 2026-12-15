@@ -6,6 +6,8 @@
 
 export const STACK_UPDATES_SHARED_KEY = "thiscloud.stackUpdates.status.v1";
 export const STACK_UPDATES_STORAGE_KEY = "thiscloud.stackUpdates.cache.v1";
+export const STACK_UPDATE_RUN_SHARED_KEY = "thiscloud.stackUpdates.run.v1";
+export const STACK_UPDATE_RUN_SCHEMA = "thiscloud.stack-update-run/v1";
 export const STACK_UPDATES_TTL_MS = 30 * 60 * 1000;
 export const STACK_UPDATE_CHANNEL = "main";
 
@@ -192,7 +194,7 @@ function describeComponentStatus(comp, fallbackVersion = null) {
   };
 }
 
-export function buildStackUpdatesViewModel(state = null, { checking = false, error = null } = {}) {
+export function buildStackUpdatesViewModel(state = null, { checking = false, error = null, runState = null } = {}) {
   const s = state && typeof state === "object" ? state : {};
   const shellVersion = s.gentleShellVersion || null;
   const piVersion = s.piVersion || null;
@@ -262,12 +264,17 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
 
   const description = "Corre gentle-shell upgrade --channel main (Gentle Shell + Gentle AI en main), actualiza Pi, extensiones en todos tus homes y compila Engram en main con backup verificado de SQLite. Las sesiones activas no se interrumpen.";
 
+  const isRunning = runState?.status === "running";
   const railBadge = {
-    visible: hasUpdates,
+    visible: isRunning || hasUpdates,
+    running: isRunning,
+    percent: isRunning ? (typeof runState.percent === "number" ? runState.percent : 0) : null,
     count: updateCount,
-    tooltip: hasUpdates
-      ? `Actualizaciones disponibles en main (${updateCount}): ${outdated.map((o) => `${o.label} ${o.latestShort}`).join(" · ")} — Clic para abrir Configuración → Actualizaciones`
-      : "Stack al día en main",
+    tooltip: isRunning
+      ? `Actualizando stack en main (${runState.percent ?? 0}%): ${runState.currentStepLabel || "en curso"} — Clic para ver progreso`
+      : hasUpdates
+        ? `Actualizaciones disponibles en main (${updateCount}): ${outdated.map((o) => `${o.label} ${o.latestShort}`).join(" · ")} — Clic para abrir Configuración → Actualizaciones`
+        : "Stack al día en main",
   };
 
   return {
@@ -285,6 +292,292 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
     description,
     primaryCommand,
     railBadge,
+    isRunning,
+  };
+}
+
+export function formatElapsedDuration(ms) {
+  const num = Number(ms);
+  if (!Number.isFinite(num) || num < 0) return "";
+  if (num < 1000) return "<1s";
+  const totalSec = Math.round(num / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return sec > 0 ? `${min}m ${sec}s` : `${min}m`;
+}
+
+/**
+ * Parses GitHub `/compare/<from>...<to>` or `/commits?sha=main` JSON response
+ * into a clean bounded release-notes structure.
+ */
+export function parseGitHubCompareNotes(rawJson, repo, fromSha = null, toSha = null) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  const rawCommits = Array.isArray(parsed?.commits)
+    ? parsed.commits
+    : Array.isArray(parsed)
+      ? parsed
+      : [];
+  if (rawCommits.length === 0) return null;
+
+  const isCompare = Array.isArray(parsed?.commits);
+  const ordered = isCompare ? [...rawCommits].reverse() : rawCommits;
+  const commits = ordered
+    .slice(0, 10)
+    .map((c) => {
+      const sha = typeof c?.sha === "string" ? c.sha.trim().slice(0, 7) : "";
+      const fullMsg = typeof c?.commit?.message === "string" ? c.commit.message : "";
+      const subject = fullMsg.split(/\r?\n/, 1)[0]?.trim().slice(0, 140) ?? "";
+      const dateRaw = typeof c?.commit?.author?.date === "string" ? c.commit.author.date : null;
+      return { sha, subject, date: dateRaw ? dateRaw.slice(0, 10) : null };
+    })
+    .filter((c) => c.sha && c.subject);
+
+  if (commits.length === 0) return null;
+  return {
+    repo: typeof repo === "string" ? repo : "",
+    fromSha: shortSha(fromSha),
+    toSha: shortSha(toSha) ?? commits[0].sha,
+    aheadBy: typeof parsed?.ahead_by === "number" ? parsed.ahead_by : commits.length,
+    isDiff: Boolean(isCompare && fromSha),
+    commits,
+  };
+}
+
+/**
+ * Parses the atomic live JSON state file (`current-run.json`) written by
+ * `herdr-stack-updater.mjs`.
+ */
+export function parseStackUpdateRunState(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || parsed.schema !== STACK_UPDATE_RUN_SCHEMA) {
+    return null;
+  }
+  const validStatus = ["running", "completed", "completed_with_errors", "failed"].includes(parsed.status)
+    ? parsed.status
+    : "running";
+  const steps = Array.isArray(parsed.steps)
+    ? parsed.steps
+        .filter((s) => s && typeof s === "object" && typeof s.id === "string")
+        .map((s) => ({
+          id: s.id,
+          label: typeof s.label === "string" ? s.label : s.id,
+          component: typeof s.component === "string" ? s.component : "stack",
+          status: ["pending", "running", "ok", "failed", "skipped"].includes(s.status) ? s.status : "pending",
+          startedAt: typeof s.startedAt === "string" ? s.startedAt : null,
+          endedAt: typeof s.endedAt === "string" ? s.endedAt : null,
+          durationMs: typeof s.durationMs === "number" && Number.isFinite(s.durationMs) ? s.durationMs : null,
+          exitCode: typeof s.exitCode === "number" && Number.isInteger(s.exitCode) ? s.exitCode : null,
+          summary: typeof s.summary === "string" && s.summary.trim() ? s.summary.trim() : null,
+          errorSnippet: typeof s.errorSnippet === "string" && s.errorSnippet.trim() ? s.errorSnippet.trim() : null,
+        }))
+    : [];
+  const failedSteps = Array.isArray(parsed.failedSteps)
+    ? parsed.failedSteps.filter((s) => s && typeof s === "object" && typeof s.label === "string")
+    : steps.filter((s) => s.status === "failed");
+  const recentLogLines = Array.isArray(parsed.recentLogLines)
+    ? parsed.recentLogLines.filter((l) => typeof l === "string" && l.trim()).slice(-200)
+    : [];
+  const packagesUpdated = Array.isArray(parsed.packagesUpdated)
+    ? parsed.packagesUpdated.filter((p) => p && typeof p === "object" && typeof p.name === "string")
+    : [];
+
+  return {
+    schema: parsed.schema,
+    runId: typeof parsed.runId === "string" ? parsed.runId : null,
+    pid: typeof parsed.pid === "number" && Number.isInteger(parsed.pid) ? parsed.pid : null,
+    scope:
+      parsed.scope === "gentle-shell" || parsed.scope === "engram" || parsed.scope === "thiscloud-mod"
+        ? parsed.scope
+        : "all",
+    status: validStatus,
+    startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : null,
+    updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : null,
+    finishedAt: typeof parsed.finishedAt === "string" ? parsed.finishedAt : null,
+    percent: typeof parsed.percent === "number" && Number.isFinite(parsed.percent)
+      ? Math.max(0, Math.min(100, Math.round(parsed.percent)))
+      : 0,
+    currentStepId: typeof parsed.currentStepId === "string" ? parsed.currentStepId : null,
+    currentStepLabel: typeof parsed.currentStepLabel === "string" ? parsed.currentStepLabel : null,
+    logPath: typeof parsed.logPath === "string" ? parsed.logPath : null,
+    beforeVersions: parsed.beforeVersions && typeof parsed.beforeVersions === "object" ? parsed.beforeVersions : null,
+    afterVersions: parsed.afterVersions && typeof parsed.afterVersions === "object" ? parsed.afterVersions : null,
+    packagesUpdated,
+    releaseNotes: parsed.releaseNotes && typeof parsed.releaseNotes === "object" ? parsed.releaseNotes : {},
+    steps,
+    recentLogLines,
+    failedSteps,
+  };
+}
+
+/**
+ * Pure view-model for the live progress card, error diagnostics, retry controls,
+ * and before/after summary in `Configuración → Actualizaciones`.
+ */
+export function buildStackUpdateRunViewModel(runState, { now = Date.now() } = {}) {
+  if (!runState || typeof runState !== "object") return null;
+  const isRunning = runState.status === "running";
+  const isCompleted = runState.status === "completed";
+  const isPartial = runState.status === "completed_with_errors";
+  const isFailed = runState.status === "failed";
+  const hasErrors = isPartial || isFailed || (runState.failedSteps?.length ?? 0) > 0;
+
+  const startMs = runState.startedAt ? Date.parse(runState.startedAt) : Number.NaN;
+  const endMs = runState.finishedAt ? Date.parse(runState.finishedAt) : now;
+  const elapsedMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : null;
+
+  const totalSteps = runState.steps.length;
+  const completedSteps = runState.steps.filter((s) => s.status === "ok" || s.status === "failed" || s.status === "skipped").length;
+  const okSteps = runState.steps.filter((s) => s.status === "ok").length;
+  const failedCount = runState.failedSteps.length;
+
+  const isModScope = runState.scope === "thiscloud-mod";
+  let title = isModScope ? "Actualizando Thiscloud Mod" : "Actualización en curso";
+  let tone = "accent";
+  let subtitle = runState.currentStepLabel
+    ? `Etapa ${Math.min(completedSteps + 1, Math.max(1, totalSteps))}/${totalSteps} · ${runState.currentStepLabel}`
+    : isModScope
+      ? "Ejecutando etapas de actualización de Thiscloud Mod…"
+      : "Ejecutando etapas de actualización…";
+
+  if (isCompleted) {
+    title = isModScope ? "Thiscloud Mod actualizado" : "Actualización completada";
+    tone = "done";
+    subtitle = isModScope
+      ? `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · mod verificado y refrescado automáticamente`
+      : `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · versiones y panel refrescados automáticamente`;
+  } else if (isPartial) {
+    title = isModScope
+      ? `Thiscloud Mod actualizado con ${failedCount} error${failedCount === 1 ? "" : "es"}`
+      : `Actualización completada con ${failedCount} error${failedCount === 1 ? "" : "es"}`;
+    tone = "warning";
+    subtitle = `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · ${failedCount} con error — revisá el detalle abajo o reintentá`;
+  } else if (isFailed) {
+    title = isModScope ? "Falló la actualización de Thiscloud Mod" : "La actualización falló";
+    tone = "danger";
+    subtitle = `${failedCount} etapa${failedCount === 1 ? "" : "s"} fallida${failedCount === 1 ? "" : "s"} — podés reintentar o abrir el log completo`;
+  }
+
+  const versionDiffs = [];
+  if (runState.beforeVersions && runState.afterVersions) {
+    const pushDiff = (label, before, after) => {
+      if (!before && !after) return;
+      const changed = Boolean(before && after && before !== after);
+      versionDiffs.push({
+        label,
+        before: before || "—",
+        after: after || "—",
+        changed,
+      });
+    };
+    pushDiff("Thiscloud Mod", runState.beforeVersions.thiscloudMod, runState.afterVersions.thiscloudMod);
+    pushDiff("Gentle Shell", runState.beforeVersions.gentleShell, runState.afterVersions.gentleShell);
+    pushDiff("Pi", runState.beforeVersions.pi, runState.afterVersions.pi);
+    pushDiff("Gentle AI", runState.beforeVersions.gentleAi, runState.afterVersions.gentleAi);
+    pushDiff("Engram", runState.beforeVersions.engram, runState.afterVersions.engram);
+  }
+
+  return {
+    runId: runState.runId,
+    scope: runState.scope,
+    status: runState.status,
+    isRunning,
+    isFinished: !isRunning,
+    hasErrors,
+    tone,
+    title,
+    subtitle,
+    percent: isRunning ? runState.percent : 100,
+    elapsedLabel: elapsedMs !== null ? formatElapsedDuration(elapsedMs) : "",
+    totalSteps,
+    completedSteps,
+    okSteps,
+    failedCount,
+    steps: runState.steps.map((s) => ({
+      ...s,
+      durationLabel: s.durationMs !== null ? formatElapsedDuration(s.durationMs) : "",
+    })),
+    failedSteps: runState.failedSteps,
+    recentLogLines: runState.recentLogLines,
+    logPath: runState.logPath,
+    versionDiffs,
+    packagesUpdated: runState.packagesUpdated,
+  };
+}
+
+/**
+ * Builds per-component release notes cards combining pending GitHub updates
+ * (before updating) and post-update installed changelogs (after updating).
+ */
+export function buildReleaseNotesViewModel(stackUpdatesState = null, runState = null) {
+  const pendingNotes = stackUpdatesState?.releaseNotes && typeof stackUpdatesState.releaseNotes === "object"
+    ? stackUpdatesState.releaseNotes
+    : {};
+  const runNotes = runState?.releaseNotes && typeof runState.releaseNotes === "object"
+    ? runState.releaseNotes
+    : {};
+
+  const components = [
+    { key: "gentleShell", label: "Gentle Shell", repo: STACK_UPDATE_REPOS.gentleShell },
+    { key: "gentleAi", label: "Gentle AI", repo: STACK_UPDATE_REPOS.gentleAi },
+    { key: "engram", label: "Engram", repo: STACK_UPDATE_REPOS.engram },
+  ];
+
+  const sections = [];
+  for (const comp of components) {
+    const pending = pendingNotes[comp.key] ?? null;
+    const installed = runNotes[comp.key] ?? null;
+    // Prefer pending diff if an update is currently available; otherwise show last installed diff or recent commits
+    const chosen = (pending && pending.isDiff && pending.commits?.length > 0)
+      ? { ...pending, mode: "pending" }
+      : (installed && installed.isDiff && installed.commits?.length > 0)
+        ? { ...installed, mode: "installed" }
+        : (pending && pending.commits?.length > 0)
+          ? { ...pending, mode: "recent" }
+          : (installed && installed.commits?.length > 0)
+            ? { ...installed, mode: "recent" }
+            : null;
+    if (!chosen) continue;
+
+    const rangeLabel = chosen.fromSha && chosen.toSha && chosen.fromSha !== chosen.toSha
+      ? `${chosen.fromSha} → ${chosen.toSha}`
+      : (chosen.toSha ? `main @ ${chosen.toSha}` : "main");
+    const badgeLabel = chosen.mode === "pending"
+      ? `${chosen.aheadBy || chosen.commits.length} nuevo${(chosen.aheadBy || chosen.commits.length) === 1 ? "" : "s"}`
+      : chosen.mode === "installed"
+        ? "Instalado"
+        : "Últimos cambios";
+    const badgeTone = chosen.mode === "pending" ? "accent" : chosen.mode === "installed" ? "done" : "muted";
+
+    sections.push({
+      key: comp.key,
+      label: comp.label,
+      repo: chosen.repo || comp.repo,
+      mode: chosen.mode,
+      rangeLabel,
+      badgeLabel,
+      badgeTone,
+      commits: chosen.commits.slice(0, 8),
+      totalCount: chosen.aheadBy || chosen.commits.length,
+    });
+  }
+
+  return {
+    hasNotes: sections.length > 0,
+    sections,
+    packagesUpdated: Array.isArray(runState?.packagesUpdated) ? runState.packagesUpdated : [],
   };
 }
 

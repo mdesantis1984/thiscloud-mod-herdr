@@ -108,7 +108,15 @@ import {
   providerInitial,
 } from "../mods/thiscloud-gentle-panel/composer/providers-modal-model.js";
 import {
+  CLI_BRIDGE_AGY_ID,
+  CLI_BRIDGE_AUTH_TYPE,
+  buildAgyCliBridgeProvider,
   consumeResponseFileOnce,
+  isAgyBridgeConfiguredInAgentDir,
+  logoutAgyCliBridge,
+  parseAgyLoginStatusOutput,
+  readAgyTierFromBridgeFeeds,
+  runAgyCliLoginFlow,
   sweepStaleProviderRuns,
   validateLoginFlowArgs,
 } from "../mods/thiscloud-gentle-panel/composer/providers-helper.mjs";
@@ -124,14 +132,21 @@ import {
 } from "../mods/thiscloud-gentle-panel/composer/permissions-model.js";
 import {
   STACK_UPDATES_SHARED_KEY,
+  STACK_UPDATE_RUN_SCHEMA,
+  STACK_UPDATE_RUN_SHARED_KEY,
+  buildReleaseNotesViewModel,
+  buildStackUpdateRunViewModel,
   buildStackUpdatesViewModel,
   buildStackUpgradeScript,
   compareCommitSha,
+  formatElapsedDuration,
   formatUtcTimestamp,
   isStackUpdatesCacheFresh,
   parseChannelStateJson,
   parseCliVersionLine,
   parseGentleShellVersionJson,
+  parseGitHubCompareNotes,
+  parseStackUpdateRunState,
 } from "../mods/thiscloud-gentle-panel/composer/stack-updates-model.js";
 import {
   FLOATING_WINDOW_PRESETS,
@@ -283,12 +298,12 @@ test("buildComposerModel builds faithful #1 Contexto, Totales, Desglose, and Inf
       sessionId: "01a25b0b-bb2e-75b0-82d3-1c58d8c1d7e8",
       sessionFile: "/home/u/.gentle-shell/agent/sessions/homelab/s.jsonl",
       sessionName: null,
-      cwd: "/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab",
+      cwd: "/workspace/projects/demo-repo",
       agentDir: "/home/u/.gentle-shell/agent",
     },
     project: {
       name: "HomeLab",
-      cwd: "/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab",
+      cwd: "/workspace/projects/demo-repo",
     },
     context: { percent: 12.6559, tokens: 126559, window: 1000000 },
     cost: { total: 1.0929602, subscription: false },
@@ -470,6 +485,41 @@ test("mascot-model classifies subagents, rotates parallel mascots, stays idle wi
   assert.equal(toolsState.kind, "tools");
   // Every role has a distinct accentRole so switching subagents changes the border beam color
   assert.equal(new Set([workFrames[0].accentRole, first.accentRole, second.accentRole, toolsState.accentRole]).size, 4);
+
+  // Real desktop-feed/v1 shape (`snapshot.agents.items`) and bridge-feed/v1 shape (`companion.activity.active`)
+  const realFeedSnap = {
+    activity: { working: true },
+    agents: {
+      active: 2,
+      items: [
+        { id: "g1", name: "gentle-ai-explore", state: "running", step: "Reading files" },
+        { id: "g2", name: "gentle-ai-worker", state: "running", step: "Editing module" },
+      ],
+    },
+  };
+  const realMascots = collectActiveMascots(realFeedSnap, null);
+  assert.equal(realMascots.length, 2);
+  const rot0 = resolveMascotState(realFeedSnap, null, { frameIndex: 0, rotationTick: 0 });
+  const rot1 = resolveMascotState(realFeedSnap, null, { frameIndex: 1, rotationTick: 1 });
+  assert.equal(rot0.kind, "explorer");
+  assert.equal(rot0.count, 2);
+  assert.equal(rot1.kind, "worker");
+  assert.equal(rot1.count, 2);
+
+  const realBridgeTools = resolveMascotState(
+    { activity: { working: true }, agents: { items: [], active: 0 } },
+    { activity: { active: [{ id: "c1", kind: "tool", name: "Read README.md", toolKind: "read" }] } },
+    { frameIndex: 0 },
+  );
+  assert.equal(realBridgeTools.kind, "tools");
+  assert.equal(realBridgeTools.label, "Read README.md");
+
+  // Composer view renders dedicated bottom-right numeric count badge for multi-agent rotation
+  const composerSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(composerSrc, /composer-mascot-count-badge/);
 
   // Verify every mascot PNG & border beam SVG referenced exists on disk
   const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -830,6 +880,7 @@ test("transcription-model parses live progress/ETA jobs and runner builds isolat
     sessionId: "sess-1",
     label: "Audio 1",
     mediaKind: "audio",
+    includeCuda: true,
   });
   assert.equal(launch.command, "sh");
   assert.equal(launch.slice, DEFAULT_TRANSCRIBE_SLICE);
@@ -837,6 +888,21 @@ test("transcription-model parses live progress/ETA jobs and runner builds isolat
   assert.equal(launch.args.includes("av>=16,<17"), true);
   assert.equal(launch.args.includes("nvidia-cublas-cu12"), true);
   assert.equal(launch.args.includes("nvidia-cudnn-cu12>=9"), true);
+
+  // CPU / macOS / ARM64 mode omits NVIDIA CUDA wheels cleanly
+  const cpuLaunch = buildIsolatedTranscribeLaunch(scriptPath, {
+    inputPath: "/mock/audio.m4a",
+    outputPath: paths.outputPath,
+    statusPath: paths.statusPath,
+    jobId: "tr_100",
+    sessionId: "sess-1",
+    label: "Audio 1",
+    mediaKind: "audio",
+    includeCuda: false,
+  });
+  assert.equal(cpuLaunch.args.includes("faster-whisper"), true);
+  assert.equal(cpuLaunch.args.includes("nvidia-cublas-cu12"), false);
+  assert.equal(cpuLaunch.args.includes("nvidia-cudnn-cu12>=9"), false);
 });
 
 test("permissions-model and dispatchSetPermissionMode replicate Gentle GPUI PERMISOS and Gentle Shell policy", async () => {
@@ -2582,14 +2648,18 @@ test("TMH-25 (S1): Gentle GPUI window kit & typography configure IBM Plex Sans +
   const layout = JSON.parse(
     fs.readFileSync(new URL("../layouts/thiscloud-herdr.json", import.meta.url), "utf8"),
   );
-  assert.equal(layout.ui_font, "IBM Plex Sans");
+  assert.equal(layout.ui_font, undefined, "layout must defer ui_font to settings.json / typography prefs");
 
   const kitSrc = fs.readFileSync(
     new URL("../mods/thiscloud-gentle-panel/ui/gentle-window-kit.js", import.meta.url),
     "utf8",
   );
-  assert.match(kitSrc, /"IBM Plex Sans"/);
-  assert.match(kitSrc, /"Lilex"/);
+  const typoSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/typography-model.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(typoSrc, /"IBM Plex Sans"/);
+  assert.match(typoSrc, /"Lilex"/);
   assert.match(kitSrc, /export function resolveGentleFontStack/);
   assert.match(kitSrc, /export function renderGentleWindowShell/);
   assert.match(kitSrc, /export function renderGentlePopoverShell/);
@@ -2803,4 +2873,923 @@ test("TMH-28 (2/2): Activity Rail renders updates badge above zoom and Settings 
   assert.match(viewSrc, /id:\s*"settings-updates-run-all-btn"/);
   assert.match(mainSrc, /checkStackUpdates\(/);
   assert.match(mainSrc, /launchStackUpgrade\(/);
+});
+
+test("TMH-31 (S1, S2, S4): Antigravity CLI bridge detection, status, login/logout, Bridges CLI grouping, and search", async () => {
+  // 1. validateLoginFlowArgs allows agy-cli ONLY with cli_bridge, rejects unknown CLI bridges and blocks agy-cli from auth.json flows
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, CLI_BRIDGE_AUTH_TYPE).ok, true);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", "other-cli", CLI_BRIDGE_AUTH_TYPE).ok, false);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, "oauth").ok, false);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, "api_key").ok, false);
+
+  // 2. parseAgyLoginStatusOutput handles signed-in, signed-out, and redacts any secret-like text
+  const signedOut = parseAgyLoginStatusOutput("", "Error: not signed in; run 'agy login' to sign in", 1);
+  assert.equal(signedOut.signedIn, false);
+  assert.match(signedOut.statusDetail, /agy login/);
+
+  const signedIn = parseAgyLoginStatusOutput("Signed in\nTier: Google AI Ultra\n", "", 0);
+  assert.equal(signedIn.signedIn, true);
+  assert.equal(signedIn.tier, "Google AI Ultra");
+
+  // 3. Detection hides agy-cli when neither binary nor pi-bridge-cli-agy is present, and shows it when either exists
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-agy-bridge-"));
+  try {
+    const emptyAgent = path.join(tmpDir, "empty-agent");
+    fs.mkdirSync(emptyAgent, { recursive: true });
+    assert.equal(isAgyBridgeConfiguredInAgentDir(emptyAgent), false);
+    assert.equal(buildAgyCliBridgeProvider(emptyAgent, { agyBin: null }), null);
+
+    // Configured via settings.json without binary -> shown as missingBinary
+    const configuredAgent = path.join(tmpDir, "configured-agent");
+    fs.mkdirSync(path.join(configuredAgent, "desktop", "bridge"), { recursive: true });
+    fs.writeFileSync(
+      path.join(configuredAgent, "settings.json"),
+      JSON.stringify({ packages: ["/opt/plugins/pi-bridge-cli-agy"] }),
+    );
+    fs.writeFileSync(
+      path.join(configuredAgent, "desktop", "bridge", "sess-1.json"),
+      JSON.stringify({
+        schema: "thiscloud.bridge-feed/v1",
+        integrations: [
+          { id: "agy-account", kind: "account", label: "Antigravity CLI", state: "ready", detail: "Google AI Ultra" },
+        ],
+      }),
+    );
+    assert.equal(isAgyBridgeConfiguredInAgentDir(configuredAgent), true);
+    assert.equal(readAgyTierFromBridgeFeeds(configuredAgent), "Google AI Ultra");
+
+    const missingBinProv = buildAgyCliBridgeProvider(configuredAgent, { agyBin: null });
+    assert.equal(missingBinProv.id, "agy-cli");
+    assert.equal(missingBinProv.missingBinary, true);
+    assert.equal(missingBinProv.cliBridge.canLogin, false);
+
+    // Installed binary + signed in -> pulls live status + tier from bridge feed without touching auth.json
+    const readyProv = buildAgyCliBridgeProvider(configuredAgent, {
+      agyBin: "/mock/bin/agy",
+      runStatus: () => ({ code: 0, stdout: "Signed in\n", stderr: "" }),
+    });
+    assert.equal(readyProv.configured, true);
+    assert.equal(readyProv.tier, "Google AI Ultra");
+    assert.equal(readyProv.cliBridge.canLogin, true);
+    assert.equal(readyProv.cliBridge.canLogout, true);
+    assert.equal(fs.existsSync(path.join(configuredAgent, "auth.json")), false, "must never create or touch auth.json");
+
+    // 4. Separate BRIDGES CLI group + search matches "agy", "antigravity", and "google"
+    const grouped = buildProviderGroups([
+      { id: "openai", name: "OpenAI", configured: true, source: "stored", oauth: { label: "Codex" } },
+      { id: "anthropic", name: "Anthropic", configured: false, oauth: { label: "Claude", subscription: true } },
+      readyProv,
+    ]);
+    assert.deepEqual(grouped.groups.map((g) => g.key), ["signed_in", "cli_bridges", "subscriptions"]);
+    const bridgeGroup = grouped.groups.find((g) => g.key === "cli_bridges");
+    assert.equal(bridgeGroup.title, "BRIDGES CLI");
+    assert.match(bridgeGroup.subtitle, /auth\.json/);
+    assert.equal(bridgeGroup.items[0].statusLabel, "conectado");
+    assert.match(bridgeGroup.items[0].detail, /Google AI Ultra/);
+
+    for (const q of ["agy", "antigravity", "google"]) {
+      const res = buildProviderGroups([readyProv], q);
+      assert.equal(res.totalMatching, 1, `query "${q}" must match Antigravity CLI`);
+      assert.equal(res.groups[0].key, "cli_bridges");
+    }
+
+    // 5. logoutAgyCliBridge calls official `agy logout` cleanly without touching auth.json
+    let logoutCalledWith = null;
+    const logoutOk = logoutAgyCliBridge({
+      agyBin: "/mock/bin/agy",
+      runLogout: (bin) => {
+        logoutCalledWith = bin;
+        return { code: 0, stdout: "Signed out\n", stderr: "" };
+      },
+    });
+    assert.equal(logoutOk.ok, true);
+    assert.equal(logoutCalledWith, "/mock/bin/agy");
+    assert.equal(fs.existsSync(path.join(configuredAgent, "auth.json")), false);
+
+    // 6. runAgyCliLoginFlow runs official `agy login`, captures authUrl, verifies with `agy login --status`, never touches auth.json
+    const { EventEmitter } = await import("node:events");
+    const fakeChild = Object.assign(new EventEmitter(), {
+      pid: 0,
+      exitCode: null,
+      killed: false,
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill() { this.killed = true; },
+    });
+    const loginPromise = runAgyCliLoginFlow(configuredAgent, "prov_agy_ok", {
+      agyBin: "/mock/bin/agy",
+      spawnFn: (_bin, args) => {
+        assert.deepEqual(args, ["login"]);
+        queueMicrotask(() => {
+          // Verify ANSI escape codes around URL are stripped cleanly before capture
+          fakeChild.stdout.emit("data", Buffer.from("Open \u001b[4mhttps://accounts.google.com/o/oauth2/auth\u001b[0m to continue\n"));
+          fakeChild.exitCode = 0;
+          fakeChild.emit("close", 0);
+        });
+        return fakeChild;
+      },
+      runStatus: () => ({ code: 0 }),
+    });
+    const loginState = await loginPromise;
+    assert.equal(loginState.ok, true);
+    assert.equal(loginState.finished, true);
+    assert.equal(loginState.authUrl.autoOpenedByCli, true);
+    assert.equal(loginState.authUrl.url, "https://accounts.google.com/o/oauth2/auth");
+    assert.equal(fs.existsSync(path.join(configuredAgent, "auth.json")), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 7. UI & main.js wiring checks
+  const provViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/providers-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(provViewSrc, /provider-login-cli-/);
+  assert.match(provViewSrc, /provider-logout-cli-/);
+  assert.match(provViewSrc, /agy logout/);
+  assert.match(mainSrc, /handleIntegrationQuickAction\(/);
+  assert.match(mainSrc, /thiscloud\.bridgeAuth\.updated\.v1/);
+});
+
+test("TMH-30 (T2): stack-updates-model parses live run progress, errors, GitHub release notes, and rail updating state", () => {
+  assert.equal(STACK_UPDATE_RUN_SHARED_KEY, "thiscloud.stackUpdates.run.v1");
+  assert.equal(formatElapsedDuration(400), "<1s");
+  assert.equal(formatElapsedDuration(14200), "14s");
+  assert.equal(formatElapsedDuration(95000), "1m 35s");
+
+  const compareNotes = parseGitHubCompareNotes(
+    JSON.stringify({
+      ahead_by: 2,
+      commits: [
+        { sha: "1111111aaaaaaaa", commit: { message: "fix(tui): evita parpadeo\nmas detalle", author: { date: "2026-12-14T12:00:00Z" } } },
+        { sha: "2222222bbbbbbbb", commit: { message: "feat(mcp): modo codemode", author: { date: "2026-12-15T01:20:00Z" } } },
+      ],
+    }),
+    "Gentleman-Programming/gentle-shell",
+    "25e0b0df1f88",
+    "06493d3ba132",
+  );
+  assert.equal(compareNotes.isDiff, true);
+  assert.equal(compareNotes.aheadBy, 2);
+  assert.equal(compareNotes.commits.length, 2);
+  assert.equal(compareNotes.commits[0].sha, "2222222");
+  assert.equal(compareNotes.commits[0].subject, "feat(mcp): modo codemode");
+  assert.equal(compareNotes.commits[0].date, "2026-12-15");
+
+  const runRaw = JSON.stringify({
+    schema: STACK_UPDATE_RUN_SCHEMA,
+    runId: "upd_1",
+    pid: 1234,
+    scope: "all",
+    status: "running",
+    startedAt: "2026-12-15T01:44:58.000Z",
+    updatedAt: "2026-12-15T01:45:20.000Z",
+    percent: 55,
+    currentStepId: "gentle-shell-upgrade",
+    currentStepLabel: "Gentle Shell + Gentle AI (main)",
+    logPath: "/home/tester/.gentle-shell/update-logs/stack-update-test.log",
+    steps: [
+      { id: "engram-backup", label: "Engram: backup", component: "engram", status: "ok", durationMs: 2100 },
+      { id: "gentle-shell-upgrade", label: "Gentle Shell + Gentle AI (main)", component: "gentle-shell", status: "running" },
+      { id: "finalize-versions", label: "Verificar versiones", component: "pi", status: "pending" },
+    ],
+    recentLogLines: ["Backup SQLite OK", "Updating main..."],
+  });
+  const parsedRun = parseStackUpdateRunState(runRaw);
+  assert.equal(parsedRun.status, "running");
+  assert.equal(parsedRun.percent, 55);
+  assert.equal(parsedRun.steps.length, 3);
+
+  const runVm = buildStackUpdateRunViewModel(parsedRun, { now: Date.parse("2026-12-15T01:45:28.000Z") });
+  assert.equal(runVm.isRunning, true);
+  assert.equal(runVm.percent, 55);
+  assert.equal(runVm.elapsedLabel, "30s");
+  assert.equal(runVm.steps[0].durationLabel, "2s");
+
+  // Rail badge switches to running state even when no pending updates exist yet
+  const vmWhileRunning = buildStackUpdatesViewModel(null, { runState: parsedRun });
+  assert.equal(vmWhileRunning.isRunning, true);
+  assert.equal(vmWhileRunning.railBadge.visible, true);
+  assert.equal(vmWhileRunning.railBadge.running, true);
+  assert.equal(vmWhileRunning.railBadge.percent, 55);
+
+  // Completed with errors exposes failedSteps, tone=warning, versionDiffs, and installed release notes
+  const partialRun = parseStackUpdateRunState(
+    JSON.stringify({
+      schema: STACK_UPDATE_RUN_SCHEMA,
+      runId: "upd_2",
+      status: "completed_with_errors",
+      startedAt: "2026-12-15T01:44:58.000Z",
+      finishedAt: "2026-12-15T01:45:48.000Z",
+      percent: 100,
+      beforeVersions: { gentleShell: "5.2.1-main.25e0b0df1f88", pi: "1.10.0", engram: "3.7.3-main.11521f4" },
+      afterVersions: { gentleShell: "5.3.0-main.06493d3ba132", pi: "1.10.0", engram: "3.7.3-main.11521f4" },
+      packagesUpdated: [{ name: "npm:pi-btw", from: "0.8.1", to: "0.10.1", home: "work" }],
+      releaseNotes: { gentleShell: compareNotes },
+      steps: [
+        { id: "engram-backup", label: "Engram: backup", component: "engram", status: "failed", exitCode: 1, errorSnippet: "database is locked" },
+        { id: "gentle-shell-upgrade", label: "Gentle Shell", component: "gentle-shell", status: "ok", durationMs: 8000 },
+      ],
+    }),
+  );
+  const partialVm = buildStackUpdateRunViewModel(partialRun);
+  assert.equal(partialVm.tone, "warning");
+  assert.equal(partialVm.hasErrors, true);
+  assert.equal(partialVm.failedSteps.length, 1);
+  assert.equal(partialVm.versionDiffs.find((d) => d.label === "Gentle Shell").changed, true);
+  assert.equal(partialVm.versionDiffs.find((d) => d.label === "Pi").changed, false);
+
+  const notesVm = buildReleaseNotesViewModel({ releaseNotes: {} }, partialRun);
+  assert.equal(notesVm.hasNotes, true);
+  assert.equal(notesVm.sections[0].mode, "installed");
+  assert.equal(notesVm.sections[0].badgeLabel, "Instalado");
+  assert.equal(notesVm.sections[0].rangeLabel, "25e0b0df1f88 → 06493d3ba132");
+  assert.equal(notesVm.packagesUpdated.length, 1);
+
+  // Unchanged component with isDiff:false stays "Últimos cambios", never "Instalado"
+  const recentOnlyVm = buildReleaseNotesViewModel(
+    { releaseNotes: {} },
+    { releaseNotes: { gentleAi: { ...compareNotes, isDiff: false, fromSha: null } } },
+  );
+  assert.equal(recentOnlyVm.sections[0].mode, "recent");
+  assert.equal(recentOnlyVm.sections[0].badgeLabel, "Últimos cambios");
+
+  // T3 UI & controller wiring contracts
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const railSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/rail/rail-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /settings-updates-progress-card/);
+  assert.match(viewSrc, /settings-updates-progress-track/);
+  assert.match(viewSrc, /settings-updates-errors-box/);
+  assert.match(viewSrc, /settings-updates-retry-btn/);
+  assert.match(viewSrc, /settings-updates-open-log-btn/);
+  assert.match(viewSrc, /settings-updates-dismiss-run-btn/);
+  assert.doesNotMatch(viewSrc, /settings-updates-release-notes-card/);
+  assert.match(railSrc, /stackUpdateBadge\?\.running/);
+  assert.match(mainSrc, /pollStackUpdateRun\(/);
+  assert.match(mainSrc, /openStackUpdateLog\(/);
+  assert.match(mainSrc, /herdr-stack-updater\.mjs/);
+  assert.match(mainSrc, /parseGitHubCompareNotes\(/);
+});
+
+test("TMH-33: bundled thiscloud-herdr-voice loads cleanly and resolveVoicePluginDir prioritizes ready bundled runtime", async () => {
+  const { parseSetupVoiceArgs, isParakeetModelReady } = await import("./setup-voice.mjs");
+  const bundledDir = path.resolve(import.meta.dirname, "..", "extensions", "thiscloud-herdr-voice");
+  assert.equal(fs.existsSync(path.join(bundledDir, "controller.mjs")), true);
+  assert.equal(fs.existsSync(path.join(bundledDir, "voice_server.py")), true);
+  const bundledMods = loadVoicePluginModules(bundledDir);
+  assert.equal(typeof bundledMods.Controller, "function");
+  assert.equal(typeof bundledMods.FallbackTransport, "function");
+  assert.equal(typeof bundledMods.capture, "function");
+  assert.equal(typeof bundledMods.resolvePvRecorder, "function");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-voice-resolve-"));
+  try {
+    const deployedVoice = path.join(tmp, "deployed-voice");
+    const legacyVoice = path.join(tmp, "legacy-voice-to-text");
+    const agentDir = path.join(tmp, "agent");
+    fs.mkdirSync(deployedVoice, { recursive: true });
+    fs.mkdirSync(legacyVoice, { recursive: true });
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(deployedVoice, "controller.mjs"), "export {};\n");
+    fs.writeFileSync(path.join(legacyVoice, "controller.mjs"), "export {};\n");
+    fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [legacyVoice] }));
+
+    // Neither has pvrecorder -> prefers bundled deployedVoice first
+    assert.equal(
+      resolveVoicePluginDir(agentDir, null, { bundledDirs: [deployedVoice] }),
+      fs.realpathSync(deployedVoice),
+    );
+
+    // Legacy has pvrecorder while bundled does not -> falls back to ready legacy without breaking existing users
+    const legacyPv = path.join(legacyVoice, "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(legacyPv, { recursive: true });
+    fs.writeFileSync(path.join(legacyPv, "package.json"), JSON.stringify({ version: "1.2.9" }));
+    assert.equal(
+      resolveVoicePluginDir(agentDir, null, { bundledDirs: [deployedVoice] }),
+      fs.realpathSync(legacyVoice),
+    );
+
+    // Once bundled has pvrecorder -> prefers bundled over legacy
+    const deployedPv = path.join(deployedVoice, "node_modules", "@picovoice", "pvrecorder-node");
+    fs.mkdirSync(deployedPv, { recursive: true });
+    fs.writeFileSync(path.join(deployedPv, "package.json"), JSON.stringify({ version: "1.2.9" }));
+    assert.equal(
+      resolveVoicePluginDir(agentDir, null, { bundledDirs: [deployedVoice] }),
+      fs.realpathSync(deployedVoice),
+    );
+
+    // setup-voice.mjs arg parsing and model readiness helper
+    const parsed = parseSetupVoiceArgs(
+      ["--dry-run", "--skip-model", "--target", path.join(tmp, "herdr"), "--parakeet-home", path.join(tmp, "pk")],
+      {},
+      tmp,
+    );
+    assert.equal(parsed.dryRun, true);
+    assert.equal(parsed.skipModel, true);
+    assert.equal(isParakeetModelReady(path.join(tmp, "pk")), false);
+    const modelDir = path.join(tmp, "pk", "models", "parakeet-tdt-0.6b-v3-int8");
+    fs.mkdirSync(modelDir, { recursive: true });
+    for (const f of ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]) {
+      fs.writeFileSync(path.join(modelDir, f), "ok");
+    }
+    assert.equal(isParakeetModelReady(path.join(tmp, "pk")), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TMH-35 Unit 1: composer upward quick-actions menu defines Nueva sesión, Recargar, Configuración, Salir with valid icons and wiring", async () => {
+  const { getComposerQuickMenuItems, resolveComposerQuickMenuItem } = await import(
+    "../mods/thiscloud-gentle-panel/composer/quick-menu-model.js"
+  );
+  const items = getComposerQuickMenuItems();
+  assert.deepEqual(
+    items.map((i) => i.id),
+    ["new-session", "reload", "settings", "quit"],
+  );
+  for (const item of items) {
+    assert.equal(resolveComposerQuickMenuItem(item.id)?.label, item.label);
+    const iconFile = path.resolve(import.meta.dirname, "..", item.icon);
+    assert.equal(fs.existsSync(iconFile), true, `Missing icon ${item.icon}`);
+  }
+  assert.equal(resolveComposerQuickMenuItem("new-session").command, "/new");
+  assert.equal(resolveComposerQuickMenuItem("reload").command, "/reload");
+  assert.equal(resolveComposerQuickMenuItem("settings").action, "open-settings");
+  assert.equal(resolveComposerQuickMenuItem("quit").command, "/quit");
+  assert.equal(resolveComposerQuickMenuItem("unknown"), null);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /composer-quick-menu-btn/);
+  assert.match(viewSrc, /renderQuickMenuPopup/);
+  assert.match(mainSrc, /handleComposerQuickMenuClick/);
+  assert.match(mainSrc, /handleComposerPickQuickAction/);
+  assert.match(mainSrc, /quickMenuPopover/);
+});
+
+test("TMH-35 Unit 2: live themes catalog ships all 9 JSON presets, filters by mode/query, and imports/exports Herdr & Gentle GPUI JSON", async () => {
+  const {
+    THEME_PRESETS,
+    filterThemePresets,
+    parseImportedThemeJson,
+    applyThemeColorOverrides,
+    serializeThemeForExport,
+  } = await import("../mods/thiscloud-gentle-panel/composer/themes-model.js");
+  const { SETTINGS_CATEGORIES, filterSettingsCategories } = await import(
+    "../mods/thiscloud-gentle-panel/composer/settings-modal-model.js"
+  );
+
+  assert.equal(THEME_PRESETS.length, 9);
+  for (const preset of THEME_PRESETS) {
+    const file = path.resolve(import.meta.dirname, "..", "themes", `${preset.id}.json`);
+    assert.equal(fs.existsSync(file), true, `Missing theme file themes/${preset.id}.json`);
+    const parsed = parseImportedThemeJson(fs.readFileSync(file, "utf8"));
+    assert.equal(parsed.ok, true, `Theme ${preset.id} failed validation: ${parsed.error}`);
+    assert.equal(parsed.format, "herdr");
+  }
+
+  assert.equal(filterThemePresets(THEME_PRESETS, { mode: "light" }).length, 3);
+  assert.equal(filterThemePresets(THEME_PRESETS, { mode: "dark" }).length, 6);
+  assert.equal(filterThemePresets(THEME_PRESETS, { query: "gentleman" }).length, 2);
+
+  // Import Gentle GPUI / Pi vars JSON format
+  const gentleParsed = parseImportedThemeJson(
+    JSON.stringify({
+      name: "Gentleman-Custom",
+      vars: { bg: "#060407", bgPanel: "#100a0f", text: "#f6eff3", accent: "#ff4f9a", border: "#563040" },
+      colors: { accent: "accent", border: "border" },
+    }),
+  );
+  assert.equal(gentleParsed.ok, true);
+  assert.equal(gentleParsed.format, "gentle-gpui");
+  assert.equal(gentleParsed.theme.colors.accent, "#ff4f9a");
+
+  // Reject invalid JSON safely
+  assert.equal(parseImportedThemeJson("{broken").ok, false);
+  assert.equal(parseImportedThemeJson("{}").ok, false);
+
+  // Live accent override + export round-trip
+  const overridden = applyThemeColorOverrides(gentleParsed.theme, { accent: "#6aa9ff" });
+  assert.equal(overridden.colors.accent, "#6aa9ff");
+  const exported = serializeThemeForExport(overridden, "Exported");
+  const roundTrip = parseImportedThemeJson(exported);
+  assert.equal(roundTrip.ok, true);
+  assert.equal(roundTrip.theme.colors.accent, "#6aa9ff");
+
+  // Settings navigation exposes `appearance.themes`
+  const appearanceGroup = SETTINGS_CATEGORIES.find((g) => g.id === "appearance");
+  assert.equal(appearanceGroup.items.some((i) => i.id === "appearance.themes"), true);
+  assert.equal(filterSettingsCategories("paleta").length, 1);
+});
+
+test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style changelog-model parse bundled & GitHub releases", async () => {
+  const {
+    CHANGELOG_PRODUCTS,
+    THISCLOUD_MOD_CHANGELOG,
+    parseGitHubReleasesToChangelog,
+    buildChangelogViewModel,
+  } = await import("../mods/thiscloud-gentle-panel/composer/changelog-model.js");
+  const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
+
+  const changelogMd = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, /## \[0\.6\.0\]/);
+  assert.match(changelogMd, /## \[0\.5\.0\]/);
+  assert.match(changelogMd, /## \[0\.1\.0\]/);
+  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 6, true);
+  assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("thiscloud-mod"), true);
+  assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("pi"), true);
+
+  // Bundled Thiscloud Mod view model marks current running release and maps kind labels
+  const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
+  assert.equal(modVm.releases[0].mark, "running");
+  assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Nuevo");
+
+  // GitHub releases parser + newer mark detection
+  const parsedReleases = parseGitHubReleasesToChangelog(
+    [
+      {
+        tag_name: "v1.11.0",
+        name: "Pi 1.11.0",
+        published_at: "2026-12-15T12:00:00Z",
+        body: "- feat: add new streaming API\n- fix: prevent memory leak on reconnect\n",
+      },
+    ],
+    "Pi",
+  );
+  assert.equal(parsedReleases.length, 1);
+  assert.equal(parsedReleases[0].version, "1.11.0");
+  assert.equal(parsedReleases[0].modules[0].items[0].kind, "added");
+  assert.equal(parsedReleases[0].modules[0].items[1].kind, "fixed");
+
+  const piVm = buildChangelogViewModel({
+    productId: "pi",
+    installedVersions: { pi: "1.10.0" },
+    remoteByProduct: { pi: parsedReleases },
+  });
+  assert.equal(piVm.newerVersion, "1.11.0");
+  assert.equal(piVm.releases[0].mark, "newer");
+
+  // GitHub commits fallback parser
+  const parsedCommits = parseGitHubReleasesToChangelog(
+    [
+      { sha: "abcdef123456", commit: { message: "security: tighten token handling", author: { date: "2026-12-15T10:00:00Z" } } },
+    ],
+    "Gentle Shell",
+  );
+  assert.equal(parsedCommits.length, 1);
+  assert.equal(parsedCommits[0].modules[0].items[0].kind, "security");
+
+  const updatesGroup = SETTINGS_CATEGORIES.find((g) => g.id === "updates");
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.changelog"), true);
+});
+
+test("TMH-36: openStackUpdateLog avoids overlay width/height clipping, wires Escape + x.svg close, and streams EOF live", () => {
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewerSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/file-viewer-view.js", import.meta.url),
+    "utf8",
+  );
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const modelSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/stack-updates-model.js", import.meta.url),
+    "utf8",
+  );
+
+  // 1. openStackUpdateLog MUST NOT pass width/height to openOverlay (caused right-side header clipping)
+  const openLogMatch = mainSrc.match(/openStackUpdateLog\(logPath\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(openLogMatch, "openStackUpdateLog method should exist");
+  assert.doesNotMatch(openLogMatch[0], /\bwidth\s*:/, "openOverlay must not set explicit width");
+  assert.doesNotMatch(openLogMatch[0], /\bheight\s*:/, "openOverlay must not set explicit height");
+  assert.match(openLogMatch[0], /followTail:\s*true/);
+  assert.match(openLogMatch[0], /readOnlyLog:\s*true/);
+
+  // 2. File viewer close button uses x.svg + Escape action binding for ThiscloudFileViewer (> Editor / Input)
+  assert.match(viewerSrc, /id\("file-viewer-close"\)[\s\S]*?icons\/x\.svg/);
+  assert.match(viewerSrc, /\.key_context\("ThiscloudFileViewer"\)/);
+  assert.match(viewerSrc, /\.on_action\("thiscloud_file_viewer_close"/);
+  assert.match(mainSrc, /context:\s*"ThiscloudFileViewer > Editor"/);
+  assert.match(viewerSrc, /id:\s*"file-viewer-follow-tail"/);
+  assert.match(viewerSrc, /id\("file-viewer-log-stream"\)[\s\S]*?\.overflow_y_scrollbar\(\)[\s\S]*?\.track_scroll\(logScroll\)/);
+  assert.match(mainSrc, /scrollFileViewerLogToEof\(/);
+  assert.match(mainSrc, /loadFileViewerLogStream\(/);
+
+  // 3. Inline live update console streams up to 200 lines with ScrollHandle + EOF auto-scroll
+  assert.match(modelSrc, /\.slice\(-200\)/);
+  assert.match(settingsViewSrc, /id\("settings-updates-follow-eof-btn"\)/);
+  assert.match(settingsViewSrc, /id\("settings-updates-live-log"\)[\s\S]*?\.overflow_y_scrollbar\(\)[\s\S]*?\.track_scroll\(updateLogScroll\)/);
+  assert.doesNotMatch(settingsViewSrc, /recentLogLines\.slice\(-12\)/);
+  assert.match(mainSrc, /scrollSettingsUpdateLogToEof\(/);
+  assert.match(mainSrc, /sm\.updateLogScroll\.scroll_to_item/);
+});
+
+test("TMH-37: github-client-model parses gh auth status, ETag/304/rate-limit headers, cache TTL, and 60 vs 5.000 error notice", async () => {
+  const {
+    parseGhAuthStatus,
+    parseHttpResponseWithHeaders,
+    isGithubCacheFresh,
+    upsertGithubCacheEntry,
+    buildGithubErrorNotice,
+  } = await import("../mods/thiscloud-gentle-panel/composer/github-client-model.js");
+
+  const loggedIn = parseGhAuthStatus(
+    "github.com\n  ✓ Logged in to github.com account mdesantis1984 (GH_TOKEN)\n",
+    "",
+    0,
+  );
+  assert.equal(loggedIn.ghInstalled, true);
+  assert.equal(loggedIn.loggedIn, true);
+  assert.equal(loggedIn.account, "mdesantis1984");
+  assert.equal(loggedIn.rateLimitPerHour, 5000);
+
+  const loggedOut = parseGhAuthStatus("", "You are not logged into any GitHub hosts.", 1);
+  assert.equal(loggedOut.ghInstalled, true);
+  assert.equal(loggedOut.loggedIn, false);
+  assert.equal(loggedOut.rateLimitPerHour, 60);
+
+  const missingGh = parseGhAuthStatus("", "ENOENT: gh not found", 127);
+  assert.equal(missingGh.ghInstalled, false);
+  assert.equal(missingGh.loggedIn, false);
+
+  const resp200 = parseHttpResponseWithHeaders(
+    'HTTP/2.0 200 OK\r\nEtag: W/"abc123"\r\nX-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4999\r\n\r\n[{"tag_name":"v1.0.0"}]',
+  );
+  assert.equal(resp200.status, 200);
+  assert.equal(resp200.etag, 'W/"abc123"');
+  assert.equal(resp200.rateLimitRemaining, 4999);
+  assert.equal(resp200.isRateLimited, false);
+  assert.equal(resp200.body, '[{"tag_name":"v1.0.0"}]');
+
+  const resp304 = parseHttpResponseWithHeaders('HTTP/2.0 304 Not Modified\r\nEtag: "abc123"\r\n\r\n');
+  assert.equal(resp304.status, 304);
+  assert.equal(resp304.etag, '"abc123"');
+
+  const resp403 = parseHttpResponseWithHeaders(
+    'HTTP/1.1 301 Moved Permanently\r\nLocation: https://api.github.com/x\r\n\r\nHTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1799999999\r\n\r\n{"message":"API rate limit exceeded"}',
+  );
+  assert.equal(resp403.status, 403);
+  assert.equal(resp403.isRateLimited, true);
+  assert.equal(resp403.rateLimitReset, 1799999999);
+
+  const now = 1_700_000_000_000;
+  const cache = upsertGithubCacheEntry({}, "k1", { etag: '"e1"', body: "[]", fetchedAt: now, source: "gh" }, 2);
+  assert.equal(isGithubCacheFresh(cache.k1, 60_000, now + 30_000), true);
+  assert.equal(isGithubCacheFresh(cache.k1, 60_000, now + 90_000), false);
+
+  const notice = buildGithubErrorNotice({
+    productLabel: "Gentle Shell",
+    rateLimited: true,
+    rateLimitReset: Math.floor((now + 12 * 60_000) / 1000),
+    authStatus: loggedOut,
+    nowMs: now,
+  });
+  assert.match(notice.title, /Gentle Shell/);
+  assert.match(notice.reason, /60 por hora/);
+  assert.match(notice.explanation, /60 requests/);
+  assert.match(notice.explanation, /5\.000 requests/);
+  assert.equal(notice.needsLogin, true);
+  assert.equal(notice.ghInstalled, true);
+});
+
+test("TMH-37: Settings restyling splits Integrations and Herdr/Mod pages, adds dismiss X on finished update card, and wires gh api + ETag", async () => {
+  const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
+  const integrationsGroup = SETTINGS_CATEGORIES.find((g) => g.id === "integrations");
+  assert.ok(integrationsGroup, "Integrations sidebar group should exist");
+  assert.equal(integrationsGroup.items.some((i) => i.id === "integrations.install"), true);
+
+  const updatesGroup = SETTINGS_CATEGORIES.find((g) => g.id === "updates");
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.stack"), true);
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.herdr"), true);
+  assert.equal(updatesGroup.items.some((i) => i.id === "updates.changelog"), true);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /id\("settings-updates-dismiss-run-btn"\)/);
+  assert.match(viewSrc, /id\("settings-updates-herdr-page"\)/);
+  assert.match(viewSrc, /id\("settings-integrations-install-page"\)/);
+  assert.match(viewSrc, /id\("settings-changelog-error-box"\)/);
+  assert.match(viewSrc, /id:\s*"settings-changelog-error-login-btn"/);
+  assert.match(viewSrc, /id:\s*"settings-module-github-cli"/);
+  assert.match(mainSrc, /fetchGithubApi\(/);
+  assert.match(mainSrc, /If-None-Match:/);
+  assert.match(mainSrc, /probeGithubAuthStatus\(/);
+  assert.match(mainSrc, /handleDismissStackUpdateRun\(/);
+});
+
+test("TMH-38: typography-model and resolveTypographyStack manage live UI/mono fonts, sizes, catalog filtering, and Settings pickers", async () => {
+  const {
+    DEFAULT_GENTLE_TYPOGRAPHY,
+    normalizeTypographyPrefs,
+    scaleTypographyMetrics,
+    buildFontOptionsCatalog,
+    resolveTypographyStack,
+    UI_FONT_SIZE_LIMITS,
+    MONO_FONT_SIZE_LIMITS,
+  } = await import("../mods/thiscloud-gentle-panel/composer/typography-model.js");
+
+  const clamped = normalizeTypographyPrefs({
+    uiFont: "  Inter  ",
+    monoFont: "JetBrains Mono",
+    uiFontSize: 99,
+    monoFontSize: 4,
+  });
+  assert.equal(clamped.uiFont, "Inter");
+  assert.equal(clamped.monoFont, "JetBrains Mono");
+  assert.equal(clamped.uiFontSize, UI_FONT_SIZE_LIMITS.max);
+  assert.equal(clamped.monoFontSize, MONO_FONT_SIZE_LIMITS.min);
+
+  const scaled = scaleTypographyMetrics(DEFAULT_GENTLE_TYPOGRAPHY, 16);
+  assert.ok(scaled.pageTitle > DEFAULT_GENTLE_TYPOGRAPHY.pageTitle);
+  assert.ok(scaled.kvValue > DEFAULT_GENTLE_TYPOGRAPHY.kvValue);
+
+  const hostFonts = ["DejaVu Sans", "Inter", "IBM Plex Sans", "JetBrains Mono", "Lilex", "Ubuntu Mono", "Comic Neue"];
+  const uiCatalog = buildFontOptionsCatalog(hostFonts, "ui", "");
+  assert.equal(uiCatalog[0].name, "IBM Plex Sans");
+  assert.equal(uiCatalog[1].name, "Inter");
+  assert.equal(uiCatalog.some((f) => f.name === "JetBrains Mono"), false, "UI catalog should exclude mono fonts when unfiltered");
+
+  const monoCatalog = buildFontOptionsCatalog(hostFonts, "mono", "");
+  assert.equal(monoCatalog[0].name, "Lilex");
+  assert.equal(monoCatalog[1].name, "JetBrains Mono");
+  assert.equal(monoCatalog.some((f) => f.name === "Ubuntu Mono"), true);
+  assert.equal(buildFontOptionsCatalog(hostFonts, "mono", "jet").length, 1);
+
+  const resolved = resolveTypographyStack(hostFonts, {
+    uiFont: "Inter",
+    monoFont: "JetBrains Mono",
+    uiFontSize: 16,
+    monoFontSize: 18,
+  });
+  assert.equal(resolved.uiFont, "Inter");
+  assert.equal(resolved.monoFont, "JetBrains Mono");
+  assert.equal(resolved.uiFontSize, 16);
+  assert.equal(resolved.monoFontSize, 18);
+  assert.equal(resolved.isCustomUiFont, true);
+  assert.equal(resolved.isCustomMonoFont, true);
+  assert.ok(resolved.typeScale.cardTitle > DEFAULT_GENTLE_TYPOGRAPHY.cardTitle);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const layoutRaw = fs.readFileSync(
+    new URL("../layouts/thiscloud-herdr.json", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(layoutRaw, /"ui_font":\s*"IBM Plex Sans"/, "layout must not hardcode ui_font over settings.json");
+  assert.match(viewSrc, /id:\s*"settings-ui-font-inc"/);
+  assert.match(viewSrc, /id:\s*"settings-change-ui-font-btn"/);
+  assert.match(viewSrc, /id:\s*"settings-change-mono-font-btn"/);
+  assert.match(viewSrc, /id:\s*"settings-typography-reset-btn"/);
+  assert.match(mainSrc, /handleUpdateTypographyPrefs\(/);
+  assert.match(mainSrc, /handleAdjustUiFontSize\(/);
+  assert.match(mainSrc, /handleResetTypographyPrefs\(/);
+});
+
+test("TMH-39: official third-party brand icons exist on disk, normalize cleanly, and wire into Integrations, Updates, Providers, and side-rail card", async () => {
+  const { BRAND_ICONS, isRasterIconPath, resolveBrandIcon } = await import(
+    "../mods/thiscloud-gentle-panel/ui/brand-icons-model.js"
+  );
+
+  const attributionPath = new URL(
+    "../mods/thiscloud-gentle-panel/icons/brands/ATTRIBUTION.md",
+    import.meta.url,
+  );
+  const attributionText = fs.readFileSync(attributionPath, "utf8");
+
+  // Every registered official brand asset exists on disk, is valid, and is documented
+  const uniquePaths = new Set(Object.values(BRAND_ICONS).map((b) => b.path));
+  assert.ok(uniquePaths.size >= 30, "expected >= 30 official brand icons");
+  for (const relPath of uniquePaths) {
+    const absPath = new URL(`../${relPath}`, import.meta.url);
+    assert.equal(fs.existsSync(absPath), true, `missing brand icon: ${relPath}`);
+    const fileName = relPath.split("/").pop();
+    assert.ok(attributionText.includes(fileName), `missing attribution entry for ${fileName}`);
+    const buf = fs.readFileSync(absPath);
+    if (isRasterIconPath(relPath)) {
+      // Valid PNG magic header
+      assert.equal(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true, `invalid PNG: ${relPath}`);
+    } else {
+      const svgText = buf.toString("utf8");
+      assert.match(svgText, /^<svg\b[^>]*viewBox="[^"]+"[^>]*fill="currentColor"/, `unnormalized SVG: ${relPath}`);
+      assert.doesNotMatch(svgText, /height="1em"/, `1em height must be stripped for GPUI: ${relPath}`);
+    }
+  }
+
+  // Integrations, ecosystem apps, and major AI providers resolve to official marks
+  const expectedMappings = [
+    ["gentle-stack", "gentle-shell.png"],
+    ["gentle-shell", "gentle-shell.png"],
+    ["engram", "engram.png"],
+    ["pi-standalone", "pi.png"],
+    ["pi", "pi.png"],
+    ["herdr", "herdr.png"],
+    ["github", "github.svg"],
+    ["gh", "github.svg"],
+    ["github-copilot", "github-copilot.svg"],
+    ["agy-cli", "antigravity.png"],
+    ["agy-account", "antigravity.png"],
+    ["Antigravity CLI", "antigravity.png"],
+    ["anthropic", "anthropic.svg"],
+    ["openai", "openai.svg"],
+    ["openai-codex", "openai.svg"],
+    ["google", "google.svg"],
+    ["google-ai-ultra", "google-gemini.svg"],
+    ["xai", "xai.svg"],
+    ["mistral", "mistral.svg"],
+    ["deepseek", "deepseek.svg"],
+    ["groq", "groq.svg"],
+    ["openrouter", "openrouter.svg"],
+    ["huggingface", "huggingface.svg"],
+    ["nvidia", "nvidia.svg"],
+    ["meta", "meta.svg"],
+    ["vercel-ai-gateway", "vercel.svg"],
+    ["cloudflare-workers-ai", "cloudflare.svg"],
+    ["amazon-bedrock", "bedrock.svg"],
+    ["azure", "azure.svg"],
+    ["moonshotai", "moonshot.svg"],
+    ["kimi-coding", "kimi.svg"],
+    ["qwen-token-plan", "qwen.svg"],
+    ["xiaomi-token-plan-ams", "xiaomi.svg"],
+    ["minimax", "minimax.svg"],
+    ["together", "together.svg"],
+    ["fireworks", "fireworks.svg"],
+    ["cerebras", "cerebras.svg"],
+    ["zai-coding-cn", "zai.svg"],
+  ];
+  for (const [key, expectedFile] of expectedMappings) {
+    const resolved = resolveBrandIcon(key);
+    assert.ok(resolved, `expected official brand icon for ${key}`);
+    assert.equal(resolved.path.endsWith(`/${expectedFile}`), true, `${key} -> expected ${expectedFile}, got ${resolved.path}`);
+  }
+  assert.equal(resolveBrandIcon("thiscloud-mod"), null);
+  assert.equal(resolveBrandIcon("unknown-vendor-xyz"), null);
+
+  // Views wire resolveBrandIcon + renderGentleIcon instead of generic icons / emoji
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const providersViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/providers-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const integrationsCardSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/integrations-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(settingsViewSrc, /resolveBrandIcon\("gentle-shell"\)/);
+  assert.match(settingsViewSrc, /resolveBrandIcon\("pi"\)/);
+  assert.match(settingsViewSrc, /resolveBrandIcon\("github"\)/);
+  assert.match(settingsViewSrc, /resolveBrandIcon\("herdr"\)/);
+  assert.match(providersViewSrc, /resolveBrandIcon\(providerId\)/);
+  assert.match(providersViewSrc, /renderGentleIcon\(brand\.path/);
+  assert.match(integrationsCardSrc, /resolveBrandIcon\(item\.id\)/);
+  assert.doesNotMatch(integrationsCardSrc, /🧠/, "Engram row must use official logo, not emoji");
+});
+
+test("TMH-40: changelog uses semver + stackUpdatesState consistency and resolves active main-channel gentle-ai binary", async () => {
+  const {
+    stripProductVersionPrefix,
+    compareSemver,
+    buildChangelogViewModel,
+  } = await import("../mods/thiscloud-gentle-panel/composer/changelog-model.js");
+  const { resolveActiveGentleAiBinary } = await import("./bootstrap.mjs");
+  const { resolveActiveGentleAiBinary: resolveUpdaterGentleAi } = await import("./herdr-stack-updater.mjs");
+
+  assert.equal(stripProductVersionPrefix("engram 3.7.3-main.b5356a1"), "3.7.3-main.b5356a1");
+  assert.equal(
+    stripProductVersionPrefix("gentle-ai 5.3.1-0.20261212221917-16285a75b005"),
+    "5.3.1-0.20261212221917-16285a75b005",
+  );
+  assert.equal(compareSemver("3.7.2", "3.7.3-main.b5356a1"), -1);
+  assert.equal(compareSemver("5.3.0", "5.3.1-0.20261212221917-16285a75b005"), -1);
+  assert.equal(compareSemver("5.3.0", "5.3.0-main.c8048b4213e9"), 0);
+  assert.equal(compareSemver("5.3.0", "5.1.0"), 1);
+
+  // Engram on 3.7.3-main must NEVER mark older release 3.7.2 as newer (with or without stackUpdatesState)
+  const engramVmNoState = buildChangelogViewModel({
+    productId: "engram",
+    installedVersions: { engram: "engram 3.7.3-main.b5356a1" },
+    remoteByProduct: {
+      engram: [{ version: "3.7.2", date: "2026-11-14", dateLabel: "14 nov 2026", title: "Engram v3.7.2", modules: [] }],
+    },
+  });
+  assert.equal(engramVmNoState.runningVersion, "3.7.3-main.b5356a1");
+  assert.equal(engramVmNoState.newerVersion, null);
+  assert.equal(engramVmNoState.releases[0].mark, null);
+
+  // Gentle AI up to date on main agrees 100% with Actualizaciones even if latest GitHub release is 5.3.0
+  const aiUpToDateVm = buildChangelogViewModel({
+    productId: "gentle-ai",
+    installedVersions: { "gentle-ai": "gentle-ai 5.3.1-0.20261212221917-16285a75b005" },
+    remoteByProduct: {
+      "gentle-ai": [{ version: "5.3.0", date: "2026-12-10", dateLabel: "10 dic 2026", title: "v5.3.0", modules: [] }],
+    },
+    stackUpdatesState: {
+      gentleAiCommit: "16285a75b0058a8adbd56e2a3d1b26292ead7a04",
+      latestGentleAiSha: "16285a75b0058a8adbd56e2a3d1b26292ead7a04",
+    },
+  });
+  assert.equal(aiUpToDateVm.runningVersion, "5.3.1-0.20261212221917-16285a75b005");
+  assert.equal(aiUpToDateVm.channelUpToDate, true);
+  assert.equal(aiUpToDateVm.newerVersion, null);
+  assert.equal(aiUpToDateVm.releases[0].mark, null);
+
+  // When main genuinely has a newer commit, Novedades surfaces the update consistently with Actualizaciones
+  const aiOutdatedVm = buildChangelogViewModel({
+    productId: "gentle-ai",
+    installedVersions: { "gentle-ai": "5.3.1-0.20261212221917-16285a75b005" },
+    remoteByProduct: {
+      "gentle-ai": [{ version: "5.3.0", date: "2026-12-10", dateLabel: "10 dic 2026", title: "v5.3.0", modules: [] }],
+    },
+    stackUpdatesState: {
+      gentleAiCommit: "16285a75b0058a8adbd56e2a3d1b26292ead7a04",
+      latestGentleAiSha: "9999999999999999999999999999999999999999",
+    },
+  });
+  assert.equal(aiOutdatedVm.channelUpToDate, false);
+  assert.equal(aiOutdatedVm.newerVersion, "main (999999999999)");
+
+  // Non-stack product (Pi) with real semver update still marks newer cleanly
+  const piNewerVm = buildChangelogViewModel({
+    productId: "pi",
+    installedVersions: { pi: "1.9.0" },
+    remoteByProduct: {
+      pi: [{ version: "1.10.0", date: "2026-12-12", dateLabel: "12 dic 2026", title: "Pi v1.10.0", modules: [] }],
+    },
+  });
+  assert.equal(piNewerVm.newerVersion, "1.10.0");
+  assert.equal(piNewerVm.releases[0].mark, "newer");
+
+  // Active main-channel gentle-ai binary resolution & path traversal guard
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "tmh40-home-"));
+  try {
+    const commit = "16285a75b0058a8adbd56e2a3d1b26292ead7a04";
+    const binDir = path.join(tmpHome, ".pi", "gentle-ai", "main", "gentle-ai", commit);
+    fs.mkdirSync(binDir, { recursive: true });
+    const binPath = path.join(binDir, "gentle-ai");
+    fs.writeFileSync(binPath, "#!/bin/sh\necho gentle-ai 5.3.1\n", { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(tmpHome, ".pi", "gentle-ai", "channel.json"),
+      JSON.stringify({ channel: "main", gentleAiCommit: commit }),
+    );
+    assert.equal(resolveActiveGentleAiBinary(tmpHome), binPath);
+    assert.equal(resolveUpdaterGentleAi(tmpHome), binPath);
+
+    // Malicious / non-hex commit falls back safely to PATH
+    fs.writeFileSync(
+      path.join(tmpHome, ".pi", "gentle-ai", "channel.json"),
+      JSON.stringify({ channel: "main", gentleAiCommit: "../../etc/passwd" }),
+    );
+    assert.equal(resolveActiveGentleAiBinary(tmpHome), "gentle-ai");
+    assert.equal(resolveUpdaterGentleAi(tmpHome), "gentle-ai");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+
+  // Wiring contract in main.js & settings-modal-view.js
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  const settingsSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(mainSrc, /\?\.local\?\.gentleAiVersion/, "main.js must read top-level stackUpdatesState.gentleAiVersion");
+  assert.match(settingsSrc, /stackUpdatesState:\s*state\?\.stackUpdatesState/);
 });

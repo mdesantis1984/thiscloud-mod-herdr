@@ -1,6 +1,6 @@
 {
   "name": "thiscloud-mod-herdr",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Thiscloud Shell para Herdr: mod de Herdr con la marca y los temas de Thiscloud, basado en Gentle Shell.",
   "license": "MIT",
@@ -13,9 +13,11 @@
     "node": ">=22"
   },
   "scripts": {
+    "bootstrap": "node scripts/bootstrap.mjs",
     "docs:check": "node scripts/check-docs.mjs",
     "install:herdr": "node scripts/install.mjs",
-    "test": "node --test scripts/test-pr-policy.mjs scripts/test-docs.mjs scripts/test-gentle-panel.mjs scripts/test-gentle-composer.mjs scripts/test-herdr-tui-sync.mjs scripts/test-herdr-mcp.mjs scripts/test-install.mjs",
+    "setup:voice": "node scripts/setup-voice.mjs",
+    "test": "node --test scripts/test-pr-policy.mjs scripts/test-docs.mjs scripts/test-gentle-panel.mjs scripts/test-gentle-composer.mjs scripts/test-herdr-tui-sync.mjs scripts/test-herdr-mcp.mjs scripts/test-stack-updater.mjs scripts/test-install.mjs",
     "check": "npm run test && npm run docs:check"
   }
 }

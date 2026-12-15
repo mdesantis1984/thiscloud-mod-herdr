@@ -28,6 +28,12 @@ export const SETTINGS_CATEGORIES = [
     defaultOpen: true,
     items: [
       {
+        id: "appearance.themes",
+        label: "Temas y colores",
+        subtitle: "Esquema de colores en vivo, presets estilo Gentle GPUI e importar/exportar JSON",
+        keywords: ["tema", "temas", "colores", "esquema", "paleta", "oscuro", "claro", "importar", "exportar", "json", "rosefall", "gentle", "studio", "clay"],
+      },
+      {
         id: "appearance.voice-wave",
         label: "Dictado y onda de voz",
         subtitle: "Elegí en vivo entre las 3 animaciones luminosas para el dictado por voz",
@@ -36,8 +42,8 @@ export const SETTINGS_CATEGORIES = [
       {
         id: "appearance.typography",
         label: "Tipografía y ventanas",
-        subtitle: "Fuentes nativas estilo Gentle GPUI (IBM Plex Sans + Lilex) y apariencia",
-        keywords: ["tipografia", "fuente", "font", "ibm plex", "lilex", "ventana", "tema", "apariencia"],
+        subtitle: "Tamaño de interfaz, Mesa de lectura en vivo y fuentes nativas (IBM Plex Sans + Lilex)",
+        keywords: ["tipografia", "fuente", "font", "zoom", "mesa de lectura", "ibm plex", "lilex", "ventana", "apariencia"],
       },
     ],
   },
@@ -70,6 +76,20 @@ export const SETTINGS_CATEGORIES = [
     ],
   },
   {
+    id: "integrations",
+    label: "Integraciones",
+    icon: "mods/thiscloud-gentle-panel/icons/plug.svg",
+    defaultOpen: true,
+    items: [
+      {
+        id: "integrations.install",
+        label: "Instalación y módulos",
+        subtitle: "Componentes instalados, perfiles disponibles, voz offline y sesión de GitHub",
+        keywords: ["integraciones", "instalacion", "perfiles", "modulos", "pi", "gentle", "voz", "whisper", "parakeet", "github", "gh", "login"],
+      },
+    ],
+  },
+  {
     id: "updates",
     label: "Actualizaciones",
     icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
@@ -80,6 +100,18 @@ export const SETTINGS_CATEGORIES = [
         label: "Gentle Shell y Engram",
         subtitle: "Actualizaciones de Gentle Shell, Gentle AI, Pi y Engram en rama main",
         keywords: ["actualizaciones", "updates", "upgrade", "version", "versiones", "gentle", "shell", "gentle-ai", "engram", "pi", "main", "canal", "commit"],
+      },
+      {
+        id: "updates.herdr",
+        label: "Herdr y Thiscloud Mod",
+        subtitle: "Estado y actualización independiente de Herdr Desktop y Thiscloud Mod Herdr",
+        keywords: ["herdr", "thiscloud", "mod", "desktop", "actualizaciones", "version", "commit"],
+      },
+      {
+        id: "updates.changelog",
+        label: "Novedades y changelog",
+        subtitle: "Qué cambió en cada versión de Thiscloud Mod y del stack oficial, organizado por módulo",
+        keywords: ["changelog", "novedades", "whats new", "versiones", "cambios", "releases", "historial", "notas", "github"],
       },
     ],
   },

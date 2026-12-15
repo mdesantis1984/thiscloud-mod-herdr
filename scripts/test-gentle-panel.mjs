@@ -758,7 +758,7 @@ test("agent-thread.js exports full untruncated history as valid Markdown (.md) w
       items: [
         { kind: "thinking", text: "Need to inspect shell rc files without touching secrets." },
         { kind: "tool", name: "read", args: { path: "/home/u/.bashrc" }, running: false, isError: false, output: longOutput },
-        { kind: "text", text: "Final findings:\n- `gs-work` sets `PI_CODING_AGENT_DIR`." },
+        { kind: "text", text: "Final findings:\n- `work-profile` sets `PI_CODING_AGENT_DIR`." },
       ],
     },
   });
@@ -770,7 +770,7 @@ test("agent-thread.js exports full untruncated history as valid Markdown (.md) w
 
   const md = formatAgentThreadMarkdown(
     {
-      name: "validate gs-work profile source",
+      name: "validate work-profile source",
       source: "gentle",
       metaText: "gentle-ai-explore · gemini-4-hydrogen · low",
       state: "completed",
@@ -780,7 +780,7 @@ test("agent-thread.js exports full untruncated history as valid Markdown (.md) w
     fullThread,
   );
 
-  assert.match(md, /^# validate gs-work profile source\n/);
+  assert.match(md, /^# validate work-profile source\n/);
   assert.match(md, /- \*\*Status:\*\* Completed/);
   assert.match(md, /- \*\*Source \/ Model:\*\* gentle-ai-explore · gemini-4-hydrogen · low/);
   assert.match(md, /- \*\*Steps:\*\* 3/);
@@ -790,7 +790,7 @@ test("agent-thread.js exports full untruncated history as valid Markdown (.md) w
   assert.match(md, /### 1\. Thinking\n\n> Need to inspect shell rc files without touching secrets\./);
   assert.match(md, /### 2\. Tool: `read` — `u\/\.bashrc` \(✓\)/);
   assert.ok(md.includes("~~~~text\n" + longOutput + "\n~~~~"), "code fence must escalate when output contains triple backticks");
-  assert.match(md, /### 3\. Response\n\nFinal findings:\n- `gs-work` sets `PI_CODING_AGENT_DIR`\./);
+  assert.match(md, /### 3\. Response\n\nFinal findings:\n- `work-profile` sets `PI_CODING_AGENT_DIR`\./);
 
   // Full agy transcript parsing preserves more than 40 items without truncation
   const manyLines = Array.from({ length: 45 }, (_, idx) =>
@@ -842,7 +842,7 @@ test("buildChangesCardModel formats clean, pre-scan, dirty files, tracked-first 
   ];
   const dirty = buildChangesCardModel(
     {
-      project: { branch: "feature/titan-driver-trial" },
+      project: { branch: "feature/demo-driver" },
       changes: {
         files,
         summary: { files: 8, added: 192, deleted: 22 },
@@ -885,20 +885,20 @@ test("buildChangesCardModel formats clean, pre-scan, dirty files, tracked-first 
 
 test("changes-tree.js compresses single-child folders, filters tracked/untracked, and flattens with collapse support", () => {
   const files = [
-    { path: "Proxmox-Homelab/runbooks/proxmenux-gemini-header-auth.md", status: "modified", added: 6, deleted: 0 },
+    { path: "infra-demo/runbooks/header-auth.md", status: "modified", added: 6, deleted: 0 },
     { path: "docs/img/a.png", status: "untracked", added: null, deleted: null },
     { path: "docs/img/b.png", status: "untracked", added: null, deleted: null },
     { path: "README.md", status: "modified", added: 2, deleted: 1 },
   ];
 
   const allTree = buildChangesTree(files, { filter: "all" });
-  // Folders first, compressed single-child path "Proxmox-Homelab/runbooks" and "docs/img", then root files
+  // Folders first, compressed single-child path "infra-demo/runbooks" and "docs/img", then root files
   assert.equal(allTree.counts.all, 4);
   assert.equal(allTree.counts.tracked, 2);
   assert.equal(allTree.counts.untracked, 2);
   assert.equal(allTree.nodes.length, 3);
   assert.equal(allTree.nodes[0].kind, "dir");
-  assert.equal(allTree.nodes[0].label, "Proxmox-Homelab/runbooks");
+  assert.equal(allTree.nodes[0].label, "infra-demo/runbooks");
   assert.equal(allTree.nodes[0].fileCount, 1);
   assert.equal(allTree.nodes[1].kind, "dir");
   assert.equal(allTree.nodes[1].label, "docs/img");
@@ -975,17 +975,17 @@ test("diff-parser.js aligns side-by-side pairs, handles unified rows, untracked 
 });
 
 test("diff-parser.js parses GitHub remotes, blob URLs, ahead/behind sync, parent dir, and repo summary", () => {
-  assert.deepEqual(parseGitHubRemote("git@github.com:ThisCloudServices/HomeLab.git"), {
-    owner: "ThisCloudServices",
-    repo: "HomeLab",
-    slug: "ThisCloudServices/HomeLab",
-    webUrl: "https://github.com/ThisCloudServices/HomeLab",
+  assert.deepEqual(parseGitHubRemote("git@github.com:example-org/demo-repo.git"), {
+    owner: "example-org",
+    repo: "demo-repo",
+    slug: "example-org/demo-repo",
+    webUrl: "https://github.com/example-org/demo-repo",
   });
-  assert.deepEqual(parseGitHubRemote("https://user:token@github.com/ThisCloudServices/Thiscloud-Mod-Herdr.git"), {
-    owner: "ThisCloudServices",
-    repo: "Thiscloud-Mod-Herdr",
-    slug: "ThisCloudServices/Thiscloud-Mod-Herdr",
-    webUrl: "https://github.com/ThisCloudServices/Thiscloud-Mod-Herdr",
+  assert.deepEqual(parseGitHubRemote("https://user:token@github.com/example-org/thiscloud-mod-herdr.git"), {
+    owner: "example-org",
+    repo: "thiscloud-mod-herdr",
+    slug: "example-org/thiscloud-mod-herdr",
+    webUrl: "https://github.com/example-org/thiscloud-mod-herdr",
   });
   assert.deepEqual(parseGitHubRemote("ssh://git@github.com/foo/bar"), {
     owner: "foo",
@@ -995,10 +995,10 @@ test("diff-parser.js parses GitHub remotes, blob URLs, ahead/behind sync, parent
   });
   assert.equal(parseGitHubRemote("https://gitlab.com/foo/bar.git"), null);
 
-  const remote = parseGitHubRemote("git@github.com:ThisCloudServices/HomeLab.git");
+  const remote = parseGitHubRemote("git@github.com:example-org/demo-repo.git");
   assert.equal(
-    buildGitHubBlobUrl(remote, "feature/titan-driver-trial", "Proxmox-Homelab/runbooks/my file.md"),
-    "https://github.com/ThisCloudServices/HomeLab/blob/feature/titan-driver-trial/Proxmox-Homelab/runbooks/my%20file.md",
+    buildGitHubBlobUrl(remote, "feature/demo-driver", "infra-demo/runbooks/my file.md"),
+    "https://github.com/example-org/demo-repo/blob/feature/demo-driver/infra-demo/runbooks/my%20file.md",
   );
   assert.equal(buildGitHubBlobUrl(null, "main", "README.md"), null);
 
@@ -1007,7 +1007,7 @@ test("diff-parser.js parses GitHub remotes, blob URLs, ahead/behind sync, parent
   assert.deepEqual(parseAheadBehind("0\t3\n"), { behind: 0, ahead: 3, label: "↑3" });
   assert.equal(parseAheadBehind(""), null);
 
-  assert.equal(resolveParentDir("/mnt/repo/Proxmox-Homelab/runbooks/doc.md"), "/mnt/repo/Proxmox-Homelab/runbooks");
+  assert.equal(resolveParentDir("/workspace/repo/infra-demo/runbooks/doc.md"), "/workspace/repo/infra-demo/runbooks");
   assert.equal(resolveParentDir("/README.md"), "/");
 
   assert.deepEqual(
@@ -1144,7 +1144,7 @@ test("buildIntegrationsCardModel combines permissions, account/bridge, and Engra
   assert.equal(model.items[2].detail, "homelab · ready");
   assert.equal(model.items.some((i) => /mcp namespaces/i.test(`${i.label} ${i.detail}`)), false);
 
-  // Non-companion session (e.g. gs-work with claude-bridge): Pi extensionStatuses provide WORK account, Engram, FFF
+  // Non-companion session (e.g. work profile with claude-bridge): Pi extensionStatuses provide WORK account, Engram, FFF
   const parsedStatuses = parseExtensionStatusesSnapshot(
     JSON.stringify({
       schema: EXTENSION_STATUSES_SCHEMA,
@@ -1347,8 +1347,8 @@ test("files-model.js propagates git marks to ancestor folders, respects gitignor
 
 test("sessions-model.js encodes workspace slugs, parses JSONL session summaries, renames via session_info, filters, and builds resume argv", () => {
   assert.equal(
-    encodeSessionDirSlug("/mnt/MDS_DOC/Proyectos/ThisCloudServices/03-Repo/HomeLab"),
-    "--mnt-MDS_DOC-Proyectos-ThisCloudServices-03-Repo-HomeLab--",
+    encodeSessionDirSlug("/workspace/projects/demo-repo"),
+    "--workspace-projects-demo-repo--",
   );
 
   const jsonl = [
@@ -1394,8 +1394,8 @@ test("sessions-model.js encodes workspace slugs, parses JSONL session summaries,
         ...summary,
         id: "sess-active",
         name: null,
-        displayTitle: "Revisar firewall CT105",
-        firstPrompt: "Revisar firewall CT105",
+        displayTitle: "Revisar firewall demo-node",
+        firstPrompt: "Revisar firewall demo-node",
         updatedAtMs: Date.parse("2026-12-12T09:00:00.000Z"),
       },
     ],
@@ -1630,4 +1630,59 @@ test("parseMcpStateSnapshot, buildThiscloudMcpAction, buildMcpServersCardModel (
 
   const badges = buildRailBadges({}, null, [], live);
   assert.deepEqual(badges.mcp, { count: 1, tone: "done" });
+});
+
+test("TMH-31 (S3): INTEGRATIONS card exposes quick Iniciar sesión action when agy-account is degraded and hides it when ready", () => {
+  const degradedModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-agy" }, usage: { plan: "Google AI Ultra" } },
+    {
+      integrations: [
+        {
+          id: "agy-account",
+          kind: "account",
+          label: "Antigravity CLI",
+          state: "degraded",
+          detail: "Authentication required (agy login)",
+        },
+      ],
+    },
+  );
+  const agyDegraded = degradedModel.items.find((i) => i.id === "agy-account");
+  assert.ok(agyDegraded);
+  assert.equal(agyDegraded.tone, "working");
+  assert.equal(agyDegraded.detail, "Authentication required (agy login)");
+  assert.deepEqual(agyDegraded.quickAction, {
+    id: "agy-login",
+    label: "Iniciar sesión",
+    providerId: "agy-cli",
+    providerName: "Antigravity CLI",
+    authType: "cli_bridge",
+  });
+
+  const readyModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-agy" }, usage: { plan: "Google AI Ultra" } },
+    {
+      integrations: [
+        {
+          id: "agy-account",
+          kind: "account",
+          label: "Antigravity CLI",
+          state: "ready",
+          detail: "agy-cli",
+        },
+      ],
+    },
+  );
+  const agyReady = readyModel.items.find((i) => i.id === "agy-account");
+  assert.ok(agyReady);
+  assert.equal(agyReady.tone, "done");
+  assert.equal(agyReady.detail, "Google AI Ultra");
+  assert.equal(agyReady.quickAction, null);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/integrations-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /integration-action-/);
+  assert.match(viewSrc, /onQuickAction\(action,\s*cx\)/);
 });

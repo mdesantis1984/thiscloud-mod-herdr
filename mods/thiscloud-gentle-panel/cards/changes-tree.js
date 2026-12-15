@@ -43,7 +43,7 @@ function finalizeDirNode(dir) {
   const childDirs = [...dir.dirs.values()].map(finalizeDirNode);
   const childFiles = [...dir.files].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
 
-  // Compress single-child folder chains (e.g. "Proxmox-Homelab" -> "runbooks" => "Proxmox-Homelab/runbooks")
+  // Compress single-child folder chains (e.g. "workspace-demo" -> "runbooks" => "workspace-demo/runbooks")
   if (dir.key !== "" && childDirs.length === 1 && childFiles.length === 0) {
     const only = childDirs[0];
     return {

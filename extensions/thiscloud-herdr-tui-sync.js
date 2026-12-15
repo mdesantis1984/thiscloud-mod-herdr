@@ -1257,6 +1257,7 @@ export function parseHerdrPanelState(raw) {
     }
     return {
       schema: HERDR_PANEL_STATE_SCHEMA,
+      appHome: typeof parsed.appHome === "string" && parsed.appHome.trim() ? parsed.appHome.trim() : null,
       activePanel: typeof parsed.activePanel === "string" ? parsed.activePanel : null,
       gentleShellActive: Boolean(parsed.gentleShellActive),
       composerActive: Boolean(parsed.composerActive),
@@ -1269,6 +1270,22 @@ export function parseHerdrPanelState(raw) {
   } catch {
     return null;
   }
+}
+
+function isTempSandboxPath(dirPath) {
+  return typeof dirPath === "string" && /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(dirPath.trim());
+}
+
+/**
+ * True when a `herdr-panel-state.json` snapshot was written by a temporary sandbox
+ * Herdr instance (`/tmp/...` or `/var/tmp/...`) while this terminal belongs to a
+ * live non-sandbox Herdr core socket, so live sessions never get unsuppressed by sandboxes.
+ */
+export function isForeignSandboxPanelState(state, env = process.env) {
+  if (!state || !isTempSandboxPath(state.appHome)) return false;
+  const sock = typeof env?.HC_TERMINAL_SOCKET === "string" ? env.HC_TERMINAL_SOCKET.trim() : "";
+  if (!sock) return false;
+  return !isTempSandboxPath(sock);
 }
 
 export function isRunningInsideHerdr(env = process.env) {
@@ -1294,10 +1311,145 @@ export function isHerdrGentleShellPanelActive(state, env = process.env) {
   return Boolean(state.gentleShellActive);
 }
 
-function resolveAgentDir(env = process.env) {
+function resolveAgentDir(env = process.env, fsImpl = fs, homeDir = os.homedir()) {
   const explicit = env.PI_CODING_AGENT_DIR?.trim();
   if (explicit) return explicit;
-  return path.join(os.homedir(), ".gentle-shell", "agent");
+  const gentleDir = path.join(homeDir, ".gentle-shell", "agent");
+  const vanillaDir = path.join(homeDir, ".pi", "agent");
+  if (fsImpl.existsSync(gentleDir)) return gentleDir;
+  if (fsImpl.existsSync(vanillaDir)) return vanillaDir;
+  return gentleDir;
+}
+
+export const VANILLA_DESKTOP_FEED_SOURCE = "thiscloud-vanilla-pi";
+
+/**
+ * Returns true when Gentle Shell's native `gentle-desktop-feed` owns the session
+ * snapshot so our vanilla-Pi fallback remains 100% dormant with zero double writes.
+ */
+export function isGentleDesktopFeedOwnerActive(desktopDir, sessionId, env = process.env, fsImpl = fs) {
+  if (typeof env?.GENTLE_SHELL_HOME === "string" && env.GENTLE_SHELL_HOME.trim()) {
+    return true;
+  }
+  if (!desktopDir || !sessionId) return false;
+  const target = path.join(desktopDir, "sessions", `${sessionId}.json`);
+  try {
+    if (!fsImpl.existsSync(target)) return false;
+    const parsed = JSON.parse(fsImpl.readFileSync(target, "utf8"));
+    return parsed?.source !== VANILLA_DESKTOP_FEED_SOURCE;
+  } catch {
+    return true;
+  }
+}
+
+export function buildVanillaDesktopFeedSnapshot(
+  ctx,
+  pi,
+  { agentDir, working = false, streaming = false, nowIso = new Date().toISOString() } = {},
+) {
+  const sessionId = (() => {
+    try { return ctx?.sessionManager?.getSessionId?.() ?? null; } catch { return null; }
+  })();
+  if (!sessionId) return null;
+  const cwd = (() => {
+    try { return ctx?.cwd || ctx?.sessionManager?.getCwd?.() || process.cwd(); } catch { return process.cwd(); }
+  })();
+  const sessionFile = (() => {
+    try { return ctx?.sessionManager?.getSessionFile?.() ?? null; } catch { return null; }
+  })();
+  const modelObj = ctx?.model ?? null;
+  const effort = (() => {
+    try { return typeof pi?.getThinkingLevel === "function" ? pi.getThinkingLevel() : null; } catch { return null; }
+  })();
+  const usage = (() => {
+    try { return typeof ctx?.getContextUsage === "function" ? ctx.getContextUsage() : null; } catch { return null; }
+  })();
+
+  let totalCost = 0;
+  try {
+    const entries = ctx?.sessionManager?.getBranch?.() ?? [];
+    for (const entry of entries) {
+      const c = entry?.message?.usage?.cost?.total;
+      if (typeof c === "number" && Number.isFinite(c)) totalCost += c;
+    }
+  } catch {
+    // Ignore unreadable branch entries.
+  }
+
+  return {
+    schema: "gentle-shell.desktop-feed/v1",
+    source: VANILLA_DESKTOP_FEED_SOURCE,
+    updatedAt: nowIso,
+    identity: {
+      sessionId,
+      cwd,
+      agentDir: agentDir || resolveAgentDir(),
+      pid: process.pid,
+      sessionFile,
+    },
+    project: {
+      cwd,
+      name: path.basename(cwd) || cwd,
+    },
+    model: modelObj
+      ? {
+          provider: modelObj.provider ?? null,
+          id: modelObj.id ?? null,
+          name: modelObj.name ?? modelObj.id ?? null,
+          effort: effort || null,
+        }
+      : null,
+    context: usage && typeof usage === "object"
+      ? {
+          tokens: typeof usage.tokens === "number" ? usage.tokens : 0,
+          contextWindow: typeof usage.contextWindow === "number" ? usage.contextWindow : 0,
+          percent: typeof usage.percent === "number" ? usage.percent : 0,
+        }
+      : { tokens: 0, contextWindow: 0, percent: 0 },
+    cost: { total: Number(totalCost.toFixed(6)) },
+    permission: { mode: "normal", detail: "Pi standalone" },
+    activity: {
+      state: working ? "working" : "idle",
+      working: Boolean(working),
+      streaming: Boolean(streaming),
+      label: working ? "Working" : "Idle",
+      agents: 0,
+      jobs: 0,
+    },
+    agents: { items: [], active: 0 },
+    todo: { items: [], done: 0, total: 0 },
+  };
+}
+
+export function writeVanillaDesktopFeedSnapshot(desktopDir, sessionId, snapshot, env = process.env, fsImpl = fs) {
+  if (!desktopDir || !sessionId || !snapshot) return false;
+  if (isGentleDesktopFeedOwnerActive(desktopDir, sessionId, env, fsImpl)) return false;
+  const sessionsDir = path.join(desktopDir, "sessions");
+  const target = path.join(sessionsDir, `${sessionId}.json`);
+  try {
+    fsImpl.mkdirSync(sessionsDir, { recursive: true, mode: 0o700 });
+    const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+    fsImpl.writeFileSync(tmp, `${JSON.stringify(snapshot)}\n`, { encoding: "utf8", mode: 0o600 });
+    try { fsImpl.chmodSync(tmp, 0o600); } catch { /* ignore */ }
+    fsImpl.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeVanillaDesktopFeedSnapshot(desktopDir, sessionId, fsImpl = fs) {
+  if (!desktopDir || !sessionId) return false;
+  const target = path.join(desktopDir, "sessions", `${sessionId}.json`);
+  try {
+    if (!fsImpl.existsSync(target)) return false;
+    const parsed = JSON.parse(fsImpl.readFileSync(target, "utf8"));
+    if (parsed?.source !== VANILLA_DESKTOP_FEED_SOURCE) return false;
+    fsImpl.unlinkSync(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function isHerdrComposerActive(state, env = process.env) {
@@ -2387,6 +2539,7 @@ export default function thiscloudHerdrTuiSync(pi) {
       removeSessionStatusesSnapshot(desktopDir, activeSessionId);
       removeSessionCommandsCatalog(desktopDir, activeSessionId);
       removeSessionPromptHistory(desktopDir, activeSessionId);
+      removeVanillaDesktopFeedSnapshot(desktopDir, activeSessionId);
     }
     lastStatusesSig = "";
     removeEmptyDirSafe(activeInboxDir);
@@ -2428,12 +2581,15 @@ export default function thiscloudHerdrTuiSync(pi) {
       if (!force && stat.mtimeMs === lastMtimeMs) return;
       lastMtimeMs = stat.mtimeMs;
       const parsed = parseHerdrPanelState(fs.readFileSync(statePath, "utf8"));
+      // Ignore momentary torn/empty reads during concurrent writeTextFile updates
+      // and never let a foreign /tmp sandbox snapshot overwrite a live session's state.
+      if (!parsed || isForeignSandboxPanelState(parsed)) return;
       controller.setSuppressed(
         isHerdrGentleShellPanelActive(parsed),
         isHerdrComposerActive(parsed),
       );
-    } catch {
-      if (lastMtimeMs !== 0 || force) {
+    } catch (err) {
+      if (err?.code === "ENOENT" && (lastMtimeMs !== 0 || force)) {
         lastMtimeMs = 0;
         controller.setSuppressed(false, false);
       }
@@ -2477,6 +2633,19 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
   };
 
+  const syncVanillaDesktopFeed = (working = false, streaming = false) => {
+    if (!activeSessionId || !activeSessionCtx) return;
+    if (isGentleDesktopFeedOwnerActive(desktopDir, activeSessionId)) return;
+    const snap = buildVanillaDesktopFeedSnapshot(activeSessionCtx, pi, {
+      agentDir,
+      working,
+      streaming,
+    });
+    if (snap) {
+      writeVanillaDesktopFeedSnapshot(desktopDir, activeSessionId, snap);
+    }
+  };
+
   pi.on("session_start", (_event, ctx) => {
     activeSessionCtx = ctx ?? null;
     const sid = (() => {
@@ -2488,6 +2657,8 @@ export default function thiscloudHerdrTuiSync(pi) {
       writeSessionCommandsCatalog(desktopDir, sid, pi);
       writeSessionPromptHistory(desktopDir, sid, ctx);
       syncExtensionStatuses(true);
+      const graceTimer = setTimeout(() => syncVanillaDesktopFeed(false, false), 250);
+      graceTimer.unref?.();
     }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
     const gen = ++widgetGeneration;
@@ -2527,6 +2698,7 @@ export default function thiscloudHerdrTuiSync(pi) {
     if (activeSessionId) {
       writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
       syncExtensionStatuses(false);
+      syncVanillaDesktopFeed(false, false);
     }
   });
 
@@ -2535,6 +2707,7 @@ export default function thiscloudHerdrTuiSync(pi) {
       writeSessionPromptHistory(desktopDir, activeSessionId, activeSessionCtx);
     }
     syncExtensionStatuses(false);
+    syncVanillaDesktopFeed(true, true);
   });
 
   pi.on("agent_end", () => {
@@ -2542,6 +2715,7 @@ export default function thiscloudHerdrTuiSync(pi) {
       writeSessionPromptHistory(desktopDir, activeSessionId, activeSessionCtx);
     }
     syncExtensionStatuses(false);
+    syncVanillaDesktopFeed(false, false);
   });
 
   pi.on("session_shutdown", () => {

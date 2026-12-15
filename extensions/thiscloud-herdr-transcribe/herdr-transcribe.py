@@ -2,7 +2,7 @@
 """
 Self-contained local audio/video transcription engine for Thiscloud Mod Herdr.
 
-Implements the verified GPU recipe (Engram #3830 / #11961):
+Implements the GPU/CPU transcription pipeline:
 - faster-whisper large-v3 on CUDA (float16) with automatic CPU (int8) fallback
   wrapping both model instantiation and segment iteration.
 - Auto-reexec once to inject nvidia/*/lib directories discovered across ALL
