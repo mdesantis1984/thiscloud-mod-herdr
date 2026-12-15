@@ -2648,14 +2648,18 @@ test("TMH-25 (S1): Gentle GPUI window kit & typography configure IBM Plex Sans +
   const layout = JSON.parse(
     fs.readFileSync(new URL("../layouts/thiscloud-herdr.json", import.meta.url), "utf8"),
   );
-  assert.equal(layout.ui_font, "IBM Plex Sans");
+  assert.equal(layout.ui_font, undefined, "layout must defer ui_font to settings.json / typography prefs");
 
   const kitSrc = fs.readFileSync(
     new URL("../mods/thiscloud-gentle-panel/ui/gentle-window-kit.js", import.meta.url),
     "utf8",
   );
-  assert.match(kitSrc, /"IBM Plex Sans"/);
-  assert.match(kitSrc, /"Lilex"/);
+  const typoSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/typography-model.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(typoSrc, /"IBM Plex Sans"/);
+  assert.match(typoSrc, /"Lilex"/);
   assert.match(kitSrc, /export function resolveGentleFontStack/);
   assert.match(kitSrc, /export function renderGentleWindowShell/);
   assert.match(kitSrc, /export function renderGentlePopoverShell/);
@@ -3502,4 +3506,74 @@ test("TMH-37: Settings restyling splits Integrations and Herdr/Mod pages, adds d
   assert.match(mainSrc, /If-None-Match:/);
   assert.match(mainSrc, /probeGithubAuthStatus\(/);
   assert.match(mainSrc, /handleDismissStackUpdateRun\(/);
+});
+
+test("TMH-38: typography-model and resolveTypographyStack manage live UI/mono fonts, sizes, catalog filtering, and Settings pickers", async () => {
+  const {
+    DEFAULT_GENTLE_TYPOGRAPHY,
+    normalizeTypographyPrefs,
+    scaleTypographyMetrics,
+    buildFontOptionsCatalog,
+    resolveTypographyStack,
+    UI_FONT_SIZE_LIMITS,
+    MONO_FONT_SIZE_LIMITS,
+  } = await import("../mods/thiscloud-gentle-panel/composer/typography-model.js");
+
+  const clamped = normalizeTypographyPrefs({
+    uiFont: "  Inter  ",
+    monoFont: "JetBrains Mono",
+    uiFontSize: 99,
+    monoFontSize: 4,
+  });
+  assert.equal(clamped.uiFont, "Inter");
+  assert.equal(clamped.monoFont, "JetBrains Mono");
+  assert.equal(clamped.uiFontSize, UI_FONT_SIZE_LIMITS.max);
+  assert.equal(clamped.monoFontSize, MONO_FONT_SIZE_LIMITS.min);
+
+  const scaled = scaleTypographyMetrics(DEFAULT_GENTLE_TYPOGRAPHY, 16);
+  assert.ok(scaled.pageTitle > DEFAULT_GENTLE_TYPOGRAPHY.pageTitle);
+  assert.ok(scaled.kvValue > DEFAULT_GENTLE_TYPOGRAPHY.kvValue);
+
+  const hostFonts = ["DejaVu Sans", "Inter", "IBM Plex Sans", "JetBrains Mono", "Lilex", "Ubuntu Mono", "Comic Neue"];
+  const uiCatalog = buildFontOptionsCatalog(hostFonts, "ui", "");
+  assert.equal(uiCatalog[0].name, "IBM Plex Sans");
+  assert.equal(uiCatalog[1].name, "Inter");
+  assert.equal(uiCatalog.some((f) => f.name === "JetBrains Mono"), false, "UI catalog should exclude mono fonts when unfiltered");
+
+  const monoCatalog = buildFontOptionsCatalog(hostFonts, "mono", "");
+  assert.equal(monoCatalog[0].name, "Lilex");
+  assert.equal(monoCatalog[1].name, "JetBrains Mono");
+  assert.equal(monoCatalog.some((f) => f.name === "Ubuntu Mono"), true);
+  assert.equal(buildFontOptionsCatalog(hostFonts, "mono", "jet").length, 1);
+
+  const resolved = resolveTypographyStack(hostFonts, {
+    uiFont: "Inter",
+    monoFont: "JetBrains Mono",
+    uiFontSize: 16,
+    monoFontSize: 18,
+  });
+  assert.equal(resolved.uiFont, "Inter");
+  assert.equal(resolved.monoFont, "JetBrains Mono");
+  assert.equal(resolved.uiFontSize, 16);
+  assert.equal(resolved.monoFontSize, 18);
+  assert.equal(resolved.isCustomUiFont, true);
+  assert.equal(resolved.isCustomMonoFont, true);
+  assert.ok(resolved.typeScale.cardTitle > DEFAULT_GENTLE_TYPOGRAPHY.cardTitle);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const layoutRaw = fs.readFileSync(
+    new URL("../layouts/thiscloud-herdr.json", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(layoutRaw, /"ui_font":\s*"IBM Plex Sans"/, "layout must not hardcode ui_font over settings.json");
+  assert.match(mainSrc, /handleUpdateTypographyPrefs\(/);
+  assert.match(mainSrc, /handleAdjustUiFontSize\(/);
+  assert.match(mainSrc, /handleResetTypographyPrefs\(/);
 });

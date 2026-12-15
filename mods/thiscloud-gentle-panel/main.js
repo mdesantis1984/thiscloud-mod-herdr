@@ -163,6 +163,15 @@ import {
   parseImportedThemeJson,
   serializeThemeForExport,
 } from "./composer/themes-model.js";
+import {
+  MONO_FONT_SIZE_LIMITS,
+  TYPOGRAPHY_PREFS_SHARED_KEY,
+  TYPOGRAPHY_PREFS_STORAGE_KEY,
+  UI_FONT_SIZE_LIMITS,
+  clampMonoFontSize,
+  clampUiFontSize,
+  normalizeTypographyPrefs,
+} from "./composer/typography-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
@@ -381,6 +390,24 @@ function saveDismissedStackRunId(runId) {
     if (runId) localStorage.setItem(DISMISSED_STACK_RUN_STORAGE_KEY, String(runId));
     else localStorage.removeItem(DISMISSED_STACK_RUN_STORAGE_KEY);
   } catch {}
+}
+
+function loadTypographyPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TYPOGRAPHY_PREFS_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") return normalizeTypographyPrefs(raw);
+  } catch {}
+  return normalizeTypographyPrefs(null);
+}
+
+function saveTypographyPrefs(prefs) {
+  const normalized = normalizeTypographyPrefs({ ...(prefs ?? {}), updatedAt: Date.now() });
+  if (!checking()) {
+    try {
+      localStorage.setItem(TYPOGRAPHY_PREFS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {}
+  }
+  return normalized;
 }
 
 function loadFloatingWindowSize(preset) {
@@ -1250,6 +1277,7 @@ export default class ThiscloudGentlePanel extends View {
       const searchInputState = InputState.new({ placeholder: "Buscar un ajuste…" });
       const themeSearchInputState = InputState.new({ placeholder: "Buscar temas…" });
       const themeAccentInputState = InputState.new({ placeholder: "#f4a1b5" });
+      const fontSearchInputState = InputState.new({ placeholder: "Buscar fuente instalada…" });
       const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
       const cachedUpdates = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       const currentSettings = settings() ?? {};
@@ -1269,6 +1297,18 @@ export default class ThiscloudGentlePanel extends View {
         themeAccentInputState,
         themeStatusMsg: null,
         themeErrorMsg: null,
+        openFontPicker: null,
+        fontSearchQuery: "",
+        fontSearchInputState,
+        fontListScroll: ScrollHandle.new(),
+        availableFonts: (() => {
+          try {
+            return typeof fonts === "function" ? fonts() : [];
+          } catch {
+            return [];
+          }
+        })(),
+        typographyStatusMsg: null,
         voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
         previewPhase: 1.4,
         infoRows: [],
@@ -1317,6 +1357,13 @@ export default class ThiscloudGentlePanel extends View {
         const next = themeSearchInputState.value() ?? "";
         if (next !== this.settingsModal.themeSearchQuery) {
           this.settingsModal.themeSearchQuery = next;
+          innerCx.notify();
+        }
+      });
+      fontSearchInputState.on("change", (_e, innerCx) => {
+        const next = fontSearchInputState.value() ?? "";
+        if (next !== this.settingsModal.fontSearchQuery) {
+          this.settingsModal.fontSearchQuery = next;
           innerCx.notify();
         }
       });
@@ -2258,11 +2305,31 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   resolveHostFonts() {
+    let hostFonts = [];
     try {
-      return resolveGentleFontStack(typeof fonts === "function" ? fonts() : []);
+      hostFonts = typeof fonts === "function" ? fonts() : [];
     } catch {
-      return resolveGentleFontStack([]);
+      hostFonts = [];
     }
+    let prefs = null;
+    try {
+      const sh = shared(TYPOGRAPHY_PREFS_SHARED_KEY);
+      prefs = sh && typeof sh === "object" ? normalizeTypographyPrefs(sh) : loadTypographyPrefs();
+    } catch {
+      prefs = loadTypographyPrefs();
+    }
+    try {
+      const cur = typeof settings === "function" ? settings() : null;
+      if (cur && typeof cur === "object") {
+        if (prefs.updatedAt === 0 && typeof cur.font_size === "number" && Number.isFinite(cur.font_size)) {
+          prefs.monoFontSize = clampMonoFontSize(cur.font_size);
+        }
+        if (prefs.updatedAt === 0 && typeof cur.ui_font_size === "number" && Number.isFinite(cur.ui_font_size)) {
+          prefs.uiFontSize = clampUiFontSize(cur.ui_font_size);
+        }
+      }
+    } catch {}
+    return resolveGentleFontStack(hostFonts, prefs);
   }
 
   async queryGentleAiReviewMode(operation, { cwd = null, scope = null } = {}) {
@@ -2513,21 +2580,73 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleAdjustTerminalFontSize(delta, cx) {
+  handleUpdateTypographyPrefs(patch, cx, statusMessage = null) {
     if (checking()) return;
+    const currentPrefs = (() => {
+      const sh = shared(TYPOGRAPHY_PREFS_SHARED_KEY);
+      return sh && typeof sh === "object" ? normalizeTypographyPrefs(sh) : loadTypographyPrefs();
+    })();
+    const nextPrefs = saveTypographyPrefs({ ...currentPrefs, ...(patch ?? {}) });
+    setShared(TYPOGRAPHY_PREFS_SHARED_KEY, nextPrefs);
+    this.gentleFonts = this.resolveHostFonts();
+    if (this.settingsModal) {
+      if (statusMessage !== null) this.settingsModal.typographyStatusMsg = statusMessage;
+      cx?.notify?.();
+    }
     cx.spawn(async (innerCx) => {
       try {
         const settingsPath = `${appHome()}/settings.json`;
         const raw = await readTextFile(settingsPath).catch(() => "{}");
         const doc = raw && raw.trim() ? JSON.parse(raw) : {};
-        const cur = typeof doc.font_size === "number" && Number.isFinite(doc.font_size) ? doc.font_size : 15;
-        doc.font_size = Math.max(10, Math.min(28, cur + delta));
+        if (nextPrefs.uiFont) doc.ui_font = nextPrefs.uiFont;
+        else delete doc.ui_font;
+        doc.ui_font_size = nextPrefs.uiFontSize;
+        if (nextPrefs.monoFont) doc.font_family = nextPrefs.monoFont;
+        else delete doc.font_family;
+        doc.font_size = nextPrefs.monoFontSize;
         await this.writeJsonFileCas(settingsPath, `${JSON.stringify(doc, null, 2)}\n`);
       } catch {
         // Ignore settings write error cleanly.
       }
+      this.gentleFonts = this.resolveHostFonts();
       innerCx.notify();
     });
+  }
+
+  handleAdjustUiFontSize(delta, cx) {
+    const live = this.resolveHostFonts();
+    const nextSize = clampUiFontSize((live.uiFontSize ?? UI_FONT_SIZE_LIMITS.default) + delta);
+    this.handleUpdateTypographyPrefs({ uiFontSize: nextSize }, cx, `Tamaño de interfaz actualizado a ${nextSize} px.`);
+  }
+
+  handleAdjustTerminalFontSize(delta, cx) {
+    const live = this.resolveHostFonts();
+    const curSettings = typeof settings === "function" ? settings() : null;
+    const baseSize = typeof curSettings?.font_size === "number" && Number.isFinite(curSettings.font_size)
+      ? Math.round(curSettings.font_size)
+      : (live.monoFontSize ?? MONO_FONT_SIZE_LIMITS.default);
+    const nextSize = clampMonoFontSize(baseSize + delta);
+    this.handleUpdateTypographyPrefs({ monoFontSize: nextSize }, cx, `Tamaño monospace / terminal actualizado a ${nextSize} px.`);
+  }
+
+  handleResetTypographyPrefs(cx) {
+    if (checking()) return;
+    run("app.zoom_reset");
+    if (this.settingsModal) {
+      this.settingsModal.openFontPicker = null;
+      this.settingsModal.fontSearchQuery = "";
+      this.settingsModal.fontSearchInputState?.set_value?.("");
+    }
+    this.handleUpdateTypographyPrefs(
+      {
+        uiFont: null,
+        monoFont: null,
+        uiFontSize: UI_FONT_SIZE_LIMITS.default,
+        monoFontSize: MONO_FONT_SIZE_LIMITS.default,
+      },
+      cx,
+      "Tipografía restablecida a los valores por defecto (IBM Plex Sans 13 px + Lilex 15 px).",
+    );
   }
 
   loadVersionInventory(cx) {
@@ -8205,6 +8324,7 @@ export default class ThiscloudGentlePanel extends View {
           onClose: () => {
             sm.updateLogScrollTimer?.cancel?.();
             sm.updateLogScroll?.release?.();
+            sm.fontListScroll?.release?.();
             this.settingsModal = null;
             closeOverlay(props().overlay);
           },
@@ -8345,6 +8465,7 @@ export default class ThiscloudGentlePanel extends View {
             onClose: () => {
             sm.updateLogScrollTimer?.cancel?.();
             sm.updateLogScroll?.release?.();
+            sm.fontListScroll?.release?.();
             this.settingsModal = null;
             closeOverlay(props().overlay);
           },
@@ -8410,6 +8531,7 @@ export default class ThiscloudGentlePanel extends View {
 
     if (this.settingsModal) {
       const sm = this.settingsModal;
+      this.gentleFonts = this.resolveHostFonts();
       const reviewVm = buildReviewModeViewModel(sm.reviewState, {
         hasRepo: Boolean(sm.cwd),
         loading: sm.reviewLoading,
@@ -8417,7 +8539,9 @@ export default class ThiscloudGentlePanel extends View {
       });
       const curSettings = settings() ?? {};
       const zoomPercent = Math.round((readHerdrZoom(curSettings) || 1) * 100);
-      const terminalFontSize = typeof curSettings.font_size === "number" ? Math.round(curSettings.font_size) : 15;
+      const terminalFontSize = this.gentleFonts?.monoFontSize
+        ?? (typeof curSettings.font_size === "number" ? Math.round(curSettings.font_size) : 15);
+      const uiFontSize = this.gentleFonts?.uiFontSize ?? UI_FONT_SIZE_LIMITS.default;
       return renderSettingsModal(
         {
           activePage: sm.activePage,
@@ -8431,7 +8555,14 @@ export default class ThiscloudGentlePanel extends View {
           themeAccentInputState: sm.themeAccentInputState ?? null,
           themeStatusMsg: sm.themeStatusMsg ?? null,
           themeErrorMsg: sm.themeErrorMsg ?? null,
+          availableFonts: sm.availableFonts ?? [],
+          openFontPicker: sm.openFontPicker ?? null,
+          fontSearchQuery: sm.fontSearchQuery ?? "",
+          fontSearchInputState: sm.fontSearchInputState ?? null,
+          fontListScroll: sm.fontListScroll ?? null,
+          typographyStatusMsg: sm.typographyStatusMsg ?? null,
           zoomPercent,
+          uiFontSize,
           terminalFontSize,
           voiceWaveformStyle: sm.voiceWaveformStyle,
           previewPhase: sm.previewPhase,
@@ -8486,9 +8617,15 @@ export default class ThiscloudGentlePanel extends View {
             } else if (sm.stackUpgradePending) {
               sm.stackUpgradePending = null;
               innerCx.notify();
+            } else if (sm.openFontPicker) {
+              sm.openFontPicker = null;
+              sm.fontSearchQuery = "";
+              sm.fontSearchInputState?.set_value?.("");
+              innerCx.notify();
             } else {
               sm.updateLogScrollTimer?.cancel?.();
               sm.updateLogScroll?.release?.();
+              sm.fontListScroll?.release?.();
               this.settingsModal = null;
               closeOverlay(props().overlay);
             }
@@ -8532,6 +8669,7 @@ export default class ThiscloudGentlePanel extends View {
           onClose: () => {
             sm.updateLogScrollTimer?.cancel?.();
             sm.updateLogScroll?.release?.();
+            sm.fontListScroll?.release?.();
             this.settingsModal = null;
             closeOverlay(props().overlay);
           },
@@ -8554,8 +8692,37 @@ export default class ThiscloudGentlePanel extends View {
           onZoomOut: (innerCx) => { run("app.zoom_out"); innerCx.notify(); },
           onZoomReset: (innerCx) => { run("app.zoom_reset"); innerCx.notify(); },
           onZoomIn: (innerCx) => { run("app.zoom_in"); innerCx.notify(); },
+          onUiFontSizeDecrease: (innerCx) => this.handleAdjustUiFontSize(-1, innerCx),
+          onUiFontSizeIncrease: (innerCx) => this.handleAdjustUiFontSize(1, innerCx),
           onFontSizeDecrease: (innerCx) => this.handleAdjustTerminalFontSize(-1, innerCx),
           onFontSizeIncrease: (innerCx) => this.handleAdjustTerminalFontSize(1, innerCx),
+          onToggleFontPicker: (kind, innerCx) => {
+            const next = sm.openFontPicker === kind ? null : kind;
+            sm.openFontPicker = next;
+            sm.fontSearchQuery = "";
+            sm.fontSearchInputState?.set_value?.("");
+            if (next) {
+              try {
+                const liveList = typeof fonts === "function" ? fonts() : [];
+                if (Array.isArray(liveList) && liveList.length > 0) sm.availableFonts = liveList;
+              } catch {}
+              sm.fontSearchInputState?.focus?.();
+            }
+            innerCx.notify();
+          },
+          onSelectUiFont: (fontName, innerCx) => {
+            sm.openFontPicker = null;
+            sm.fontSearchQuery = "";
+            sm.fontSearchInputState?.set_value?.("");
+            this.handleUpdateTypographyPrefs({ uiFont: fontName }, innerCx, `Fuente de interfaz cambiada a ${fontName}.`);
+          },
+          onSelectMonoFont: (fontName, innerCx) => {
+            sm.openFontPicker = null;
+            sm.fontSearchQuery = "";
+            sm.fontSearchInputState?.set_value?.("");
+            this.handleUpdateTypographyPrefs({ monoFont: fontName }, innerCx, `Fuente monospace cambiada a ${fontName}.`);
+          },
+          onResetTypography: (innerCx) => this.handleResetTypographyPrefs(innerCx),
           onCheckStackUpdates: (innerCx) => {
             this.loadVersionInventory(innerCx);
             this.checkStackUpdates(innerCx, { force: true });
@@ -9127,6 +9294,7 @@ export default class ThiscloudGentlePanel extends View {
       const effectiveVoiceWaveStyle = sharedWaveStyle
         ? normalizeVoiceWaveformStyle(sharedWaveStyle)
         : (this.voiceWaveformStyle ?? DEFAULT_VOICE_WAVEFORM_STYLE);
+      const liveFonts = this.resolveHostFonts();
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
@@ -9212,7 +9380,9 @@ export default class ThiscloudGentlePanel extends View {
         onTabKey: (cx) => this.handleComposerTabKey(cx),
         onEscapeKey: (cx) => this.handleComposerEscapeKey(cx),
         onSyncCursorRange: (_cx, opts) => this.syncComposerCursorRange(opts),
-      });
+      })
+        .font_family(liveFonts.uiFont)
+        .text_size(liveFonts.uiFontSize);
     }
 
     if (this.inspector) {
@@ -9322,9 +9492,17 @@ export default class ThiscloudGentlePanel extends View {
 
     if (this.fileViewer) {
       const fv = this.fileViewer;
+      this.gentleFonts = this.resolveHostFonts();
       const isExpanded = Boolean(fv.restoreSize)
         || (fv.width >= FILE_VIEWER_SIZE_LIMITS.expandedWidth && fv.height >= FILE_VIEWER_SIZE_LIMITS.expandedHeight);
-      const font = fv.editorState || fv.isLogStream ? settings() : null;
+      const rawFont = fv.editorState || fv.isLogStream ? settings() : null;
+      const font = rawFont
+        ? {
+            ...rawFont,
+            font_family: this.gentleFonts?.monoFont ?? rawFont.font_family,
+            font_size: this.gentleFonts?.monoFontSize ?? rawFont.font_size,
+          }
+        : null;
       return renderFileViewer({
         relPath: fv.relPath,
         absPath: fv.absPath,
@@ -9935,11 +10113,14 @@ export default class ThiscloudGentlePanel extends View {
         ),
       );
 
+    const livePanelFonts = this.resolveHostFonts();
     return v_flex()
       .id("thiscloud-gentle-panel")
       .size_full()
       .min_h(0)
       .bg(t.background)
+      .font_family(livePanelFonts.uiFont)
+      .text_size(livePanelFonts.uiFontSize)
       .when(activeSection !== "files", (el) => el.child(topHeader))
       .child(renderActiveSectionContent())
       .when(Boolean(branchName || changesCount > 0), (el) => el.child(bottomGitFooter));
