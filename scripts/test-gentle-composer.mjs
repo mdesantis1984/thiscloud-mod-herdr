@@ -108,7 +108,15 @@ import {
   providerInitial,
 } from "../mods/thiscloud-gentle-panel/composer/providers-modal-model.js";
 import {
+  CLI_BRIDGE_AGY_ID,
+  CLI_BRIDGE_AUTH_TYPE,
+  buildAgyCliBridgeProvider,
   consumeResponseFileOnce,
+  isAgyBridgeConfiguredInAgentDir,
+  logoutAgyCliBridge,
+  parseAgyLoginStatusOutput,
+  readAgyTierFromBridgeFeeds,
+  runAgyCliLoginFlow,
   sweepStaleProviderRuns,
   validateLoginFlowArgs,
 } from "../mods/thiscloud-gentle-panel/composer/providers-helper.mjs";
@@ -2803,4 +2811,145 @@ test("TMH-28 (2/2): Activity Rail renders updates badge above zoom and Settings 
   assert.match(viewSrc, /id:\s*"settings-updates-run-all-btn"/);
   assert.match(mainSrc, /checkStackUpdates\(/);
   assert.match(mainSrc, /launchStackUpgrade\(/);
+});
+
+test("TMH-31 (S1, S2, S4): Antigravity CLI bridge detection, status, login/logout, Bridges CLI grouping, and search", async () => {
+  // 1. validateLoginFlowArgs allows agy-cli ONLY with cli_bridge, rejects unknown CLI bridges and blocks agy-cli from auth.json flows
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, CLI_BRIDGE_AUTH_TYPE).ok, true);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", "other-cli", CLI_BRIDGE_AUTH_TYPE).ok, false);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, "oauth").ok, false);
+  assert.equal(validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_1234", CLI_BRIDGE_AGY_ID, "api_key").ok, false);
+
+  // 2. parseAgyLoginStatusOutput handles signed-in, signed-out, and redacts any secret-like text
+  const signedOut = parseAgyLoginStatusOutput("", "Error: not signed in; run 'agy login' to sign in", 1);
+  assert.equal(signedOut.signedIn, false);
+  assert.match(signedOut.statusDetail, /agy login/);
+
+  const signedIn = parseAgyLoginStatusOutput("Signed in\nTier: Google AI Ultra\n", "", 0);
+  assert.equal(signedIn.signedIn, true);
+  assert.equal(signedIn.tier, "Google AI Ultra");
+
+  // 3. Detection hides agy-cli when neither binary nor pi-bridge-cli-agy is present, and shows it when either exists
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-agy-bridge-"));
+  try {
+    const emptyAgent = path.join(tmpDir, "empty-agent");
+    fs.mkdirSync(emptyAgent, { recursive: true });
+    assert.equal(isAgyBridgeConfiguredInAgentDir(emptyAgent), false);
+    assert.equal(buildAgyCliBridgeProvider(emptyAgent, { agyBin: null }), null);
+
+    // Configured via settings.json without binary -> shown as missingBinary
+    const configuredAgent = path.join(tmpDir, "configured-agent");
+    fs.mkdirSync(path.join(configuredAgent, "desktop", "bridge"), { recursive: true });
+    fs.writeFileSync(
+      path.join(configuredAgent, "settings.json"),
+      JSON.stringify({ packages: ["/opt/plugins/pi-bridge-cli-agy"] }),
+    );
+    fs.writeFileSync(
+      path.join(configuredAgent, "desktop", "bridge", "sess-1.json"),
+      JSON.stringify({
+        schema: "thiscloud.bridge-feed/v1",
+        integrations: [
+          { id: "agy-account", kind: "account", label: "Antigravity CLI", state: "ready", detail: "Google AI Ultra" },
+        ],
+      }),
+    );
+    assert.equal(isAgyBridgeConfiguredInAgentDir(configuredAgent), true);
+    assert.equal(readAgyTierFromBridgeFeeds(configuredAgent), "Google AI Ultra");
+
+    const missingBinProv = buildAgyCliBridgeProvider(configuredAgent, { agyBin: null });
+    assert.equal(missingBinProv.id, "agy-cli");
+    assert.equal(missingBinProv.missingBinary, true);
+    assert.equal(missingBinProv.cliBridge.canLogin, false);
+
+    // Installed binary + signed in -> pulls live status + tier from bridge feed without touching auth.json
+    const readyProv = buildAgyCliBridgeProvider(configuredAgent, {
+      agyBin: "/mock/bin/agy",
+      runStatus: () => ({ code: 0, stdout: "Signed in\n", stderr: "" }),
+    });
+    assert.equal(readyProv.configured, true);
+    assert.equal(readyProv.tier, "Google AI Ultra");
+    assert.equal(readyProv.cliBridge.canLogin, true);
+    assert.equal(readyProv.cliBridge.canLogout, true);
+    assert.equal(fs.existsSync(path.join(configuredAgent, "auth.json")), false, "must never create or touch auth.json");
+
+    // 4. Separate BRIDGES CLI group + search matches "agy", "antigravity", and "google"
+    const grouped = buildProviderGroups([
+      { id: "openai", name: "OpenAI", configured: true, source: "stored", oauth: { label: "Codex" } },
+      { id: "anthropic", name: "Anthropic", configured: false, oauth: { label: "Claude", subscription: true } },
+      readyProv,
+    ]);
+    assert.deepEqual(grouped.groups.map((g) => g.key), ["signed_in", "cli_bridges", "subscriptions"]);
+    const bridgeGroup = grouped.groups.find((g) => g.key === "cli_bridges");
+    assert.equal(bridgeGroup.title, "BRIDGES CLI");
+    assert.match(bridgeGroup.subtitle, /auth\.json/);
+    assert.equal(bridgeGroup.items[0].statusLabel, "conectado");
+    assert.match(bridgeGroup.items[0].detail, /Google AI Ultra/);
+
+    for (const q of ["agy", "antigravity", "google"]) {
+      const res = buildProviderGroups([readyProv], q);
+      assert.equal(res.totalMatching, 1, `query "${q}" must match Antigravity CLI`);
+      assert.equal(res.groups[0].key, "cli_bridges");
+    }
+
+    // 5. logoutAgyCliBridge calls official `agy logout` cleanly without touching auth.json
+    let logoutCalledWith = null;
+    const logoutOk = logoutAgyCliBridge({
+      agyBin: "/mock/bin/agy",
+      runLogout: (bin) => {
+        logoutCalledWith = bin;
+        return { code: 0, stdout: "Signed out\n", stderr: "" };
+      },
+    });
+    assert.equal(logoutOk.ok, true);
+    assert.equal(logoutCalledWith, "/mock/bin/agy");
+    assert.equal(fs.existsSync(path.join(configuredAgent, "auth.json")), false);
+
+    // 6. runAgyCliLoginFlow runs official `agy login`, captures authUrl, verifies with `agy login --status`, never touches auth.json
+    const { EventEmitter } = await import("node:events");
+    const fakeChild = Object.assign(new EventEmitter(), {
+      pid: 0,
+      exitCode: null,
+      killed: false,
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill() { this.killed = true; },
+    });
+    const loginPromise = runAgyCliLoginFlow(configuredAgent, "prov_agy_ok", {
+      agyBin: "/mock/bin/agy",
+      spawnFn: (_bin, args) => {
+        assert.deepEqual(args, ["login"]);
+        queueMicrotask(() => {
+          // Verify ANSI escape codes around URL are stripped cleanly before capture
+          fakeChild.stdout.emit("data", Buffer.from("Open \u001b[4mhttps://accounts.google.com/o/oauth2/auth\u001b[0m to continue\n"));
+          fakeChild.exitCode = 0;
+          fakeChild.emit("close", 0);
+        });
+        return fakeChild;
+      },
+      runStatus: () => ({ code: 0 }),
+    });
+    const loginState = await loginPromise;
+    assert.equal(loginState.ok, true);
+    assert.equal(loginState.finished, true);
+    assert.equal(loginState.authUrl.autoOpenedByCli, true);
+    assert.equal(loginState.authUrl.url, "https://accounts.google.com/o/oauth2/auth");
+    assert.equal(fs.existsSync(path.join(configuredAgent, "auth.json")), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 7. UI & main.js wiring checks
+  const provViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/providers-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(provViewSrc, /provider-login-cli-/);
+  assert.match(provViewSrc, /provider-logout-cli-/);
+  assert.match(provViewSrc, /agy logout/);
+  assert.match(mainSrc, /handleIntegrationQuickAction\(/);
+  assert.match(mainSrc, /thiscloud\.bridgeAuth\.updated\.v1/);
 });

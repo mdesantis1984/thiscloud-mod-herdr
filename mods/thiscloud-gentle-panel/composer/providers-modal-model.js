@@ -37,11 +37,26 @@ export function formatProviderDetail(provider) {
   return parts.join(" · ");
 }
 
+export function formatCliBridgeDetail(provider) {
+  if (!provider || typeof provider !== "object") return "";
+  const parts = [];
+  if (provider.id) parts.push(provider.id);
+  if (provider.tier) {
+    parts.push(provider.tier);
+  } else if (provider.statusDetail) {
+    parts.push(provider.statusDetail);
+  }
+  parts.push("sesión oficial CLI (fuera de auth.json)");
+  return parts.join(" · ");
+}
+
 /**
- * Filters and groups providers into Gentle GPUI's exact 3 sections:
- * 1. `CON SESIÓN INICIADA` (`configured === true`)
- * 2. `SUSCRIPCIONES` (`!configured && oauth != null`, subscriptions first)
- * 3. `CLAVES DE API` (`!configured && oauth == null && apiKey != null`)
+ * Filters and groups providers into Gentle GPUI's sections plus dedicated
+ * CLI Bridges (which authenticate via official local CLI, never `auth.json`):
+ * 1. `CON SESIÓN INICIADA` (`configured === true`, non-CLI-bridge)
+ * 2. `BRIDGES CLI` (`kind === "cli_bridge"` or `cliBridge != null`)
+ * 3. `SUSCRIPCIONES` (`!configured && oauth != null`, subscriptions first)
+ * 4. `CLAVES DE API` (`!configured && oauth == null && apiKey != null`)
  */
 export function buildProviderGroups(providers, query = "") {
   const list = Array.isArray(providers) ? providers : [];
@@ -51,15 +66,36 @@ export function buildProviderGroups(providers, query = "") {
   const matching = list.filter((p) => {
     if (!p || typeof p !== "object" || !p.id) return false;
     if (!terms.length) return true;
-    const hay = `${p.name ?? ""} ${p.id} ${p.oauth?.label ?? ""}`.toLowerCase();
+    const extraTerms = Array.isArray(p.searchTerms) ? p.searchTerms.join(" ") : "";
+    const hay = `${p.name ?? ""} ${p.id} ${p.oauth?.label ?? ""} ${p.tier ?? ""} ${extraTerms}`.toLowerCase();
     return terms.every((term) => hay.includes(term));
   });
 
   const signedIn = [];
+  const cliBridges = [];
   const subscriptions = [];
   const apiKeys = [];
 
   for (const p of matching) {
+    const isCliBridge = p.kind === "cli_bridge" || Boolean(p.cliBridge);
+    if (isCliBridge) {
+      cliBridges.push({
+        ...p,
+        kind: "cli_bridge",
+        initial: providerInitial(p.name || p.id),
+        detail: formatCliBridgeDetail(p),
+        statusKind: p.configured
+          ? "signed_in"
+          : (p.missingBinary ? "error" : "degraded"),
+        statusLabel: p.configured
+          ? "conectado"
+          : (p.missingBinary ? "sin binario" : "sin sesión"),
+        canLogin: Boolean(p.cliBridge?.canLogin),
+        canLogout: Boolean(p.cliBridge?.canLogout && p.configured),
+      });
+      continue;
+    }
+
     const enriched = {
       ...p,
       initial: providerInitial(p.name || p.id),
@@ -92,6 +128,15 @@ export function buildProviderGroups(providers, query = "") {
   const groups = [];
   if (signedIn.length > 0) {
     groups.push({ key: "signed_in", title: "CON SESIÓN INICIADA", count: signedIn.length, items: signedIn });
+  }
+  if (cliBridges.length > 0) {
+    groups.push({
+      key: "cli_bridges",
+      title: "BRIDGES CLI",
+      subtitle: "Usa la sesión oficial del CLI local · no se guarda en auth.json",
+      count: cliBridges.length,
+      items: cliBridges,
+    });
   }
   if (subscriptions.length > 0) {
     groups.push({ key: "subscriptions", title: "SUSCRIPCIONES", count: subscriptions.length, items: subscriptions });

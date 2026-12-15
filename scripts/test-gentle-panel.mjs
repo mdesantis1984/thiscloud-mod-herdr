@@ -1631,3 +1631,58 @@ test("parseMcpStateSnapshot, buildThiscloudMcpAction, buildMcpServersCardModel (
   const badges = buildRailBadges({}, null, [], live);
   assert.deepEqual(badges.mcp, { count: 1, tone: "done" });
 });
+
+test("TMH-31 (S3): INTEGRATIONS card exposes quick Iniciar sesión action when agy-account is degraded and hides it when ready", () => {
+  const degradedModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-agy" }, usage: { plan: "Google AI Ultra" } },
+    {
+      integrations: [
+        {
+          id: "agy-account",
+          kind: "account",
+          label: "Antigravity CLI",
+          state: "degraded",
+          detail: "Authentication required (agy login)",
+        },
+      ],
+    },
+  );
+  const agyDegraded = degradedModel.items.find((i) => i.id === "agy-account");
+  assert.ok(agyDegraded);
+  assert.equal(agyDegraded.tone, "working");
+  assert.equal(agyDegraded.detail, "Authentication required (agy login)");
+  assert.deepEqual(agyDegraded.quickAction, {
+    id: "agy-login",
+    label: "Iniciar sesión",
+    providerId: "agy-cli",
+    providerName: "Antigravity CLI",
+    authType: "cli_bridge",
+  });
+
+  const readyModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-agy" }, usage: { plan: "Google AI Ultra" } },
+    {
+      integrations: [
+        {
+          id: "agy-account",
+          kind: "account",
+          label: "Antigravity CLI",
+          state: "ready",
+          detail: "agy-cli",
+        },
+      ],
+    },
+  );
+  const agyReady = readyModel.items.find((i) => i.id === "agy-account");
+  assert.ok(agyReady);
+  assert.equal(agyReady.tone, "done");
+  assert.equal(agyReady.detail, "Google AI Ultra");
+  assert.equal(agyReady.quickAction, null);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/integrations-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /integration-action-/);
+  assert.match(viewSrc, /onQuickAction\(action,\s*cx\)/);
+});
