@@ -69,6 +69,20 @@ export const SETTINGS_CATEGORIES = [
       },
     ],
   },
+  {
+    id: "updates",
+    label: "Actualizaciones",
+    icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
+    defaultOpen: true,
+    items: [
+      {
+        id: "updates.stack",
+        label: "Gentle Shell y Engram",
+        subtitle: "Actualizaciones de Gentle Shell, Gentle AI, Pi y Engram en rama main",
+        keywords: ["actualizaciones", "updates", "upgrade", "version", "versiones", "gentle", "shell", "gentle-ai", "engram", "pi", "main", "canal", "commit"],
+      },
+    ],
+  },
 ];
 
 export function filterSettingsCategories(query = "") {
