@@ -270,6 +270,10 @@ export function renderFileViewer({
   imageBackdrop = "dark",
   font,
   fonts = null,
+  isLogStream = false,
+  followTail = false,
+  logLines = [],
+  logScroll = null,
   loading,
   error,
   dirty,
@@ -286,6 +290,7 @@ export function renderFileViewer({
   t,
   onSetViewMode,
   onToggleSoftWrap,
+  onToggleFollowTail,
   onFormatCode,
   onImageZoom,
   onToggleImageBackdrop,
@@ -308,29 +313,36 @@ export function renderFileViewer({
 
   const fileKind = rawFileKind ?? classifyViewerFile(relPath);
   const effectiveMode = fileKind.canPreview && viewMode === "preview" ? "preview" : "raw";
+  const showingLogStream = !loading && !error && Boolean(isLogStream);
   const showingImage =
     !loading &&
     !error &&
+    !showingLogStream &&
     Boolean(imagePreview?.relPath) &&
     (fileKind.kind === "image" || (fileKind.kind === "svg" && effectiveMode === "preview"));
   const showingMarkdown =
     !loading &&
     !error &&
+    !showingLogStream &&
     fileKind.kind === "markdown" &&
     effectiveMode === "preview";
   const showingHtml =
     !loading &&
     !error &&
+    !showingLogStream &&
     fileKind.kind === "html" &&
     effectiveMode === "preview";
   const showingEditor =
     !loading &&
     !error &&
+    !showingLogStream &&
     !showingImage &&
     !showingMarkdown &&
     !showingHtml &&
     Boolean(editorState);
 
+  const safeLogLines = Array.isArray(logLines) ? logLines : [];
+  const monoFont = fonts?.monoFont ?? font?.font_family ?? "monospace";
   const liveText = editorState?.value?.() ?? previewText ?? "";
   const fileName = relPath ? relPath.split("/").pop() || relPath : "Archivo";
   const iconInfo = resolveFileIcon(fileName, false, false);
@@ -361,7 +373,7 @@ export function renderFileViewer({
     .when(dirty, (el) =>
       el.child(div().size(7).rounded_full().bg(activeColor).tooltip("Cambios sin guardar").flex_none()),
     )
-    .when(Boolean(iconInfo.badge), (el) =>
+    .when(Boolean(iconInfo.badge) && !showingLogStream, (el) =>
       el.child(
         div()
           .px(5)
@@ -375,7 +387,37 @@ export function renderFileViewer({
           .child(iconInfo.badge),
       ),
     )
-    .when(!loading && !error && fileKind.canPreview && fileKind.canEdit, (el) =>
+    .when(showingLogStream, (el) =>
+      el
+        .child(
+          div()
+            .id("file-viewer-log-count")
+            .px(6)
+            .py(1.5)
+            .rounded(5)
+            .bg(t.selected)
+            .text_size(10)
+            .font_medium()
+            .text_color(t.muted)
+            .flex_none()
+            .child(`${safeLogLines.length} líneas`),
+        )
+        .child(
+          renderHeaderPill(
+            {
+              id: "file-viewer-follow-tail",
+              label: followTail ? "● Seguir EOF" : "Seguir EOF",
+              active: Boolean(followTail),
+              tooltip: followTail
+                ? "Seguimiento automático al final del log activo — clic para pausar"
+                : "Activar seguimiento automático al final del log (EOF)",
+              onClick: (_e, cx) => onToggleFollowTail?.(cx),
+            },
+            t,
+          ),
+        ),
+    )
+    .when(!loading && !error && !showingLogStream && fileKind.canPreview && fileKind.canEdit, (el) =>
       el.child(renderModeSwitch({ viewMode: effectiveMode, onSetViewMode }, t)),
     )
     .when(showingEditor, (el) =>
@@ -476,7 +518,7 @@ export function renderFileViewer({
         .on_click(onCopyPath)
         .child(svg(copiedKind === "path" ? "mods/thiscloud-gentle-panel/icons/check.svg" : "mods/thiscloud-gentle-panel/icons/copy-link.svg").size(16.5)),
     )
-    .when(Boolean(editorState), (el) =>
+    .when(Boolean(editorState) || showingLogStream, (el) =>
       el.child(
         div()
           .id("file-viewer-copy-content")
@@ -544,11 +586,12 @@ export function renderFileViewer({
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stopMouseDown)
         .on_click(onClose)
-        .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(16.5)),
+        .child(svg("mods/thiscloud-gentle-panel/icons/x.svg").size(16.5)),
     );
 
   return v_flex()
     .id("file-viewer-window")
+    .key_context("ThiscloudFileViewer")
     .relative()
     .track_focus(focusHandle)
     .w(width)
@@ -561,11 +604,16 @@ export function renderFileViewer({
     .shadow_2xl()
     .overflow_hidden()
     .font_family(uiFont)
+    .on_action("thiscloud_file_viewer_close", (_e, cx) => {
+      cx.stop_propagation();
+      onClose?.();
+    })
     .on_key_down((e, cx) => {
-      if (e.key === "escape") {
+      const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
+      if (key === "escape") {
         cx.stop_propagation();
         onClose();
-      } else if ((e.modifiers?.control || e.modifiers?.platform) && e.key?.toLowerCase() === "s") {
+      } else if ((e.modifiers?.control || e.modifiers?.platform) && key === "s") {
         cx.stop_propagation();
         onSave?.(e, cx);
       }
@@ -644,6 +692,71 @@ export function renderFileViewer({
               ),
           ),
         )
+        .when(showingLogStream, (el) => {
+          const accent = t.accent ?? "#f4a1b5";
+          const lineStream = v_flex()
+            .id("file-viewer-log-stream")
+            .flex_1()
+            .min_h(0)
+            .w_full()
+            .overflow_y_scrollbar()
+            .px(14)
+            .py(10)
+            .gap(2)
+            .when(Boolean(logScroll), (sc) => sc.track_scroll(logScroll));
+          if (safeLogLines.length === 0) {
+            return el.child(
+              lineStream.child(
+                div()
+                  .text_size(11.5)
+                  .text_color(t.dim)
+                  .font_family(monoFont)
+                  .child("Esperando salida en el log…"),
+              ),
+            );
+          }
+          return el.child(
+            lineStream.children(
+              safeLogLines.map((line, idx) => {
+                const isSection = /^\s*={3,}.*={3,}\s*$/.test(line);
+                const isErr = /\b(error|fatal|failed|enoent|denied|exception)\b|->\s*exit\s+[1-9]/i.test(line);
+                const isOk = /->\s*exit\s+0\b|ACTUALIZACI[ÓO]N COMPLETADA|Backup SQLite OK|^\s*\[ok\]/i.test(line);
+                const lineColor = isSection
+                  ? accent
+                  : isErr
+                    ? failColor
+                    : isOk
+                      ? doneColor
+                      : t.foreground;
+                return h_flex()
+                  .w_full()
+                  .min_w(0)
+                  .gap(10)
+                  .items_start()
+                  .child(
+                    div()
+                      .w(38)
+                      .flex_none()
+                      .text_right()
+                      .text_size(11)
+                      .text_color(t.dim)
+                      .font_family(monoFont)
+                      .child(String(idx + 1)),
+                  )
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .text_size(11.5)
+                      .when(isSection, (tx) => tx.font_semibold())
+                      .text_color(lineColor)
+                      .font_family(monoFont)
+                      .child(line.length > 0 ? line : " "),
+                  );
+              }),
+            ),
+          );
+        })
         .when(showingEditor, (el) =>
           el.child(
             Editor.new(editorState)

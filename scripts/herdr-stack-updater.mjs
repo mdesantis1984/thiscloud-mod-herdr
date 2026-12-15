@@ -26,7 +26,8 @@ export const STACK_UPDATE_REPOS = Object.freeze({
 });
 
 const STALE_LOCK_MS = 30 * 60 * 1000;
-const MAX_RECENT_LOG_LINES = 40;
+const MAX_RECENT_LOG_LINES = 200;
+const FLUSH_THROTTLE_MS = 250;
 const MAX_ERROR_SNIPPET_CHARS = 320;
 const MAIN_SHA_IN_VERSION_RE = /-main\.([0-9a-f]{7,40})\b/i;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
@@ -560,9 +561,43 @@ export async function runStackUpdate(
   }
 
   let lastFlushAt = 0;
+  let pendingFlushTimer = null;
+  let pendingLogFragment = "";
+
+  const clearPendingFlushTimer = () => {
+    if (pendingFlushTimer !== null) {
+      clearTimeout(pendingFlushTimer);
+      pendingFlushTimer = null;
+    }
+  };
+
+  const pushRecentLine = (rawLine) => {
+    const clean = scrubLogLine(rawLine);
+    if (!clean) return;
+    state.recentLogLines.push(clean);
+    if (state.recentLogLines.length > MAX_RECENT_LOG_LINES) {
+      state.recentLogLines.shift();
+    }
+  };
+
   const flushState = (force = false) => {
     const now = Date.now();
-    if (!force && now - lastFlushAt < 250) return;
+    if (!force && now - lastFlushAt < FLUSH_THROTTLE_MS) {
+      if (pendingFlushTimer === null) {
+        const waitMs = Math.max(20, FLUSH_THROTTLE_MS - (now - lastFlushAt));
+        pendingFlushTimer = setTimeout(() => {
+          pendingFlushTimer = null;
+          flushState(true);
+        }, waitMs);
+        pendingFlushTimer.unref?.();
+      }
+      return;
+    }
+    clearPendingFlushTimer();
+    if (force && pendingLogFragment) {
+      pushRecentLine(pendingLogFragment);
+      pendingLogFragment = "";
+    }
     lastFlushAt = now;
     state.updatedAt = new Date(now).toISOString();
     state.percent = state.status === "running" ? computeRunProgressPercent(state.steps) : 100;
@@ -591,14 +626,11 @@ export async function runStackUpdate(
         // Ignore write failures.
       }
     }
-    const lines = text.split(/\r?\n/);
-    for (const raw of lines) {
-      const clean = scrubLogLine(raw);
-      if (!clean) continue;
-      state.recentLogLines.push(clean);
-      if (state.recentLogLines.length > MAX_RECENT_LOG_LINES) {
-        state.recentLogLines.shift();
-      }
+    const combined = `${pendingLogFragment}${text}`;
+    const parts = combined.split(/\r?\n/);
+    pendingLogFragment = parts.pop() ?? "";
+    for (const raw of parts) {
+      pushRecentLine(raw);
     }
     flushState(false);
   };
@@ -922,6 +954,7 @@ export async function runStackUpdate(
   state.finishedAt = new Date().toISOString();
   state.currentStepId = null;
   state.currentStepLabel = null;
+  clearPendingFlushTimer();
   flushState(true);
   if (logFd !== null) {
     try {

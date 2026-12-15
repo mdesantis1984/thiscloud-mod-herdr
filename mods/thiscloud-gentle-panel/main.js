@@ -587,6 +587,7 @@ function saveStackUpdatesCache(state) {
 }
 
 let COMPOSER_ACTION_KEYS_BOUND = false;
+let FILE_VIEWER_KEYS_BOUND = false;
 
 function makeAttachmentUid() {
   return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1004,6 +1005,7 @@ export default class ThiscloudGentlePanel extends View {
       this.gentleFonts = this.resolveHostFonts();
       const initialSize = loadFileViewerSize();
       const fileKind = classifyViewerFile(inspectFile.relPath ?? "");
+      const isLogStream = Boolean(inspectFile.followTail || inspectFile.readOnlyLog);
       this.fileViewer = {
         cwd: inspectFile.cwd ?? null,
         relPath: inspectFile.relPath ?? "",
@@ -1013,6 +1015,15 @@ export default class ThiscloudGentlePanel extends View {
         hasGitChange: Boolean(inspectFile.hasGitChange),
         language: resolveEditorLanguage(inspectFile.relPath ?? ""),
         fileKind,
+        isLogStream,
+        followTail: isLogStream ? inspectFile.followTail !== false : false,
+        logLines: [],
+        logRawText: "",
+        logLastKey: "",
+        logScroll: ScrollHandle.new(),
+        logTailTimer: null,
+        logScrollTimer: null,
+        logPollInFlight: false,
         viewMode: fileKind.defaultMode,
         softWrap: loadFileViewerSoftWrap(),
         editorState: null,
@@ -1038,8 +1049,28 @@ export default class ThiscloudGentlePanel extends View {
         focus: cx.focus_handle(),
       };
       this.fileViewer.focus.focus();
+      if (!checking() && !FILE_VIEWER_KEYS_BOUND && typeof cx?.bind_keys === "function") {
+        try {
+          cx.bind_keys([
+            { keystroke: "escape", action: "thiscloud_file_viewer_close", context: "ThiscloudFileViewer" },
+            { keystroke: "escape", action: "thiscloud_file_viewer_close", context: "ThiscloudFileViewer > Input" },
+            { keystroke: "escape", action: "thiscloud_file_viewer_close", context: "ThiscloudFileViewer > Editor" },
+          ]);
+          FILE_VIEWER_KEYS_BOUND = true;
+        } catch (err) {
+          console.error("[thiscloud-gentle-panel] fileViewer bind_keys failed:", err);
+        }
+      }
       if (!checking()) {
-        this.loadFileViewerContent(cx);
+        if (isLogStream) {
+          this.loadFileViewerLogStream(cx, { initial: true });
+          this.fileViewer.logTailTimer = cx.timer.every(450, (innerCx) => {
+            if (!this.fileViewer?.isLogStream) return;
+            this.loadFileViewerLogStream(innerCx);
+          });
+        } else {
+          this.loadFileViewerContent(cx);
+        }
       }
       return;
     }
@@ -1211,6 +1242,10 @@ export default class ThiscloudGentlePanel extends View {
         stackUpgradeLaunched: null,
         stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null,
         stackUpdateLogExpanded: null,
+        updateLogScroll: ScrollHandle.new(),
+        updateLogFollowEof: true,
+        lastUpdateLogSig: "",
+        updateLogScrollTimer: null,
         changelogProductId: "thiscloud-mod",
         remoteChangelogs: {},
         changelogLoading: false,
@@ -1241,7 +1276,7 @@ export default class ThiscloudGentlePanel extends View {
       if (!checking()) {
         this.loadSettingsModalState(cx);
         this.pollStackUpdateRun(cx);
-        cx.timer.every(750, (innerCx) => {
+        cx.timer.every(400, (innerCx) => {
           const sm = this.settingsModal;
           if (!sm) return;
           const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
@@ -2776,10 +2811,12 @@ export default class ThiscloudGentlePanel extends View {
           return;
         }
 
+        const prevLastLine = prevShared?.recentLogLines?.[prevShared.recentLogLines.length - 1] ?? "";
+        const nextLastLine = parsed.recentLogLines?.[parsed.recentLogLines.length - 1] ?? "";
         const prevKey = prevShared
-          ? `${prevShared.runId}|${prevShared.status}|${prevShared.percent}|${prevShared.updatedAt}|${prevShared.recentLogLines?.length ?? 0}`
+          ? `${prevShared.runId}|${prevShared.status}|${prevShared.percent}|${prevShared.updatedAt}|${prevShared.recentLogLines?.length ?? 0}|${prevLastLine}`
           : "";
-        const nextKey = `${parsed.runId}|${parsed.status}|${parsed.percent}|${parsed.updatedAt}|${parsed.recentLogLines?.length ?? 0}`;
+        const nextKey = `${parsed.runId}|${parsed.status}|${parsed.percent}|${parsed.updatedAt}|${parsed.recentLogLines?.length ?? 0}|${nextLastLine}`;
 
         if (parsed.status === "running") {
           this.stackUpdateObservedRunningId = parsed.runId ?? "__running__";
@@ -2795,17 +2832,28 @@ export default class ThiscloudGentlePanel extends View {
           setShared(STACK_UPDATE_RUN_SHARED_KEY, parsed);
         }
         if (this.settingsModal) {
-          const smPrev = this.settingsModal.stackUpdateRun;
+          const sm = this.settingsModal;
+          const smPrev = sm.stackUpdateRun;
+          const smPrevLast = smPrev?.recentLogLines?.[smPrev.recentLogLines.length - 1] ?? "";
           const smChanged = !smPrev
             || smPrev.runId !== parsed.runId
             || smPrev.status !== parsed.status
             || smPrev.percent !== parsed.percent
             || smPrev.updatedAt !== parsed.updatedAt
-            || (smPrev.recentLogLines?.length ?? 0) !== (parsed.recentLogLines?.length ?? 0);
+            || (smPrev.recentLogLines?.length ?? 0) !== (parsed.recentLogLines?.length ?? 0)
+            || smPrevLast !== nextLastLine;
+          const nextLogSig = `${parsed.runId ?? ""}|${parsed.recentLogLines?.length ?? 0}|${nextLastLine}`;
+          const logChanged = nextLogSig !== sm.lastUpdateLogSig;
           if (smChanged) {
-            this.settingsModal.stackUpdateRun = parsed;
-            this.settingsModal.stackUpgradeLaunched = null;
+            sm.stackUpdateRun = parsed;
+            sm.stackUpgradeLaunched = null;
             innerCx.notify();
+          }
+          if (logChanged && (parsed.recentLogLines?.length ?? 0) > 0) {
+            sm.lastUpdateLogSig = nextLogSig;
+            if (sm.updateLogFollowEof !== false) {
+              this.scrollSettingsUpdateLogToEof(innerCx);
+            }
           }
         } else if (prevKey !== nextKey) {
           innerCx.notify();
@@ -2840,9 +2888,38 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  scrollSettingsUpdateLogToEof(cx) {
+    const sm = this.settingsModal;
+    if (!sm || sm.updateLogFollowEof === false || !sm.updateLogScroll) return;
+    const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
+    const lines = Array.isArray(activeRun?.recentLogLines) ? activeRun.recentLogLines : [];
+    if (lines.length === 0) return;
+    const lastIdx = lines.length - 1;
+    try {
+      sm.updateLogScroll.scroll_to_item?.(lastIdx);
+    } catch {
+      // Ignore if handle was released.
+    }
+    if (checking() || !cx?.timer?.after) return;
+    sm.updateLogScrollTimer?.cancel?.();
+    sm.updateLogScrollTimer = cx.timer.after(30, (innerCx) => {
+      const curSm = this.settingsModal;
+      if (!curSm || curSm.updateLogFollowEof === false || !curSm.updateLogScroll) return;
+      curSm.updateLogScrollTimer = null;
+      const curRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? curSm.stackUpdateRun;
+      const curLines = Array.isArray(curRun?.recentLogLines) ? curRun.recentLogLines : [];
+      if (curLines.length === 0) return;
+      try {
+        curSm.updateLogScroll.scroll_to_item?.(curLines.length - 1);
+      } catch {
+        // Ignore if handle was released.
+      }
+      innerCx.notify();
+    });
+  }
+
   openStackUpdateLog(logPath) {
     if (!logPath || typeof logPath !== "string") return;
-    const size = loadFileViewerSize();
     const dirIdx = logPath.lastIndexOf("/");
     const dir = dirIdx > 0 ? logPath.slice(0, dirIdx) : `${home()}/.gentle-shell/update-logs`;
     const file = basenameOfPath(logPath);
@@ -2851,8 +2928,6 @@ export default class ThiscloudGentlePanel extends View {
       kind: "window",
       frame: "none",
       key: "thiscloud-file-viewer",
-      width: size.width,
-      height: size.height,
       props: {
         inspectFile: {
           cwd: dir,
@@ -2861,6 +2936,8 @@ export default class ThiscloudGentlePanel extends View {
           branch: null,
           changeFiles: [],
           hasGitChange: false,
+          followTail: true,
+          readOnlyLog: true,
         },
       },
     });
@@ -5685,6 +5762,91 @@ export default class ThiscloudGentlePanel extends View {
     exec("rm", ["-f", "--", staged], { timeout: 2000 }).catch(() => {});
   }
 
+  scrollFileViewerLogToEof(cx) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.isLogStream || !fv.followTail || !fv.logScroll) return;
+    const count = Array.isArray(fv.logLines) ? fv.logLines.length : 0;
+    if (count === 0) return;
+    const lastIdx = count - 1;
+    try {
+      fv.logScroll.scroll_to_item?.(lastIdx);
+    } catch {
+      // Ignore if handle was released.
+    }
+    if (checking() || !cx?.timer?.after) return;
+    fv.logScrollTimer?.cancel?.();
+    fv.logScrollTimer = cx.timer.after(30, (innerCx) => {
+      const curFv = this.fileViewer;
+      if (!curFv || !curFv.isLogStream || !curFv.followTail || !curFv.logScroll) return;
+      curFv.logScrollTimer = null;
+      const curCount = Array.isArray(curFv.logLines) ? curFv.logLines.length : 0;
+      if (curCount === 0) return;
+      try {
+        curFv.logScroll.scroll_to_item?.(curCount - 1);
+      } catch {
+        // Ignore if handle was released.
+      }
+      innerCx.notify();
+    });
+  }
+
+  loadFileViewerLogStream(cx, { initial = false } = {}) {
+    const fv = this.fileViewer;
+    if (!fv || !fv.absPath || fv.logPollInFlight) return;
+    fv.logPollInFlight = true;
+    cx.spawn(async (innerCx) => {
+      try {
+        const sizeRes = await exec("stat", ["-c", "%s", fv.absPath], { timeout: 2000 }).catch(() => null);
+        const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
+        let text = null;
+        if (Number.isFinite(byteSize) && byteSize > MAX_VIEWER_FILE_BYTES) {
+          const tailRes = await exec("tail", ["-c", String(MAX_VIEWER_FILE_BYTES), fv.absPath], { timeout: 3000 }).catch(() => null);
+          if (tailRes?.code === 0) {
+            text = tailRes.stdout ?? "";
+          }
+        } else {
+          text = await readTextFile(fv.absPath).catch(() => null);
+        }
+        if (text === null) {
+          if (initial) {
+            fv.error = "No se pudo leer este log todavía (puede no existir o estar bloqueado).";
+          }
+          return;
+        }
+        const normalized = text.replace(/\r/g, "");
+        const lines = normalized.split("\n");
+        if (lines.length > 0 && lines[lines.length - 1] === "") {
+          lines.pop();
+        }
+        const lastLine = lines.length > 0 ? lines[lines.length - 1] : "";
+        const nextKey = `${Number.isFinite(byteSize) ? byteSize : normalized.length}|${lines.length}|${lastLine}`;
+        if (initial || nextKey !== fv.logLastKey) {
+          fv.logLastKey = nextKey;
+          fv.logRawText = normalized;
+          fv.originalText = normalized;
+          fv.logLines = lines;
+          fv.error = null;
+          fv.loading = false;
+          innerCx.notify();
+          if (fv.followTail && lines.length > 0) {
+            this.scrollFileViewerLogToEof(innerCx);
+          }
+        } else if (fv.loading) {
+          fv.loading = false;
+          innerCx.notify();
+        }
+      } catch {
+        if (initial) {
+          fv.error = "Error al abrir este log.";
+          fv.loading = false;
+          innerCx.notify();
+        }
+      } finally {
+        fv.logPollInFlight = false;
+      }
+    });
+  }
+
   loadFileViewerContent(cx) {
     const fv = this.fileViewer;
     if (!fv || !fv.absPath) return;
@@ -7770,7 +7932,12 @@ export default class ThiscloudGentlePanel extends View {
           onResizeStart: (axis, e, innerCx) => this.handleFloatingWindowResizeStart(pm, axis, e, innerCx),
           onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pm, FLOATING_WINDOW_PRESETS.profiles, e, innerCx),
           onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
-          onClose: () => closeOverlay(props().overlay),
+          onClose: () => {
+            sm.updateLogScrollTimer?.cancel?.();
+            sm.updateLogScroll?.release?.();
+            this.settingsModal = null;
+            closeOverlay(props().overlay);
+          },
         },
       );
     }
@@ -7905,7 +8072,12 @@ export default class ThiscloudGentlePanel extends View {
               });
               innerCx.notify();
             },
-            onClose: () => closeOverlay(props().overlay),
+            onClose: () => {
+            sm.updateLogScrollTimer?.cancel?.();
+            sm.updateLogScroll?.release?.();
+            this.settingsModal = null;
+            closeOverlay(props().overlay);
+          },
           }),
         );
     }
@@ -8005,6 +8177,8 @@ export default class ThiscloudGentlePanel extends View {
           stackUpgradeLaunched: sm.stackUpgradeLaunched,
           stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun,
           stackUpdateLogExpanded: sm.stackUpdateLogExpanded,
+          updateLogScroll: sm.updateLogScroll,
+          updateLogFollowEof: sm.updateLogFollowEof !== false,
           versionInventory: sm.versionInventory ?? null,
           profileActionNotice: sm.profileActionNotice ?? null,
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
@@ -8039,6 +8213,9 @@ export default class ThiscloudGentlePanel extends View {
               sm.stackUpgradePending = null;
               innerCx.notify();
             } else {
+              sm.updateLogScrollTimer?.cancel?.();
+              sm.updateLogScroll?.release?.();
+              this.settingsModal = null;
               closeOverlay(props().overlay);
             }
           },
@@ -8056,6 +8233,7 @@ export default class ThiscloudGentlePanel extends View {
             sm.stackUpgradePending = null;
             if (pageId === "updates.stack") {
               this.pollStackUpdateRun(innerCx);
+              this.scrollSettingsUpdateLogToEof(innerCx);
               this.loadVersionInventory(innerCx);
               if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
                 this.checkStackUpdates(innerCx, { force: true });
@@ -8073,7 +8251,12 @@ export default class ThiscloudGentlePanel extends View {
               this.checkStackUpdates(innerCx, { force: true });
             }
           },
-          onClose: () => closeOverlay(props().overlay),
+          onClose: () => {
+            sm.updateLogScrollTimer?.cancel?.();
+            sm.updateLogScroll?.release?.();
+            this.settingsModal = null;
+            closeOverlay(props().overlay);
+          },
           onSelectTheme: (themeId, innerCx) => this.handleSelectHerdrTheme(themeId, innerCx),
           onSetThemeModeFilter: (mode, innerCx) => {
             sm.themeModeFilter = mode;
@@ -8137,6 +8320,16 @@ export default class ThiscloudGentlePanel extends View {
               : Boolean(sm.stackUpdateLogExpanded);
             sm.stackUpdateLogExpanded = !current;
             innerCx.notify();
+            if (sm.stackUpdateLogExpanded && sm.updateLogFollowEof !== false) {
+              this.scrollSettingsUpdateLogToEof(innerCx);
+            }
+          },
+          onToggleUpdateLogFollowEof: (innerCx) => {
+            sm.updateLogFollowEof = sm.updateLogFollowEof === false;
+            innerCx.notify();
+            if (sm.updateLogFollowEof) {
+              this.scrollSettingsUpdateLogToEof(innerCx);
+            }
           },
           onSelectVoiceWaveformStyle: (styleId, innerCx) => {
             const saved = saveVoiceWaveformStyle(styleId);
@@ -8838,12 +9031,16 @@ export default class ThiscloudGentlePanel extends View {
       const fv = this.fileViewer;
       const isExpanded = Boolean(fv.restoreSize)
         || (fv.width >= FILE_VIEWER_SIZE_LIMITS.expandedWidth && fv.height >= FILE_VIEWER_SIZE_LIMITS.expandedHeight);
-      const font = fv.editorState ? settings() : null;
+      const font = fv.editorState || fv.isLogStream ? settings() : null;
       return renderFileViewer({
         relPath: fv.relPath,
         absPath: fv.absPath,
         language: fv.language,
         fileKind: fv.fileKind,
+        isLogStream: Boolean(fv.isLogStream),
+        followTail: Boolean(fv.followTail),
+        logLines: fv.logLines,
+        logScroll: fv.logScroll,
         viewMode: fv.viewMode,
         softWrap: fv.softWrap,
         editorState: fv.editorState,
@@ -8874,6 +9071,13 @@ export default class ThiscloudGentlePanel extends View {
           innerCx.notify();
         },
         onToggleSoftWrap: (innerCx) => this.handleFileViewerToggleSoftWrap(innerCx),
+        onToggleFollowTail: (innerCx) => {
+          fv.followTail = !fv.followTail;
+          innerCx.notify();
+          if (fv.followTail) {
+            this.scrollFileViewerLogToEof(innerCx);
+          }
+        },
         onFormatCode: (innerCx) => this.handleFileViewerFormatCode(innerCx),
         onImageZoom: (action, innerCx) => this.handleFileViewerImageZoom(action, innerCx),
         onToggleImageBackdrop: (innerCx) => {
@@ -8902,7 +9106,7 @@ export default class ThiscloudGentlePanel extends View {
         },
         onCopyPath: (_e, cx) => this.setFileViewerCopied("path", fv.absPath, cx),
         onCopyContent: (_e, cx) => {
-          const val = fv.editorState?.value?.();
+          const val = fv.isLogStream ? fv.logRawText : fv.editorState?.value?.();
           if (typeof val === "string") this.setFileViewerCopied("content", val, cx);
         },
         onOpenExternal: () => {
@@ -8913,8 +9117,12 @@ export default class ThiscloudGentlePanel extends View {
         onResizeMove: (e, cx) => this.handleFileViewerResizeMove(e, cx),
         onResizeEnd: (cx) => this.handleFileViewerResizeEnd(cx),
         onClose: () => {
+          fv.logTailTimer?.cancel?.();
+          fv.logScrollTimer?.cancel?.();
+          fv.logScroll?.release?.();
           this.cleanupFileViewerPreview(fv);
           fv.editorState?.release?.();
+          this.fileViewer = null;
           closeOverlay(props().overlay);
         },
       });

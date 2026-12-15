@@ -3358,3 +3358,48 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const updatesGroup = SETTINGS_CATEGORIES.find((g) => g.id === "updates");
   assert.equal(updatesGroup.items.some((i) => i.id === "updates.changelog"), true);
 });
+
+test("TMH-36: openStackUpdateLog avoids overlay width/height clipping, wires Escape + x.svg close, and streams EOF live", () => {
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const viewerSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/file-viewer-view.js", import.meta.url),
+    "utf8",
+  );
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const modelSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/stack-updates-model.js", import.meta.url),
+    "utf8",
+  );
+
+  // 1. openStackUpdateLog MUST NOT pass width/height to openOverlay (caused right-side header clipping)
+  const openLogMatch = mainSrc.match(/openStackUpdateLog\(logPath\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(openLogMatch, "openStackUpdateLog method should exist");
+  assert.doesNotMatch(openLogMatch[0], /\bwidth\s*:/, "openOverlay must not set explicit width");
+  assert.doesNotMatch(openLogMatch[0], /\bheight\s*:/, "openOverlay must not set explicit height");
+  assert.match(openLogMatch[0], /followTail:\s*true/);
+  assert.match(openLogMatch[0], /readOnlyLog:\s*true/);
+
+  // 2. File viewer close button uses x.svg + Escape action binding for ThiscloudFileViewer (> Editor / Input)
+  assert.match(viewerSrc, /id\("file-viewer-close"\)[\s\S]*?icons\/x\.svg/);
+  assert.match(viewerSrc, /\.key_context\("ThiscloudFileViewer"\)/);
+  assert.match(viewerSrc, /\.on_action\("thiscloud_file_viewer_close"/);
+  assert.match(mainSrc, /context:\s*"ThiscloudFileViewer > Editor"/);
+  assert.match(viewerSrc, /id:\s*"file-viewer-follow-tail"/);
+  assert.match(viewerSrc, /id\("file-viewer-log-stream"\)[\s\S]*?\.overflow_y_scrollbar\(\)[\s\S]*?\.track_scroll\(logScroll\)/);
+  assert.match(mainSrc, /scrollFileViewerLogToEof\(/);
+  assert.match(mainSrc, /loadFileViewerLogStream\(/);
+
+  // 3. Inline live update console streams up to 200 lines with ScrollHandle + EOF auto-scroll
+  assert.match(modelSrc, /\.slice\(-200\)/);
+  assert.match(settingsViewSrc, /id\("settings-updates-follow-eof-btn"\)/);
+  assert.match(settingsViewSrc, /id\("settings-updates-live-log"\)[\s\S]*?\.overflow_y_scrollbar\(\)[\s\S]*?\.track_scroll\(updateLogScroll\)/);
+  assert.doesNotMatch(settingsViewSrc, /recentLogLines\.slice\(-12\)/);
+  assert.match(mainSrc, /scrollSettingsUpdateLogToEof\(/);
+  assert.match(mainSrc, /sm\.updateLogScroll\.scroll_to_item/);
+});

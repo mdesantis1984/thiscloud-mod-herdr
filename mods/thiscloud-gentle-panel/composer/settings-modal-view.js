@@ -1076,12 +1076,13 @@ function renderRunStepRow(step, t, fonts) {
 
 function renderStackUpdateProgressCard(
   runVm,
-  { logExpanded = false, modalWidth = 820 },
+  { logExpanded = false, updateLogScroll = null, updateLogFollowEof = true, modalWidth = 820 },
   t,
   fonts,
-  { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog },
+  { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof },
 ) {
   const toneColor = resolveToneColor(runVm.tone, t);
+  const accent = t.accent ?? "#f4a1b5";
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
   const warnColor = t.inProgress ?? t.ansi3 ?? "#e5c07b";
@@ -1097,8 +1098,9 @@ function renderStackUpdateProgressCard(
   const trackW = Math.max(240, (Number(modalWidth) || 820) - 328);
   const fillPx = pct > 0 && pct < 100 ? Math.max(10, Math.round((pct / 100) * trackW)) : 0;
 
-  const showLogTail = Boolean(logExpanded) && runVm.recentLogLines.length > 0;
-  const visibleLogLines = runVm.recentLogLines.slice(-12);
+  const showLogTail = Boolean(logExpanded) && (runVm.recentLogLines.length > 0 || runVm.isRunning);
+  const visibleLogLines = runVm.recentLogLines;
+  const followEofActive = updateLogFollowEof !== false;
 
   return v_flex()
     .id("settings-updates-progress-card")
@@ -1342,29 +1344,116 @@ function renderStackUpdateProgressCard(
           ),
       ),
     )
-    // Collapsible live log tail
+    // Collapsible live streaming console (scrolls to EOF automatically)
     .when(showLogTail, (card) =>
       card.child(
         v_flex()
-          .id("settings-updates-live-log")
+          .id("settings-updates-live-log-wrap")
           .w_full()
-          .px(10)
-          .py(8)
-          .gap(2)
           .rounded(8)
           .border(1)
           .border_color(t.border)
           .bg(t.background ?? t.chrome)
-          .children(
-            visibleLogLines.map((line) =>
-              div()
-                .w_full()
-                .truncate()
-                .text_size(10.5)
-                .text_color(t.muted)
-                .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
-                .child(line),
-            ),
+          .overflow_hidden()
+          .child(
+            h_flex()
+              .id("settings-updates-live-log-header")
+              .w_full()
+              .px(10)
+              .py(6)
+              .gap(8)
+              .items_center()
+              .border_b_1()
+              .border_color(t.border)
+              .bg(t.surface ?? t.chrome)
+              .child(
+                div()
+                  .size(7)
+                  .rounded_full()
+                  .bg(runVm.isRunning ? doneColor : t.dim)
+                  .flex_none(),
+              )
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .text_size(11)
+                  .font_semibold()
+                  .text_color(runVm.isRunning ? t.foreground : t.muted)
+                  .child(
+                    runVm.isRunning
+                      ? `EN VIVO · Consola de salida (${visibleLogLines.length} líneas)`
+                      : `Consola de salida (${visibleLogLines.length} líneas)`,
+                  ),
+              )
+              .child(
+                div()
+                  .id("settings-updates-follow-eof-btn")
+                  .px(7)
+                  .py(2)
+                  .rounded(5)
+                  .cursor_pointer()
+                  .border(1)
+                  .border_color(followEofActive ? accent : t.border)
+                  .bg(followEofActive ? t.selected : (t.background ?? t.chrome))
+                  .text_size(10.5)
+                  .font_semibold()
+                  .text_color(followEofActive ? accent : t.muted)
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip(
+                    followEofActive
+                      ? "Auto-scroll EOF activo — clic para pausar"
+                      : "Activar auto-scroll al final de la consola (EOF)",
+                  )
+                  .on_click((_e, cx) => onToggleUpdateLogFollowEof?.(cx))
+                  .child(followEofActive ? "● Seguir EOF" : "Seguir EOF"),
+              ),
+          )
+          .child(
+            v_flex()
+              .id("settings-updates-live-log")
+              .w_full()
+              .h(176)
+              .min_h(0)
+              .overflow_y_scrollbar()
+              .when(Boolean(updateLogScroll), (sc) => sc.track_scroll(updateLogScroll))
+              .px(10)
+              .py(8)
+              .gap(2)
+              .when(visibleLogLines.length === 0, (el) =>
+                el.child(
+                  div()
+                    .w_full()
+                    .text_size(11)
+                    .text_color(t.dim)
+                    .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                    .child("Esperando salida en vivo de la instalación…"),
+                ),
+              )
+              .when(visibleLogLines.length > 0, (el) =>
+                el.children(
+                  visibleLogLines.map((line) => {
+                    const isSection = /^\s*={3,}.*={3,}\s*$/.test(line);
+                    const isErr = /\b(error|fatal|failed|enoent|denied|exception)\b|->\s*exit\s+[1-9]/i.test(line);
+                    const isOk = /->\s*exit\s+0\b|ACTUALIZACI[ÓO]N COMPLETADA|Backup SQLite OK|^\s*\[ok\]/i.test(line);
+                    const lineColor = isSection
+                      ? accent
+                      : isErr
+                        ? dangerColor
+                        : isOk
+                          ? doneColor
+                          : t.muted;
+                    return div()
+                      .w_full()
+                      .min_w(0)
+                      .text_size(11)
+                      .when(isSection, (tx) => tx.font_semibold())
+                      .text_color(lineColor)
+                      .when(Boolean(monoFont), (tx) => tx.font_family(monoFont))
+                      .child(line);
+                  }),
+                ),
+              ),
           ),
       ),
     )
@@ -1520,6 +1609,8 @@ function renderStackUpdatesPage(
     stackUpgradeLaunched = null,
     stackUpdateRun = null,
     stackUpdateLogExpanded = null,
+    updateLogScroll = null,
+    updateLogFollowEof = true,
     versionInventory = null,
     profileActionNotice = null,
     modalWidth = 820,
@@ -1534,6 +1625,7 @@ function renderStackUpdatesPage(
     onRetryStackUpgrade,
     onOpenUpdateLog,
     onToggleUpdateLog,
+    onToggleUpdateLogFollowEof,
     onLaunchInstallProfile,
     onCheckHerdrUpdates,
     onOpenChangelog,
@@ -1592,10 +1684,10 @@ function renderStackUpdatesPage(
       col.child(
         renderStackUpdateProgressCard(
           runVm,
-          { logExpanded, modalWidth },
+          { logExpanded, updateLogScroll, updateLogFollowEof, modalWidth },
           t,
           fonts,
-          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog },
+          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof },
         ),
       ),
     )
@@ -2240,6 +2332,7 @@ export function renderSettingsModal(
     onRetryStackUpgrade,
     onOpenUpdateLog,
     onToggleUpdateLog,
+    onToggleUpdateLogFollowEof,
     onLaunchInstallProfile,
     onCheckHerdrUpdates,
     onOpenChangelog,
@@ -2323,6 +2416,8 @@ export function renderSettingsModal(
         stackUpgradeLaunched: state?.stackUpgradeLaunched ?? null,
         stackUpdateRun: state?.stackUpdateRun ?? null,
         stackUpdateLogExpanded: state?.stackUpdateLogExpanded ?? null,
+        updateLogScroll: state?.updateLogScroll ?? null,
+        updateLogFollowEof: state?.updateLogFollowEof !== false,
         versionInventory: state?.versionInventory ?? null,
         profileActionNotice: state?.profileActionNotice ?? null,
         modalWidth: state?.width ?? 820,
@@ -2337,6 +2432,7 @@ export function renderSettingsModal(
         onRetryStackUpgrade,
         onOpenUpdateLog,
         onToggleUpdateLog,
+        onToggleUpdateLogFollowEof,
         onLaunchInstallProfile,
         onCheckHerdrUpdates,
         onOpenChangelog,

@@ -388,7 +388,7 @@ export function parseStackUpdateRunState(rawJson) {
     ? parsed.failedSteps.filter((s) => s && typeof s === "object" && typeof s.label === "string")
     : steps.filter((s) => s.status === "failed");
   const recentLogLines = Array.isArray(parsed.recentLogLines)
-    ? parsed.recentLogLines.filter((l) => typeof l === "string" && l.trim()).slice(-40)
+    ? parsed.recentLogLines.filter((l) => typeof l === "string" && l.trim()).slice(-200)
     : [];
   const packagesUpdated = Array.isArray(parsed.packagesUpdated)
     ? parsed.packagesUpdated.filter((p) => p && typeof p === "object" && typeof p.name === "string")
