@@ -3,6 +3,8 @@
  * `WhatsNewPage` (2-column editorial layout, version marks, module grouping, fixed kind badges).
  */
 
+import { compareCommitSha, extractMainShaFromVersion } from "./stack-updates-model.js";
+
 export const CHANGE_KIND_LABELS = {
   added: "Nuevo",
   changed: "Cambio",
@@ -190,9 +192,56 @@ export function formatShortDateEs(isoDate) {
   return `${Number(m[3])} ${months[monthIdx]} ${m[1]}`;
 }
 
-export function normalizeVersionTag(raw) {
+export function stripProductVersionPrefix(raw) {
   if (typeof raw !== "string") return "";
-  return raw.trim().replace(/^v/i, "");
+  return raw
+    .trim()
+    .replace(/^(?:gentle-shell|gentle-ai|engram|herdr-app|herdr|pi)\s+/i, "")
+    .trim();
+}
+
+export function normalizeVersionTag(raw) {
+  return stripProductVersionPrefix(raw).replace(/^v/i, "");
+}
+
+/**
+ * Parses a leading semver triple (`major.minor.patch`) plus optional prerelease suffix.
+ * Rejects non-semver prefixed tags (e.g. `pi-v0.8.0`) or bare commit SHAs.
+ */
+export function parseSemverCore(raw) {
+  const norm = normalizeVersionTag(raw);
+  if (!norm) return null;
+  const m = norm.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ?? "",
+  };
+}
+
+/**
+ * Compares two version strings (`a` vs `b`).
+ * Returns `1` if `a > b`, `-1` if `a < b`, `0` if equal or same core where a `main`/pseudo
+ * build is post-tag, and `null` if either string is not semver.
+ */
+export function compareSemver(a, b) {
+  const pa = parseSemverCore(a);
+  const pb = parseSemverCore(b);
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  if (pa.prerelease === pb.prerelease) return 0;
+  // In Gentle Shell / Gentle AI / Engram, `-main.<sha>` and Go pseudo-versions (`-0.<ts>-<sha>`)
+  // are post-release main-branch builds, so the matching base tag is never newer than them.
+  const isPostTagMain = (pre) => /^main\./i.test(pre) || /^0\.\d{14}-[0-9a-f]{7,}/i.test(pre);
+  if (!pa.prerelease && isPostTagMain(pb.prerelease)) return 0;
+  if (isPostTagMain(pa.prerelease) && !pb.prerelease) return 0;
+  if (!pa.prerelease) return 1;
+  if (!pb.prerelease) return -1;
+  return pa.prerelease > pb.prerelease ? 1 : -1;
 }
 
 /**
@@ -258,11 +307,13 @@ export function buildChangelogViewModel({
   productId = "thiscloud-mod",
   installedVersions = {},
   remoteByProduct = {},
+  stackUpdatesState = null,
   loading = false,
   error = null,
 } = {}) {
   const product = CHANGELOG_PRODUCTS.find((p) => p.id === productId) ?? CHANGELOG_PRODUCTS[0];
-  const runningVersion = installedVersions?.[product.id] ?? null;
+  const rawRunningVersion = installedVersions?.[product.id] ?? null;
+  const cleanRunningVersion = stripProductVersionPrefix(rawRunningVersion || "");
   let releases = [];
   let source = "bundled";
 
@@ -273,7 +324,7 @@ export function buildChangelogViewModel({
     source = "native";
     releases = [
       {
-        version: runningVersion || "instalada",
+        version: cleanRunningVersion || "instalada",
         date: "",
         dateLabel: "App nativa",
         title: "Novedades oficiales de Herdr Desktop",
@@ -296,16 +347,44 @@ export function buildChangelogViewModel({
     source = "github";
   }
 
-  const normalizedRunning = normalizeVersionTag(runningVersion || "");
+  // Consult stackUpdatesState (main-branch single source of truth) for stack components
+  let channelUpToDate = false;
+  let stackMainUpdateLabel = null;
+  if (stackUpdatesState && (product.id === "gentle-shell" || product.id === "gentle-ai" || product.id === "engram")) {
+    const localSha = product.id === "gentle-shell"
+      ? (stackUpdatesState.shellCommit ?? extractMainShaFromVersion(cleanRunningVersion))
+      : product.id === "gentle-ai"
+        ? (stackUpdatesState.gentleAiCommit ?? extractMainShaFromVersion(cleanRunningVersion))
+        : (stackUpdatesState.engramCommit ?? extractMainShaFromVersion(cleanRunningVersion));
+    const latestSha = product.id === "gentle-shell"
+      ? stackUpdatesState.latestShellSha
+      : product.id === "gentle-ai"
+        ? stackUpdatesState.latestGentleAiSha
+        : stackUpdatesState.latestEngramSha;
+    const comp = compareCommitSha(localSha, latestSha);
+    if (comp.status === "up_to_date") {
+      channelUpToDate = true;
+    } else if (comp.status === "update_available" && comp.latestShort) {
+      stackMainUpdateLabel = `main (${comp.latestShort})`;
+    }
+  }
+
+  const normalizedRunning = normalizeVersionTag(cleanRunningVersion);
+  const runningSemver = parseSemverCore(normalizedRunning);
   const annotated = releases.map((rel, idx) => {
     const normVer = normalizeVersionTag(rel.version || "");
+    const cmp = normalizedRunning && normVer ? compareSemver(normVer, normalizedRunning) : null;
     let mark = null;
-    if (normalizedRunning && normVer && (normVer === normalizedRunning || normalizedRunning.includes(normVer))) {
+    if (normalizedRunning && normVer && (normVer === normalizedRunning || cmp === 0)) {
       mark = "running";
     } else if (idx === 0 && product.id === "thiscloud-mod" && normVer.includes("next")) {
       mark = "running";
-    } else if (idx === 0 && normalizedRunning && normVer && normVer !== normalizedRunning && source === "github") {
-      mark = "newer";
+    } else if (idx === 0 && source === "github" && !channelUpToDate && normalizedRunning && normVer) {
+      if (cmp !== null) {
+        if (cmp > 0) mark = "newer";
+      } else if (!runningSemver && normVer !== normalizedRunning && !normalizedRunning.includes(normVer)) {
+        mark = "newer";
+      }
     }
     return {
       ...rel,
@@ -321,10 +400,15 @@ export function buildChangelogViewModel({
   });
 
   const newerEntry = annotated.find((r) => r.mark === "newer") ?? null;
+  const newerVersion = channelUpToDate
+    ? null
+    : (newerEntry?.version ?? stackMainUpdateLabel ?? null);
+
   return {
     product,
-    runningVersion: runningVersion || (product.id === "thiscloud-mod" ? "0.6.0-next" : "Sin detectar"),
-    newerVersion: newerEntry?.version ?? null,
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.0-next" : "Sin detectar"),
+    newerVersion,
+    channelUpToDate,
     releases: annotated,
     source,
     loading: Boolean(loading),

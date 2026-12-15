@@ -3683,3 +3683,113 @@ test("TMH-39: official third-party brand icons exist on disk, normalize cleanly,
   assert.match(integrationsCardSrc, /resolveBrandIcon\(item\.id\)/);
   assert.doesNotMatch(integrationsCardSrc, /🧠/, "Engram row must use official logo, not emoji");
 });
+
+test("TMH-40: changelog uses semver + stackUpdatesState consistency and resolves active main-channel gentle-ai binary", async () => {
+  const {
+    stripProductVersionPrefix,
+    compareSemver,
+    buildChangelogViewModel,
+  } = await import("../mods/thiscloud-gentle-panel/composer/changelog-model.js");
+  const { resolveActiveGentleAiBinary } = await import("./bootstrap.mjs");
+  const { resolveActiveGentleAiBinary: resolveUpdaterGentleAi } = await import("./herdr-stack-updater.mjs");
+
+  assert.equal(stripProductVersionPrefix("engram 3.7.3-main.b5356a1"), "3.7.3-main.b5356a1");
+  assert.equal(
+    stripProductVersionPrefix("gentle-ai 5.3.1-0.20261212221917-16285a75b005"),
+    "5.3.1-0.20261212221917-16285a75b005",
+  );
+  assert.equal(compareSemver("3.7.2", "3.7.3-main.b5356a1"), -1);
+  assert.equal(compareSemver("5.3.0", "5.3.1-0.20261212221917-16285a75b005"), -1);
+  assert.equal(compareSemver("5.3.0", "5.3.0-main.c8048b4213e9"), 0);
+  assert.equal(compareSemver("5.3.0", "5.1.0"), 1);
+
+  // Engram on 3.7.3-main must NEVER mark older release 3.7.2 as newer (with or without stackUpdatesState)
+  const engramVmNoState = buildChangelogViewModel({
+    productId: "engram",
+    installedVersions: { engram: "engram 3.7.3-main.b5356a1" },
+    remoteByProduct: {
+      engram: [{ version: "3.7.2", date: "2026-11-14", dateLabel: "14 nov 2026", title: "Engram v3.7.2", modules: [] }],
+    },
+  });
+  assert.equal(engramVmNoState.runningVersion, "3.7.3-main.b5356a1");
+  assert.equal(engramVmNoState.newerVersion, null);
+  assert.equal(engramVmNoState.releases[0].mark, null);
+
+  // Gentle AI up to date on main agrees 100% with Actualizaciones even if latest GitHub release is 5.3.0
+  const aiUpToDateVm = buildChangelogViewModel({
+    productId: "gentle-ai",
+    installedVersions: { "gentle-ai": "gentle-ai 5.3.1-0.20261212221917-16285a75b005" },
+    remoteByProduct: {
+      "gentle-ai": [{ version: "5.3.0", date: "2026-12-10", dateLabel: "10 dic 2026", title: "v5.3.0", modules: [] }],
+    },
+    stackUpdatesState: {
+      gentleAiCommit: "16285a75b0058a8adbd56e2a3d1b26292ead7a04",
+      latestGentleAiSha: "16285a75b0058a8adbd56e2a3d1b26292ead7a04",
+    },
+  });
+  assert.equal(aiUpToDateVm.runningVersion, "5.3.1-0.20261212221917-16285a75b005");
+  assert.equal(aiUpToDateVm.channelUpToDate, true);
+  assert.equal(aiUpToDateVm.newerVersion, null);
+  assert.equal(aiUpToDateVm.releases[0].mark, null);
+
+  // When main genuinely has a newer commit, Novedades surfaces the update consistently with Actualizaciones
+  const aiOutdatedVm = buildChangelogViewModel({
+    productId: "gentle-ai",
+    installedVersions: { "gentle-ai": "5.3.1-0.20261212221917-16285a75b005" },
+    remoteByProduct: {
+      "gentle-ai": [{ version: "5.3.0", date: "2026-12-10", dateLabel: "10 dic 2026", title: "v5.3.0", modules: [] }],
+    },
+    stackUpdatesState: {
+      gentleAiCommit: "16285a75b0058a8adbd56e2a3d1b26292ead7a04",
+      latestGentleAiSha: "9999999999999999999999999999999999999999",
+    },
+  });
+  assert.equal(aiOutdatedVm.channelUpToDate, false);
+  assert.equal(aiOutdatedVm.newerVersion, "main (999999999999)");
+
+  // Non-stack product (Pi) with real semver update still marks newer cleanly
+  const piNewerVm = buildChangelogViewModel({
+    productId: "pi",
+    installedVersions: { pi: "1.9.0" },
+    remoteByProduct: {
+      pi: [{ version: "1.10.0", date: "2026-12-12", dateLabel: "12 dic 2026", title: "Pi v1.10.0", modules: [] }],
+    },
+  });
+  assert.equal(piNewerVm.newerVersion, "1.10.0");
+  assert.equal(piNewerVm.releases[0].mark, "newer");
+
+  // Active main-channel gentle-ai binary resolution & path traversal guard
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "tmh40-home-"));
+  try {
+    const commit = "16285a75b0058a8adbd56e2a3d1b26292ead7a04";
+    const binDir = path.join(tmpHome, ".pi", "gentle-ai", "main", "gentle-ai", commit);
+    fs.mkdirSync(binDir, { recursive: true });
+    const binPath = path.join(binDir, "gentle-ai");
+    fs.writeFileSync(binPath, "#!/bin/sh\necho gentle-ai 5.3.1\n", { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(tmpHome, ".pi", "gentle-ai", "channel.json"),
+      JSON.stringify({ channel: "main", gentleAiCommit: commit }),
+    );
+    assert.equal(resolveActiveGentleAiBinary(tmpHome), binPath);
+    assert.equal(resolveUpdaterGentleAi(tmpHome), binPath);
+
+    // Malicious / non-hex commit falls back safely to PATH
+    fs.writeFileSync(
+      path.join(tmpHome, ".pi", "gentle-ai", "channel.json"),
+      JSON.stringify({ channel: "main", gentleAiCommit: "../../etc/passwd" }),
+    );
+    assert.equal(resolveActiveGentleAiBinary(tmpHome), "gentle-ai");
+    assert.equal(resolveUpdaterGentleAi(tmpHome), "gentle-ai");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+
+  // Wiring contract in main.js & settings-modal-view.js
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  const settingsSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(mainSrc, /\?\.local\?\.gentleAiVersion/, "main.js must read top-level stackUpdatesState.gentleAiVersion");
+  assert.match(settingsSrc, /stackUpdatesState:\s*state\?\.stackUpdatesState/);
+});

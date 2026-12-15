@@ -258,10 +258,28 @@ function extractErrorSnippet(stderr, stdout) {
     : picked;
 }
 
+export function resolveActiveGentleAiBinary(homeDir) {
+  try {
+    const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
+    if (fs.existsSync(channelPath)) {
+      const ch = JSON.parse(fs.readFileSync(channelPath, "utf8"));
+      const commit = typeof ch?.gentleAiCommit === "string" ? ch.gentleAiCommit.trim().toLowerCase() : "";
+      if (/^[0-9a-f]{40}$/.test(commit)) {
+        const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, "gentle-ai");
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  } catch {
+    // Fall back to gentle-ai on PATH.
+  }
+  return "gentle-ai";
+}
+
 async function probeInstalledVersions(execCmd, homeDir) {
+  const gentleAiBin = resolveActiveGentleAiBinary(homeDir);
   const [shellRes, aiRes, engramRes] = await Promise.all([
     execCmd("gentle-shell", ["--version", "--json"]),
-    execCmd("gentle-ai", ["--version"]),
+    execCmd(gentleAiBin, ["--version"]),
     execCmd("engram", ["--version"]),
   ]);
 
@@ -914,11 +932,14 @@ export async function runStackUpdate(
     }
 
     await runStep("gentle-ai-sync", async () => {
-      const whichAi = await execCmd("which", ["gentle-ai"]);
-      if (whichAi.code !== 0) {
-        return { ok: true, skipped: true, summary: "gentle-ai no encontrado en PATH" };
+      const gentleAiBin = resolveActiveGentleAiBinary(homeDir);
+      if (gentleAiBin === "gentle-ai") {
+        const whichAi = await execCmd("which", ["gentle-ai"]);
+        if (whichAi.code !== 0) {
+          return { ok: true, skipped: true, summary: "gentle-ai no encontrado en PATH" };
+        }
       }
-      const syncRes = await execCmd("gentle-ai", ["sync"], { onOutput: appendLog });
+      const syncRes = await execCmd(gentleAiBin, ["sync"], { onOutput: appendLog });
       if (syncRes.code !== 0) {
         return { ok: false, exitCode: syncRes.code, errorSnippet: extractErrorSnippet(syncRes.stderr, syncRes.stdout) };
       }

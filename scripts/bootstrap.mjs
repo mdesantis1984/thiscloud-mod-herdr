@@ -128,12 +128,30 @@ export function readInstalledModInfo(targetDir, repoRoot = REPO_ROOT) {
   };
 }
 
+export function resolveActiveGentleAiBinary(homeDir = os.homedir()) {
+  try {
+    const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
+    if (fs.existsSync(channelPath)) {
+      const ch = JSON.parse(fs.readFileSync(channelPath, "utf8"));
+      const commit = typeof ch?.gentleAiCommit === "string" ? ch.gentleAiCommit.trim().toLowerCase() : "";
+      if (/^[0-9a-f]{40}$/.test(commit)) {
+        const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, "gentle-ai");
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  } catch {
+    // Fall back to gentle-ai on PATH.
+  }
+  return "gentle-ai";
+}
+
 export function collectUnifiedVersionInventory(targetDir, repoRoot = REPO_ROOT) {
   const mod = readInstalledModInfo(targetDir, repoRoot);
   const herdr = probeCmd("herdr-app", ["--version"]);
   const pi = probeCmd("pi", ["--version"]);
   const gentleShell = probeCmd("gentle-shell", ["--version"]);
-  const gentleAi = probeCmd("gentle-ai", ["--version"]);
+  const gentleAiBin = resolveActiveGentleAiBinary();
+  const gentleAi = probeCmd(gentleAiBin, ["--version"]);
   const engram = probeCmd("engram", ["version"]);
   return {
     schema: "thiscloud.version-inventory/v1",

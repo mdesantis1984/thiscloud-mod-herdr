@@ -3102,19 +3102,29 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       try {
         const authStatus = await this.probeGithubAuthStatus(innerCx);
+        const channelRaw = await readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null);
+        const channelInfo = parseChannelStateJson(channelRaw);
+        const channelGentleAiBin = channelInfo.gentleAiCommit && /^[0-9a-f]{40}$/i.test(channelInfo.gentleAiCommit)
+          ? `${home()}/.pi/gentle-ai/main/gentle-ai/${channelInfo.gentleAiCommit}/gentle-ai`
+          : null;
+        const probeGentleAiVersion = async () => {
+          if (channelGentleAiBin) {
+            const mainRes = await exec(channelGentleAiBin, ["--version"], { timeout: 4000 }).catch(() => null);
+            if (mainRes?.code === 0 && mainRes.stdout) return mainRes;
+          }
+          return exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null);
+        };
         const [
           shellVerRes,
           gentleAiVerRes,
           engramVerRes,
-          channelRaw,
           latestShellSha,
           latestGentleAiSha,
           latestEngramSha,
         ] = await Promise.all([
           exec("gentle-shell", ["--version", "--json"], { timeout: 5000 }).catch(() => null),
-          exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null),
+          probeGentleAiVersion(),
           exec("engram", ["--version"], { timeout: 4000 }).catch(() => null),
-          readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null),
           fetchMainSha(STACK_UPDATE_REPOS.gentleShell, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.gentleAi, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.engram, authStatus),
@@ -3123,7 +3133,6 @@ export default class ThiscloudGentlePanel extends View {
         const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
         const gentleAiInfo = gentleAiVerRes?.code === 0 ? parseCliVersionLine(gentleAiVerRes.stdout, "gentle-ai") : null;
         const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
-        const channelInfo = parseChannelStateJson(channelRaw);
 
         const resolvedShellCommit = channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null;
         const resolvedGentleAiCommit = channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null;
@@ -8589,10 +8598,10 @@ export default class ThiscloudGentlePanel extends View {
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
             "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.0-next",
-            "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
-            "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
-            engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
-            pi: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.local?.piVersion ?? sm.versionInventory?.pi?.version ?? null,
+            "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
+            "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
+            engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
+            pi: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.piVersion ?? sm.versionInventory?.pi?.version ?? null,
             herdr: sm.herdrVersion ?? sm.versionInventory?.herdr?.version ?? null,
           },
           remoteChangelogs: sm.remoteChangelogs ?? {},
