@@ -68,6 +68,12 @@ import {
   normalizeRailSection,
   resolveRailSectionClick,
 } from "../mods/thiscloud-gentle-panel/rail/rail-model.js";
+import {
+  classifyViewerFile,
+  computeFittedImageSize,
+  formatSourceText,
+  nextImageZoomFactor,
+} from "../mods/thiscloud-gentle-panel/cards/file-viewer-model.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -1423,4 +1429,105 @@ test("sessions-model.js skips synthetic <hc>/reload prompts, guards live session
 
   assert.deepEqual(clampSessionsModalSize(300, 200), { width: 620, height: 420 });
   assert.deepEqual(computeResizedSessionsModalSize({ width: 820, height: 620 }, 80, 40, "se"), { width: 900, height: 660 });
+});
+
+test("file-viewer-model classifies images/svg/markdown/html/code, fits image aspect ratio, and formats JSON/XML/JS/Markdown/Python", () => {
+  // Classification & default view mode
+  const md = classifyViewerFile("docs/AGENTS.md");
+  assert.equal(md.kind, "markdown");
+  assert.equal(md.canPreview, true);
+  assert.equal(md.canEdit, true);
+  assert.equal(md.defaultMode, "preview");
+
+  const png = classifyViewerFile("assets/hero.PNG");
+  assert.equal(png.kind, "image");
+  assert.equal(png.canPreview, true);
+  assert.equal(png.canEdit, false);
+  assert.equal(png.defaultMode, "preview");
+
+  const svgFile = classifyViewerFile("icons/logo.svg");
+  assert.equal(svgFile.kind, "svg");
+  assert.equal(svgFile.canPreview, true);
+  assert.equal(svgFile.canEdit, true);
+  assert.equal(svgFile.defaultMode, "preview");
+
+  const html = classifyViewerFile("index.html");
+  assert.equal(html.kind, "html");
+  assert.equal(html.canPreview, true);
+  assert.equal(html.canEdit, true);
+  assert.equal(html.defaultMode, "raw");
+
+  const js = classifyViewerFile("src/app.ts");
+  assert.equal(js.kind, "code");
+  assert.equal(js.canPreview, false);
+  assert.equal(js.canEdit, true);
+  assert.equal(js.defaultMode, "raw");
+
+  // Aspect-ratio-accurate image fitting & zoom stepping
+  const fitLandscape = computeFittedImageSize({
+    imageWidth: 1600,
+    imageHeight: 800,
+    viewportWidth: 800,
+    viewportHeight: 600,
+    zoomMode: "fit",
+  });
+  assert.equal(fitLandscape.width, 800);
+  assert.equal(fitLandscape.height, 400);
+
+  const fitSmall = computeFittedImageSize({
+    imageWidth: 200,
+    imageHeight: 100,
+    viewportWidth: 800,
+    viewportHeight: 600,
+    zoomMode: "fit",
+  });
+  assert.equal(fitSmall.width, 200);
+  assert.equal(fitSmall.height, 100);
+
+  const scaled = computeFittedImageSize({
+    imageWidth: 400,
+    imageHeight: 200,
+    viewportWidth: 800,
+    viewportHeight: 600,
+    zoomMode: "custom",
+    zoomFactor: 1.5,
+  });
+  assert.equal(scaled.width, 600);
+  assert.equal(scaled.height, 300);
+
+  assert.equal(nextImageZoomFactor(1, "in"), 1.25);
+  assert.equal(nextImageZoomFactor(1, "out"), 0.75);
+
+  // JSON formatting & invalid JSON safety
+  const jsonOk = formatSourceText('{"b":1,"a":[2,3]}', "json", "cfg.json");
+  assert.equal(jsonOk.ok, true);
+  assert.equal(jsonOk.changed, true);
+  assert.equal(jsonOk.text, '{\n  "b": 1,\n  "a": [\n    2,\n    3\n  ]\n}\n');
+
+  const jsonBad = formatSourceText("{bad json", "json", "cfg.json");
+  assert.equal(jsonBad.ok, false);
+  assert.match(jsonBad.error, /JSON/i);
+
+  // Brace language indentation (JS/TS/CSS)
+  const jsFmt = formatSourceText("function hi() {\nconst x = '{not a brace}';\nif (x) {\nreturn x;\n}\n}", "javascript", "a.js");
+  assert.equal(jsFmt.ok, true);
+  assert.equal(
+    jsFmt.text,
+    "function hi() {\n  const x = '{not a brace}';\n  if (x) {\n    return x;\n  }\n}\n",
+  );
+
+  // XML / HTML / SVG indentation
+  const xmlFmt = formatSourceText("<root><item id=\"1\"><name>A</name></item></root>", "xml", "doc.xml");
+  assert.equal(xmlFmt.ok, true);
+  assert.equal(xmlFmt.text, "<root>\n  <item id=\"1\">\n    <name>A</name>\n  </item>\n</root>\n");
+
+  // Markdown normalization (heading spacing, blank line collapse, trailing spaces)
+  const mdFmt = formatSourceText("##Title   \r\n\r\n\r\n\r\nLine 1  \r\nLine 2   \r\n", "markdown", "README.md");
+  assert.equal(mdFmt.ok, true);
+  assert.equal(mdFmt.text, "## Title\n\nLine 1  \nLine 2\n");
+
+  // Python preserves semantic indentation while stripping trailing spaces & CRLF
+  const pyFmt = formatSourceText("def f():  \r\n    return 1   \r\n", "python", "a.py");
+  assert.equal(pyFmt.ok, true);
+  assert.equal(pyFmt.text, "def f():\n    return 1\n");
 });
