@@ -123,7 +123,7 @@ test("voice engines: FallbackTransport skips unavailable GPU and falls back when
 
   const ft = new FallbackTransport({
     candidates: ["whisper", "parakeet", "moonshine"],
-    bridge: "/tmp/bridge.py",
+    bridge: path.join(VOICE_DIR, "bridge.py"),
     kernel: "6.14.0-test",
     gpuReady: () => false,
     now: () => nowMs,
@@ -356,8 +356,8 @@ test("voice transport, pvrecorder-resolve, and telemetry contracts", async () =>
     const failures = [];
     const tr = new Transport({
       python: "python3",
-      bridge: "/tmp/bridge.py",
-      model: "/tmp/model",
+      bridge: path.join(VOICE_DIR, "bridge.py"),
+      model: path.join(tmp, "model"),
       engine: "parakeet",
       spawnChild: () => child,
       event: (m) => events.push(m),
