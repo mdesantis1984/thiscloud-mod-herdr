@@ -60,7 +60,7 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
-    version: "0.6.0-next",
+    version: "0.6.0",
     date: "2026-12-15",
     dateLabel: "15 dic 2026",
     title: "Pi puro, motor de voz integrado, temas live y menú rápido",
@@ -377,7 +377,7 @@ export function buildChangelogViewModel({
     let mark = null;
     if (normalizedRunning && normVer && (normVer === normalizedRunning || cmp === 0)) {
       mark = "running";
-    } else if (idx === 0 && product.id === "thiscloud-mod" && normVer.includes("next")) {
+    } else if (idx === 0 && product.id === "thiscloud-mod" && (!normalizedRunning || normVer.includes("next"))) {
       mark = "running";
     } else if (idx === 0 && source === "github" && !channelUpToDate && normalizedRunning && normVer) {
       if (cmp !== null) {
@@ -406,7 +406,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.0-next" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.0" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
