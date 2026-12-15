@@ -93,9 +93,11 @@ import {
 } from "./composer/composer-model.js";
 import {
   renderAttachMenuPopup,
+  renderQuickMenuPopup,
   renderComposerBar,
   renderPermissionsPopover,
 } from "./composer/composer-view.js";
+import { resolveComposerQuickMenuItem } from "./composer/quick-menu-model.js";
 import { MASCOT_ACTIVE_FRAME_INTERVAL_MS, resolveMascotState } from "./composer/mascot-model.js";
 import {
   DEFAULT_VOICE_WAVEFORM_STYLE,
@@ -641,6 +643,15 @@ export default class ThiscloudGentlePanel extends View {
       this.attachMenuPopover = {
         open: true,
         originId: attachMenuPopover.originId ?? null,
+      };
+      return;
+    }
+
+    const quickMenuPopover = props()?.quickMenuPopover ?? null;
+    if (quickMenuPopover) {
+      this.quickMenuPopover = {
+        open: true,
+        originId: quickMenuPopover.originId ?? null,
       };
       return;
     }
@@ -1821,6 +1832,63 @@ export default class ThiscloudGentlePanel extends View {
       at,
       props: { attachMenuPopover: { open: true, originId: this.composerOriginId } },
     });
+  }
+
+  handleComposerQuickMenuClick(event) {
+    if (this.composerAc?.open) this.closeComposerAutocomplete();
+    const width = 268;
+    const height = 248;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings()),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: { quickMenuPopover: { open: true, originId: this.composerOriginId } },
+    });
+  }
+
+  handleComposerPickQuickAction(actionId, cx) {
+    const item = resolveComposerQuickMenuItem(actionId);
+    if (!item) return;
+    const ctx = readFocusedContext();
+    const snapshot = this.resolveComposerSnapshot(ctx, cx);
+    if (item.action === "open-settings") {
+      this.handleComposerOpenSettingsModal(snapshot, ctx);
+      return;
+    }
+    if (item.action === "submit-command" && item.command) {
+      const cmd = item.command;
+      const targetTerminal = ctx?.terminal ?? null;
+      cx.spawn(async (innerCx) => {
+        let delivered = false;
+        if (snapshot) {
+          const res = await dispatchSubmitCommand(snapshot, cmd, writeTextFile);
+          if (res.ok && res.outboxPath) {
+            const receipt = await waitForActionResult(res.outboxPath, readTextFile, {
+              timeoutMs: 1200,
+              intervalMs: 60,
+              cx: innerCx,
+            });
+            if (receipt?.ok) delivered = true;
+          }
+        }
+        if (!delivered && targetTerminal) {
+          await hc(["send", targetTerminal, cmd]).catch(() => {});
+        }
+        this.scheduleRefresh(innerCx, true);
+      });
+    }
   }
 
   handleComposerCloseAttachMenu(cx) {
@@ -7101,6 +7169,29 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.quickMenuPopover) {
+      const qp = this.quickMenuPopover;
+      const doneColor = t.done ?? "#4ade80";
+      const warnColor = t.inProgress ?? "#e5c07b";
+      const dangerColor = t.blocked ?? "#e06c75";
+      return v_flex()
+        .size_full()
+        .justify_end()
+        .child(
+          renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, {
+            onPickAction: (actionId) => {
+              setShared(COMPOSER_POPUP_ACTION_KEY, {
+                t: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                originId: qp.originId ?? null,
+                type: "pick-quick-action",
+                actionId,
+              });
+              closeOverlay(props().overlay);
+            },
+          }),
+        );
+    }
+
     if (this.usageModal) {
       const um = this.usageModal;
       const subscription = buildUsageSubscriptionCards(um.activeSnapshot, um.snapshots, {
@@ -8097,6 +8188,8 @@ export default class ThiscloudGentlePanel extends View {
           this.handleComposerPickPermissionMode(popupAction.modeId, cx, { fromRender: true });
         } else if (popupAction.type === "pick-attach" && popupAction.kind) {
           this.handleComposerAttachPickKind(popupAction.kind, cx, { fromRender: true });
+        } else if (popupAction.type === "pick-quick-action" && popupAction.actionId) {
+          this.handleComposerPickQuickAction(popupAction.actionId, cx);
         } else if (popupAction.type === "plan-see-all") {
           const snapNow = this.resolveComposerSnapshot(readFocusedContext(), cx);
           this.handleComposerOpenUsageModal(snapNow);
@@ -8251,6 +8344,7 @@ export default class ThiscloudGentlePanel extends View {
         onOpenPlanLimits: (e, innerCx) => this.handleComposerPlanLimitsClick(snapshot, e, innerCx),
         onOpenEffort: (e) => this.handleComposerEffortClick(snapshot, e),
         onOpenModelPicker: (e) => this.handleComposerModelClick(snapshot, e),
+        onOpenQuickMenu: (e) => this.handleComposerQuickMenuClick(e),
         onOpenChanges: () => {
           const firstFile = snapshot?.changes?.files?.[0] ?? null;
           if (snapshot && firstFile) {

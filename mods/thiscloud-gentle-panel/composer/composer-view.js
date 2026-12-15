@@ -3,6 +3,7 @@ import { h_flex, v_flex, Popup, Textarea } from "gpui-base";
 import { resolveDoneColor } from "../cards/todos-model.js";
 import { renderAutocompletePopup } from "./autocomplete-view.js";
 import { ATTACH_MENU_OPTIONS } from "./attachments-model.js";
+import { COMPOSER_QUICK_MENU_ITEMS } from "./quick-menu-model.js";
 import { resolvePermissionModeVisual } from "./permissions-model.js";
 import { resolveProviderColor, splitQualifiedModel } from "./model-picker-model.js";
 import { DEFAULT_VOICE_WAVEFORM_STYLE } from "./voice-waveform-model.js";
@@ -397,6 +398,90 @@ function renderAttachmentPreviewStrip(
           .tooltip(`${item.label} · ${item.name} (${item.fromClipboard ? "portapapeles" : item.sourcePath})`)
           .child(previewTop)
           .child(footer);
+      }),
+    );
+}
+
+/**
+ * Renders the upward-anchored quick actions dropdown menu in the composer toolbar
+ * (Nueva sesión, Recargar, Configuración, Salir).
+ */
+export function renderQuickMenuPopup(t, doneColor, warnColor, dangerColor, { onPickAction }) {
+  const colorByTone = {
+    accent: t.accent ?? t.selected,
+    done: doneColor,
+    warn: warnColor,
+    danger: dangerColor,
+    muted: t.foreground,
+  };
+
+  return v_flex()
+    .id("thiscloud-composer-quick-menu")
+    .w_full()
+    .p(6)
+    .gap(2)
+    .rounded(12)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.popover ?? t.chrome ?? t.background)
+    .shadow_md()
+    .child(
+      div()
+        .px(8)
+        .py(3)
+        .text_size(10)
+        .font_semibold()
+        .text_color(t.dim)
+        .child("ACCIONES RÁPIDAS"),
+    )
+    .children(
+      COMPOSER_QUICK_MENU_ITEMS.map((item) => {
+        const iconColor = colorByTone[item.tone] ?? t.foreground;
+        const isDanger = item.tone === "danger";
+        return h_flex()
+          .id(`composer-quick-opt-${item.id}`)
+          .w_full()
+          .px(8)
+          .py(6)
+          .gap(9)
+          .items_center()
+          .rounded(8)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stopMouseDown)
+          .on_click((_e, cx) => onPickAction?.(item.id, cx))
+          .child(
+            div()
+              .size(26)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(7)
+              .bg(t.raised ?? t.background)
+              .text_color(iconColor)
+              .child(svg(item.icon).size(15)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(1)
+              .child(
+                div()
+                  .text_size(12)
+                  .font_medium()
+                  .text_color(isDanger ? dangerColor : t.foreground)
+                  .child(item.label),
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(9.5)
+                  .text_color(t.dim)
+                  .child(item.subtitle),
+              ),
+          );
       }),
     );
 }
@@ -803,6 +888,7 @@ export function renderComposerBar(
     onOpenPlanLimits,
     onOpenEffort,
     onOpenModelPicker,
+    onOpenQuickMenu,
     onOpenChanges,
     onPlusClick,
     onAttachClick,
@@ -1234,6 +1320,30 @@ export function renderComposerBar(
           ),
         )
         .child(div().flex_1().min_w(0))
+        // Upward quick-actions dropdown trigger (Nueva sesión, Recargar, Configuración, Salir)
+        .child(
+          h_flex()
+            .id("composer-quick-menu-btn")
+            .px(9)
+            .py(4)
+            .gap(5)
+            .flex_none()
+            .items_center()
+            .rounded(9)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.raised ?? t.hover)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).border_color(t.accent ?? t.border))
+            .tooltip("Acciones rápidas: Nueva sesión, Recargar, Configuración, Salir")
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              onOpenQuickMenu?.(e, cx);
+            })
+            .child(svg("mods/thiscloud-gentle-panel/icons/zap.svg").size(13).text_color(t.accent ?? t.foreground))
+            .child(div().text_size(11.5).font_medium().text_color(t.foreground).child("Acciones"))
+            .child(div().text_size(9.5).text_color(t.muted).child("▴")),
+        )
         // Right toolbar group: Context ring gauge + rounded Cost pill + circular Send/Stop button
         .child(
           div()

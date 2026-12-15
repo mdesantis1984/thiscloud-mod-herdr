@@ -3207,3 +3207,38 @@ test("TMH-33: bundled thiscloud-herdr-voice loads cleanly and resolveVoicePlugin
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-35 Unit 1: composer upward quick-actions menu defines Nueva sesión, Recargar, Configuración, Salir with valid icons and wiring", async () => {
+  const { getComposerQuickMenuItems, resolveComposerQuickMenuItem } = await import(
+    "../mods/thiscloud-gentle-panel/composer/quick-menu-model.js"
+  );
+  const items = getComposerQuickMenuItems();
+  assert.deepEqual(
+    items.map((i) => i.id),
+    ["new-session", "reload", "settings", "quit"],
+  );
+  for (const item of items) {
+    assert.equal(resolveComposerQuickMenuItem(item.id)?.label, item.label);
+    const iconFile = path.resolve(import.meta.dirname, "..", item.icon);
+    assert.equal(fs.existsSync(iconFile), true, `Missing icon ${item.icon}`);
+  }
+  assert.equal(resolveComposerQuickMenuItem("new-session").command, "/new");
+  assert.equal(resolveComposerQuickMenuItem("reload").command, "/reload");
+  assert.equal(resolveComposerQuickMenuItem("settings").action, "open-settings");
+  assert.equal(resolveComposerQuickMenuItem("quit").command, "/quit");
+  assert.equal(resolveComposerQuickMenuItem("unknown"), null);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /composer-quick-menu-btn/);
+  assert.match(viewSrc, /renderQuickMenuPopup/);
+  assert.match(mainSrc, /handleComposerQuickMenuClick/);
+  assert.match(mainSrc, /handleComposerPickQuickAction/);
+  assert.match(mainSrc, /quickMenuPopover/);
+});

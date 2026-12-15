@@ -1370,6 +1370,10 @@ export function buildVanillaDesktopFeedSnapshot(
       pid: process.pid,
       sessionFile,
     },
+    project: {
+      cwd,
+      name: path.basename(cwd) || cwd,
+    },
     model: modelObj
       ? {
           provider: modelObj.provider ?? null,
