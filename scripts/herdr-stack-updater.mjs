@@ -392,6 +392,96 @@ export function discoverExtraHomes(homeDir = os.homedir()) {
   return extra;
 }
 
+function expandHomePrefix(rawPath, homeDir) {
+  if (typeof rawPath !== "string") return "";
+  const trimmed = rawPath.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed) return "";
+  if (trimmed === "~") return homeDir;
+  if (trimmed.startsWith("~/")) return path.join(homeDir, trimmed.slice(2));
+  return trimmed.replace(/^\$HOME(?=\/|$)/, homeDir);
+}
+
+/**
+ * Builds an enriched environment for background stack updates launched from a
+ * GUI desktop process (like `herdr-app`) whose PATH often lacks interactive
+ * `.bashrc` toolchain exports such as `PNPM_HOME/bin`, `~/.local/bin`, or Go.
+ * Without `$PNPM_HOME/bin` in PATH, `pnpm list -g` exits 1 and causes
+ * `gentle-shell update` to fail with `ownership listing failed`.
+ */
+export function buildUpdaterEnv(baseEnv = process.env, homeDir = os.homedir(), fsImpl = fs) {
+  const env = { ...(baseEnv || {}) };
+  const sep = path.delimiter;
+  const currentEntries = String(env.PATH || "")
+    .split(sep)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const seen = new Set(currentEntries);
+
+  const dirExists = (dir) => {
+    if (!dir) return false;
+    try {
+      return fsImpl.existsSync(dir) && fsImpl.statSync(dir).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+
+  const xdgDataHome = env.XDG_DATA_HOME || path.join(homeDir, ".local", "share");
+  const xdgConfigHome = env.XDG_CONFIG_HOME || path.join(homeDir, ".config");
+  const defaultPnpmHome = path.join(xdgDataHome, "pnpm");
+  const candidates = [];
+
+  // Respect explicit `global-bin-dir` in pnpm user rc if present.
+  try {
+    const pnpmRcPath = path.join(xdgConfigHome, "pnpm", "rc");
+    if (fsImpl.existsSync(pnpmRcPath)) {
+      const rcText = fsImpl.readFileSync(pnpmRcPath, "utf8");
+      for (const line of rcText.split(/\r?\n/)) {
+        const m = /^\s*global-bin-dir\s*=\s*(.+?)\s*$/.exec(line);
+        if (m) {
+          const resolved = expandHomePrefix(m[1], homeDir);
+          if (resolved) candidates.push(resolved);
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable pnpm rc.
+  }
+
+  if (env.PNPM_HOME) {
+    candidates.push(path.join(env.PNPM_HOME, "bin"), env.PNPM_HOME);
+  }
+  if (dirExists(defaultPnpmHome)) {
+    if (!env.PNPM_HOME) {
+      env.PNPM_HOME = defaultPnpmHome;
+    }
+    candidates.push(path.join(defaultPnpmHome, "bin"), defaultPnpmHome);
+  }
+
+  candidates.push(
+    path.join(homeDir, "Library", "pnpm"),
+    path.join(homeDir, ".local", "bin"),
+    path.join(homeDir, ".npm-global", "bin"),
+    path.join(homeDir, ".volta", "bin"),
+    path.join(homeDir, ".bun", "bin"),
+    path.join(homeDir, "go", "bin"),
+    path.join(homeDir, ".cargo", "bin"),
+    "/usr/local/go/bin",
+  );
+
+  const extraEntries = [];
+  for (const dir of candidates) {
+    if (!dir || seen.has(dir) || !dirExists(dir)) continue;
+    seen.add(dir);
+    extraEntries.push(dir);
+  }
+
+  if (extraEntries.length > 0) {
+    env.PATH = [...currentEntries, ...extraEntries].join(sep);
+  }
+  return env;
+}
+
 /**
  * Executes a full structured stack update with atomic JSON progress tracking,
  * lockfile protection, real per-step error handling, and release notes capture.
@@ -408,7 +498,10 @@ export async function runStackUpdate(
   } = {},
   deps = {},
 ) {
-  const execCmd = deps.execCmd ?? defaultSpawnCommand;
+  const rawExecCmd = deps.execCmd ?? defaultSpawnCommand;
+  const updaterEnv = buildUpdaterEnv(deps.baseEnv ?? process.env, homeDir);
+  const execCmd = (cmd, args = [], opts = {}) =>
+    rawExecCmd(cmd, args, { ...opts, env: { ...updaterEnv, ...(opts.env || {}) } });
   const pidAliveFn = deps.isProcessAlive ?? isProcessAlive;
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const resolvedLogDir = logDir || path.join(homeDir, ".gentle-shell", "update-logs");
@@ -670,7 +763,7 @@ export async function runStackUpdate(
           const goRes = await execCmd(
             "go",
             ["build", "-trimpath", "-ldflags", `-s -w -X main.version=${ver}`, "-o", outBin, "./cmd/engram"],
-            { cwd: srcDir, env: { ...process.env, GOTOOLCHAIN: "auto" }, onOutput: appendLog },
+            { cwd: srcDir, env: { GOTOOLCHAIN: "auto" }, onOutput: appendLog },
           );
           if (goRes.code !== 0) {
             return { ok: false, exitCode: goRes.code, errorSnippet: extractErrorSnippet(goRes.stderr, goRes.stdout) };

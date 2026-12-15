@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   STACK_UPDATE_RUN_SCHEMA,
   buildPlannedSteps,
+  buildUpdaterEnv,
   checkActiveRunLock,
   computeRunProgressPercent,
   deriveFinalRunStatus,
@@ -346,6 +347,37 @@ test("runStackUpdate refuses concurrent run with exitCode 42 when active lock is
     assert.equal(res.code, "already_running");
     assert.equal(res.exitCode, 42);
     assert.equal(res.activePid, 424242);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildUpdaterEnv enriches stripped GUI PATH with PNPM_HOME/bin, pnpm rc global-bin-dir, and user toolchains", () => {
+  const dir = makeTempWorkspace("herdr-upd-env-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const pnpmHome = path.join(homeDir, ".local", "share", "pnpm");
+    const pnpmBin = path.join(pnpmHome, "bin");
+    const customPnpmBin = path.join(homeDir, "custom-pnpm-bin");
+    const goBin = path.join(homeDir, "go", "bin");
+    fs.mkdirSync(pnpmBin, { recursive: true });
+    fs.mkdirSync(customPnpmBin, { recursive: true });
+    fs.mkdirSync(goBin, { recursive: true });
+    fs.mkdirSync(path.join(homeDir, ".config", "pnpm"), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, ".config", "pnpm", "rc"),
+      "global-bin-dir=~/custom-pnpm-bin\n",
+    );
+
+    const enriched = buildUpdaterEnv({ PATH: "/usr/bin:/bin" }, homeDir);
+    const parts = enriched.PATH.split(path.delimiter);
+    assert.equal(enriched.PNPM_HOME, pnpmHome);
+    assert.equal(parts.includes(pnpmBin), true, "PATH must include ~/.local/share/pnpm/bin");
+    assert.equal(parts.includes(customPnpmBin), true, "PATH must include global-bin-dir from pnpm rc");
+    assert.equal(parts.includes(goBin), true, "PATH must include ~/go/bin");
+    // Must preserve original PATH entries first and avoid duplicates
+    assert.equal(parts[0], "/usr/bin");
+    assert.equal(new Set(parts).size, parts.length);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
