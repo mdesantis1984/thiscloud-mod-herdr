@@ -8,6 +8,7 @@ import {
   closeOverlay,
   exec,
   focused,
+  fonts,
   hc,
   home,
   layout,
@@ -99,10 +100,28 @@ import {
   DEFAULT_VOICE_WAVEFORM_STYLE,
   loadVoiceWaveformStyle,
   normalizeAudioBands,
+  normalizeVoiceWaveformStyle,
   saveVoiceWaveformStyle,
   smoothAudioBands,
   updateVoiceAgcPeak,
 } from "./composer/voice-waveform-model.js";
+import {
+  GENTLE_WINDOW_SIZES,
+  resolveGentleFontStack,
+} from "./ui/gentle-window-kit.js";
+import {
+  REVIEW_MODE_SHARED_KEY,
+  buildReviewModeCliArgs,
+  buildReviewModeViewModel,
+  parseReviewModeCliOutput,
+} from "./composer/review-mode-model.js";
+import { renderReviewModePopover } from "./composer/review-mode-view.js";
+import {
+  DEFAULT_SETTINGS_PAGE,
+  VOICE_WAVEFORM_SHARED_KEY,
+  buildGentleShellInfoRows,
+} from "./composer/settings-modal-model.js";
+import { renderSettingsModal } from "./composer/settings-modal-view.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
@@ -891,6 +910,59 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
 
+    const reviewModePopup = props()?.reviewModePopup ?? null;
+    if (reviewModePopup) {
+      this.gentleFonts = this.resolveHostFonts();
+      this.reviewModePopup = {
+        cwd: reviewModePopup.cwd ?? null,
+        state: reviewModePopup.initialState ?? null,
+        loading: !reviewModePopup.initialState,
+        busy: false,
+        error: null,
+        pendingConfirm: null,
+      };
+      if (!checking()) {
+        this.refreshReviewModePopup(cx);
+      }
+      return;
+    }
+
+    const settingsModal = props()?.settingsModal ?? null;
+    if (settingsModal) {
+      this.gentleFonts = this.resolveHostFonts();
+      const searchInputState = InputState.new({ placeholder: "Buscar un ajuste…" });
+      const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
+      this.settingsModal = {
+        agentDir: settingsModal.agentDir ?? `${home()}/.gentle-shell/agent`,
+        cwd: settingsModal.cwd ?? null,
+        snapshot: settingsModal.snapshot ?? null,
+        activePage: settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE,
+        expandedGroups: { general: true, appearance: true, agents: true, models: false },
+        searchQuery: "",
+        searchInputState,
+        voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
+        previewPhase: 1.4,
+        infoRows: [],
+        healthOk: true,
+        reviewState: settingsModal.initialReviewState ?? null,
+        reviewLoading: !settingsModal.initialReviewState,
+        reviewBusy: false,
+        reviewError: null,
+        reviewPendingConfirm: null,
+      };
+      searchInputState.on("change", (_e, innerCx) => {
+        const next = searchInputState.value() ?? "";
+        if (next !== this.settingsModal.searchQuery) {
+          this.settingsModal.searchQuery = next;
+          innerCx.notify();
+        }
+      });
+      if (!checking()) {
+        this.loadSettingsModalState(cx);
+      }
+      return;
+    }
+
     this.railMode = props()?.view === "rail";
     if (this.railMode) {
       this.snapshots = SHARED_FEED_CACHE.snapshots;
@@ -974,6 +1046,10 @@ export default class ThiscloudGentlePanel extends View {
       this.composerFilesLoading = false;
       this.voiceWaveformStyle = loadVoiceWaveformStyle();
       this.voiceWaveformWidth = 620;
+      this.reviewModeByCwd = new Map();
+      this.reviewModeLoadingCwds = new Set();
+      this.lastReviewModeSyncAtByCwd = new Map();
+      this.gentleFonts = this.resolveHostFonts();
       this.voice = {
         state: "idle",
         level: 0,
@@ -1717,6 +1793,209 @@ export default class ThiscloudGentlePanel extends View {
       } finally {
         innerCx.timer.after(1200, (tCx) => this.reloadUsageModalSnapshots(tCx));
       }
+    });
+  }
+
+  resolveHostFonts() {
+    try {
+      return resolveGentleFontStack(typeof fonts === "function" ? fonts() : []);
+    } catch {
+      return resolveGentleFontStack([]);
+    }
+  }
+
+  async queryGentleAiReviewMode(operation, { cwd = null, scope = null } = {}) {
+    const args = buildReviewModeCliArgs(operation, { cwd, scope });
+    const res = await exec("gentle-ai", args, {
+      ...(cwd ? { cwd } : {}),
+      timeout: 15_000,
+    });
+    const parsed = parseReviewModeCliOutput(res?.stdout ?? "");
+    if (!parsed) {
+      const errText = (res?.stderr || res?.stdout || "").trim().slice(0, 180);
+      throw new Error(errText || `gentle-ai review mode ${operation} falló (código ${res?.code ?? "?"})`);
+    }
+    return parsed;
+  }
+
+  ensureComposerReviewModeLoaded(cwd, cx, { force = false } = {}) {
+    if (checking() || !cx) return;
+    const key = cwd || "__global__";
+    const last = this.lastReviewModeSyncAtByCwd?.get(key) ?? 0;
+    if (!force && last > 0 && Date.now() - last < 12_000) return;
+    if (this.reviewModeLoadingCwds?.has(key)) return;
+    this.reviewModeLoadingCwds?.add(key);
+    cx.spawn(async (innerCx) => {
+      try {
+        const state = await this.queryGentleAiReviewMode("status", { cwd: cwd || null });
+        this.reviewModeByCwd?.set(key, state);
+        this.lastReviewModeSyncAtByCwd?.set(key, Date.now());
+        innerCx.notify();
+      } catch {
+        this.lastReviewModeSyncAtByCwd?.set(key, Date.now());
+      } finally {
+        this.reviewModeLoadingCwds?.delete(key);
+      }
+    });
+  }
+
+  resolveEffectiveReviewState(cwd) {
+    const key = cwd || "__global__";
+    const local = this.reviewModeByCwd?.get(key) ?? null;
+    const sharedEntry = shared(REVIEW_MODE_SHARED_KEY);
+    if (
+      sharedEntry
+      && sharedEntry.state
+      && (sharedEntry.cwd === (cwd || null) || sharedEntry.scope === "global")
+      && (!local || (sharedEntry.t ?? 0) >= (local.updatedAt ?? 0))
+    ) {
+      return sharedEntry.state;
+    }
+    return local;
+  }
+
+  handleComposerReviewModeClick(snapshot, ctx, event) {
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx?.cwd ?? null;
+    const initialState = this.resolveEffectiveReviewState(cwd);
+    const { width, height } = GENTLE_WINDOW_SIZES.reviewPopover;
+    const at = computeAnchoredPopupAt({
+      event,
+      width,
+      height,
+      zoom: readHerdrZoom(settings),
+      align: "right",
+      placement: "above",
+      gap: 10,
+    });
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "popup",
+      frame: "none",
+      width,
+      height,
+      at,
+      props: {
+        reviewModePopup: {
+          cwd,
+          initialState,
+        },
+      },
+    });
+  }
+
+  refreshReviewModePopup(cx) {
+    const rp = this.reviewModePopup;
+    if (!rp || checking()) return;
+    rp.loading = true;
+    rp.error = null;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const state = await this.queryGentleAiReviewMode("status", { cwd: rp.cwd });
+        rp.state = state;
+        rp.error = null;
+        setShared(REVIEW_MODE_SHARED_KEY, { cwd: rp.cwd, scope: "status", state, t: Date.now() });
+      } catch (err) {
+        rp.error = String(err?.message ?? err ?? "No se pudo consultar gentle-ai");
+      } finally {
+        rp.loading = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  applyReviewModeToggle(targetObj, scope, nextEnabled, cx) {
+    if (!targetObj || targetObj.busy || checking()) return;
+    targetObj.busy = true;
+    targetObj.error = null;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const op = nextEnabled ? "enable" : "disable";
+        const state = await this.queryGentleAiReviewMode(op, { cwd: targetObj.cwd, scope });
+        targetObj.state = state;
+        targetObj.pendingConfirm = null;
+        targetObj.error = null;
+        setShared(REVIEW_MODE_SHARED_KEY, { cwd: targetObj.cwd, scope, state, t: Date.now() });
+      } catch (err) {
+        targetObj.error = String(err?.message ?? err ?? "Error al actualizar modo de revisión");
+      } finally {
+        targetObj.busy = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleComposerOpenSettingsModal(snapshot, ctx = null, initialPage = DEFAULT_SETTINGS_PAGE) {
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(ctx ?? readFocusedContext(), null);
+    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const cwd = activeSnap?.project?.cwd ?? activeSnap?.identity?.realCwd ?? ctx?.cwd ?? readFocusedContext()?.cwd ?? null;
+    const { width, height } = GENTLE_WINDOW_SIZES.settings;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "dialog",
+      frame: "none",
+      width,
+      height,
+      props: {
+        settingsModal: {
+          agentDir,
+          cwd,
+          snapshot: activeSnap ?? null,
+          initialPage,
+          initialReviewState: this.resolveEffectiveReviewState(cwd),
+        },
+      },
+    });
+  }
+
+  loadSettingsModalState(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    sm.reviewLoading = true;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      const baseHome = sm.agentDir.replace(/\/agent\/?$/, "");
+      const configDir = `${baseHome}/gentle-ai`;
+      const launcherPath = `${home()}/.local/bin/gentle-shell`;
+      let modelsPresent = false;
+      let persona = "gentleman";
+      try {
+        const modelsRaw = await readTextFile(`${sm.agentDir}/models.json`).catch(() => null);
+        modelsPresent = Boolean(modelsRaw && modelsRaw.trim().startsWith("{"));
+      } catch {}
+      try {
+        const gentleCfgRaw = await readTextFile(`${configDir}/config.json`).catch(() => null);
+        if (gentleCfgRaw) {
+          const parsedCfg = JSON.parse(gentleCfgRaw);
+          if (typeof parsedCfg?.persona === "string" && parsedCfg.persona.trim()) {
+            persona = parsedCfg.persona.trim();
+          }
+        }
+      } catch {}
+      let reviewState = sm.reviewState;
+      try {
+        reviewState = await this.queryGentleAiReviewMode("status", { cwd: sm.cwd });
+        sm.reviewState = reviewState;
+        sm.reviewError = null;
+        setShared(REVIEW_MODE_SHARED_KEY, { cwd: sm.cwd, scope: "status", state: reviewState, t: Date.now() });
+      } catch (err) {
+        sm.reviewError = String(err?.message ?? err ?? "No se pudo leer modo de revisión");
+      } finally {
+        sm.reviewLoading = false;
+      }
+      const reviewVm = buildReviewModeViewModel(reviewState, { hasRepo: Boolean(sm.cwd) });
+      sm.infoRows = buildGentleShellInfoRows({
+        agentDir: sm.agentDir,
+        configDir,
+        launcherPath,
+        persona,
+        modelsPresent,
+        reviewSummary: reviewVm.chipLabel,
+        repoCwd: sm.cwd ?? "",
+      });
+      sm.healthOk = modelsPresent;
+      innerCx.notify();
     });
   }
 
@@ -6261,6 +6540,113 @@ export default class ThiscloudGentlePanel extends View {
         );
     }
 
+    if (this.reviewModePopup) {
+      const rp = this.reviewModePopup;
+      const vm = buildReviewModeViewModel(rp.state, {
+        hasRepo: Boolean(rp.cwd),
+        loading: rp.loading,
+        error: rp.error,
+      });
+      return renderReviewModePopover(vm, t, {
+        fonts: this.gentleFonts,
+        pendingConfirm: rp.pendingConfirm,
+        busy: rp.busy,
+        onRequestToggle: (scope, nextEnabled, blockedByGlobal, innerCx) => {
+          rp.pendingConfirm = { scope, nextEnabled, blockedByGlobal };
+          innerCx.notify();
+        },
+        onCancelConfirm: (innerCx) => {
+          rp.pendingConfirm = null;
+          innerCx.notify();
+        },
+        onConfirmToggle: (scope, nextEnabled, innerCx) => {
+          this.applyReviewModeToggle(rp, scope, nextEnabled, innerCx);
+        },
+      });
+    }
+
+    if (this.settingsModal) {
+      const sm = this.settingsModal;
+      const reviewVm = buildReviewModeViewModel(sm.reviewState, {
+        hasRepo: Boolean(sm.cwd),
+        loading: sm.reviewLoading,
+        error: sm.reviewError,
+      });
+      return renderSettingsModal(
+        {
+          activePage: sm.activePage,
+          expandedGroups: sm.expandedGroups,
+          searchQuery: sm.searchQuery,
+          searchInputState: sm.searchInputState,
+          voiceWaveformStyle: sm.voiceWaveformStyle,
+          previewPhase: sm.previewPhase,
+          infoRows: sm.infoRows,
+          healthOk: sm.healthOk,
+          reviewModeViewModel: reviewVm,
+          reviewPendingConfirm: sm.reviewPendingConfirm,
+          reviewBusy: sm.reviewBusy,
+        },
+        t,
+        {
+          fonts: this.gentleFonts,
+          onToggleGroup: (groupId, innerCx) => {
+            sm.expandedGroups[groupId] = sm.expandedGroups[groupId] === false;
+            innerCx.notify();
+          },
+          onSelectPage: (pageId, innerCx) => {
+            sm.activePage = pageId;
+            sm.reviewPendingConfirm = null;
+            innerCx.notify();
+          },
+          onRefresh: (_e, innerCx) => this.loadSettingsModalState(innerCx),
+          onClose: () => closeOverlay(props().overlay),
+          onSelectVoiceWaveformStyle: (styleId, innerCx) => {
+            const saved = saveVoiceWaveformStyle(styleId);
+            sm.voiceWaveformStyle = saved;
+            setShared(VOICE_WAVEFORM_SHARED_KEY, saved);
+            innerCx.notify();
+          },
+          onRequestReviewToggle: (scope, nextEnabled, blockedByGlobal, innerCx) => {
+            sm.reviewPendingConfirm = { scope, nextEnabled, blockedByGlobal };
+            innerCx.notify();
+          },
+          onCancelReviewConfirm: (innerCx) => {
+            sm.reviewPendingConfirm = null;
+            innerCx.notify();
+          },
+          onConfirmReviewToggle: (scope, nextEnabled, innerCx) => {
+            const proxy = {
+              cwd: sm.cwd,
+              get state() { return sm.reviewState; },
+              set state(v) { sm.reviewState = v; },
+              get busy() { return sm.reviewBusy; },
+              set busy(v) { sm.reviewBusy = v; },
+              get error() { return sm.reviewError; },
+              set error(v) { sm.reviewError = v; },
+              get pendingConfirm() { return sm.reviewPendingConfirm; },
+              set pendingConfirm(v) { sm.reviewPendingConfirm = v; },
+            };
+            this.applyReviewModeToggle(proxy, scope, nextEnabled, innerCx);
+          },
+          onOpenProfiles: () => {
+            const ov = props()?.overlay;
+            this.handleComposerOpenProfilesModal(sm.snapshot);
+            if (ov) closeOverlay(ov);
+          },
+          onOpenProviders: () => {
+            const ov = props()?.overlay;
+            this.handleComposerOpenProvidersModal(sm.snapshot);
+            if (ov) closeOverlay(ov);
+          },
+          onOpenUsage: () => {
+            const ov = props()?.overlay;
+            this.handleComposerOpenUsageModal(sm.snapshot);
+            if (ov) closeOverlay(ov);
+          },
+        },
+      );
+    }
+
     if (this.usagePopover) {
       const up = this.usagePopover;
       const usageModel = buildUsagePopoverModel(up.snapshot, { lastUsage: up.lastUsage });
@@ -6328,9 +6714,10 @@ export default class ThiscloudGentlePanel extends View {
       const railShared = shared(RAIL_STATE_SHARED_KEY);
       const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
       const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers);
+      const currentZoom = readHerdrZoom(settings());
 
       return renderActivityRail(
-        { activeSection, drawerOpen, badges },
+        { activeSection, drawerOpen, badges, zoom: currentZoom },
         t,
         {
           onToggleDrawer: () => {
@@ -6362,8 +6749,13 @@ export default class ThiscloudGentlePanel extends View {
               this.handleComposerOpenProvidersModal(snapshot);
             } else if (utilId === "usage") {
               this.handleComposerOpenUsageModal(snapshot);
+            } else if (utilId === "settings") {
+              this.handleComposerOpenSettingsModal(snapshot, ctx);
             }
           },
+          onZoomIn: () => run("app.zoom_in"),
+          onZoomOut: () => run("app.zoom_out"),
+          onZoomReset: () => run("app.zoom_reset"),
         },
       );
     }
@@ -6491,10 +6883,21 @@ export default class ThiscloudGentlePanel extends View {
         levelOverride: effectiveEffortLevel,
         thinkingShown: this.composerThinkingShown !== false,
       });
+      const activeRepoCwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx?.cwd ?? null;
+      this.ensureComposerReviewModeLoaded(activeRepoCwd, cx);
+      const reviewModeState = this.resolveEffectiveReviewState(activeRepoCwd);
+      const reviewModeModel = buildReviewModeViewModel(reviewModeState, {
+        hasRepo: Boolean(activeRepoCwd),
+        loading: !reviewModeState,
+      });
+      const sharedWaveStyle = shared(VOICE_WAVEFORM_SHARED_KEY);
+      const effectiveVoiceWaveStyle = sharedWaveStyle
+        ? normalizeVoiceWaveformStyle(sharedWaveStyle)
+        : (this.voiceWaveformStyle ?? DEFAULT_VOICE_WAVEFORM_STYLE);
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
-        voiceWaveformStyle: this.voiceWaveformStyle ?? DEFAULT_VOICE_WAVEFORM_STYLE,
+        voiceWaveformStyle: effectiveVoiceWaveStyle,
         voiceWaveformWidth: this.voiceWaveformWidth ?? 620,
         onVoiceWaveformWidthChange: (winWidth, innerCx) => {
           const zoom = readHerdrZoom(settings);
@@ -6510,6 +6913,7 @@ export default class ThiscloudGentlePanel extends View {
         attachMenuOpen: this.composerAttachMenuOpen,
         permissionsModel,
         permissionsMenuOpen: this.composerPermissionsMenuOpen,
+        reviewModeModel,
         effortModel,
         transcriptionBanner,
         textareaState: this.composerInput,
@@ -6557,6 +6961,7 @@ export default class ThiscloudGentlePanel extends View {
         onPermissionsClick: (e) => this.handleComposerPermissionsClick(snapshot, e),
         onPickPermissionMode: (modeId, cx) => this.handleComposerPickPermissionMode(modeId, cx),
         onClosePermissionsMenu: (cx) => this.handleComposerClosePermissionsMenu(cx),
+        onReviewModeClick: (e) => this.handleComposerReviewModeClick(snapshot, ctx, e),
         onRemoveAttachment: (uid, cx) => this.handleComposerRemoveAttachment(uid, cx),
         onTranscribeAttachment: (item, cx) => this.handleTranscribeAttachment(item, cx),
         onDismissTranscribe: (jobId, cx) => this.handleDismissTranscribeJob(jobId, cx),

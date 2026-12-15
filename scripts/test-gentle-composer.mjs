@@ -214,6 +214,21 @@ import {
   updateVoiceAgcPeak,
 } from "../mods/thiscloud-gentle-panel/composer/voice-waveform-model.js";
 import {
+  buildReviewConfirmationPrompt,
+  buildReviewModeCliArgs,
+  buildReviewModeViewModel,
+  parseReviewModeCliOutput,
+} from "../mods/thiscloud-gentle-panel/composer/review-mode-model.js";
+import {
+  DEFAULT_SETTINGS_PAGE,
+  SETTINGS_CATEGORIES,
+  VOICE_WAVEFORM_SHARED_KEY,
+  buildGentleShellInfoRows,
+  filterSettingsCategories,
+  findSettingsPageMeta,
+} from "../mods/thiscloud-gentle-panel/composer/settings-modal-model.js";
+import { RAIL_UTILITY_ACTIONS } from "../mods/thiscloud-gentle-panel/rail/rail-model.js";
+import {
   DEFAULT_VOICE_SLICE,
   buildIsolatedVoiceLaunch,
   mergeVoiceTranscript,
@@ -2492,4 +2507,124 @@ test("TMH-24 (S4): voice bridge emits 8-band FFT + untruncated live spokenText, 
   assert.match(viewSrc, /renderVoiceWaveformStrip\(voice,\s*t,\s*\{[\s\S]*?style:\s*voiceWaveformStyle/);
   // Bottom voice preview pill must NOT duplicate live streaming text during recording
   assert.match(viewSrc, /\.when\(voiceActive && \(voice\?\.state === "starting" \|\| Boolean\(voice\?\.stopping\)\)/);
+});
+
+test("TMH-25 (S1): Gentle GPUI window kit & typography configure IBM Plex Sans + Lilex and ship required SVGs", () => {
+  const layout = JSON.parse(
+    fs.readFileSync(new URL("../layouts/thiscloud-herdr.json", import.meta.url), "utf8"),
+  );
+  assert.equal(layout.ui_font, "IBM Plex Sans");
+
+  const kitSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/ui/gentle-window-kit.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(kitSrc, /"IBM Plex Sans"/);
+  assert.match(kitSrc, /"Lilex"/);
+  assert.match(kitSrc, /export function resolveGentleFontStack/);
+  assert.match(kitSrc, /export function renderGentleWindowShell/);
+  assert.match(kitSrc, /export function renderGentlePopoverShell/);
+  assert.match(kitSrc, /export function renderGentleSurfaceCard/);
+  assert.match(kitSrc, /export function renderGentleKeyValueRow/);
+  assert.match(kitSrc, /export function renderGentleActionRow/);
+
+  for (const icon of ["settings.svg", "x.svg", "chevron-down.svg", "chevron-right.svg"]) {
+    const abs = path.resolve(import.meta.dirname, "../mods/thiscloud-gentle-panel/icons", icon);
+    assert.equal(fs.existsSync(abs), true, `missing icon ${icon}`);
+  }
+});
+
+test("TMH-26 (S2): Review Mode CLI args, parser, any-off-wins precedence, confirmation copy, and eye button popover wiring", () => {
+  // Explicit --scope clone and --scope global are mandatory on mutations
+  assert.deepEqual(
+    buildReviewModeCliArgs("status", { cwd: "/repo" }),
+    ["review", "mode", "status", "--cwd", "/repo", "--json"],
+  );
+  assert.deepEqual(
+    buildReviewModeCliArgs("enable", { cwd: "/repo", scope: "clone" }),
+    ["review", "mode", "enable", "--cwd", "/repo", "--scope", "clone", "--json"],
+  );
+  assert.deepEqual(
+    buildReviewModeCliArgs("disable", { cwd: "/repo", scope: "global" }),
+    ["review", "mode", "disable", "--cwd", "/repo", "--scope", "global", "--json"],
+  );
+  assert.deepEqual(
+    buildReviewModeCliArgs("status", { cwd: null }),
+    ["review", "mode", "status", "--global-only", "--json"],
+  );
+
+  // Parse real gentle-ai.review-mode/v1 JSON
+  const parsedCloneOff = parseReviewModeCliOutput(
+    JSON.stringify({
+      schema: "gentle-ai.review-mode/v1",
+      operation: "status",
+      scope: "both",
+      status: { global: "", clone_local: "off", effective: "off", source: "clone_local" },
+    }),
+  );
+  assert.equal(parsedCloneOff.effective, "disabled");
+  assert.equal(parsedCloneOff.clone, "disabled");
+  assert.equal(parsedCloneOff.global, "unset");
+  assert.equal(parsedCloneOff.source, "clone");
+
+  const vmOff = buildReviewModeViewModel(parsedCloneOff, { hasRepo: true });
+  assert.equal(vmOff.enabled, false);
+  assert.equal(vmOff.eyebrow, "MODO DE REVISIÓN");
+  assert.equal(vmOff.summary, "Desactivada para este repositorio.");
+  assert.equal(vmOff.repoRow.actionLabel, "Activar");
+  assert.equal(vmOff.repoRow.nextEnabled, true);
+  assert.equal(vmOff.hint, "Gentle Shell te pide que confirmes antes de que cambie algo.");
+
+  // Global off wins over clone enable
+  const parsedGlobalOff = parseReviewModeCliOutput(
+    JSON.stringify({
+      status: { global: "off", clone_local: "off", effective: "off", source: "global" },
+    }),
+  );
+  const vmGlobalOff = buildReviewModeViewModel(parsedGlobalOff, { hasRepo: true });
+  assert.equal(vmGlobalOff.repoRow.blockedByGlobal, true);
+  assert.match(buildReviewConfirmationPrompt("clone", true, { blockedByGlobal: true }), /prioridad/);
+  assert.match(buildReviewConfirmationPrompt("global", false), /todos los repositorios/);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /onReviewModeClick\?\.\(e,\s*cx\)/);
+});
+
+test("TMH-27 (S3): Activity Rail gear button opens custom Configuración window with search, Gentle Shell info, and live voice waveform switcher", () => {
+  const gear = RAIL_UTILITY_ACTIONS.find((a) => a.id === "settings");
+  assert.ok(gear, "Activity Rail must expose bottom settings gear button");
+  assert.equal(gear.icon, "mods/thiscloud-gentle-panel/icons/settings.svg");
+
+  assert.ok(SETTINGS_CATEGORIES.length >= 4);
+  const voiceSearch = filterSettingsCategories("onda");
+  assert.equal(voiceSearch.length, 1);
+  assert.equal(voiceSearch[0].items[0].id, "appearance.voice-wave");
+
+  const meta = findSettingsPageMeta(DEFAULT_SETTINGS_PAGE);
+  assert.equal(meta.breadcrumb, "General / Gentle Shell");
+
+  const rows = buildGentleShellInfoRows({
+    agentDir: "/home/u/.gentle-shell/agent",
+    configDir: "/home/u/.gentle-shell/gentle-ai",
+    launcherPath: "/home/u/.local/bin/gentle-shell",
+    persona: "gentleman",
+    modelsPresent: true,
+    reviewSummary: "Revisión activada",
+    repoCwd: "/repo",
+  });
+  assert.ok(rows.some((r) => r.label === "Inicio" && r.value.includes("/home/u/.gentle-shell/agent")));
+  assert.ok(rows.some((r) => r.label === "Modelos" && /models\.json presente/.test(r.value)));
+
+  assert.equal(VOICE_WAVEFORM_SHARED_KEY, "thiscloud.composer.voiceWaveformStyle.v1");
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /utilId === "settings"/);
+  assert.match(mainSrc, /handleComposerOpenSettingsModal/);
+  assert.match(mainSrc, /setShared\(VOICE_WAVEFORM_SHARED_KEY,\s*saved\)/);
+  assert.match(mainSrc, /shared\(VOICE_WAVEFORM_SHARED_KEY\)/);
 });

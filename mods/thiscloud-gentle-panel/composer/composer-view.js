@@ -766,6 +766,7 @@ export function renderComposerBar(
     attachMenuOpen = false,
     permissionsModel = null,
     permissionsMenuOpen = false,
+    reviewModeModel = null,
     effortModel = null,
     transcriptionBanner = null,
     textareaState,
@@ -787,6 +788,7 @@ export function renderComposerBar(
     onPermissionsClick,
     onPickPermissionMode,
     onClosePermissionsMenu,
+    onReviewModeClick,
     onRemoveAttachment,
     onTranscribeAttachment,
     onDismissTranscribe,
@@ -1273,7 +1275,8 @@ export function renderComposerBar(
   // `± N` changes + review mode eye indicator + dynamic permission trigger (`PERMISOS`).
   const activePermId = permissionsModel?.currentId ?? model.permissionMode ?? "normal";
   const permVis = resolvePermissionModeVisual(activePermId, t);
-  const reviewOn = Boolean(model.reviewMode?.enabled);
+  const reviewOn = reviewModeModel ? Boolean(reviewModeModel.enabled) : Boolean(model.reviewMode?.enabled);
+  const reviewTooltip = reviewModeModel?.tooltip ?? model.reviewMode?.tooltip ?? "Modo de revisión (RDD) · Clic para configurar";
   const voiceWaveformStrip = voiceActive
     ? renderVoiceWaveformStrip(voice, t, {
       style: voiceWaveformStyle,
@@ -1317,8 +1320,14 @@ export function renderComposerBar(
         .items_center()
         .justify_center()
         .rounded(6)
-        .tooltip(model.reviewMode?.tooltip ?? "Modo revisión (RDD)")
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .tooltip(reviewTooltip)
         .text_color(reviewOn ? t.muted : (t.accent ?? warnColor))
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          onReviewModeClick?.(e, cx);
+        })
         .child(
           svg(
             reviewOn
