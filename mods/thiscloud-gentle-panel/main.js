@@ -2487,14 +2487,22 @@ export default class ThiscloudGentlePanel extends View {
         }
 
         // Auto-refresh full versions, GitHub state, release notes & Activity Rail badge when run finishes
+        const preLaunchRunId = shared("thiscloud.stackUpdates.preLaunchRunId.v1");
+        const isStalePreLaunch = (this.stackUpdateObservedRunningId === "__launching__"
+          || shared("thiscloud.stackUpdates.activeRunId.v1") === "__launching__")
+          && Boolean(preLaunchRunId)
+          && parsed.runId === preLaunchRunId;
+
         if (
           parsed.status !== "running"
           && parsed.runId
           && wasObservedRunning
+          && !isStalePreLaunch
           && shared(refreshedRunKey) !== parsed.runId
         ) {
           setShared(refreshedRunKey, parsed.runId);
           setShared("thiscloud.stackUpdates.activeRunId.v1", null);
+          setShared("thiscloud.stackUpdates.preLaunchRunId.v1", null);
           this.stackUpdateObservedRunningId = null;
           this.checkStackUpdates(innerCx, { force: true });
           if (this.settingsModal) {
@@ -2556,19 +2564,23 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       const logDir = `${home()}/.gentle-shell/update-logs`;
       const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
-      const notes = (shared(STACK_UPDATES_SHARED_KEY) ?? sm?.stackUpdatesState)?.releaseNotes ?? null;
+      const rawNotes = (shared(STACK_UPDATES_SHARED_KEY) ?? sm?.stackUpdatesState)?.releaseNotes ?? null;
+      const diffNotes = rawNotes && typeof rawNotes === "object"
+        ? Object.fromEntries(Object.entries(rawNotes).filter(([, v]) => v && v.isDiff && Array.isArray(v.commits) && v.commits.length > 0))
+        : null;
       let notesPath = "";
-      if (notes && typeof notes === "object") {
+      if (diffNotes && Object.keys(diffNotes).length > 0) {
         const candidate = `${logDir}/prefetched-notes-${Date.now()}.json`;
         try {
           await exec("mkdir", ["-p", logDir], { timeout: 3000 }).catch(() => null);
-          await writeTextFile(candidate, JSON.stringify(notes), null);
+          await writeTextFile(candidate, JSON.stringify(diffNotes), null);
           notesPath = candidate;
         } catch {
           notesPath = "";
         }
       }
 
+      setShared("thiscloud.stackUpdates.preLaunchRunId.v1", currentRun?.runId ?? null);
       this.stackUpdateObservedRunningId = "__launching__";
       setShared("thiscloud.stackUpdates.activeRunId.v1", "__launching__");
 

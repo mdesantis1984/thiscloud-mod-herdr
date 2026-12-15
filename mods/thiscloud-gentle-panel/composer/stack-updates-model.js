@@ -531,11 +531,13 @@ export function buildReleaseNotesViewModel(stackUpdatesState = null, runState = 
     // Prefer pending diff if an update is currently available; otherwise show last installed diff or recent commits
     const chosen = (pending && pending.isDiff && pending.commits?.length > 0)
       ? { ...pending, mode: "pending" }
-      : (installed && installed.commits?.length > 0)
+      : (installed && installed.isDiff && installed.commits?.length > 0)
         ? { ...installed, mode: "installed" }
         : (pending && pending.commits?.length > 0)
           ? { ...pending, mode: "recent" }
-          : null;
+          : (installed && installed.commits?.length > 0)
+            ? { ...installed, mode: "recent" }
+            : null;
     if (!chosen) continue;
 
     const rangeLabel = chosen.fromSha && chosen.toSha && chosen.fromSha !== chosen.toSha

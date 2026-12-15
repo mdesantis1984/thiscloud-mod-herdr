@@ -3056,6 +3056,14 @@ test("TMH-30 (T2): stack-updates-model parses live run progress, errors, GitHub 
   assert.equal(notesVm.sections[0].rangeLabel, "25e0b0df1f88 → 06493d3ba132");
   assert.equal(notesVm.packagesUpdated.length, 1);
 
+  // Unchanged component with isDiff:false stays "Últimos cambios", never "Instalado"
+  const recentOnlyVm = buildReleaseNotesViewModel(
+    { releaseNotes: {} },
+    { releaseNotes: { gentleAi: { ...compareNotes, isDiff: false, fromSha: null } } },
+  );
+  assert.equal(recentOnlyVm.sections[0].mode, "recent");
+  assert.equal(recentOnlyVm.sections[0].badgeLabel, "Últimos cambios");
+
   // T3 UI & controller wiring contracts
   const viewSrc = fs.readFileSync(
     new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
