@@ -366,7 +366,7 @@ function renderAuroraDoble(bands, t, { phase, recording, width = 620, height = 3
 export function renderVoiceWaveformStrip(
   voice,
   t,
-  { style = DEFAULT_VOICE_WAVEFORM_STYLE, width = 620, onWidthChange = null } = {},
+  { style = DEFAULT_VOICE_WAVEFORM_STYLE, width = 620, padLeft = 118, onWidthChange = null } = {},
 ) {
   const active = Boolean(voice && voice.state && voice.state !== "idle" && voice.state !== "error");
   if (!active) return null;
@@ -392,8 +392,8 @@ export function renderVoiceWaveformStrip(
     .flex_1()
     .min_w(0)
     .h(stripHeight)
-    .pl(118)
-    .pr(8)
+    .pl(padLeft)
+    .pr(padLeft > 0 ? 8 : 0)
     .items_end()
     .when(typeof onWidthChange === "function", (el) =>
       el.on_size_change((size, cx) => {
