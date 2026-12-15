@@ -5,6 +5,8 @@ import { renderAutocompletePopup } from "./autocomplete-view.js";
 import { ATTACH_MENU_OPTIONS } from "./attachments-model.js";
 import { resolvePermissionModeVisual } from "./permissions-model.js";
 import { resolveProviderColor, splitQualifiedModel } from "./model-picker-model.js";
+import { DEFAULT_VOICE_WAVEFORM_STYLE } from "./voice-waveform-model.js";
+import { renderVoiceWaveformStrip } from "./voice-waveform-view.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -130,7 +132,7 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick) {
     .items_center()
     .justify_center()
     .when(active, (el) =>
-      el.loop("top", { from: 0, to: -3.5, period: 1100, easing: "ease_in_out" }),
+      el.loop("top", { from: 0, to: -3.5, period: 1100, easing: "ease-in-out" }),
     )
     .child(
       mascot?.isImage !== false
@@ -755,6 +757,9 @@ export function renderComposerBar(
   {
     mascot,
     voice,
+    voiceWaveformStyle = DEFAULT_VOICE_WAVEFORM_STYLE,
+    voiceWaveformWidth = 620,
+    onVoiceWaveformWidthChange,
     autocomplete,
     autocompleteScroll = null,
     attachments = [],
@@ -1101,8 +1106,8 @@ export function renderComposerBar(
               .child(div().text_size(12.5).font_medium().text_color(planTone).child(model.planLimits.triggerLabel || model.planLimits.percentLabel)),
           );
         })
-        // Live Voice recording/transcribing status pill
-        .when(voiceActive, (el) =>
+        // Compact status pill ONLY while starting/stopping (never duplicates live text streaming in the input)
+        .when(voiceActive && (voice?.state === "starting" || Boolean(voice?.stopping)), (el) =>
           el.child(
             h_flex()
               .id("composer-voice-pill")
@@ -1122,7 +1127,7 @@ export function renderComposerBar(
                   .text_size(11.5)
                   .font_medium()
                   .text_color(t.foreground)
-                  .child(voice.preview || (voice.state === "recording" ? "Escuchando…" : "Preparando voz…")),
+                  .child(voice?.stopping ? "Finalizando…" : (voice?.preview || "Preparando micrófono…")),
               ),
           ),
         )
@@ -1269,15 +1274,24 @@ export function renderComposerBar(
   const activePermId = permissionsModel?.currentId ?? model.permissionMode ?? "normal";
   const permVis = resolvePermissionModeVisual(activePermId, t);
   const reviewOn = Boolean(model.reviewMode?.enabled);
+  const voiceWaveformStrip = voiceActive
+    ? renderVoiceWaveformStrip(voice, t, {
+      style: voiceWaveformStyle,
+      width: voiceWaveformWidth,
+      onWidthChange: onVoiceWaveformWidthChange,
+    })
+    : null;
   const topStatusStrip = h_flex()
     .id("composer-top-status-strip")
     .w_full()
-    .h(22)
+    .h(voiceActive ? 36 : 22)
     .flex_none()
     .pr(6)
     .gap(8)
     .justify_end()
-    .items_center()
+    .when(voiceActive, (el) => el.items_end().pb(1))
+    .when(!voiceActive, (el) => el.items_center())
+    .when(Boolean(voiceWaveformStrip), (el) => el.child(voiceWaveformStrip))
     .when(model.changesCount > 0, (el) =>
       el.child(
         h_flex()

@@ -191,11 +191,28 @@ import {
   shouldSubmitSlashOnEnter,
 } from "../mods/thiscloud-gentle-panel/composer/autocomplete-model.js";
 import {
+  accumulateVoiceStreamLines,
   isStatusVoicePreview,
   loadVoicePluginModules,
+  normalizeVoiceLevelPayload,
   resolveVoiceBridgeTranscript,
   resolveVoicePluginDir,
 } from "../scripts/herdr-voice-bridge.mjs";
+import {
+  DEFAULT_VOICE_WAVEFORM_STYLE,
+  VOICE_WAVEFORM_STYLES,
+  VOICE_WAVEFORM_STYLE_OPTIONS,
+  VOICE_WAVEFORM_STYLE_STORAGE_KEY,
+  buildWaveSamplePoints,
+  expandSpectrumBars,
+  loadVoiceWaveformStyle,
+  normalizeAudioBands,
+  normalizeVoiceWaveformStyle,
+  perceptualBandEnergy,
+  saveVoiceWaveformStyle,
+  smoothAudioBands,
+  updateVoiceAgcPeak,
+} from "../mods/thiscloud-gentle-panel/composer/voice-waveform-model.js";
 import {
   DEFAULT_VOICE_SLICE,
   buildIsolatedVoiceLaunch,
@@ -2090,7 +2107,7 @@ test("TMH-19 T3 (S3, S4): cursor moves to end on voice dictation/focus return an
   // Focus event moves cursor to end when returning focus
   assert.match(mainSrc, /composerInput\.on\("focus",[\s\S]*?moveComposerCursorToEnd\(\)/);
   // Voice dictation start and completion both place cursor at end
-  assert.match(mainSrc, /mergeVoiceTranscript\(existing,\s*parsed\.text\);[\s\S]*?focusComposerInputAtEnd\(/);
+  assert.match(mainSrc, /mergeVoiceTranscript\((?:existing|baseTextSnapshot),\s*parsed\.text\);[\s\S]*?focusComposerInputAtEnd\(/);
   // Attachment removal snapshots/preserves text and refocuses at end
   assert.match(
     mainSrc,
@@ -2384,4 +2401,95 @@ test("TMH-23 (S3): borderless mascot ships 12 fluid RGBA orchestrator frames + 6
   assert.doesNotMatch(mascotFn, /#201420/);
   assert.match(mascotFn, /buildAntennaElectricPath\(/);
   assert.match(mascotFn, /paint_path\(/);
+  // GPUI MotionEasing requires hyphenated values ("ease-in-out", never "ease_in_out")
+  assert.doesNotMatch(viewSrc, /easing:\s*["']ease_(?:in|out|in_out)["']/);
+  assert.match(mascotFn, /easing:\s*"ease-in-out"/);
+});
+
+test("TMH-24 (S4): voice bridge emits 8-band FFT + untruncated live spokenText, streams into input without duplication, and supports 3 configurable waveform styles with C (spectrum) default", () => {
+  const fft = normalizeVoiceLevelPayload([0.1, 0.25, 0.6, 0.85, 0.72, 0.48, 0.3, 0.15]);
+  assert.equal(fft.bands.length, 8);
+  assert.equal(fft.bands[3], 0.85);
+  assert.ok(fft.level > 0.6, `expected positive composite level, got ${fft.level}`);
+  const scalar = normalizeVoiceLevelPayload(0.5);
+  assert.equal(scalar.bands.length, 8);
+  assert.equal(scalar.level, 0.5);
+
+  const lines = new Map();
+  assert.equal(accumulateVoiceStreamLines(lines, { kind: "partial", line: 0, text: "hola" }), "hola");
+  assert.equal(accumulateVoiceStreamLines(lines, { kind: "final", line: 0, text: "hola mundo" }), "hola mundo");
+  const longLine = "palabra ".repeat(110).trim();
+  const full = accumulateVoiceStreamLines(lines, { kind: "partial", line: 1, text: longLine });
+  assert.ok(full.length > 700, `expected untruncated >700 chars, got ${full.length}`);
+  assert.equal(full.startsWith("hola mundo "), true);
+  assert.equal(accumulateVoiceStreamLines(lines, { kind: "stopped", line: 2, text: "ignored" }), null);
+
+  assert.equal(DEFAULT_VOICE_WAVEFORM_STYLE, "spectrum");
+  assert.deepEqual(VOICE_WAVEFORM_STYLES, ["spectrum", "ribbon", "aurora"]);
+  assert.equal(VOICE_WAVEFORM_STYLE_OPTIONS.length, 3);
+  assert.equal(normalizeVoiceWaveformStyle(null), "spectrum");
+  assert.equal(normalizeVoiceWaveformStyle("unknown"), "spectrum");
+  assert.equal(normalizeVoiceWaveformStyle("ribbon"), "ribbon");
+  assert.equal(normalizeVoiceWaveformStyle("AURORA"), "aurora");
+
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, v),
+  };
+  assert.equal(loadVoiceWaveformStyle(fakeStorage), "spectrum");
+  assert.equal(saveVoiceWaveformStyle("ribbon", fakeStorage), "ribbon");
+  assert.equal(mem.get(VOICE_WAVEFORM_STYLE_STORAGE_KEY), "ribbon");
+  assert.equal(loadVoiceWaveformStyle(fakeStorage), "ribbon");
+  assert.equal(saveVoiceWaveformStyle("aurora", fakeStorage), "aurora");
+  assert.equal(loadVoiceWaveformStyle(fakeStorage), "aurora");
+
+  // Realistic low-amplitude 16kHz speech FFT RMS (0.004..0.03) must map into vivid perceptual 0.25..0.95 range
+  assert.equal(perceptualBandEnergy(0.0005), 0);
+  assert.ok(perceptualBandEnergy(0.008) > 0.30, `expected speech RMS 0.008 > 0.30, got ${perceptualBandEnergy(0.008)}`);
+  assert.ok(perceptualBandEnergy(0.025) > 0.65, `expected speech RMS 0.025 > 0.65, got ${perceptualBandEnergy(0.025)}`);
+  const agc = updateVoiceAgcPeak(0.045, [0.004, 0.012, 0.022, 0.018, 0.010, 0.006, 0.004, 0.002]);
+  assert.ok(agc >= 0.025 && agc <= 0.05);
+
+  const smoothed = smoothAudioBands([0, 0, 0, 0, 0, 0, 0, 0], [0.004, 0.012, 0.028, 0.022, 0.015, 0.009, 0.006, 0.003], { agcPeak: agc });
+  assert.equal(smoothed.length, 8);
+  assert.ok(smoothed[2] > 0.45, `expected vivid perceptual speech bar > 0.45, got ${smoothed[2]}`);
+  const bars = expandSpectrumBars(smoothed, 56, 1.2, { recording: true });
+  assert.equal(bars.length, 56);
+  assert.ok(bars.every((v) => v >= 0 && v <= 1));
+  assert.ok(Math.max(...bars) > 0.5);
+
+  const ribbonPts = buildWaveSamplePoints(smoothed, { width: 620, height: 34, points: 46, phase: 0.9, bandBias: "balanced" });
+  const auroraBass = buildWaveSamplePoints(smoothed, { width: 620, height: 34, points: 44, phase: 0.9, bandBias: "bass" });
+  const auroraTreble = buildWaveSamplePoints(smoothed, { width: 620, height: 34, points: 44, phase: 0.9, phaseShift: 1.85, bandBias: "treble" });
+  assert.equal(ribbonPts.length, 46);
+  assert.equal(auroraBass.length, 44);
+  assert.equal(auroraTreble.length, 44);
+  assert.ok(ribbonPts.every((p) => p.y >= 2.5 && p.y <= 31.5));
+  assert.deepEqual(normalizeAudioBands(null, 0), [0, 0, 0, 0, 0, 0, 0, 0]);
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const waveViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/voice-waveform-view.js", import.meta.url),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /const baseTextSnapshot = this\.composerInput\?\.value\?\.\(\)/);
+  assert.match(mainSrc, /applyComposerVoiceStreamText\(v\.baseText,\s*spoken\)/);
+  assert.match(mainSrc, /mergeVoiceTranscript\(baseTextSnapshot,\s*parsed\.text\)/);
+  assert.match(mainSrc, /setVoiceWaveformStyle\(nextStyle/);
+  assert.match(waveViewSrc, /function appendRoundedPill/);
+  assert.match(waveViewSrc, /function renderSpectrumGlow/);
+  assert.match(waveViewSrc, /function renderNeonRibbon/);
+  assert.match(waveViewSrc, /function renderAuroraDoble/);
+  assert.match(waveViewSrc, /on_size_change\(/);
+  assert.match(viewSrc, /renderVoiceWaveformStrip\(voice,\s*t,\s*\{[\s\S]*?style:\s*voiceWaveformStyle/);
+  // Bottom voice preview pill must NOT duplicate live streaming text during recording
+  assert.match(viewSrc, /\.when\(voiceActive && \(voice\?\.state === "starting" \|\| Boolean\(voice\?\.stopping\)\)/);
 });
