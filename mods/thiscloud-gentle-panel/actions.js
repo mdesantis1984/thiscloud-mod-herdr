@@ -10,6 +10,17 @@ export const THISCLOUD_RELOAD_CREDENTIALS_SCHEMA = "thiscloud.reload-credentials
 export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 export const THISCLOUD_COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
 export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
+export const THISCLOUD_MCP_ACTION_SCHEMA = "thiscloud.mcp-action/v1";
+const ALLOWED_MCP_ACTION_KINDS = new Set([
+  "set_server",
+  "reset_server",
+  "reset_all",
+  "set_auto_enable_codemode",
+  "reconnect",
+  "login",
+  "logout",
+  "refresh",
+]);
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 const SAFE_ACTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -787,6 +798,73 @@ export async function dispatchThiscloudReloadCredentials(snapshot, writeTextFile
       id: action.id,
       path: targetPath,
       outboxPath: buildThiscloudOutboxPath(agentDir, sessionId, action.id),
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err ?? "write_failed") };
+  }
+}
+
+export function buildMcpInboxPath(agentDir, sessionId, actionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-mcp-inbox/${slug}/${actionId.trim()}.json`;
+}
+
+export function buildMcpOutboxPath(agentDir, sessionId, actionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-mcp-outbox/${slug}/${actionId.trim()}.json`;
+}
+
+export function buildThiscloudMcpAction(
+  sessionId,
+  kind,
+  args = {},
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof kind !== "string" || !ALLOWED_MCP_ACTION_KINDS.has(kind.trim())) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_MCP_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: kind.trim(),
+    args: args && typeof args === "object" && !Array.isArray(args) ? args : {},
+    createdAt: createdAtIso,
+  };
+}
+
+/**
+ * Dispatches an authenticated per-session MCP configuration or runtime action
+ * to `thiscloud-herdr-mcp.js`'s dedicated private session inbox.
+ */
+export async function dispatchThiscloudMcpAction(snapshot, kind, args, writeTextFile) {
+  const sessionId = snapshot?.identity?.sessionId;
+  const agentDir = snapshot?.identity?.agentDir;
+  if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
+    return { ok: false, reason: "missing_session_context" };
+  }
+  const action = buildThiscloudMcpAction(sessionId, kind, args);
+  if (!action) {
+    return { ok: false, reason: "invalid_action" };
+  }
+  const targetPath = buildMcpInboxPath(agentDir, sessionId, action.id);
+  if (!targetPath) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+    return {
+      ok: true,
+      id: action.id,
+      path: targetPath,
+      outboxPath: buildMcpOutboxPath(agentDir, sessionId, action.id),
     };
   } catch (err) {
     return { ok: false, reason: String(err ?? "write_failed") };
