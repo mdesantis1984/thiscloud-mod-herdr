@@ -1151,18 +1151,19 @@ export default class ThiscloudGentlePanel extends View {
       this.composerProgrammaticSet = false;
       this.composerPendingUpRecall = null;
       this.composerPreservedRemoval = null;
+      this.composerScrollTimer = null;
       this.composerLastRange = { start: 0, end: 0 };
       if (!checking() && !COMPOSER_ACTION_KEYS_BOUND && typeof cx?.bind_keys === "function") {
         try {
           cx.bind_keys([
-            { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput && Input" },
-            { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput && Input" },
-            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerInput && Input" },
-            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerInput && Input" },
+            { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput > Input" },
+            { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput > Input" },
+            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerAcOpen > Input" },
+            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerEscActive > Input" },
             { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput" },
             { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput" },
-            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerInput" },
-            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerInput" },
+            { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerAcOpen" },
+            { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerEscActive" },
           ]);
           COMPOSER_ACTION_KEYS_BOUND = true;
         } catch (err) {
@@ -3353,25 +3354,43 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  moveComposerCursorToEnd() {
+  moveComposerCursorToEnd(cx = null, expectedText = null) {
     if (!this.composerInput) return;
-    const text = this.composerInput.value?.() ?? this.composerText ?? "";
-    const end = text.length;
-    try {
-      this.composerInput.set_selected_range?.({ start: end, end });
-    } catch {
-      // Ignore unavailable textarea range.
+    const targetText = typeof expectedText === "string"
+      ? expectedText
+      : (this.composerInput.value?.() ?? this.composerText ?? "");
+    const end = targetText.length;
+    const applyEnd = (nudge = false) => {
+      if (!this.composerInput) return false;
+      const live = this.composerInput.value?.() ?? "";
+      if (live !== targetText) return false;
+      try {
+        if (nudge && end > 0) {
+          this.composerInput.set_selected_range?.({ start: end - 1, end: end - 1 });
+        }
+        this.composerInput.set_selected_range?.({ start: end, end });
+      } catch {
+        // Ignore unavailable textarea range.
+      }
+      this.composerLastRange = { start: end, end };
+      return true;
+    };
+    applyEnd(false);
+    if (cx?.timer?.after) {
+      this.composerScrollTimer?.cancel?.();
+      this.composerScrollTimer = cx.timer.after(24, (dCx) => {
+        this.composerScrollTimer = null;
+        if (applyEnd(true)) {
+          dCx?.notify?.();
+        }
+      });
     }
-    this.composerLastRange = { start: end, end };
   }
 
   focusComposerInputAtEnd(cx = null) {
     if (!this.composerInput) return;
     this.composerInput.focus?.();
-    this.moveComposerCursorToEnd();
-    cx?.timer?.after?.(15, () => {
-      if (this.composerFocused) this.moveComposerCursorToEnd();
-    });
+    this.moveComposerCursorToEnd(cx);
   }
 
   handleComposerRemoveAttachment(uid, cx) {
@@ -3469,9 +3488,7 @@ export default class ThiscloudGentlePanel extends View {
     const ac = this.composerAc;
     if (ac?.open && Array.isArray(ac.items) && ac.items.length > 0) {
       this.handleComposerAutocompleteKey("tab", cx);
-      return;
     }
-    cx?.propagate?.();
   }
 
   handleComposerEscapeKey(cx) {
@@ -3490,9 +3507,7 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (this.composerAc?.open) {
       this.handleComposerAutocompleteKey("escape", cx);
-      return;
     }
-    cx?.propagate?.();
   }
 
   handleComposerAutocompleteKey(key, cx) {
@@ -3547,7 +3562,7 @@ export default class ThiscloudGentlePanel extends View {
     return this.voiceWaveformStyle;
   }
 
-  applyComposerVoiceStreamText(baseText, spokenText) {
+  applyComposerVoiceStreamText(baseText, spokenText, cx = null) {
     if (!this.composerInput) return;
     const nextValue = mergeVoiceTranscript(baseText ?? "", spokenText ?? "");
     if (nextValue === (this.composerInput.value?.() ?? this.composerText ?? "")) return;
@@ -3558,7 +3573,7 @@ export default class ThiscloudGentlePanel extends View {
     } finally {
       this.composerProgrammaticSet = false;
     }
-    this.moveComposerCursorToEnd();
+    this.moveComposerCursorToEnd(cx, nextValue);
   }
 
   handleComposerVoiceCancel(cx) {
@@ -3585,6 +3600,7 @@ export default class ThiscloudGentlePanel extends View {
         this.composerProgrammaticSet = false;
       }
     }
+    this.composerInput?.set_rows?.(4);
     this.focusComposerInputAtEnd(cx);
     cx.notify();
     if (cancelFile) {
@@ -3648,6 +3664,7 @@ export default class ThiscloudGentlePanel extends View {
     v.stopFile = stopFile;
     v.cancelFile = cancelFile;
     v.resultFile = resultFile;
+    this.composerInput?.set_rows?.(3);
     this.focusComposerInputAtEnd(cx);
     cx.notify();
 
@@ -3675,7 +3692,7 @@ export default class ThiscloudGentlePanel extends View {
             const spoken = typeof parsed.spokenText === "string" ? parsed.spokenText.trim() : "";
             if (spoken && spoken !== v.lastStreamedText) {
               v.lastStreamedText = spoken;
-              this.applyComposerVoiceStreamText(v.baseText, spoken);
+              this.applyComposerVoiceStreamText(v.baseText, spoken, innerCx);
             }
             innerCx.notify();
           }
@@ -3755,6 +3772,8 @@ export default class ThiscloudGentlePanel extends View {
           v.stopFile = null;
           v.cancelFile = null;
           v.resultFile = null;
+          this.composerInput?.set_rows?.(4);
+          this.moveComposerCursorToEnd(innerCx);
           innerCx.notify();
         }
       }
@@ -3801,9 +3820,23 @@ export default class ThiscloudGentlePanel extends View {
     }
     const historyPath = buildThiscloudPromptHistoryPath(agentDir, sessionId);
     if (!historyPath) return;
-    const payload = `${serializeSessionPromptHistoryPayload(sessionId, hist.entries)}\n`;
+    const localEntries = hist.entries.slice();
     cx.spawn(async () => {
-      await writeTextFile(historyPath, payload, null).catch(() => {});
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const existingRaw = await readTextFile(historyPath).catch(() => null);
+        const existingPrompts = existingRaw ? parseSessionPromptHistoryPayload(existingRaw) : [];
+        const mergedHist = createPromptHistory(localEntries);
+        if (existingPrompts.length > 0) {
+          mergePromptHistory(mergedHist, existingPrompts);
+        }
+        const payload = `${serializeSessionPromptHistoryPayload(sessionId, mergedHist.entries)}\n`;
+        try {
+          await writeTextFile(historyPath, payload, existingRaw);
+          return;
+        } catch {
+          // Retry once on CAS conflict (e.g. concurrent TUI sync write).
+        }
+      }
     });
   }
 
@@ -3819,22 +3852,11 @@ export default class ThiscloudGentlePanel extends View {
     }
     const end = text.length;
     const browsingAfter = isBrowsingPromptHistory(hist);
-    try {
-      this.composerInput.set_selected_range?.({ start: end, end });
-    } catch {
-      // Ignore unavailable textarea range.
-    }
-    this.composerLastRange = { start: end, end };
+    this.moveComposerCursorToEnd(cx, text);
     this.composerHistoryCaretUntouched = browsingAfter;
-    cx?.timer?.after?.(15, () => {
-      if (this.composerInput && (this.composerInput.value?.() ?? "") === text) {
-        try {
-          this.composerInput.set_selected_range?.({ start: end, end });
-        } catch {
-          // Ignore unavailable textarea range.
-        }
-        this.composerLastRange = { start: end, end };
-        if (browsingAfter) this.composerHistoryCaretUntouched = true;
+    cx?.timer?.after?.(30, () => {
+      if (this.composerInput && (this.composerInput.value?.() ?? "") === text && browsingAfter) {
+        this.composerHistoryCaretUntouched = true;
       }
     });
     cx?.notify?.();
