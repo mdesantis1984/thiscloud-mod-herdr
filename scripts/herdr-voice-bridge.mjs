@@ -38,6 +38,46 @@ export function isStatusVoicePreview(text) {
   return VOICE_STATUS_PREVIEW_RE.test(trimmed);
 }
 
+/**
+ * Normalizes `PI Voice To Text`'s 8-band FFT array (`number[8]`, 0..1) or a legacy scalar
+ * level into `{ bands: number[8], level: number }` so Herdr's live audio waveform receives
+ * real bass/mid/treble frequency energies.
+ */
+export function normalizeVoiceLevelPayload(raw) {
+  const clamp = (n) => (typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0);
+  if (Array.isArray(raw) && raw.length > 0) {
+    const bands = [];
+    for (let i = 0; i < 8; i += 1) {
+      const idx = Math.min(raw.length - 1, Math.floor((i * raw.length) / 8));
+      // Keep 5 decimals: real 16kHz speech FFT RMS per band typically sits in 0.002..0.06.
+      bands.push(Number(clamp(raw[idx]).toFixed(5)));
+    }
+    const peak = Math.max(...bands);
+    const mean = bands.reduce((acc, v) => acc + v, 0) / bands.length;
+    const level = Number(Math.min(1, peak * 0.65 + mean * 0.35).toFixed(5));
+    return { bands, level };
+  }
+  const scalar = Number(clamp(raw).toFixed(5));
+  const weights = [0.65, 0.85, 1, 0.96, 0.88, 0.78, 0.64, 0.5];
+  const bands = weights.map((w) => Number(Math.min(1, scalar * w).toFixed(5)));
+  return { bands, level: scalar };
+}
+
+/**
+ * Accumulates untruncated live speech text from `partial`/`final` events emitted by the
+ * voice engine (`FallbackTransport`) so the composer input streams text live without the
+ * 600-character TUI footer cap.
+ */
+export function accumulateVoiceStreamLines(linesMap, msg) {
+  if (!linesMap || !msg || typeof msg !== "object") return null;
+  if (msg.kind !== "partial" && msg.kind !== "final") return null;
+  if (typeof msg.text !== "string") return null;
+  const key = msg.line !== undefined && msg.line !== null ? String(msg.line) : String(linesMap.size);
+  const clean = msg.text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
+  linesMap.set(key, clean);
+  return [...linesMap.values()].filter(Boolean).join(" ").trim();
+}
+
 export function resolveVoiceBridgeTranscript({ finalText = "", lastSpokenPreview = "", cancelled = false } = {}) {
   if (cancelled) return "";
   const cleanFinal = typeof finalText === "string" ? finalText.trim() : "";
@@ -98,6 +138,45 @@ function writeState(stateFile, payload) {
   writeJsonAtomic(stateFile, payload, 0o600);
 }
 
+function isHerdrVoiceBridgePid(pid) {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+  try {
+    const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    return cmdline.includes("herdr-voice-bridge.mjs");
+  } catch {
+    return false;
+  }
+}
+
+async function cancelOrphanHerdrVoiceBridge(activeFile) {
+  if (!activeFile) return;
+  let prev = null;
+  try {
+    prev = JSON.parse(fs.readFileSync(activeFile, "utf8"));
+  } catch {
+    return;
+  }
+  const pid = Number(prev?.pid);
+  if (!isHerdrVoiceBridgePid(pid)) {
+    try { fs.rmSync(activeFile, { force: true }); } catch {}
+    return;
+  }
+  if (typeof prev?.cancelFile === "string" && prev.cancelFile) {
+    try { fs.writeFileSync(prev.cancelFile, "cancel\n", { mode: 0o600 }); } catch {}
+  }
+  const deadline = Date.now() + 400;
+  while (Date.now() < deadline && isHerdrVoiceBridgePid(pid)) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  if (isHerdrVoiceBridgePid(pid)) {
+    try { process.kill(pid, "SIGTERM"); } catch {}
+    const killDeadline = Date.now() + 250;
+    while (Date.now() < killDeadline && isHerdrVoiceBridgePid(pid)) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+  }
+}
+
 function exitAfterStdout(payload, exitCode) {
   const line = `${JSON.stringify(payload)}\n`;
   let exited = false;
@@ -125,23 +204,41 @@ async function main() {
   const { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder } =
     loadVoicePluginModules(pluginDir);
 
+  const activeFile = opts.stateFile
+    ? path.join(path.dirname(opts.stateFile), "herdr-voice-active.json")
+    : null;
+  await cancelOrphanHerdrVoiceBridge(activeFile);
+  if (activeFile) {
+    writeJsonAtomic(
+      activeFile,
+      { pid: process.pid, cancelFile: opts.cancelFile ?? null, stopFile: opts.stopFile ?? null },
+      0o600,
+    );
+  }
+
   const { candidates } = enginePolicy();
   let settled = false;
   let finalText = "";
   let lastSpokenPreview = "";
+  let currentSpokenText = "";
+  const spokenLines = new Map();
   let finalError = null;
   let currentState = "starting";
   let currentLevel = 0;
+  let currentBands = [0, 0, 0, 0, 0, 0, 0, 0];
   let currentPreview = "Preparando micrófono…";
   let pollTimer = null;
   let stopSent = false;
   let cancelSent = false;
+  let lastLevelPublishAt = 0;
 
   const publish = () =>
     writeState(opts.stateFile, {
       state: currentState,
       level: currentLevel,
+      bands: currentBands,
       preview: currentPreview,
+      spokenText: currentSpokenText,
       engine: voice?.label ?? "Voice",
       error: finalError,
     });
@@ -150,7 +247,15 @@ async function main() {
   const voice = new FallbackTransport({
     candidates,
     bridge: path.join(pluginDir, "bridge.py"),
-    event: (m) => controller?.receive(m),
+    event: (m) => {
+      const streamed = accumulateVoiceStreamLines(spokenLines, m);
+      if (typeof streamed === "string" && streamed !== currentSpokenText) {
+        currentSpokenText = streamed;
+        if (streamed) lastSpokenPreview = streamed;
+        publish();
+      }
+      controller?.receive(m);
+    },
     failure: (m) => controller?.fail(m),
     notify: (text, next) => {
       currentPreview = next?.label ? `Preparando ${next.label}…` : String(text ?? "");
@@ -164,14 +269,25 @@ async function main() {
     if (pollTimer) clearInterval(pollTimer);
     currentState = "idle";
     currentLevel = 0;
+    currentBands = [0, 0, 0, 0, 0, 0, 0, 0];
     finalText = resolveVoiceBridgeTranscript({
       finalText: text,
-      lastSpokenPreview,
+      lastSpokenPreview: currentSpokenText || lastSpokenPreview,
       cancelled: cancelSent || !ok,
     });
+    currentSpokenText = "";
+    spokenLines.clear();
     finalError = error;
     const out = { ok, text: finalText, engine: voice.label, error: finalError };
-    writeState(opts.stateFile, { state: "idle", level: 0, preview: "", engine: voice.label, error });
+    writeState(opts.stateFile, {
+      state: "idle",
+      level: 0,
+      bands: currentBands,
+      preview: "",
+      spokenText: "",
+      engine: voice.label,
+      error,
+    });
     writeJsonAtomic(opts.resultFile, out, 0o600);
     try {
       await voice.close();
@@ -180,6 +296,14 @@ async function main() {
     }
     if (opts.stopFile) fs.rmSync(opts.stopFile, { force: true });
     if (opts.cancelFile) fs.rmSync(opts.cancelFile, { force: true });
+    if (activeFile) {
+      try {
+        const cur = JSON.parse(fs.readFileSync(activeFile, "utf8"));
+        if (cur?.pid === process.pid) fs.rmSync(activeFile, { force: true });
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
     exitAfterStdout(out, ok ? 0 : 1);
   };
 
@@ -211,8 +335,14 @@ async function main() {
       }
     },
     level: (lvl) => {
-      currentLevel = typeof lvl === "number" ? lvl : 0;
-      publish();
+      const normalized = normalizeVoiceLevelPayload(lvl);
+      currentLevel = normalized.level;
+      currentBands = normalized.bands;
+      const now = Date.now();
+      if (now - lastLevelPublishAt >= 45) {
+        lastLevelPublishAt = now;
+        publish();
+      }
     },
     preview: (text) => {
       currentPreview = typeof text === "string" ? text : "";

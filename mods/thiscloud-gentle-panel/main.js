@@ -95,6 +95,14 @@ import {
   renderPermissionsPopover,
 } from "./composer/composer-view.js";
 import { MASCOT_ACTIVE_FRAME_INTERVAL_MS, resolveMascotState } from "./composer/mascot-model.js";
+import {
+  DEFAULT_VOICE_WAVEFORM_STYLE,
+  loadVoiceWaveformStyle,
+  normalizeAudioBands,
+  saveVoiceWaveformStyle,
+  smoothAudioBands,
+  updateVoiceAgcPeak,
+} from "./composer/voice-waveform-model.js";
 import { renderContextPopover } from "./composer/context-popover-view.js";
 import { renderUsagePopover } from "./composer/usage-popover-view.js";
 import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
@@ -964,10 +972,17 @@ export default class ThiscloudGentlePanel extends View {
       this.composerFilesRoot = null;
       this.composerFilesList = [];
       this.composerFilesLoading = false;
+      this.voiceWaveformStyle = loadVoiceWaveformStyle();
+      this.voiceWaveformWidth = 620;
       this.voice = {
         state: "idle",
         level: 0,
+        bands: [0, 0, 0, 0, 0, 0, 0, 0],
+        agcPeak: 0.045,
+        phase: 0,
         preview: "",
+        baseText: "",
+        lastStreamedText: "",
         error: null,
         takeId: null,
         stopFile: null,
@@ -3125,15 +3140,50 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
+  setVoiceWaveformStyle(nextStyle, cx = null) {
+    this.voiceWaveformStyle = saveVoiceWaveformStyle(nextStyle);
+    cx?.notify?.();
+    return this.voiceWaveformStyle;
+  }
+
+  applyComposerVoiceStreamText(baseText, spokenText) {
+    if (!this.composerInput) return;
+    const nextValue = mergeVoiceTranscript(baseText ?? "", spokenText ?? "");
+    if (nextValue === (this.composerInput.value?.() ?? this.composerText ?? "")) return;
+    this.composerProgrammaticSet = true;
+    try {
+      this.composerText = nextValue;
+      this.composerInput.set_value(nextValue);
+    } finally {
+      this.composerProgrammaticSet = false;
+    }
+    this.moveComposerCursorToEnd();
+  }
+
   handleComposerVoiceCancel(cx) {
     const v = this.voice;
     if (!v || v.state === "idle") return;
     const cancelFile = v.cancelFile;
+    const baseText = typeof v.baseText === "string" ? v.baseText : null;
     this.stopVoiceStatePolling();
     v.state = "idle";
     v.stopping = false;
     v.preview = "";
     v.level = 0;
+    v.bands = [0, 0, 0, 0, 0, 0, 0, 0];
+    v.agcPeak = 0.045;
+    v.phase = 0;
+    v.lastStreamedText = "";
+    v.baseText = "";
+    if (baseText !== null && this.composerInput) {
+      this.composerProgrammaticSet = true;
+      try {
+        this.composerText = baseText;
+        this.composerInput.set_value(baseText);
+      } finally {
+        this.composerProgrammaticSet = false;
+      }
+    }
     this.focusComposerInputAtEnd(cx);
     cx.notify();
     if (cancelFile) {
@@ -3178,10 +3228,16 @@ export default class ThiscloudGentlePanel extends View {
     const resultFile = `${desktopDir}/herdr-voice-result-${takeId}.json`;
     const bridgeScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-voice-bridge.mjs`;
 
+    const baseTextSnapshot = this.composerInput?.value?.() ?? this.composerText ?? "";
     v.state = "starting";
     v.stopping = false;
     v.justCompletedAt = 0;
     v.level = 0;
+    v.bands = [0, 0, 0, 0, 0, 0, 0, 0];
+    v.agcPeak = 0.045;
+    v.phase = 0;
+    v.baseText = baseTextSnapshot;
+    v.lastStreamedText = "";
     v.preview = "Preparando micrófono…";
     v.error = null;
     v.errorTimer?.cancel?.();
@@ -3195,11 +3251,12 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
 
     this.stopVoiceStatePolling();
-    v.pollTimer = cx.timer.every(180, (pollCx) => {
+    v.pollTimer = cx.timer.every(40, (pollCx) => {
       if (v.takeId !== takeId || v.state === "idle") {
         this.stopVoiceStatePolling();
         return;
       }
+      v.phase = (v.phase + 0.34) % 1000;
       pollCx.spawn(async (innerCx) => {
         const raw = await readTextFile(stateFile).catch(() => null);
         if (!raw || v.takeId !== takeId) return;
@@ -3208,7 +3265,17 @@ export default class ThiscloudGentlePanel extends View {
           if (parsed && typeof parsed === "object") {
             if (typeof parsed.state === "string" && parsed.state !== "idle") v.state = parsed.state;
             if (typeof parsed.level === "number") v.level = parsed.level;
+            const rawBands = Array.isArray(parsed.bands)
+              ? parsed.bands
+              : normalizeAudioBands(null, typeof parsed.level === "number" ? parsed.level : 0);
+            v.agcPeak = updateVoiceAgcPeak(v.agcPeak, rawBands);
+            v.bands = smoothAudioBands(v.bands, rawBands, { agcPeak: v.agcPeak });
             if (typeof parsed.preview === "string" && parsed.preview) v.preview = parsed.preview;
+            const spoken = typeof parsed.spokenText === "string" ? parsed.spokenText.trim() : "";
+            if (spoken && spoken !== v.lastStreamedText) {
+              v.lastStreamedText = spoken;
+              this.applyComposerVoiceStreamText(v.baseText, spoken);
+            }
             innerCx.notify();
           }
         } catch {
@@ -3252,10 +3319,14 @@ export default class ThiscloudGentlePanel extends View {
         await exec("rm", ["-f", resultFile], { timeout: 2000 }).catch(() => {});
         const parsed = parseVoiceBridgeResult(res?.stdout, resultRaw);
         if (parsed.ok && parsed.text && this.composerInput) {
-          const existing = this.composerInput.value() || this.composerText || "";
-          const nextValue = mergeVoiceTranscript(existing, parsed.text);
-          this.composerText = nextValue;
-          this.composerInput.set_value(nextValue);
+          const nextValue = mergeVoiceTranscript(baseTextSnapshot, parsed.text);
+          this.composerProgrammaticSet = true;
+          try {
+            this.composerText = nextValue;
+            this.composerInput.set_value(nextValue);
+          } finally {
+            this.composerProgrammaticSet = false;
+          }
           v.error = null;
           v.justCompletedAt = Date.now();
           this.focusComposerInputAtEnd(innerCx);
@@ -3274,7 +3345,11 @@ export default class ThiscloudGentlePanel extends View {
           v.state = "idle";
           v.stopping = false;
           v.level = 0;
+          v.bands = [0, 0, 0, 0, 0, 0, 0, 0];
+          v.phase = 0;
           v.preview = "";
+          v.baseText = "";
+          v.lastStreamedText = "";
           v.takeId = null;
           v.stopFile = null;
           v.cancelFile = null;
@@ -6419,6 +6494,16 @@ export default class ThiscloudGentlePanel extends View {
       return renderComposerBar(model, t, {
         mascot,
         voice: this.voice,
+        voiceWaveformStyle: this.voiceWaveformStyle ?? DEFAULT_VOICE_WAVEFORM_STYLE,
+        voiceWaveformWidth: this.voiceWaveformWidth ?? 620,
+        onVoiceWaveformWidthChange: (winWidth, innerCx) => {
+          const zoom = readHerdrZoom(settings);
+          const innerW = Math.max(180, Math.round(winWidth / zoom) - 126);
+          if (Math.abs(innerW - (this.voiceWaveformWidth ?? 620)) >= 4) {
+            this.voiceWaveformWidth = innerW;
+            innerCx?.notify?.();
+          }
+        },
         autocomplete: this.composerAc,
         autocompleteScroll: this.composerAcScroll,
         attachments: this.composerAttachments,
