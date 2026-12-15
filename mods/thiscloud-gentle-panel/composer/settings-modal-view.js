@@ -2668,6 +2668,7 @@ function renderChangelogPage(
     installedVersions = {},
     remoteChangelogs = {},
     changelogMetaByProduct = {},
+    stackUpdatesState = null,
     changelogLoading = false,
     changelogError = null,
     githubAuth = null,
@@ -2688,6 +2689,7 @@ function renderChangelogPage(
     productId: changelogProductId,
     installedVersions,
     remoteByProduct: remoteChangelogs,
+    stackUpdatesState,
     loading: changelogLoading,
     error: changelogError,
   });
@@ -2789,7 +2791,9 @@ function renderChangelogPage(
                 .child(
                   vm.newerVersion
                     ? `Estás usando ${vm.product.label} ${vm.runningVersion}. La versión ${vm.newerVersion} ya está publicada.`
-                    : `Estás viendo ${vm.product.label} (${vm.runningVersion}).`,
+                    : vm.channelUpToDate
+                      ? `Estás usando ${vm.product.label} ${vm.runningVersion} (al día en main).`
+                      : `Estás viendo ${vm.product.label} (${vm.runningVersion}).`,
                 ),
             )
             .child(
@@ -3305,6 +3309,7 @@ export function renderSettingsModal(
         installedVersions: state?.installedVersions ?? {},
         remoteChangelogs: state?.remoteChangelogs ?? {},
         changelogMetaByProduct: state?.changelogMetaByProduct ?? {},
+        stackUpdatesState: state?.stackUpdatesState ?? null,
         changelogLoading: Boolean(state?.changelogLoading),
         changelogError: state?.changelogError ?? null,
         githubAuth: state?.githubAuth ?? null,
