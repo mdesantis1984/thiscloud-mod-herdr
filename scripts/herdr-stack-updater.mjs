@@ -130,7 +130,24 @@ export function checkActiveRunLock(stateFile, now = Date.now(), pidAliveFn = isP
 }
 
 export function buildPlannedSteps({ scope = "all", extraHomes = [] } = {}) {
-  const mode = scope === "gentle-shell" || scope === "engram" ? scope : "all";
+  const mode = scope === "gentle-shell" || scope === "engram" || scope === "thiscloud-mod" ? scope : "all";
+  if (mode === "thiscloud-mod") {
+    return [
+      { id: "mod-git-sync", label: "Thiscloud Mod: verificar y sincronizar repositorio", component: "thiscloud-mod" },
+      { id: "mod-install", label: "Thiscloud Mod: instalar layout, temas, mods y extensiones", component: "thiscloud-mod" },
+      { id: "mod-herdr-check", label: "Herdr: verificar carga limpia de mods", component: "herdr" },
+      { id: "finalize-versions", label: "Limpiar caché jiti y verificar versión del mod", component: "thiscloud-mod" },
+    ].map((s) => ({
+      ...s,
+      status: "pending",
+      startedAt: null,
+      endedAt: null,
+      durationMs: null,
+      exitCode: null,
+      summary: null,
+      errorSnippet: null,
+    }));
+  }
   const includeEngram = mode === "all" || mode === "engram";
   const includeShell = mode === "all" || mode === "gentle-shell";
   const steps = [];
@@ -511,6 +528,44 @@ export function buildUpdaterEnv(baseEnv = process.env, homeDir = os.homedir(), f
   return env;
 }
 
+async function probeThiscloudModVersion(execCmd, targetDir, repoRoot) {
+  let version = null;
+  let commit = null;
+  let resolvedRepo = repoRoot || null;
+  if (targetDir) {
+    try {
+      const manifestPath = path.join(targetDir, ".thiscloud-mod-herdr-manifest.json");
+      if (fs.existsSync(manifestPath)) {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        if (typeof manifest?.version === "string" && manifest.version.trim()) version = manifest.version.trim();
+        if (typeof manifest?.commit === "string" && manifest.commit.trim()) commit = manifest.commit.trim();
+        if (!resolvedRepo && typeof manifest?.repoRoot === "string" && manifest.repoRoot.trim()) {
+          resolvedRepo = manifest.repoRoot.trim();
+        }
+      }
+    } catch {
+      // Ignore unreadable manifest cleanly.
+    }
+  }
+  if (!version && resolvedRepo) {
+    try {
+      const pkgPath = path.join(resolvedRepo, "package.json");
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+        if (typeof pkg?.version === "string" && pkg.version.trim()) version = pkg.version.trim();
+      }
+    } catch {
+      // Ignore unreadable package.json cleanly.
+    }
+  }
+  if (!commit && resolvedRepo) {
+    const rev = await execCmd("git", ["-C", resolvedRepo, "rev-parse", "--short", "HEAD"]);
+    if (rev.code === 0 && rev.stdout.trim()) commit = rev.stdout.trim().split(/\r?\n/)[0];
+  }
+  const label = version ? `${version}${commit ? ` · ${commit}` : ""}` : commit || null;
+  return { version, commit, label, repoRoot: resolvedRepo };
+}
+
 /**
  * Executes a full structured stack update with atomic JSON progress tracking,
  * lockfile protection, real per-step error handling, and release notes capture.
@@ -524,6 +579,8 @@ export async function runStackUpdate(
     stateFile = null,
     extraHomes = null,
     prefetchedNotes = null,
+    repoRoot = null,
+    targetDir = null,
   } = {},
   deps = {},
 ) {
@@ -535,6 +592,9 @@ export async function runStackUpdate(
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const resolvedLogDir = logDir || path.join(homeDir, ".gentle-shell", "update-logs");
   const resolvedStateFile = stateFile || path.join(resolvedLogDir, "current-run.json");
+  const resolvedTargetDir = targetDir || updaterEnv.HERDR_APP_HOME || path.join(homeDir, ".config", "herdr-app");
+  const normalizedScope =
+    scope === "gentle-shell" || scope === "engram" || scope === "thiscloud-mod" ? scope : "all";
   fs.mkdirSync(resolvedLogDir, { recursive: true, mode: 0o700 });
 
   const lock = checkActiveRunLock(resolvedStateFile, Date.now(), pidAliveFn);
@@ -552,13 +612,13 @@ export async function runStackUpdate(
   const logPath = path.join(resolvedLogDir, `stack-update-${stamp}.log`);
   const runId = `upd_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
   const homes = Array.isArray(extraHomes) ? extraHomes : discoverExtraHomes(homeDir);
-  const steps = buildPlannedSteps({ scope, extraHomes: homes });
+  const steps = buildPlannedSteps({ scope: normalizedScope, extraHomes: homes });
 
   const state = {
     schema: STACK_UPDATE_RUN_SCHEMA,
     runId,
     pid: process.pid,
-    scope: scope === "gentle-shell" || scope === "engram" ? scope : "all",
+    scope: normalizedScope,
     status: "running",
     startedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -717,8 +777,109 @@ export async function runStackUpdate(
   };
 
   appendLog(`Log: ${logPath}\n`);
-  state.beforeVersions = await probeInstalledVersions(execCmd, homeDir);
+  let resolvedModRepo = repoRoot || null;
+  if (normalizedScope === "thiscloud-mod") {
+    const beforeMod = await probeThiscloudModVersion(execCmd, resolvedTargetDir, resolvedModRepo);
+    resolvedModRepo = beforeMod.repoRoot;
+    state.beforeVersions = {
+      thiscloudMod: beforeMod.label,
+      thiscloudModVersion: beforeMod.version,
+      thiscloudModCommit: beforeMod.commit,
+    };
+  } else {
+    state.beforeVersions = await probeInstalledVersions(execCmd, homeDir);
+  }
   flushState(true);
+
+  // --- THISCLOUD MOD STEPS ---
+  if (findStep("mod-git-sync")) {
+    await runStep("mod-git-sync", async () => {
+      if (!resolvedModRepo || !fs.existsSync(resolvedModRepo)) {
+        return {
+          ok: false,
+          exitCode: 1,
+          summary: "Repositorio local no encontrado",
+          errorSnippet: "No se encontró el repositorio local de Thiscloud Mod Herdr en el manifiesto.",
+        };
+      }
+      appendLog(`Repositorio local: ${resolvedModRepo}\n`);
+      if (!fs.existsSync(path.join(resolvedModRepo, ".git"))) {
+        appendLog("Sin carpeta .git; se instalará directamente desde la copia local.\n");
+        return { ok: true, skipped: true, summary: "Sin Git · instalando desde copia local" };
+      }
+      const inside = await execCmd("git", ["-C", resolvedModRepo, "rev-parse", "--is-inside-work-tree"]);
+      if (inside.code !== 0 || inside.stdout.trim() !== "true") {
+        appendLog("El directorio no es un worktree Git válido; se omite git pull.\n");
+        return { ok: true, skipped: true, summary: "No es worktree Git · copia local" };
+      }
+      const branchRes = await execCmd("git", ["-C", resolvedModRepo, "rev-parse", "--abbrev-ref", "HEAD"]);
+      const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
+      const upstreamRes = await execCmd("git", ["-C", resolvedModRepo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+      if (upstreamRes.code !== 0 || !upstreamRes.stdout.trim()) {
+        appendLog(`Rama actual «${branch}» sin rama de rastreo (upstream). Se omite git pull y se instala el estado local actual.\n`);
+        return { ok: true, skipped: true, summary: `Rama local ${branch} sin upstream · copia local` };
+      }
+      const upstream = upstreamRes.stdout.trim();
+      const dirtyRes = await execCmd("git", ["-C", resolvedModRepo, "status", "--porcelain"]);
+      if (dirtyRes.code === 0 && dirtyRes.stdout.trim()) {
+        appendLog(`Hay cambios locales sin commitear en «${branch}». Se omite git pull y se instala el estado local actual.\n`);
+        return { ok: true, skipped: true, summary: `Cambios locales en ${branch} · copia local` };
+      }
+      appendLog(`Sincronizando ${branch} desde ${upstream} (git pull --ff-only)…\n`);
+      const pullRes = await execCmd("git", ["-C", resolvedModRepo, "pull", "--ff-only"], { onOutput: appendLog });
+      if (pullRes.code !== 0) {
+        return {
+          ok: false,
+          exitCode: pullRes.code,
+          errorSnippet: extractErrorSnippet(pullRes.stderr, pullRes.stdout),
+        };
+      }
+      return { ok: true, summary: `Sincronizado (${branch} ← ${upstream})` };
+    });
+
+    const installRes = await runStep("mod-install", async () => {
+      if (!resolvedModRepo) {
+        return {
+          ok: false,
+          exitCode: 1,
+          errorSnippet: "No se pudo resolver el repositorio de Thiscloud Mod Herdr.",
+        };
+      }
+      const installScript = path.join(resolvedModRepo, "scripts", "install.mjs");
+      if (!fs.existsSync(installScript)) {
+        return {
+          ok: false,
+          exitCode: 1,
+          errorSnippet: `No se encontró scripts/install.mjs en ${resolvedModRepo}.`,
+        };
+      }
+      appendLog(`Instalando Thiscloud Mod en ${resolvedTargetDir}…\n`);
+      const res = await execCmd(process.execPath, [installScript, "--target", resolvedTargetDir], { onOutput: appendLog });
+      if (res.code !== 0) {
+        return { ok: false, exitCode: res.code, errorSnippet: extractErrorSnippet(res.stderr, res.stdout) };
+      }
+      return { ok: true, summary: "Layout, temas, mods y extensiones instalados" };
+    });
+
+    if (!installRes.ok) {
+      skipStep("mod-herdr-check", "Omitido: falló la instalación del mod");
+    } else {
+      await runStep("mod-herdr-check", async () => {
+        const panelDir = path.join(resolvedTargetDir, "mods", "thiscloud-gentle-panel");
+        const tabsDir = path.join(resolvedTargetDir, "mods", "thiscloud-tabs");
+        const checkEnv = { HERDR_APP_HOME: resolvedTargetDir };
+        const p1 = await execCmd("herdr-app", ["check", panelDir], { env: checkEnv, onOutput: appendLog });
+        if (p1.code !== 0) {
+          return { ok: false, exitCode: p1.code, errorSnippet: extractErrorSnippet(p1.stderr, p1.stdout) };
+        }
+        const p2 = await execCmd("herdr-app", ["check", tabsDir], { env: checkEnv, onOutput: appendLog });
+        if (p2.code !== 0) {
+          return { ok: false, exitCode: p2.code, errorSnippet: extractErrorSnippet(p2.stderr, p2.stdout) };
+        }
+        return { ok: true, summary: "thiscloud-gentle-panel y thiscloud-tabs validados" };
+      });
+    }
+  }
 
   // --- ENGRAM STEPS ---
   if (findStep("engram-backup")) {
@@ -954,6 +1115,17 @@ export async function runStackUpdate(
     } catch {
       // Non-fatal.
     }
+    if (normalizedScope === "thiscloud-mod") {
+      const afterMod = await probeThiscloudModVersion(execCmd, resolvedTargetDir, resolvedModRepo);
+      state.afterVersions = {
+        thiscloudMod: afterMod.label,
+        thiscloudModVersion: afterMod.version,
+        thiscloudModCommit: afterMod.commit,
+      };
+      const label = afterMod.label ? `Thiscloud Mod ${afterMod.label}` : "Thiscloud Mod verificado";
+      appendLog(`Versión final instalada: ${label}\n`);
+      return { ok: true, summary: label };
+    }
     state.afterVersions = await probeInstalledVersions(execCmd, homeDir);
 
     // Fetch exact release notes for any component whose commit changed (keeping pre-fetched notes as fallback)
@@ -1010,6 +1182,8 @@ function parseCliArgs(argv) {
     stateFile: null,
     logDir: null,
     notesFile: null,
+    repoRoot: null,
+    targetDir: null,
     extraHomes: [],
     hasExplicitHomes: false,
   };
@@ -1019,6 +1193,8 @@ function parseCliArgs(argv) {
     else if (arg === "--state-file") opts.stateFile = argv[++i] || null;
     else if (arg === "--log-dir") opts.logDir = argv[++i] || null;
     else if (arg === "--notes-file") opts.notesFile = argv[++i] || null;
+    else if (arg === "--repo-root") opts.repoRoot = argv[++i] || null;
+    else if (arg === "--target") opts.targetDir = argv[++i] || null;
     else if (arg === "--extra-home") {
       const val = argv[++i];
       if (val) {
@@ -1045,6 +1221,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     scope: cli.scope,
     stateFile: cli.stateFile,
     logDir: cli.logDir,
+    repoRoot: cli.repoRoot,
+    targetDir: cli.targetDir,
     extraHomes: cli.hasExplicitHomes ? cli.extraHomes : null,
     prefetchedNotes,
   });

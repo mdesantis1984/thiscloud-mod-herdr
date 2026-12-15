@@ -360,6 +360,23 @@ const FILES_MENU_HANDLERS = (globalThis[Symbol.for("thiscloud.filesMenuHandlers.
 const COMPOSER_POPUP_ACTION_KEY = "thiscloud.composer.popupAction.v1";
 const GITHUB_AUTH_SHARED_KEY = "thiscloud.githubAuthStatus.v1";
 const DISMISSED_STACK_RUN_STORAGE_KEY = "thiscloud.stackUpdates.dismissedRunId.v1";
+const SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY = "thiscloud.settingsModal.activePage.v1";
+
+function loadSettingsReloadPage() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  } catch {}
+  return null;
+}
+
+function saveSettingsReloadPage(pageId) {
+  if (checking()) return;
+  try {
+    if (pageId) localStorage.setItem(SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY, String(pageId));
+    else localStorage.removeItem(SETTINGS_HOT_RELOAD_PAGE_STORAGE_KEY);
+  } catch {}
+}
 
 function loadGithubApiCache() {
   try {
@@ -1282,11 +1299,14 @@ export default class ThiscloudGentlePanel extends View {
       const cachedUpdates = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       const currentSettings = settings() ?? {};
       const activeThemeId = shared(ACTIVE_THEME_SHARED_KEY) ?? currentSettings.theme ?? "rosefall-pink";
+      const restoredSettingsPage = loadSettingsReloadPage();
+      const resolvedSettingsPage = restoredSettingsPage ?? settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE;
+      saveSettingsReloadPage(resolvedSettingsPage);
       this.settingsModal = {
         agentDir: settingsModal.agentDir ?? `${home()}/.gentle-shell/agent`,
         cwd: settingsModal.cwd ?? null,
         snapshot: settingsModal.snapshot ?? null,
-        activePage: settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE,
+        activePage: resolvedSettingsPage,
         expandedGroups: { general: true, appearance: true, agents: true, models: false, integrations: true, updates: true },
         searchQuery: "",
         searchInputState,
@@ -1325,7 +1345,7 @@ export default class ThiscloudGentlePanel extends View {
         stackUpgradeLaunched: null,
         stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null,
         dismissedStackRunId: loadDismissedStackRunId(),
-        stackUpdateLogExpanded: null,
+        stackUpdateLogExpanded: restoredSettingsPage === "updates.herdr" || restoredSettingsPage === "updates.stack" ? true : null,
         updateLogScroll: ScrollHandle.new(),
         updateLogFollowEof: true,
         lastUpdateLogSig: "",
@@ -1376,7 +1396,7 @@ export default class ThiscloudGentlePanel extends View {
           const sm = this.settingsModal;
           if (!sm) return;
           const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
-          if (sm.activePage === "updates.stack" || activeRun?.status === "running") {
+          if (sm.activePage === "updates.stack" || sm.activePage === "updates.herdr" || activeRun?.status === "running") {
             this.pollStackUpdateRun(innerCx);
           }
         });
@@ -2458,6 +2478,7 @@ export default class ThiscloudGentlePanel extends View {
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(ctx ?? readFocusedContext(), null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     const cwd = activeSnap?.project?.cwd ?? activeSnap?.identity?.realCwd ?? ctx?.cwd ?? readFocusedContext()?.cwd ?? null;
+    saveSettingsReloadPage(null);
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "window",
@@ -2688,19 +2709,14 @@ export default class ThiscloudGentlePanel extends View {
   handleUpdateThiscloudMod(cx) {
     const sm = this.settingsModal;
     if (!sm || checking()) return;
-    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
-    const scriptPath = repoRoot
-      ? `${repoRoot}/scripts/bootstrap.mjs`
-      : `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
-    const activeProfile = sm.versionInventory?.gentleShell?.installed ? "gentle" : "pi";
-    const argv = ["node", scriptPath, "--profile", activeProfile, "--update-mod", "--target", appHome()];
-    if (repoRoot) argv.push("--repo-root", repoRoot);
-    run("tab.new", {
-      name: "Actualizar Thiscloud Mod",
-      argv,
+    const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot ?? null;
+    saveSettingsReloadPage("updates.herdr");
+    sm.profileActionNotice = null;
+    sm.stackUpdatesError = null;
+    this.launchStackUpgrade("thiscloud-mod", cx, {
+      repoRoot,
+      targetDir: appHome(),
     });
-    sm.profileActionNotice = "Pestaña «Actualizar Thiscloud Mod» abierta. Al finalizar, presioná Refrescar.";
-    cx.notify();
   }
 
   handleSetupVoiceOffline(cx) {
@@ -3277,6 +3293,7 @@ export default class ThiscloudGentlePanel extends View {
           this.stackUpdateObservedRunningId = null;
           this.checkStackUpdates(innerCx, { force: true });
           if (this.settingsModal) {
+            this.loadVersionInventory(innerCx);
             this.loadSettingsModalState(innerCx, { skipUpdateCheck: true });
           }
         }
@@ -3341,14 +3358,17 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  launchStackUpgrade(scope, cx) {
+  launchStackUpgrade(scope, cx, opts = {}) {
     if (checking()) return;
     const sm = this.settingsModal;
+    const isModScope = scope === "thiscloud-mod";
     const currentRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm?.stackUpdateRun ?? null;
     if (currentRun?.status === "running") {
       if (sm) {
         sm.stackUpgradePending = null;
-        sm.stackUpgradeLaunched = "Ya hay una actualización del stack en curso.";
+        sm.stackUpgradeLaunched = isModScope
+          ? "Ya hay una actualización en curso."
+          : "Ya hay una actualización del stack en curso.";
         cx.notify();
       }
       return;
@@ -3356,15 +3376,22 @@ export default class ThiscloudGentlePanel extends View {
 
     if (sm) {
       sm.stackUpgradePending = null;
+      sm.stackUpdatesError = null;
       sm.stackUpdateLogExpanded = true;
-      sm.stackUpgradeLaunched = "Iniciando actualización del stack en segundo plano…";
+      sm.stackUpgradeLaunched = isModScope
+        ? "Iniciando actualización de Thiscloud Mod en segundo plano…"
+        : "Iniciando actualización del stack en segundo plano…";
       cx.notify();
     }
 
     cx.spawn(async (innerCx) => {
       const logDir = `${home()}/.gentle-shell/update-logs`;
+      const repoRoot = isModScope ? (opts.repoRoot ?? sm?.versionInventory?.thiscloudMod?.repoRoot ?? null) : null;
+      const targetDir = isModScope ? (opts.targetDir ?? appHome()) : null;
       const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
-      const rawNotes = (shared(STACK_UPDATES_SHARED_KEY) ?? sm?.stackUpdatesState)?.releaseNotes ?? null;
+      const rawNotes = !isModScope
+        ? (shared(STACK_UPDATES_SHARED_KEY) ?? sm?.stackUpdatesState)?.releaseNotes ?? null
+        : null;
       const diffNotes = rawNotes && typeof rawNotes === "object"
         ? Object.fromEntries(Object.entries(rawNotes).filter(([, v]) => v && v.isDiff && Array.isArray(v.commits) && v.commits.length > 0))
         : null;
@@ -3384,12 +3411,12 @@ export default class ThiscloudGentlePanel extends View {
       this.stackUpdateObservedRunningId = "__launching__";
       setShared("thiscloud.stackUpdates.activeRunId.v1", "__launching__");
 
-      const launchCmd = notesPath
-        ? 'mkdir -p "$4" && nohup node "$1" --scope "$2" --notes-file "$3" </dev/null >/dev/null 2>&1 &'
-        : 'mkdir -p "$3" && nohup node "$1" --scope "$2" </dev/null >/dev/null 2>&1 &';
-      const launchArgs = notesPath
-        ? ["-c", launchCmd, "_", updaterScript, scope, notesPath, logDir]
-        : ["-c", launchCmd, "_", updaterScript, scope, logDir];
+      const runnerArgs = [updaterScript, "--scope", scope];
+      if (notesPath) runnerArgs.push("--notes-file", notesPath);
+      if (targetDir) runnerArgs.push("--target", targetDir);
+      if (repoRoot) runnerArgs.push("--repo-root", repoRoot);
+      const launchCmd = 'logdir="$1"; shift; mkdir -p "$logdir" && nohup node "$@" </dev/null >/dev/null 2>&1 &';
+      const launchArgs = ["-c", launchCmd, "_", logDir, ...runnerArgs];
 
       try {
         const res = await exec("sh", launchArgs, { timeout: 6000 });
@@ -8635,6 +8662,7 @@ export default class ThiscloudGentlePanel extends View {
               sm.updateLogScrollTimer?.cancel?.();
               sm.updateLogScroll?.release?.();
               sm.fontListScroll?.release?.();
+              saveSettingsReloadPage(null);
               this.settingsModal = null;
               closeOverlay(props().overlay);
             }
@@ -8649,6 +8677,7 @@ export default class ThiscloudGentlePanel extends View {
           },
           onSelectPage: (pageId, innerCx) => {
             sm.activePage = pageId;
+            saveSettingsReloadPage(pageId);
             sm.reviewPendingConfirm = null;
             sm.stackUpgradePending = null;
             if (pageId === "updates.stack") {
@@ -8658,7 +8687,12 @@ export default class ThiscloudGentlePanel extends View {
               if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
                 this.checkStackUpdates(innerCx, { force: true });
               }
-            } else if (pageId === "updates.herdr" || pageId === "integrations.install") {
+            } else if (pageId === "updates.herdr") {
+              this.pollStackUpdateRun(innerCx);
+              this.scrollSettingsUpdateLogToEof(innerCx);
+              this.loadVersionInventory(innerCx);
+              this.probeGithubAuthStatus(innerCx);
+            } else if (pageId === "integrations.install") {
               this.loadVersionInventory(innerCx);
               this.probeGithubAuthStatus(innerCx);
             } else if (pageId === "updates.changelog") {
@@ -8673,12 +8707,16 @@ export default class ThiscloudGentlePanel extends View {
             if (sm.activePage === "updates.stack") {
               this.pollStackUpdateRun(innerCx);
               this.checkStackUpdates(innerCx, { force: true });
+            } else if (sm.activePage === "updates.herdr") {
+              this.pollStackUpdateRun(innerCx);
+              this.loadVersionInventory(innerCx);
             }
           },
           onClose: () => {
             sm.updateLogScrollTimer?.cancel?.();
             sm.updateLogScroll?.release?.();
             sm.fontListScroll?.release?.();
+            saveSettingsReloadPage(null);
             this.settingsModal = null;
             closeOverlay(props().overlay);
           },
@@ -8754,6 +8792,7 @@ export default class ThiscloudGentlePanel extends View {
           onDismissUpdateRun: (innerCx) => this.handleDismissStackUpdateRun(innerCx),
           onOpenChangelog: (innerCx) => {
             sm.activePage = "updates.changelog";
+            saveSettingsReloadPage("updates.changelog");
             this.loadVersionInventory(innerCx);
             this.probeGithubAuthStatus(innerCx);
             this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
@@ -8767,6 +8806,7 @@ export default class ThiscloudGentlePanel extends View {
           onOpenHerdrWhatsNew: () => run("app.whats_new"),
           onGoToUpdates: (innerCx) => {
             sm.activePage = "updates.stack";
+            saveSettingsReloadPage("updates.stack");
             this.pollStackUpdateRun(innerCx);
             innerCx.notify();
           },
@@ -8780,7 +8820,13 @@ export default class ThiscloudGentlePanel extends View {
             innerCx.notify();
           },
           onConfirmStackUpgrade: (scope, innerCx) => this.launchStackUpgrade(scope, innerCx),
-          onRetryStackUpgrade: (scope, innerCx) => this.launchStackUpgrade(scope || "all", innerCx),
+          onRetryStackUpgrade: (scope, innerCx) => {
+            if (scope === "thiscloud-mod") {
+              this.handleUpdateThiscloudMod(innerCx);
+            } else {
+              this.launchStackUpgrade(scope || "all", innerCx);
+            }
+          },
           onOpenUpdateLog: (logPath) => this.openStackUpdateLog(logPath),
           onToggleUpdateLog: (innerCx) => {
             const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;

@@ -1978,9 +1978,10 @@ function renderStackUpdatesPage(
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
   const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
   const warnColor = t.working ?? t.ansi3 ?? "#e5c07b";
-  const isRunning = Boolean(runVm?.isRunning);
+  const isModRun = runVm?.scope === "thiscloud-mod";
+  const isRunning = Boolean(runVm?.isRunning && !isModRun);
   const showRunCard = Boolean(
-    runVm && (runVm.isRunning || !dismissedStackRunId || dismissedStackRunId !== runVm.runId),
+    runVm && !isModRun && (runVm.isRunning || !dismissedStackRunId || dismissedStackRunId !== runVm.runId),
   );
   const logExpanded = stackUpdateLogExpanded === null
     ? Boolean(runVm && (runVm.isRunning || runVm.hasErrors))
@@ -2302,20 +2303,84 @@ function renderStackUpdatesPage(
 }
 
 function renderHerdrAndModUpdatesPage(
-  { versionInventory = null, profileActionNotice = null },
+  {
+    versionInventory = null,
+    profileActionNotice = null,
+    stackUpdatesError = null,
+    stackUpgradeLaunched = null,
+    stackUpdateRun = null,
+    dismissedStackRunId = null,
+    stackUpdateLogExpanded = null,
+    updateLogScroll = null,
+    updateLogFollowEof = true,
+    modalWidth = 820,
+  },
   t,
   fonts,
-  { onCheckHerdrUpdates, onOpenHerdrWhatsNew, onUpdateThiscloudMod, onOpenChangelog },
+  {
+    onCheckHerdrUpdates,
+    onOpenHerdrWhatsNew,
+    onUpdateThiscloudMod,
+    onOpenChangelog,
+    onRetryStackUpgrade,
+    onOpenUpdateLog,
+    onToggleUpdateLog,
+    onToggleUpdateLogFollowEof,
+    onDismissUpdateRun,
+  },
 ) {
   const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+  const dangerColor = t.blocked ?? t.ansi1 ?? "#f87171";
   const modInfo = versionInventory?.thiscloudMod ?? null;
   const herdrInfo = versionInventory?.herdr ?? null;
+  const rawRunVm = buildStackUpdateRunViewModel(stackUpdateRun);
+  const modRunVm = rawRunVm?.scope === "thiscloud-mod" ? rawRunVm : null;
+  const isModRunning = Boolean(modRunVm?.isRunning);
+  const anyUpdateRunning = Boolean(rawRunVm?.isRunning);
+  const showModRunCard = Boolean(
+    modRunVm && (modRunVm.isRunning || !dismissedStackRunId || dismissedStackRunId !== modRunVm.runId),
+  );
+  const logExpanded = stackUpdateLogExpanded === null
+    ? Boolean(modRunVm && (modRunVm.isRunning || modRunVm.hasErrors))
+    : Boolean(stackUpdateLogExpanded);
 
   return v_flex()
     .id("settings-updates-herdr-page")
     .w_full()
     .gap(14)
-    .when(Boolean(profileActionNotice), (col) =>
+    .when(Boolean(stackUpdatesError), (col) =>
+      col.child(
+        div()
+          .id("settings-herdr-error-banner")
+          .w_full()
+          .px(14)
+          .py(10)
+          .rounded(10)
+          .border(1)
+          .border_color(dangerColor)
+          .bg(t.surface ?? t.chrome)
+          .text_size(12)
+          .text_color(dangerColor)
+          .child(stackUpdatesError),
+      ),
+    )
+    .when(Boolean(stackUpgradeLaunched) && !isModRunning, (col) =>
+      col.child(
+        div()
+          .id("settings-herdr-launched-banner")
+          .w_full()
+          .px(14)
+          .py(10)
+          .rounded(10)
+          .border(1)
+          .border_color(doneColor)
+          .bg(t.surface ?? t.chrome)
+          .text_size(12)
+          .text_color(doneColor)
+          .child(stackUpgradeLaunched),
+      ),
+    )
+    .when(Boolean(profileActionNotice) && !stackUpgradeLaunched && !showModRunCard, (col) =>
       col.child(
         div()
           .id("settings-herdr-notice-banner")
@@ -2329,6 +2394,17 @@ function renderHerdrAndModUpdatesPage(
           .text_size(12)
           .text_color(doneColor)
           .child(profileActionNotice),
+      ),
+    )
+    .when(showModRunCard, (col) =>
+      col.child(
+        renderStackUpdateProgressCard(
+          modRunVm,
+          { logExpanded, updateLogScroll, updateLogFollowEof, modalWidth },
+          t,
+          fonts,
+          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
+        ),
       ),
     )
     .child(
@@ -2434,9 +2510,10 @@ function renderHerdrAndModUpdatesPage(
                 renderGentlePillButton(
                   {
                     id: "settings-update-thiscloud-mod-btn",
-                    label: "Actualizar Thiscloud Mod",
+                    label: isModRunning ? `Actualizando ${modRunVm.percent}%…` : "Actualizar Thiscloud Mod",
                     icon: "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
                     variant: "primary",
+                    disabled: anyUpdateRunning,
                     onClick: (_e, cx) => onUpdateThiscloudMod?.(cx),
                   },
                   t,
@@ -3292,6 +3369,14 @@ export function renderSettingsModal(
       {
         versionInventory: state?.versionInventory ?? null,
         profileActionNotice: state?.profileActionNotice ?? null,
+        stackUpdatesError: state?.stackUpdatesError ?? null,
+        stackUpgradeLaunched: state?.stackUpgradeLaunched ?? null,
+        stackUpdateRun: state?.stackUpdateRun ?? null,
+        dismissedStackRunId: state?.dismissedStackRunId ?? null,
+        stackUpdateLogExpanded: state?.stackUpdateLogExpanded ?? null,
+        updateLogScroll: state?.updateLogScroll ?? null,
+        updateLogFollowEof: state?.updateLogFollowEof !== false,
+        modalWidth: state?.width ?? 820,
       },
       t,
       fonts,
@@ -3300,6 +3385,11 @@ export function renderSettingsModal(
         onOpenHerdrWhatsNew,
         onUpdateThiscloudMod,
         onOpenChangelog,
+        onRetryStackUpgrade,
+        onOpenUpdateLog,
+        onToggleUpdateLog,
+        onToggleUpdateLogFollowEof,
+        onDismissUpdateRun,
       },
     );
   } else if (meta.item.id === "updates.changelog") {

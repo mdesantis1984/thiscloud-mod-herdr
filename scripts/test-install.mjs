@@ -310,3 +310,30 @@ test("TMH-35 Unit 4: bootstrap.mjs supports dual profiles (pi / gentle), --statu
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-43: probeGitPullReadiness distinguishes no_upstream, dirty, and clean tracked repos", async () => {
+  const { probeGitPullReadiness } = await import("./bootstrap.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-gitready-"));
+  try {
+    const bare = path.join(tmp, "remote.git");
+    const repo = path.join(tmp, "local");
+    execFileSync("git", ["init", "--bare", "-q", bare]);
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "Test"]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "test@example.com"]);
+    fs.writeFileSync(path.join(repo, "README.md"), "hi\n");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
+
+    assert.deepEqual(probeGitPullReadiness(repo), { ready: false, reason: "no_upstream" });
+
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", bare]);
+    execFileSync("git", ["-C", repo, "push", "-q", "-u", "origin", "main"]);
+    assert.deepEqual(probeGitPullReadiness(repo), { ready: true, reason: null });
+
+    fs.writeFileSync(path.join(repo, "README.md"), "modified\n");
+    assert.deepEqual(probeGitPullReadiness(repo), { ready: false, reason: "dirty" });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -398,7 +398,10 @@ export function parseStackUpdateRunState(rawJson) {
     schema: parsed.schema,
     runId: typeof parsed.runId === "string" ? parsed.runId : null,
     pid: typeof parsed.pid === "number" && Number.isInteger(parsed.pid) ? parsed.pid : null,
-    scope: parsed.scope === "gentle-shell" || parsed.scope === "engram" ? parsed.scope : "all",
+    scope:
+      parsed.scope === "gentle-shell" || parsed.scope === "engram" || parsed.scope === "thiscloud-mod"
+        ? parsed.scope
+        : "all",
     status: validStatus,
     startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : null,
     updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : null,
@@ -440,22 +443,29 @@ export function buildStackUpdateRunViewModel(runState, { now = Date.now() } = {}
   const okSteps = runState.steps.filter((s) => s.status === "ok").length;
   const failedCount = runState.failedSteps.length;
 
-  let title = "Actualización en curso";
+  const isModScope = runState.scope === "thiscloud-mod";
+  let title = isModScope ? "Actualizando Thiscloud Mod" : "Actualización en curso";
   let tone = "accent";
   let subtitle = runState.currentStepLabel
     ? `Etapa ${Math.min(completedSteps + 1, Math.max(1, totalSteps))}/${totalSteps} · ${runState.currentStepLabel}`
-    : "Ejecutando etapas de actualización…";
+    : isModScope
+      ? "Ejecutando etapas de actualización de Thiscloud Mod…"
+      : "Ejecutando etapas de actualización…";
 
   if (isCompleted) {
-    title = "Actualización completada";
+    title = isModScope ? "Thiscloud Mod actualizado" : "Actualización completada";
     tone = "done";
-    subtitle = `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · versiones y panel refrescados automáticamente`;
+    subtitle = isModScope
+      ? `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · mod verificado y refrescado automáticamente`
+      : `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · versiones y panel refrescados automáticamente`;
   } else if (isPartial) {
-    title = `Actualización completada con ${failedCount} error${failedCount === 1 ? "" : "es"}`;
+    title = isModScope
+      ? `Thiscloud Mod actualizado con ${failedCount} error${failedCount === 1 ? "" : "es"}`
+      : `Actualización completada con ${failedCount} error${failedCount === 1 ? "" : "es"}`;
     tone = "warning";
     subtitle = `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · ${failedCount} con error — revisá el detalle abajo o reintentá`;
   } else if (isFailed) {
-    title = "La actualización falló";
+    title = isModScope ? "Falló la actualización de Thiscloud Mod" : "La actualización falló";
     tone = "danger";
     subtitle = `${failedCount} etapa${failedCount === 1 ? "" : "s"} fallida${failedCount === 1 ? "" : "s"} — podés reintentar o abrir el log completo`;
   }
@@ -472,6 +482,7 @@ export function buildStackUpdateRunViewModel(runState, { now = Date.now() } = {}
         changed,
       });
     };
+    pushDiff("Thiscloud Mod", runState.beforeVersions.thiscloudMod, runState.afterVersions.thiscloudMod);
     pushDiff("Gentle Shell", runState.beforeVersions.gentleShell, runState.afterVersions.gentleShell);
     pushDiff("Pi", runState.beforeVersions.pi, runState.afterVersions.pi);
     pushDiff("Gentle AI", runState.beforeVersions.gentleAi, runState.afterVersions.gentleAi);
