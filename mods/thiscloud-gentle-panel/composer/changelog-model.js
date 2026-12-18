@@ -63,13 +63,14 @@ export const THISCLOUD_MOD_CHANGELOG = [
     version: "0.6.2",
     date: "2026-12-17",
     dateLabel: "17 dic 2026",
-    title: "Telemetría forward-compatible, fix de To Do y aislamiento multi-terminal",
+    title: "Telemetría forward-compatible, menú '+' multi-home y fix de To Do",
     modules: [
       {
         section: "panel",
-        label: "Telemetría y To Do",
+        label: "Telemetría, To Do y Menú '+' multi-home",
         items: [
           { kind: "fixed", text: "Compatibilidad forward en desktop-feed (v1.x + statuses/integrations aditivos), soporte de estado dropped en To Do y contador del rail basado en progress.open." },
+          { kind: "added", text: "Menú '+' en thiscloud-tabs con autodetección genérica de todos los homes de Gentle Shell y Pi, lanzamiento 1-clic (wrappers de shell o --home directo) y formulario inline '+ Home'." },
           { kind: "fixed", text: "Aislamiento multi-terminal (excludeTerminalPids) unificado en drawer, rail y composer, más watchers reactivos para thiscloud-statuses y thiscloud-commands." },
           { kind: "fixed", text: "Fallback de Pi puro alineado con context.window y replay de todo; stats-model y composer-model tolerantes a window/contextWindow y review.state." },
         ],

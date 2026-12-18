@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -8,6 +9,8 @@ import {
   compactHomePath,
   collectCandidateHomePaths,
   buildWrapperCandidates,
+  buildWrapperProbeCommand,
+  parseWrapperProbeOutput,
   buildAgentHomesCatalog,
   mergeNewMenuAgents,
   upsertCustomHomeInRootsJson,
@@ -103,7 +106,12 @@ test("TMH-47 S1-S2: discovers multi-home Gentle Shell & extra Pi homes generical
   assert.deepEqual(work.run, ["/bin/bash", "-ic", "gs-work"]);
 
   assert.equal(acme.name, "Gentle Shell · Acme");
-  assert.deepEqual(acme.run, ["env", "-u", "PI_CODING_AGENT_DIR", "gentle-shell", "--home", "/home/alice/.gentle-shell-acme/agent"]);
+  assert.deepEqual(acme.run, ["env", "-u", "PI_CODING_AGENT_DIR", "gentle-shell", "--home=/home/alice/.gentle-shell-acme/agent"]);
+  assert.equal(
+    acme.run.some((tok) => /(?:^|\/)agent$/.test(tok) && !tok.startsWith("-") && !tok.includes("=")),
+    false,
+    "direct argv must not expose a bare .../agent token that Herdr matches as Cursor",
+  );
 
   assert.equal(piLab.name, "Pi · Lab");
   assert.equal(piLab.icon, PI_ICON);
@@ -130,8 +138,7 @@ test("TMH-47 S1-S2: discovers multi-home Gentle Shell & extra Pi homes generical
     "PI_CODING_AGENT_DIR",
     "GENTLE_PI_CONFIG_HOME=/home/alice/.gentle-shell/gentle-ai",
     "gentle-shell",
-    "--home",
-    "/home/alice/.gentle-shell/agent",
+    "--isolated",
   ]);
   assert.equal(workDirect.name, "Gentle Shell · Work");
   assert.deepEqual(workDirect.run, [
@@ -140,8 +147,7 @@ test("TMH-47 S1-S2: discovers multi-home Gentle Shell & extra Pi homes generical
     "PI_CODING_AGENT_DIR",
     "GENTLE_PI_CONFIG_HOME=/home/alice/.gentle-shell-work/gentle-ai",
     "gentle-shell",
-    "--home",
-    "/home/alice/.gentle-shell-work/agent",
+    "--home=/home/alice/.gentle-shell-work/agent",
   ]);
 
   // Case C: Single Gentle Shell home displays simply "Gentle Shell"
@@ -213,4 +219,60 @@ test("TMH-47 S3: upsertCustomHomeInRootsJson and removeCustomHomeFromRootsJson k
   const parsedAfter = JSON.parse(removed.json);
   assert.deepEqual(parsedAfter.roots, ["/home/alice/.gentle-shell-existing/agent"]);
   assert.deepEqual(parsedAfter.homes, []);
+});
+
+test("TMH-47 S3: thiscloud-tabs opens its own multi-home new-menu overlay without mutating stock new-menu", () => {
+  const src = fs.readFileSync(new URL("../mods/thiscloud-tabs/main.js", import.meta.url), "utf8");
+  assert.match(src, /props:\s*\{\s*newMenu:\s*true\s*\}/, "tab-new '+' button must open thiscloud-tabs newMenu overlay");
+  assert.doesNotMatch(src, /mod:\s*["']new-menu["']/, "must not delegate '+' button to stock new-menu mod");
+  assert.match(src, /buildAgentHomesCatalog/);
+  assert.match(src, /mergeNewMenuAgents/);
+  assert.match(src, /upsertCustomHomeInRootsJson/);
+  assert.match(src, /removeCustomHomeFromRootsJson/);
+  assert.doesNotMatch(src, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/, "thiscloud-tabs must scale all text_size() via typo.sz(...)");
+});
+
+test("TMH-47 S4: feed.js resolveRoots and panel-state.js resolveHerdrPanelStatePaths also honor homes[].path entries", async () => {
+  const { resolveRoots } = await import("../mods/thiscloud-gentle-panel/feed.js");
+  const { resolveHerdrPanelStatePaths } = await import("../mods/thiscloud-tabs/panel-state.js");
+
+  const homesOnlyJson = JSON.stringify({
+    homes: [
+      { path: "~/.gentle-shell-acme/agent", label: "ACME", runtime: "gentle-shell" },
+    ],
+  });
+  const roots = resolveRoots("/home/alice", homesOnlyJson, null);
+  assert.equal(roots.includes("/home/alice/.gentle-shell-acme/agent"), true);
+
+  const statePaths = resolveHerdrPanelStatePaths("/home/alice", homesOnlyJson, null, "/home/alice/.config/herdr-app");
+  assert.equal(statePaths.includes("/home/alice/.gentle-shell-acme/agent/desktop/herdr-panel-state.json"), true);
+});
+
+test("TMH-47 S2: buildWrapperProbeCommand & parseWrapperProbeOutput are cross-shell, exit-0 safe, and resilient to rc noise", () => {
+  const probe = buildWrapperProbeCommand(["gs-personal", "gs-default", "gs-work", "bad;rm"]);
+  assert.equal(probe.command, "sh");
+  assert.equal(probe.args[0], "-c");
+  // Filters unsafe candidate names and passes only validated positional arguments
+  assert.deepEqual(probe.args.slice(3), ["gs-personal", "gs-default", "gs-work"]);
+  assert.match(probe.args[1], /; true\s*$/, "probe script must terminate with exit 0 even when the last wrapper is absent");
+  assert.match(probe.args[1], /type "\$w"/, "probe script must use POSIX type for bash and zsh compatibility");
+
+  const parsed = parseWrapperProbeOutput([
+    "bash: cannot set terminal process group",
+    "BIN:gentle-shell",
+    "BIN:pi",
+    "SHELL:/bin/zsh",
+    "WRAP:gs-personal=1",
+    "WRAP:gs-work=1",
+  ].join("\n"));
+  assert.equal(parsed.gentleShellInstalled, true);
+  assert.equal(parsed.piInstalled, true);
+  assert.equal(parsed.shellBin, "/bin/zsh");
+  assert.equal(parsed.shellWrappers.get("gs-personal"), "1");
+  assert.equal(parsed.shellWrappers.get("gs-work"), "1");
+  assert.equal(parsed.shellWrappers.has("gs-default"), false);
+
+  const tabsSrc = fs.readFileSync(new URL("../mods/thiscloud-tabs/main.js", import.meta.url), "utf8");
+  assert.match(tabsSrc, /buildWrapperProbeCommand/);
+  assert.match(tabsSrc, /parseWrapperProbeOutput/);
 });

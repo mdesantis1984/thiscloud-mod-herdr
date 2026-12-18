@@ -45,6 +45,13 @@ export function resolveHerdrPanelStatePaths(
       }
       const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.roots) ? parsed.roots : [];
       for (const item of list) pushRoot(item);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.homes)) {
+        for (const homeEntry of parsed.homes) {
+          if (homeEntry && typeof homeEntry === "object" && typeof homeEntry.path === "string") {
+            pushRoot(homeEntry.path);
+          }
+        }
+      }
     } catch {
       // Ignore malformed override JSON and keep standard defaults.
     }

@@ -287,6 +287,70 @@ export function buildWrapperCandidates(entry) {
 }
 
 /**
+ * Builds a single cross-shell (bash/zsh/sh) probe command that checks whether
+ * `gentle-shell` / `pi` are installed, resolves `$SHELL`, and checks only safe,
+ * slug-validated wrapper names via positional arguments without failing when a
+ * trailing candidate is absent.
+ */
+export function buildWrapperProbeCommand(candidates = []) {
+  const safeCandidates = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(candidates) ? candidates : []) {
+    if (typeof raw !== "string") continue;
+    const name = raw.trim();
+    if (!name || !SAFE_SLUG_RE.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    safeCandidates.push(name);
+  }
+  const inner =
+    'command -v gentle-shell >/dev/null 2>&1 && echo "BIN:gentle-shell"; ' +
+    'command -v pi >/dev/null 2>&1 && echo "BIN:pi"; ' +
+    'printf "SHELL:%s\\n" "${SHELL:-bash}"; ' +
+    'for w in "$@"; do type "$w" >/dev/null 2>&1 && printf "WRAP:%s=1\\n" "$w"; done; true';
+  const outer =
+    's="${SHELL:-bash}"; [ -x "$s" ] || s="$(command -v bash || command -v sh || echo sh)"; ' +
+    `inner='${inner}'; ` +
+    '"$s" -ic "$inner" _ "$@" 2>/dev/null || sh -c "$inner" _ "$@" 2>/dev/null; true';
+  return {
+    command: "sh",
+    args: ["-c", outer, "_", ...safeCandidates],
+  };
+}
+
+/**
+ * Parses stdout emitted by `buildWrapperProbeCommand`, ignoring unrelated
+ * startup lines from interactive shell rc files.
+ */
+export function parseWrapperProbeOutput(stdout) {
+  let gentleShellInstalled = false;
+  let piInstalled = false;
+  let shellBin = "bash";
+  const shellWrappers = new Map();
+
+  for (const rawLine of String(stdout ?? "").split("\n")) {
+    const line = rawLine.trim();
+    if (line === "BIN:gentle-shell") {
+      gentleShellInstalled = true;
+    } else if (line === "BIN:pi") {
+      piInstalled = true;
+    } else if (line.startsWith("SHELL:")) {
+      const detected = sanitizeCommand(line.slice(6));
+      if (detected) shellBin = detected;
+    } else if (line.startsWith("WRAP:")) {
+      const kv = line.slice(5);
+      const eq = kv.indexOf("=");
+      if (eq > 0) {
+        const name = kv.slice(0, eq).trim();
+        const kind = kv.slice(eq + 1).trim();
+        if (SAFE_SLUG_RE.test(name) && kind) shellWrappers.set(name, kind);
+      }
+    }
+  }
+
+  return { gentleShellInstalled, piInstalled, shellBin, shellWrappers };
+}
+
+/**
  * Builds the launchable multi-home catalog for the `+` menu from discovered paths,
  * verified filesystem existence, installed binaries, and optional shell wrappers.
  */
@@ -360,12 +424,11 @@ export function buildAgentHomesCatalog({
       run = [safeShell, "-ic", matchedWrapper];
     } else if (c.runtime === "gentle-shell") {
       const hasGentleAi = Boolean(c.gentleAiDir && gentleAiSet.has(c.gentleAiDir));
+      const homeFlag = c.isDefault ? "--isolated" : `--home=${c.path}`;
       if (hasGentleAi) {
-        run = ["env", "-u", "PI_CODING_AGENT_DIR", `GENTLE_PI_CONFIG_HOME=${c.gentleAiDir}`, "gentle-shell", "--home", c.path];
-      } else if (c.isDefault) {
-        run = ["env", "-u", "PI_CODING_AGENT_DIR", "gentle-shell", "--isolated"];
+        run = ["env", "-u", "PI_CODING_AGENT_DIR", `GENTLE_PI_CONFIG_HOME=${c.gentleAiDir}`, "gentle-shell", homeFlag];
       } else {
-        run = ["env", "-u", "PI_CODING_AGENT_DIR", "gentle-shell", "--home", c.path];
+        run = ["env", "-u", "PI_CODING_AGENT_DIR", "gentle-shell", homeFlag];
       }
     } else {
       run = ["env", `PI_CODING_AGENT_DIR=${c.path}`, "pi"];

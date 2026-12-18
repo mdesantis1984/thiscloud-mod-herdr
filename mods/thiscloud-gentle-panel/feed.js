@@ -84,6 +84,13 @@ export function resolveRoots(homeDir, rootsJsonText = null, launcherConfigText =
       for (const item of list) {
         push(expandRoot(item, baseHome));
       }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.homes)) {
+        for (const homeEntry of parsed.homes) {
+          if (homeEntry && typeof homeEntry === "object" && typeof homeEntry.path === "string") {
+            push(expandRoot(homeEntry.path, baseHome));
+          }
+        }
+      }
     } catch {
       // Ignore malformed roots override file cleanly.
     }
