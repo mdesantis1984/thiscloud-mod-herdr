@@ -13,11 +13,14 @@ import {
   computeUsagePopoverHeight,
   formatFriendlyModelName,
   isBlockingPendingQuestion,
+  loadComposerDraft,
   normalizeComposerPrompt,
   parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveComposerDraftKey,
   resolveContextPopoverHeight,
+  saveComposerDraft,
   toggleAutoCompactInSettings,
 } from "../mods/thiscloud-gentle-panel/composer/composer-model.js";
 import {
@@ -31,6 +34,7 @@ import {
   THISCLOUD_SET_THINKING_SCHEMA,
   THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   buildApplyProfileAction,
+  buildMultimodalSubmitAction,
   buildSubmitCommandAction,
   buildThiscloudClearProfileAction,
   buildThiscloudCommandsCatalogPath,
@@ -2364,7 +2368,7 @@ test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidde
 
   // handleComposerSubmit must catch unexpected errors (never drop user text) and fall back through
   // dispatchSubmitCommand + dispatchMultimodalPrompt when send_prompt rejects synthetic question_open
-  const submitMatch = mainSrc.match(/handleComposerSubmit\(cx\)\s*\{[\s\S]*?\n  \}\n\n  handleComposerStop/);
+  const submitMatch = mainSrc.match(/handleComposerSubmit\(cx[^)]*\)\s*\{[\s\S]*?\n  \}\n\n  handleComposerStop/);
   assert.ok(submitMatch, "handleComposerSubmit block not found");
   const submitSrc = submitMatch[0];
   assert.match(submitSrc, /\}\s*catch\s*\{/);
@@ -3878,4 +3882,79 @@ test("TMH-44: live UI font scaling helpers, tabs typography resolver, and zero h
     const rel = path.relative(modsRoot, absPath);
     assert.doesNotMatch(src, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/, `mods/${rel} must scale text_size via sz(...) or typeScale`);
   }
+});
+
+test("TMH-47 S11: composer drafts (text, attachments, selection) are isolated per terminal/tab across session switches", () => {
+  const keyA = resolveComposerDraftKey({ terminal: "t2h", pane: "p1", cwd: "/repo/HomeLab" });
+  const keyB = resolveComposerDraftKey({ terminal: "t2f", pane: "p2", cwd: "/repo/HomeLab" });
+  const keyC = resolveComposerDraftKey({ terminal: "t2b", pane: "p3", cwd: "/repo/Thiscloud Center" });
+  assert.notEqual(keyA, keyB, "two terminals sharing the same cwd must have distinct draft keys");
+  assert.notEqual(keyA, keyC);
+  assert.equal(resolveComposerDraftKey({ pane: "p9", cwd: "/workspace/sample" }), "pane:p9");
+  assert.equal(resolveComposerDraftKey({ cwd: "/workspace/sample" }), "cwd:/workspace/sample");
+  assert.equal(resolveComposerDraftKey({}), null);
+
+  const drafts = new Map();
+  const att = [{ id: "att-1", kind: "image", name: "ref.png" }];
+  saveComposerDraft(drafts, keyA, { text: "Borrador de Luna Reyes", attachments: att, selectedRange: { start: 22, end: 22 } });
+  // Mutating caller's array must not mutate stored draft
+  att.push({ id: "att-2", kind: "image", name: "leak.png" });
+
+  // Switching to tab C (empty) returns a clean empty draft
+  const draftC = loadComposerDraft(drafts, keyC);
+  assert.equal(draftC.text, "");
+  assert.deepEqual(draftC.attachments, []);
+  assert.deepEqual(draftC.selectedRange, { start: 0, end: 0 });
+
+  // Switching back to tab A restores its exact draft & attachments
+  const draftA = loadComposerDraft(drafts, keyA);
+  assert.equal(draftA.text, "Borrador de Luna Reyes");
+  assert.equal(draftA.attachments.length, 1);
+  assert.equal(draftA.attachments[0].id, "att-1");
+  assert.deepEqual(draftA.selectedRange, { start: 22, end: 22 });
+
+  // Saving an empty draft cleans up the key
+  saveComposerDraft(drafts, keyA, { text: "", attachments: [] });
+  assert.equal(drafts.has(keyA), false);
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /resolveComposerDraftKey/);
+  assert.match(mainSrc, /saveComposerDraft/);
+  assert.match(mainSrc, /loadComposerDraft/);
+  assert.match(mainSrc, /syncComposerDraftForContext/);
+
+  // GPUI forbids mutating TextareaState (set_value / set_selected_range) synchronously during render().
+  // syncComposerDraftForContext is invoked from render(), so widget mutations MUST be deferred via cx.timer.after(0, ...).
+  const syncFnMatch = mainSrc.match(/syncComposerDraftForContext\([\s\S]*?\n  \}\n/);
+  assert.ok(syncFnMatch, "expected syncComposerDraftForContext method in main.js");
+  const syncFnBody = syncFnMatch[0];
+  const timerIdx = syncFnBody.indexOf("timer.after(");
+  assert.ok(timerIdx !== -1, "syncComposerDraftForContext must defer widget mutations via cx.timer.after(...)");
+  const beforeTimer = syncFnBody.slice(0, timerIdx);
+  assert.doesNotMatch(beforeTimer, /composerInput\.set_value\(/, "must not call set_value synchronously during render");
+  assert.doesNotMatch(beforeTimer, /composerInput\.set_selected_range\(/, "must not call set_selected_range synchronously during render");
+  assert.match(syncFnBody, /composerDraftApplySeq/, "must guard deferred draft sync against rapid tab switches");
+  assert.match(syncFnBody, /set_selected_range\(\s*\{\s*start\b/, "Herdr set_selected_range expects a { start, end } object, not positional args");
+});
+
+test("TMH-47 S12: composer supports followUp queueing and steer sending while working without hiding stop button", () => {
+  const fuAction = buildMultimodalSubmitAction("sess-1", "Seguimos luego", [], "2026-12-18T00:00:00Z", "act_fu1", "followUp");
+  assert.ok(fuAction);
+  assert.equal(fuAction.deliverAs, "followUp");
+
+  const defAction = buildMultimodalSubmitAction("sess-1", "Ahora", [], "2026-12-18T00:00:00Z", "act_st1");
+  assert.equal(defAction.deliverAs, "steer");
+
+  const viewSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url), "utf8");
+  assert.match(viewSrc, /composer-followup-btn/);
+  assert.match(viewSrc, /composer-stop-btn/);
+  assert.match(viewSrc, /onQueueFollowUp/);
+  assert.match(viewSrc, /thiscloud_composer_followup/);
+  assert.match(viewSrc, /compactWorkingActions/, "working+canSend must use compact toolbar spacing so +Cola, Send, and Stop never clip on narrow panes");
+  assert.match(viewSrc, /!compactWorkingActions\s*&&\s*Boolean\(mascot\?\.active\)/, "must suppress redundant working pill when +Cola/Send/Stop trio is shown");
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /alt-enter/);
+  assert.match(mainSrc, /thiscloud_composer_followup/);
+  assert.match(mainSrc, /deliverAs:\s*"followUp"/);
 });

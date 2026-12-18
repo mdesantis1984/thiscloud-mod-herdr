@@ -427,3 +427,62 @@ export function isBlockingPendingQuestion(pendingQuestion) {
   }
   return false;
 }
+
+const MAX_COMPOSER_DRAFTS = 50;
+
+/**
+ * Derives a stable per-terminal draft key so drafts (text, attachments, caret)
+ * stay isolated between sessions/tabs even when two tabs share the same cwd.
+ */
+export function resolveComposerDraftKey(ctx) {
+  if (!ctx || typeof ctx !== "object") return null;
+  const term = typeof ctx.terminal === "string" ? ctx.terminal.trim() : "";
+  if (term) return `term:${term}`;
+  const pane = typeof ctx.pane === "string" ? ctx.pane.trim() : "";
+  if (pane) return `pane:${pane}`;
+  const cwd = typeof ctx.cwd === "string" ? ctx.cwd.trim() : "";
+  if (cwd) return `cwd:${cwd}`;
+  return null;
+}
+
+export function saveComposerDraft(draftMap, key, draft) {
+  if (!(draftMap instanceof Map) || typeof key !== "string" || !key) return;
+  const text = typeof draft?.text === "string" ? draft.text : "";
+  const attachments = Array.isArray(draft?.attachments) ? draft.attachments.map((a) => ({ ...a })) : [];
+  if (!text && attachments.length === 0) {
+    draftMap.delete(key);
+    return;
+  }
+  const start = Number.isFinite(draft?.selectedRange?.start) ? Math.max(0, draft.selectedRange.start) : text.length;
+  const end = Number.isFinite(draft?.selectedRange?.end) ? Math.max(start, draft.selectedRange.end) : start;
+  draftMap.delete(key);
+  draftMap.set(key, {
+    text,
+    attachments,
+    selectedRange: { start: Math.min(start, text.length), end: Math.min(end, text.length) },
+  });
+  while (draftMap.size > MAX_COMPOSER_DRAFTS) {
+    const oldest = draftMap.keys().next().value;
+    if (oldest === undefined) break;
+    draftMap.delete(oldest);
+  }
+}
+
+export function loadComposerDraft(draftMap, key) {
+  if (!(draftMap instanceof Map) || typeof key !== "string" || !key) {
+    return { text: "", attachments: [], selectedRange: { start: 0, end: 0 } };
+  }
+  const stored = draftMap.get(key);
+  if (!stored) {
+    return { text: "", attachments: [], selectedRange: { start: 0, end: 0 } };
+  }
+  const text = typeof stored.text === "string" ? stored.text : "";
+  const attachments = Array.isArray(stored.attachments) ? stored.attachments.map((a) => ({ ...a })) : [];
+  const start = Number.isFinite(stored.selectedRange?.start) ? Math.min(Math.max(0, stored.selectedRange.start), text.length) : text.length;
+  const end = Number.isFinite(stored.selectedRange?.end) ? Math.min(Math.max(start, stored.selectedRange.end), text.length) : start;
+  return {
+    text,
+    attachments,
+    selectedRange: { start, end },
+  };
+}

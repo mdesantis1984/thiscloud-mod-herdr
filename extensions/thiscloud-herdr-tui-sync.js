@@ -248,9 +248,10 @@ export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId
     return receipt;
   }
 
+  const deliverAs = parsed?.deliverAs === "followUp" ? "followUp" : "steer";
   try {
-    sendUserMessage(built.content, { deliverAs: "steer", expandPromptTemplates: true });
-    const receipt = { ok: true, id: actionId, result: { imageCount: built.imageCount } };
+    sendUserMessage(built.content, { deliverAs, expandPromptTemplates: true });
+    const receipt = { ok: true, id: actionId, result: { imageCount: built.imageCount, deliverAs } };
     writeReceipt(receipt);
     return receipt;
   } catch (err) {
