@@ -4,6 +4,25 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.6.2] — 2026-12-17
+
+### Telemetría forward-compatible y To Do
+- **Corrección**: `parseDesktopSnapshot()` y los parsers de feeds auxiliares en `feed.js` aceptan versiones menores forward-compatible (`v1.<minor>`) y preservan campos aditivos (`statuses`, `integrations`) con fusión deduplicada en `integrations-model.js`.
+- **Corrección**: la card **To Do** (`todos-model.js`) y el **Activity Rail** (`rail-model.js`) soportan `dropped`/`abandoned`/`obsolete` y `status` de `gentle-shell 5.4.0+`, calculan el denominador planificado (`done + open`) sin contar tareas descartadas y confían en `todo.progress.open` ante futuros estados terminales.
+- **Corrección**: aislamiento multi-terminal unificado (`buildMatchTarget` con `excludeTerminalPids`) en todos los llamados a `matchSessionSnapshot` (drawer, rail, composer y refresh) para evitar enganchar snapshots de terminales hermanas en el mismo repositorio, y watchers reactivos agregados para `desktop/thiscloud-statuses` y `desktop/thiscloud-commands`.
+- **Corrección**: el fallback de Pi puro (`buildVanillaDesktopFeedSnapshot` en `thiscloud-herdr-tui-sync.js`) emite `context.window` y reconstruye `todo` desde la rama activa con `progress: { done, total, open }`; `stats-model.js` y `composer-model.js` aceptan `context.window ?? context.contextWindow` y `composer-model.js` interpreta `review.state` de `desktop-feed/v1`.
+
+### Menú `+` multi-home y pantalla limpia de sesión
+- **Nuevo**: menú `+` personalizado en `mods/thiscloud-tabs/` (`new-menu-model.js` + `main.js`, sin mutar `mods/new-menu` de Herdr) con autodetección 100 % genérica de todos los homes existentes de Gentle Shell y Pi (`~/.gentle-shell/config.json`, hermanos `~/.gentle-shell*`/`~/.pi*` y `<appHome>/gentle-shell-roots.json`), lanzamiento 1-clic con soporte automático de wrappers de shell (`gs-personal`, `gs-work`, `gs-<slug>`, `pi-<slug>`) o `gentle-shell --isolated` / `--home=<ruta>` / `PI_CODING_AGENT_DIR=... pi` directo, atajos `1..9`, íconos oficiales y formulario inline **`+ Home`** para agregar/quitar homes personalizados con persistencia CAS sincronizada con `feed.js` y `panel-state.js`.
+- **Nuevo**: **Pantalla limpia de sesión** (activa por defecto dentro de Herdr y configurable desde Configuración → General → Gentle Shell): `thiscloud-herdr-tui-sync.js` suprime el banner inicial y los listados `[Context]`/`[Skills]`/`[Extensions]`/`[Skill warnings]` sin mutar `gentle-pi` ni `pi-coding-agent`, y limpia pantalla completa + scrollback de forma cross-platform (Linux, macOS y Windows) al iniciar nueva sesión (`/new`) o salir (`/quit`).
+- **Nuevo**: selector **`Esta sesión | Global`** en la card **MCP Servers** (más botón rápido `Quitar de Global` / `Hacer Global` en el drawer) con acción atómica lossless `set_global_enabled` (`0o600`) sobre `<agentDir>/mcp.json` en `extensions/thiscloud-herdr-mcp.js`, permitiendo deshabilitar MCPs globales sin borrarlos y prenderlos bajo demanda por sesión.
+- **Corrección**: aislamiento de borrador del composer (texto, adjuntos y posición de cursor) por terminal/pestaña al cambiar entre sesiones o espacios, evitando que el borrador escrito en una sesión aparezca en otra.
+- **Nuevo**: envío (`steer`, `Enter`) y encolado en segundo plano (`followUp`, `Alt+Enter` o botón **`+ Cola`**) mientras el orquestador está en `Working` sin tapar el botón de detener (`×`), conectado directo a `pi.sendUserMessage(..., { deliverAs })` vía `thiscloud-inbox`.
+
+### Voz y Pruebas
+- **Corrección**: `scripts/herdr-voice-bridge.mjs` conecta `telemetry.mjs` (`starts.jsonl`) de forma tolerante a fallos en el callback `started` de `Controller` para registrar tiempos de arranque de dictado `F8`.
+- **Pruebas**: suite ampliada a `189` pruebas en `10` suites cubriendo compatibilidad forward de telemetría, To Do `dropped`, aislamiento multi-terminal, menú `+` multi-home, pantalla limpia (`/new` y `/quit`), control global/sesión de MCP, borrador aislado y `followUp`/`steer` del composer, fallback Pi puro y `starts.jsonl`.
+
 ## [0.6.1] — 2026-12-15
 
 ### Apariencia y Tipografía en vivo

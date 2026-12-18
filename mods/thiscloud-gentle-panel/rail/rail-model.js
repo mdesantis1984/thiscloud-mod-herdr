@@ -120,13 +120,29 @@ export function resolveRailSectionClick(currentSection, drawerOpen, clickedSecti
 export function buildRailBadges(snapshot, companion = null, fallbackMcp = [], mcpState = null) {
   const changesCount = Array.isArray(snapshot?.changes?.files) ? snapshot.changes.files.length : 0;
 
-  // Real desktop-feed/v1 todo items use `state` (`pending` | `in_progress` | `done` | `completed` | `cancelled`).
+  // Forward-compatible active todo count: prefer `todo.progress.open` emitted by gentle-pi
+  // (automatically excludes `dropped` and any future terminal status), with item-level fallback.
+  const TERMINAL_TODO_STATES = new Set([
+    "done",
+    "completed",
+    "complete",
+    "cancelled",
+    "canceled",
+    "dropped",
+    "skipped",
+    "abandoned",
+    "obsolete",
+  ]);
   const todoItems = Array.isArray(snapshot?.todo?.items) ? snapshot.todo.items : [];
-  const activeTodosCount = todoItems.filter((it) => {
-    if (!it || typeof it !== "object") return false;
-    const st = String(it.state ?? it.status ?? "").trim().toLowerCase();
-    return st !== "done" && st !== "completed" && st !== "cancelled" && st !== "canceled";
-  }).length;
+  const hasProgressOpen =
+    typeof snapshot?.todo?.progress?.open === "number" && Number.isFinite(snapshot.todo.progress.open);
+  const activeTodosCount = hasProgressOpen
+    ? Math.max(0, Math.round(snapshot.todo.progress.open))
+    : todoItems.filter((it) => {
+        if (!it || typeof it !== "object") return false;
+        const st = String(it.state ?? it.status ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+        return !TERMINAL_TODO_STATES.has(st);
+      }).length;
 
   // Real desktop-feed/v1 agents use `agents.active` count and `items[].state`;
   // real bridge-feed/v1 companion uses `companion.state`, `companion.subagents[].state`, and `companion.activity?.active`.

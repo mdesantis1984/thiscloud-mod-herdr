@@ -84,11 +84,14 @@ import {
   buildUsagePopoverModel,
   computeUsagePopoverHeight,
   isBlockingPendingQuestion,
+  loadComposerDraft,
   normalizeComposerPrompt,
   parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveComposerDraftKey,
   resolveContextPopoverHeight,
+  saveComposerDraft,
   toggleAutoCompactInSettings,
 } from "./composer/composer-model.js";
 import {
@@ -120,6 +123,7 @@ import {
 } from "./composer/review-mode-model.js";
 import { renderReviewModePopover } from "./composer/review-mode-view.js";
 import {
+  CLEAN_SESSION_SCREEN_SHARED_KEY,
   DEFAULT_SETTINGS_PAGE,
   VOICE_WAVEFORM_SHARED_KEY,
   buildGentleShellInfoRows,
@@ -558,6 +562,23 @@ function saveShowIgnoredState(val) {
   if (checking()) return;
   try {
     localStorage.setItem(SHOW_IGNORED_STORAGE_KEY, val ? "true" : "false");
+  } catch {}
+}
+
+const CLEAN_SESSION_SCREEN_STORAGE_KEY = "thiscloud-clean-session-screen-v1";
+
+function loadCleanSessionScreenPref() {
+  try {
+    const raw = localStorage.getItem(CLEAN_SESSION_SCREEN_STORAGE_KEY);
+    if (raw === "false") return false;
+  } catch {}
+  return true;
+}
+
+function saveCleanSessionScreenPref(val) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(CLEAN_SESSION_SCREEN_STORAGE_KEY, val ? "true" : "false");
   } catch {}
 }
 
@@ -1296,6 +1317,10 @@ export default class ThiscloudGentlePanel extends View {
       const themeAccentInputState = InputState.new({ placeholder: "#f4a1b5" });
       const fontSearchInputState = InputState.new({ placeholder: "Buscar fuente instalada…" });
       const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
+      const cleanSessionScreen = shared(CLEAN_SESSION_SCREEN_SHARED_KEY) ?? loadCleanSessionScreenPref();
+      if (!checking() && shared(CLEAN_SESSION_SCREEN_SHARED_KEY) === undefined) {
+        setShared(CLEAN_SESSION_SCREEN_SHARED_KEY, cleanSessionScreen !== false);
+      }
       const cachedUpdates = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       const currentSettings = settings() ?? {};
       const activeThemeId = shared(ACTIVE_THEME_SHARED_KEY) ?? currentSettings.theme ?? "rosefall-pink";
@@ -1447,6 +1472,12 @@ export default class ThiscloudGentlePanel extends View {
     this.composerMode = props()?.view === "composer";
     if (this.composerMode) {
       this.composerText = "";
+      this.composerDraftsByKey = new Map();
+      this.activeComposerDraftKey = null;
+      this.composerDraftApplySeq = 0;
+      this.composerDraftPendingWidgetSync = false;
+      this.composerDeliveryNotice = null;
+      this.composerDeliveryNoticeTimer = null;
       this.composerFocused = false;
       this.composerSending = false;
       this.mascotFrame = 0;
@@ -1487,10 +1518,12 @@ export default class ThiscloudGentlePanel extends View {
             { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput > Input" },
             { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerAcOpen > Input" },
             { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerEscActive > Input" },
+            { keystroke: "alt-enter", action: "thiscloud_composer_followup", context: "ThiscloudComposerInput > Input" },
             { keystroke: "up", action: "thiscloud_composer_up", context: "ThiscloudComposerInput" },
             { keystroke: "down", action: "thiscloud_composer_down", context: "ThiscloudComposerInput" },
             { keystroke: "tab", action: "thiscloud_composer_tab", context: "ThiscloudComposerAcOpen" },
             { keystroke: "escape", action: "thiscloud_composer_escape", context: "ThiscloudComposerEscActive" },
+            { keystroke: "alt-enter", action: "thiscloud_composer_followup", context: "ThiscloudComposerInput" },
           ]);
           COMPOSER_ACTION_KEYS_BOUND = true;
         } catch (err) {
@@ -1501,6 +1534,9 @@ export default class ThiscloudGentlePanel extends View {
       this.composerFilesList = [];
       this.composerFilesLoading = false;
       this.voiceWaveformStyle = loadVoiceWaveformStyle();
+      if (!checking() && shared(CLEAN_SESSION_SCREEN_SHARED_KEY) === undefined) {
+        setShared(CLEAN_SESSION_SCREEN_SHARED_KEY, loadCleanSessionScreenPref());
+      }
       this.voiceWaveformWidth = 620;
       this.reviewModeByCwd = new Map();
       this.reviewModeLoadingCwds = new Set();
@@ -1641,6 +1677,7 @@ export default class ThiscloudGentlePanel extends View {
     this.changesShowAll = false;
     this.mcpShowDisabled = false;
     this.mcpFilter = "all";
+    this.mcpScopeMode = "session";
     this.mcpSearch = "";
     this.mcpSearchInput = InputState.new({ placeholder: "Buscar servidor MCP…" });
     this.mcpSearchInput.on("change", (_e, innerCx) => {
@@ -1853,20 +1890,84 @@ export default class ThiscloudGentlePanel extends View {
     return other;
   }
 
+  buildMatchTarget(ctx, meta = null) {
+    const resolvedMeta = meta ?? (ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null);
+    return {
+      pane: ctx.pane,
+      terminal: ctx.terminal,
+      terminalPid: resolvedMeta?.terminalPid ?? null,
+      foregroundPid: resolvedMeta?.foregroundPid ?? null,
+      cwd: resolvedMeta?.cwd ?? ctx.cwd,
+      realCwd: ctx.cwd,
+      excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
+    };
+  }
+
+  syncComposerDraftForContext(ctx, cx) {
+    if (!this.composerMode || !this.composerInput) return;
+    if (!(this.composerDraftsByKey instanceof Map)) {
+      this.composerDraftsByKey = new Map();
+    }
+    const nextKey = resolveComposerDraftKey(ctx);
+    if (!nextKey) return;
+    const prevKey = this.activeComposerDraftKey;
+    if (!prevKey) {
+      this.activeComposerDraftKey = nextKey;
+      return;
+    }
+    if (prevKey === nextKey) return;
+
+    const currentText = this.composerDraftPendingWidgetSync
+      ? (this.composerText ?? "")
+      : (this.composerInput.value() ?? this.composerText ?? "");
+    saveComposerDraft(this.composerDraftsByKey, prevKey, {
+      text: currentText,
+      attachments: this.composerAttachments,
+      selectedRange: this.composerLastRange,
+    });
+
+    const restored = loadComposerDraft(this.composerDraftsByKey, nextKey);
+    this.activeComposerDraftKey = nextKey;
+    this.composerText = restored.text;
+    this.composerAttachments = restored.attachments;
+    this.composerLastRange = restored.selectedRange;
+    this.closeComposerAutocomplete();
+    this.composerAttachMenuOpen = false;
+    this.composerPermissionsMenuOpen = false;
+    this.composerPendingUpRecall = null;
+    this.composerPreservedRemoval = null;
+    this.composerHistoryCaretUntouched = false;
+
+    const applySeq = (this.composerDraftApplySeq = (this.composerDraftApplySeq ?? 0) + 1);
+    this.composerDraftPendingWidgetSync = true;
+    if (cx?.timer?.after && !checking()) {
+      cx.timer.after(0, (innerCx) => {
+        if (this.composerDraftApplySeq !== applySeq) return;
+        this.composerDraftPendingWidgetSync = false;
+        if (!this.composerInput) return;
+        this.composerProgrammaticSet = true;
+        try {
+          this.composerInput.set_value(restored.text);
+          if (typeof this.composerInput.set_selected_range === "function") {
+            const maxLen = restored.text.length;
+            const start = Math.max(0, Math.min(maxLen, Number(restored.selectedRange?.start ?? maxLen) || 0));
+            const end = Math.max(start, Math.min(maxLen, Number(restored.selectedRange?.end ?? start) || start));
+            try {
+              this.composerInput.set_selected_range({ start, end });
+            } catch {
+              // Ignore unavailable textarea range during teardown.
+            }
+          }
+        } finally {
+          this.composerProgrammaticSet = false;
+        }
+        innerCx?.notify?.();
+      });
+    }
+  }
+
   resolveComposerMatch(ctx) {
-    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    return matchSessionSnapshot(
-      {
-        pane: ctx.pane,
-        terminal: ctx.terminal,
-        terminalPid: meta?.terminalPid ?? null,
-        foregroundPid: meta?.foregroundPid ?? null,
-        cwd: meta?.cwd ?? ctx.cwd,
-        realCwd: ctx.cwd,
-        excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
-      },
-      this.snapshots,
-    );
+    return matchSessionSnapshot(this.buildMatchTarget(ctx), this.snapshots);
   }
 
   resolveComposerSnapshot(ctx, cx) {
@@ -5408,8 +5509,23 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
-  handleComposerSubmit(cx) {
+  flashComposerDeliveryNotice(text, cx) {
+    this.composerDeliveryNotice = text || null;
+    this.composerDeliveryNoticeTimer?.cancel?.();
+    this.composerDeliveryNoticeTimer = null;
+    if (text && cx && !checking()) {
+      this.composerDeliveryNoticeTimer = cx.timer.after(2600, (innerCx) => {
+        this.composerDeliveryNotice = null;
+        this.composerDeliveryNoticeTimer = null;
+        innerCx.notify();
+      });
+    }
+    cx?.notify?.();
+  }
+
+  handleComposerSubmit(cx, { deliverAs = "steer" } = {}) {
     if (!this.composerMode || !this.composerInput || this.composerSending) return;
+    const requestedDeliverAs = deliverAs === "followUp" ? "followUp" : "steer";
     const voiceEnter = shouldConsumeEnterForVoice({
       voiceState: this.voice?.state,
       stopping: Boolean(this.voice?.stopping),
@@ -5456,10 +5572,15 @@ export default class ThiscloudGentlePanel extends View {
       ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
       : null;
 
+    this.composerDraftApplySeq = (this.composerDraftApplySeq ?? 0) + 1;
+    this.composerDraftPendingWidgetSync = false;
     this.composerInput.set_value("");
     this.composerText = "";
     this.composerLastRange = { start: 0, end: 0 };
     this.composerAttachments = [];
+    if (this.activeComposerDraftKey && this.composerDraftsByKey instanceof Map) {
+      this.composerDraftsByKey.delete(this.activeComposerDraftKey);
+    }
     this.composerAttachMenuOpen = false;
     this.composerPermissionsMenuOpen = false;
 
@@ -5491,13 +5612,18 @@ export default class ThiscloudGentlePanel extends View {
           }
         }
         const hasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
+        const isWorkingNow = snapshot?.activity?.state === "working";
         const commandRoute = isSlashOrBang && !hasPendingQuestion
           ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
           : null;
-        if (payload.hasAttachments && !hasPendingQuestion && snapshot) {
+        const preferDirectInbox =
+          payload.hasAttachments
+          || requestedDeliverAs === "followUp"
+          || (isWorkingNow && (!isSlashOrBang || commandRoute?.route === "prompt_template"));
+        if (preferDirectInbox && !hasPendingQuestion && snapshot) {
           const multiRes = await dispatchMultimodalPrompt(
             snapshot,
-            { text: finalPrompt, images: payload.images },
+            { text: finalPrompt, images: payload.images, deliverAs: requestedDeliverAs },
             writeTextFile,
           );
           if (multiRes.ok && multiRes.outboxPath) {
@@ -5508,6 +5634,11 @@ export default class ThiscloudGentlePanel extends View {
             });
             if (receipt.ok) {
               delivered = true;
+              if (requestedDeliverAs === "followUp") {
+                this.flashComposerDeliveryNotice("Encolado (follow-up)", innerCx);
+              } else if (isWorkingNow) {
+                this.flashComposerDeliveryNotice("Enviado al orquestador", innerCx);
+              }
             }
           }
         }
@@ -5601,18 +5732,7 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerStop(cx) {
     const ctx = readFocusedContext();
-    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    const { snapshot } = matchSessionSnapshot(
-      {
-        pane: ctx.pane,
-        terminal: ctx.terminal,
-        terminalPid: meta?.terminalPid ?? null,
-        foregroundPid: meta?.foregroundPid ?? null,
-        cwd: meta?.cwd ?? ctx.cwd,
-        realCwd: ctx.cwd,
-      },
-      this.snapshots,
-    );
+    const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx), this.snapshots);
     const terminal = ctx.terminal;
     cx.spawn(async () => {
       if (snapshot) {
@@ -7412,6 +7532,8 @@ export default class ThiscloudGentlePanel extends View {
       wanted.add(`${root}/desktop/sessions`);
       wanted.add(`${root}/desktop/bridge`);
       wanted.add(`${root}/desktop/thiscloud-mcp`);
+      wanted.add(`${root}/desktop/thiscloud-statuses`);
+      wanted.add(`${root}/desktop/thiscloud-commands`);
     }
     for (const [dir, handle] of this.watchers) {
       if (!wanted.has(dir)) {
@@ -7862,18 +7984,7 @@ export default class ThiscloudGentlePanel extends View {
 
         const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
         const preMatch = ctx.terminal
-          ? matchSessionSnapshot(
-              {
-                pane: ctx.pane,
-                terminal: ctx.terminal,
-                terminalPid: existingMeta?.terminalPid ?? null,
-                foregroundPid: existingMeta?.foregroundPid ?? null,
-                cwd: existingMeta?.cwd ?? ctx.cwd,
-                realCwd: ctx.cwd,
-                excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
-              },
-              liveSnapshots,
-            )
+          ? matchSessionSnapshot(this.buildMatchTarget(ctx, existingMeta), liveSnapshots)
           : { snapshot: null, matchBy: null };
         const metaTtlMs = !preMatch.snapshot || preMatch.matchBy === "cwd" ? 1200 : 5000;
         if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > metaTtlMs)) {
@@ -7881,18 +7992,7 @@ export default class ThiscloudGentlePanel extends View {
         }
 
         const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-        const { snapshot: activeSnap } = matchSessionSnapshot(
-          {
-            pane: ctx.pane,
-            terminal: ctx.terminal,
-            terminalPid: meta?.terminalPid ?? null,
-            foregroundPid: meta?.foregroundPid ?? null,
-            cwd: meta?.cwd ?? ctx.cwd,
-            realCwd: ctx.cwd,
-            excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
-          },
-          liveSnapshots,
-        );
+        const { snapshot: activeSnap } = matchSessionSnapshot(this.buildMatchTarget(ctx, meta), liveSnapshots);
         if (activeSnap && !this.composerMode && !this.railMode) {
           await this.resolveOddTaskFileForSnapshot(activeSnap);
           const comp = companions.get(activeSnap.identity.sessionId) ?? null;
@@ -8629,6 +8729,7 @@ export default class ThiscloudGentlePanel extends View {
           previewPhase: sm.previewPhase,
           infoRows: sm.infoRows,
           healthOk: sm.healthOk,
+          cleanSessionScreen: shared(CLEAN_SESSION_SCREEN_SHARED_KEY) !== false,
           reviewModeViewModel: reviewVm,
           reviewPendingConfirm: sm.reviewPendingConfirm,
           reviewBusy: sm.reviewBusy,
@@ -8649,7 +8750,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.1",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.2",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
@@ -8875,6 +8976,12 @@ export default class ThiscloudGentlePanel extends View {
             const saved = saveVoiceWaveformStyle(styleId);
             sm.voiceWaveformStyle = saved;
             setShared(VOICE_WAVEFORM_SHARED_KEY, saved);
+            innerCx.notify();
+          },
+          onToggleCleanSessionScreen: (next, innerCx) => {
+            const enabled = next !== false;
+            saveCleanSessionScreenPref(enabled);
+            setShared(CLEAN_SESSION_SCREEN_SHARED_KEY, enabled);
             innerCx.notify();
           },
           onRequestReviewToggle: (scope, nextEnabled, blockedByGlobal, innerCx) => {
@@ -9174,16 +9281,7 @@ export default class ThiscloudGentlePanel extends View {
         this.lastTerminalKey = termKey;
         cx.timer.after(1, (innerCx) => this.scheduleRefresh(innerCx, true));
       }
-      const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-      const target = {
-        pane: ctx.pane,
-        terminal: ctx.terminal,
-        terminalPid: meta?.terminalPid ?? null,
-        foregroundPid: meta?.foregroundPid ?? null,
-        cwd: meta?.cwd ?? ctx.cwd,
-        realCwd: ctx.cwd,
-      };
-      const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+      const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx), this.snapshots);
       const companion = snapshot ? (this.companions.get(snapshot.identity.sessionId) ?? null) : null;
       const railMcpState = snapshot ? (this.mcpStates?.get(snapshot.identity.sessionId) ?? null) : null;
       const panelNode = findLayoutNode(layout(), "panel");
@@ -9296,6 +9394,7 @@ export default class ThiscloudGentlePanel extends View {
       const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
       if (!checking() && termKey !== this.lastTerminalKey) {
         this.lastTerminalKey = termKey;
+        this.syncComposerDraftForContext(ctx, cx);
         this.scheduleRefresh(cx, true);
       }
       const snapshot = this.resolveComposerSnapshot(ctx, cx);
@@ -9404,7 +9503,9 @@ export default class ThiscloudGentlePanel extends View {
         hasText: Boolean(this.composerText && this.composerText.trim().length > 0),
         focused: this.composerFocused,
         sending: this.composerSending,
-        onSubmit: (cx) => this.handleComposerSubmit(cx),
+        deliveryNotice: this.composerDeliveryNotice,
+        onSubmit: (cx) => this.handleComposerSubmit(cx, { deliverAs: "steer" }),
+        onQueueFollowUp: (cx) => this.handleComposerSubmit(cx, { deliverAs: "followUp" }),
         onStop: (cx) => this.handleComposerStop(cx),
         onOpenContextPopover: (e) => this.openContextPopover(snapshot, ctx, e),
         onOpenUsagePopover: (e) => this.openUsagePopover(snapshot, e),
@@ -9803,16 +9904,7 @@ export default class ThiscloudGentlePanel extends View {
     }
 
     const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    const target = {
-      pane: ctx.pane,
-      terminal: ctx.terminal,
-      terminalPid: meta?.terminalPid ?? null,
-      foregroundPid: meta?.foregroundPid ?? null,
-      cwd: meta?.cwd ?? ctx.cwd,
-      realCwd: ctx.cwd,
-    };
-
-    const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+    const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx, meta), this.snapshots);
     const companion = snapshot ? this.companions.get(snapshot.identity.sessionId) ?? null : null;
     const oddTaskFile = snapshot ? (this.oddFileCache.get(snapshot.identity.sessionId)?.path ?? null) : null;
     const activeFilesRoot = !ctx.machine
@@ -10057,6 +10149,7 @@ export default class ThiscloudGentlePanel extends View {
           collapsed: false,
           showDisabled: Boolean(this.mcpShowDisabled),
           mcpState,
+          scopeMode: this.mcpScopeMode ?? "session",
           filter: this.mcpFilter,
           search: this.mcpSearch,
           searchInput: this.mcpSearchInput,
@@ -10067,6 +10160,13 @@ export default class ThiscloudGentlePanel extends View {
           onToggle: () => {},
           onToggleDisabled: (_e, innerCx) => {
             this.mcpShowDisabled = !this.mcpShowDisabled;
+            innerCx.notify();
+          },
+          onSelectScopeMode: (nextMode, innerCx) => {
+            this.mcpScopeMode = nextMode === "global" ? "global" : "session";
+            if (this.mcpScopeMode === "global" && this.mcpFilter === "overrides") {
+              this.mcpFilter = "all";
+            }
             innerCx.notify();
           },
           onSelectFilter: (nextFilter, innerCx) => {
@@ -10081,6 +10181,14 @@ export default class ThiscloudGentlePanel extends View {
             this.handleMcpAction(snapshot, "set_server", { name: srv.name, patch: { enabled } }, innerCx, {
               serverName: srv.name,
               successText: enabled ? `${srv.name} habilitado en esta sesión.` : `${srv.name} deshabilitado en esta sesión.`,
+            });
+          },
+          onToggleServerGlobal: (srv, enabled, innerCx) => {
+            this.handleMcpAction(snapshot, "set_global_enabled", { name: srv.name, enabled }, innerCx, {
+              serverName: srv.name,
+              successText: enabled
+                ? `${srv.name} activado globalmente en mcp.json.`
+                : `${srv.name} quitado del inicio global (disponible por sesión).`,
             });
           },
           onSetServerExposure: (srv, exposure, innerCx) => {

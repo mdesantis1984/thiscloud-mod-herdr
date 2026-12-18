@@ -1,4 +1,5 @@
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
+export const CLEAN_SESSION_SCREEN_SHARED_KEY = "thiscloud.session.cleanScreen.v1";
 
 export function isTempSandboxPath(dirPath) {
   if (typeof dirPath !== "string") return false;
@@ -45,6 +46,13 @@ export function resolveHerdrPanelStatePaths(
       }
       const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.roots) ? parsed.roots : [];
       for (const item of list) pushRoot(item);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.homes)) {
+        for (const homeEntry of parsed.homes) {
+          if (homeEntry && typeof homeEntry === "object" && typeof homeEntry.path === "string") {
+            pushRoot(homeEntry.path);
+          }
+        }
+      }
     } catch {
       // Ignore malformed override JSON and keep standard defaults.
     }
@@ -100,6 +108,7 @@ export function buildHerdrPanelState({
   savedPanelsMap = {},
   composerActive = false,
   railVisible = false,
+  cleanSessionScreen = true,
   appHome = null,
   updatedAt = new Date().toISOString(),
 } = {}) {
@@ -159,6 +168,7 @@ export function buildHerdrPanelState({
     panelByPane,
     panelByTerminal,
     composerByTerminal,
+    cleanSessionScreen: cleanSessionScreen !== false,
     updatedAt,
   };
 }

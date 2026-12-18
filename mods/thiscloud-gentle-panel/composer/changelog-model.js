@@ -60,6 +60,34 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.6.2",
+    date: "2026-12-17",
+    dateLabel: "17 dic 2026",
+    title: "Telemetría forward-compatible, menú '+' multi-home y fix de To Do",
+    modules: [
+      {
+        section: "panel",
+        label: "Telemetría, To Do y Menú '+' multi-home",
+        items: [
+          { kind: "fixed", text: "Compatibilidad forward en desktop-feed (v1.x + statuses/integrations aditivos), soporte de estado dropped en To Do y contador del rail basado en progress.open." },
+          { kind: "added", text: "Menú '+' en thiscloud-tabs con autodetección genérica de todos los homes de Gentle Shell y Pi, lanzamiento 1-clic (wrappers de shell o --home directo) y formulario inline '+ Home'." },
+          { kind: "added", text: "Pantalla limpia de sesión (configurable en General → Gentle Shell): oculta el banner y los listados iniciales al arrancar el agente y limpia pantalla + scrollback cross-platform en /new y /quit." },
+          { kind: "added", text: "Selector 'Esta sesión | Global' en la card MCP Servers (y botón rápido en drawer) para deshabilitar/habilitar MCPs en mcp.json de forma atómica y lossless dejándolos disponibles bajo demanda por sesión." },
+          { kind: "fixed", text: "Composer ahora aísla el borrador (texto, adjuntos y cursor) por pestaña/terminal y permite enviar (steer / Enter) o encolar (+ Cola / Alt+Enter · followUp) mientras el orquestador está en Working sin tapar el botón de detener." },
+          { kind: "fixed", text: "Aislamiento multi-terminal (excludeTerminalPids) unificado en drawer, rail y composer, más watchers reactivos para thiscloud-statuses y thiscloud-commands." },
+          { kind: "fixed", text: "Fallback de Pi puro alineado con context.window y replay de todo; stats-model y composer-model tolerantes a window/contextWindow y review.state." },
+        ],
+      },
+      {
+        section: "voice",
+        label: "Motor de voz",
+        items: [
+          { kind: "fixed", text: "herdr-voice-bridge conecta telemetry.mjs (starts.jsonl) para registrar tiempos reales de arranque F8 sin bloquear el dictado." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.6.1",
     date: "2026-12-15",
     dateLabel: "15 dic 2026",
@@ -430,7 +458,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.1" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.2" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

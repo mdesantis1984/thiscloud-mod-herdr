@@ -48,8 +48,12 @@ const WRAPPED_BELOW_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-below");
 const WRAPPED_ABOVE_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-above");
 const WRAPPED_STATUS_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-status");
 const WRAPPED_CHAT_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-chat");
+const WRAPPED_HEADER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-header");
+const WRAPPED_RESOURCES_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-resources");
 const WRAPPED_EDITOR_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-editor");
 const WRAPPED_FOOTER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-footer");
+export const TERMINAL_CLEAR_SEQUENCE = "\x1b[2J\x1b[3J\x1b[H";
+export const TERMINAL_CLEAR_ON_EXIT_SEQUENCE = "\x1b[2J\x1b[3J\x1b[H\x1b[?25h";
 const WIDGET_KEY = "thiscloud-herdr-tui-sync";
 const SUPPRESSED_CARD_KEYS = new Set(["todo", "jobs", "agents", "footer", "changes", "header", "statusbar"]);
 const EMOTE_LINE_PATTERN = /\x1b_G|\u{10eeee}/u;
@@ -244,9 +248,10 @@ export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId
     return receipt;
   }
 
+  const deliverAs = parsed?.deliverAs === "followUp" ? "followUp" : "steer";
   try {
-    sendUserMessage(built.content, { deliverAs: "steer", expandPromptTemplates: true });
-    const receipt = { ok: true, id: actionId, result: { imageCount: built.imageCount } };
+    sendUserMessage(built.content, { deliverAs, expandPromptTemplates: true });
+    const receipt = { ok: true, id: actionId, result: { imageCount: built.imageCount, deliverAs } };
     writeReceipt(receipt);
     return receipt;
   } catch (err) {
@@ -1265,6 +1270,7 @@ export function parseHerdrPanelState(raw) {
       panelByPane,
       panelByTerminal,
       composerByTerminal,
+      cleanSessionScreen: typeof parsed.cleanSessionScreen === "boolean" ? parsed.cleanSessionScreen : true,
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined,
     };
   } catch {
@@ -1366,15 +1372,75 @@ export function buildVanillaDesktopFeedSnapshot(
   })();
 
   let totalCost = 0;
+  let todoRawTasks = [];
   try {
     const entries = ctx?.sessionManager?.getBranch?.() ?? [];
     for (const entry of entries) {
       const c = entry?.message?.usage?.cost?.total;
       if (typeof c === "number" && Number.isFinite(c)) totalCost += c;
+      const msg = entry?.message;
+      if (
+        entry?.type === "message"
+        && msg?.role === "toolResult"
+        && msg?.toolName === "todo"
+        && msg?.isError !== true
+      ) {
+        const details = msg.details;
+        if (details && typeof details === "object") {
+          if (Array.isArray(details.gentleTodo?.tasks)) {
+            todoRawTasks = details.gentleTodo.tasks;
+          } else if (Array.isArray(details.tasks)) {
+            todoRawTasks = details.tasks;
+          }
+        }
+      }
     }
   } catch {
     // Ignore unreadable branch entries.
   }
+
+  const TERMINAL_VANILLA_TODO = new Set([
+    "done",
+    "completed",
+    "complete",
+    "cancelled",
+    "canceled",
+    "dropped",
+    "skipped",
+    "abandoned",
+    "obsolete",
+  ]);
+  const todoItems = todoRawTasks
+    .slice(0, 100)
+    .filter((t) => t && typeof t === "object")
+    .map((t, idx) => ({
+      id: typeof t.id === "number" ? t.id : idx + 1,
+      title: typeof t.title === "string" && t.title.trim()
+        ? t.title.trim()
+        : typeof t.subject === "string" && t.subject.trim()
+          ? t.subject.trim()
+          : "(untitled)",
+      state: typeof t.state === "string" && t.state.trim()
+        ? t.state.trim()
+        : typeof t.status === "string" && t.status.trim()
+          ? t.status.trim()
+          : "pending",
+      note: typeof t.note === "string" && t.note.trim() ? t.note.trim() : null,
+    }));
+  const todoDone = todoItems.filter((it) => {
+    const st = it.state.toLowerCase();
+    return st === "done" || st === "completed" || st === "complete";
+  }).length;
+  const todoOpen = todoItems.filter((it) => !TERMINAL_VANILLA_TODO.has(it.state.toLowerCase())).length;
+  const todoCurrent = todoItems.find((it) => it.state.toLowerCase() === "in_progress")?.title ?? null;
+
+  const contextWindow = usage && typeof usage === "object"
+    ? (typeof usage.window === "number" && Number.isFinite(usage.window)
+        ? usage.window
+        : typeof usage.contextWindow === "number" && Number.isFinite(usage.contextWindow)
+          ? usage.contextWindow
+          : 0)
+    : 0;
 
   return {
     schema: "gentle-shell.desktop-feed/v1",
@@ -1402,10 +1468,10 @@ export function buildVanillaDesktopFeedSnapshot(
     context: usage && typeof usage === "object"
       ? {
           tokens: typeof usage.tokens === "number" ? usage.tokens : 0,
-          contextWindow: typeof usage.contextWindow === "number" ? usage.contextWindow : 0,
+          window: contextWindow,
           percent: typeof usage.percent === "number" ? usage.percent : 0,
         }
-      : { tokens: 0, contextWindow: 0, percent: 0 },
+      : { tokens: 0, window: 0, percent: 0 },
     cost: { total: Number(totalCost.toFixed(6)) },
     permission: { mode: "normal", detail: "Pi standalone" },
     activity: {
@@ -1417,7 +1483,12 @@ export function buildVanillaDesktopFeedSnapshot(
       jobs: 0,
     },
     agents: { items: [], active: 0 },
-    todo: { items: [], done: 0, total: 0 },
+    todo: {
+      items: todoItems,
+      progress: { done: todoDone, total: todoItems.length, open: todoOpen },
+      current: todoCurrent,
+      truncated: todoRawTasks.length > 100,
+    },
   };
 }
 
@@ -1483,15 +1554,100 @@ function isContainerLike(value) {
   );
 }
 
+export function isCleanSessionScreenEnabled(state) {
+  if (!state || typeof state !== "object") return true;
+  return state.cleanSessionScreen !== false;
+}
+
+/**
+ * Emits a cross-platform VT100/ConPTY screen + scrollback clear sequence
+ * (equivalent to `clear` on Linux/macOS and `cls` on Windows Terminal/Ghostty)
+ * without spawning external shell binaries. Only writes when stdout is a TTY.
+ */
+export function clearTerminalScreen({
+  isTTY = Boolean(process.stdout?.isTTY),
+  onExit = false,
+  write = null,
+} = {}) {
+  if (!isTTY) return false;
+  const seq = onExit ? TERMINAL_CLEAR_ON_EXIT_SEQUENCE : TERMINAL_CLEAR_SEQUENCE;
+  try {
+    if (typeof write === "function") {
+      write(seq);
+      return true;
+    }
+    if (onExit) {
+      fs.writeSync(1, seq);
+      return true;
+    }
+    if (typeof process.stdout?.write === "function") {
+      process.stdout.write(seq);
+      return true;
+    }
+  } catch {
+    // Ignore closed/dead TTY write errors cleanly during shutdown.
+  }
+  return false;
+}
+
+/**
+ * Coordinates clearing the terminal synchronously on process exit after `/quit`
+ * (running after Pi stops its TUI and prints any resume hint), while safely
+ * disarming on `/reload` or `/new` where `session_shutdown` does not exit.
+ */
+export function createExitScreenClearController({
+  proc = process,
+  isEnabled = () => true,
+  isTTY = () => Boolean(process.stdout?.isTTY),
+  write = null,
+} = {}) {
+  let armed = false;
+  let registered = false;
+
+  const onExit = () => {
+    registered = false;
+    if (!armed) return;
+    armed = false;
+    if (!isEnabled()) return;
+    clearTerminalScreen({ isTTY: Boolean(isTTY()), onExit: true, write });
+  };
+
+  const arm = () => {
+    armed = true;
+    if (!registered && typeof proc?.once === "function") {
+      registered = true;
+      proc.once("exit", onExit);
+    }
+  };
+
+  const disarm = () => {
+    armed = false;
+    if (registered && typeof proc?.off === "function") {
+      proc.off("exit", onExit);
+      registered = false;
+    }
+  };
+
+  return {
+    arm,
+    disarm,
+    isArmed: () => armed,
+  };
+}
+
 export function createHerdrSidebarController() {
   let suppressed = false;
   let editorSuppressed = false;
+  let cleanScreen = true;
   let currentTui = null;
   let currentAnchor = null;
   let hookedBelow = null;
   let hookedAbove = null;
   let hookedStatus = null;
   let hookedChats = [];
+  let hookedHeader = null;
+  let hookedResources = null;
+  let hookedChatLeaf = null;
   let hookedEditor = null;
   let hookedFooter = null;
   let hookedDockEntry = null;
@@ -1711,6 +1867,40 @@ export function createHerdrSidebarController() {
       hookedChats.push(chat);
     }
 
+    // Pi mounts documentContainer = [headerContainer, loadedResourcesContainer, chatContainer] at chats[0].
+    const doc = chats[0];
+    if (
+      isContainerLike(doc)
+      && doc.children.length >= 3
+      && isContainerLike(doc.children[0])
+      && isContainerLike(doc.children[1])
+      && isContainerLike(doc.children[2])
+    ) {
+      const header = doc.children[0];
+      const resources = doc.children[1];
+      hookedChatLeaf = doc.children[2];
+
+      if (!header[WRAPPED_HEADER_SYM] && typeof header.render === "function") {
+        const ownRender = Object.prototype.hasOwnProperty.call(header, "render") ? header.render : undefined;
+        const baseRender = header.render;
+        header[WRAPPED_HEADER_SYM] = { ownRender };
+        header.render = function wrappedHeaderRender(width) {
+          return cleanScreen ? [] : baseRender.call(this, width);
+        };
+        hookedHeader = header;
+      }
+
+      if (!resources[WRAPPED_RESOURCES_SYM] && typeof resources.render === "function") {
+        const ownRender = Object.prototype.hasOwnProperty.call(resources, "render") ? resources.render : undefined;
+        const baseRender = resources.render;
+        resources[WRAPPED_RESOURCES_SYM] = { ownRender };
+        resources.render = function wrappedResourcesRender(width) {
+          return cleanScreen ? [] : baseRender.call(this, width);
+        };
+        hookedResources = resources;
+      }
+    }
+
     if (footer && !footer[WRAPPED_FOOTER_SYM]) {
       const ownRender = Object.prototype.hasOwnProperty.call(footer, "render") ? footer.render : undefined;
       const baseRender = footer.render;
@@ -1778,6 +1968,39 @@ export function createHerdrSidebarController() {
     }
   };
 
+  const setCleanScreen = (next) => {
+    const normalized = next !== false;
+    const changed = normalized !== cleanScreen;
+    cleanScreen = normalized;
+    ensureHooks(currentTui);
+    if (changed) {
+      try {
+        currentTui?.requestRender?.(true);
+      } catch {
+        bumpCacheAndRender(currentTui);
+      }
+    }
+  };
+
+  const clearSessionViewport = ({ isTTY, write, clearChat = false } = {}) => {
+    ensureHooks(currentTui);
+    if (clearChat && hookedChatLeaf) {
+      try {
+        if (typeof hookedChatLeaf.clear === "function") hookedChatLeaf.clear();
+        else if (Array.isArray(hookedChatLeaf.children)) hookedChatLeaf.children.length = 0;
+      } catch {
+        // Ignore container clear errors.
+      }
+    }
+    const cleared = clearTerminalScreen({ isTTY, write, onExit: false });
+    try {
+      currentTui?.requestRender?.(true);
+    } catch {
+      // Best-effort full repaint.
+    }
+    return cleared;
+  };
+
   const attach = (tui, anchor = null) => {
     if (anchor) currentAnchor = anchor;
     ensureHooks(tui);
@@ -1831,6 +2054,21 @@ export function createHerdrSidebarController() {
       delete chat[WRAPPED_CHAT_SYM];
     }
     hookedChats = [];
+    if (hookedHeader && hookedHeader[WRAPPED_HEADER_SYM]) {
+      const { ownRender } = hookedHeader[WRAPPED_HEADER_SYM];
+      if (ownRender) hookedHeader.render = ownRender;
+      else delete hookedHeader.render;
+      delete hookedHeader[WRAPPED_HEADER_SYM];
+      hookedHeader = null;
+    }
+    if (hookedResources && hookedResources[WRAPPED_RESOURCES_SYM]) {
+      const { ownRender } = hookedResources[WRAPPED_RESOURCES_SYM];
+      if (ownRender) hookedResources.render = ownRender;
+      else delete hookedResources.render;
+      delete hookedResources[WRAPPED_RESOURCES_SYM];
+      hookedResources = null;
+    }
+    hookedChatLeaf = null;
     if (hookedFooter && hookedFooter[WRAPPED_FOOTER_SYM]) {
       const { ownRender } = hookedFooter[WRAPPED_FOOTER_SYM];
       if (ownRender) hookedFooter.render = ownRender;
@@ -1924,6 +2162,9 @@ export function createHerdrSidebarController() {
     attach,
     setSuppressed,
     isSuppressed: () => suppressed,
+    setCleanScreen,
+    isCleanScreenEnabled: () => cleanScreen,
+    clearSessionViewport,
     renderBottomBar,
     readExtensionStatuses,
     submitEditorCommand,
@@ -2224,11 +2465,17 @@ export default function thiscloudHerdrTuiSync(pi) {
   const desktopDir = path.join(agentDir, "desktop");
   const statePath = path.join(desktopDir, "herdr-panel-state.json");
   const controller = createHerdrSidebarController();
+  const exitScreenClear = createExitScreenClearController({
+    isEnabled: () => controller.isCleanScreenEnabled(),
+  });
 
   let watcher = null;
   let pollTimer = null;
   let inboxWatcher = null;
   let inboxPollTimer = null;
+  let startupClearTimer = null;
+  let newSessionClearTimer = null;
+  let sessionActivitySeen = false;
   let activeInboxDir = null;
   let activeOutboxDir = null;
   let lastMtimeMs = -1;
@@ -2588,10 +2835,12 @@ export default function thiscloudHerdrTuiSync(pi) {
         isHerdrGentleShellPanelActive(parsed),
         isHerdrComposerActive(parsed),
       );
+      controller.setCleanScreen(isCleanSessionScreenEnabled(parsed));
     } catch (err) {
       if (err?.code === "ENOENT" && (lastMtimeMs !== 0 || force)) {
         lastMtimeMs = 0;
         controller.setSuppressed(false, false);
+        controller.setCleanScreen(true);
       }
     }
   };
@@ -2646,8 +2895,36 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
   };
 
-  pi.on("session_start", (_event, ctx) => {
+  const hasConversationMessages = (ctx) => {
+    try {
+      const entries = ctx?.sessionManager?.getBranch?.() ?? ctx?.sessionManager?.getEntries?.() ?? [];
+      if (!Array.isArray(entries)) return false;
+      return entries.some(
+        (entry) => entry?.type === "message" && (entry.message?.role === "user" || entry.message?.role === "assistant"),
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const clearPendingScreenTimers = () => {
+    if (startupClearTimer) {
+      clearTimeout(startupClearTimer);
+      startupClearTimer = null;
+    }
+    if (newSessionClearTimer) {
+      clearTimeout(newSessionClearTimer);
+      newSessionClearTimer = null;
+    }
+  };
+
+  pi.on("session_start", (event, ctx) => {
     activeSessionCtx = ctx ?? null;
+    exitScreenClear.disarm();
+    clearPendingScreenTimers();
+    sessionActivitySeen = false;
+    const reason = typeof event?.reason === "string" ? event.reason : "startup";
+    const isEmptySession = !hasConversationMessages(ctx);
     const sid = (() => {
       try { return ctx?.sessionManager?.getSessionId?.() ?? null; } catch { return null; }
     })();
@@ -2673,6 +2950,7 @@ export default function thiscloudHerdrTuiSync(pi) {
           invalidate() {},
           dispose() {
             if (gen !== widgetGeneration) return;
+            clearPendingScreenTimers();
             stopWatching();
             stopComposerInbox();
             controller.dispose();
@@ -2685,6 +2963,22 @@ export default function thiscloudHerdrTuiSync(pi) {
       },
       { placement: "belowEditor" },
     );
+
+    if (reason === "new") {
+      newSessionClearTimer = setTimeout(() => {
+        newSessionClearTimer = null;
+        if (!controller.isCleanScreenEnabled()) return;
+        controller.clearSessionViewport({ clearChat: !sessionActivitySeen });
+      }, 40);
+      newSessionClearTimer.unref?.();
+    } else if (isEmptySession && (reason === "startup" || reason === "reload")) {
+      startupClearTimer = setTimeout(() => {
+        startupClearTimer = null;
+        if (sessionActivitySeen || !controller.isCleanScreenEnabled()) return;
+        controller.clearSessionViewport({ clearChat: true });
+      }, 350);
+      startupClearTimer.unref?.();
+    }
   });
 
   pi.on("resources_discover", () => {
@@ -2702,7 +2996,14 @@ export default function thiscloudHerdrTuiSync(pi) {
     }
   });
 
+  pi.on?.("input", () => {
+    sessionActivitySeen = true;
+    clearPendingScreenTimers();
+  });
+
   pi.on("turn_start", () => {
+    sessionActivitySeen = true;
+    clearPendingScreenTimers();
     if (activeSessionId && activeSessionCtx) {
       writeSessionPromptHistory(desktopDir, activeSessionId, activeSessionCtx);
     }
@@ -2719,6 +3020,8 @@ export default function thiscloudHerdrTuiSync(pi) {
   });
 
   pi.on("session_shutdown", () => {
+    clearPendingScreenTimers();
+    exitScreenClear.arm();
     activeSessionCtx = null;
     stopWatching();
     stopComposerInbox();

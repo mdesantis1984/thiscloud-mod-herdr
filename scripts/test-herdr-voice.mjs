@@ -564,3 +564,55 @@ print("PY_VOICE_TESTS_OK")
   assert.equal(res.status, 0, `python voice tests failed:\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`);
   assert.match(res.stdout, /PY_VOICE_TESTS_OK/);
 });
+
+test("TMH-46 S4: herdr-voice-bridge loads telemetry.mjs and records F8 start timings to starts.jsonl safely", async () => {
+  const { loadVoicePluginModules, recordVoiceStartTelemetry } = await import("./herdr-voice-bridge.mjs");
+  assert.equal(typeof recordVoiceStartTelemetry, "function");
+
+  const mods = loadVoicePluginModules(VOICE_DIR);
+  assert.equal(typeof mods.appendRecord, "function");
+  assert.equal(typeof mods.stateDir, "function");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-voice-starts-"));
+  try {
+    const wrote = recordVoiceStartTelemetry({
+      appendRecord: mods.appendRecord,
+      stateDir: mods.stateDir,
+      engine: "Parakeet TDT v3 · CPU",
+      wait_s: 0.019,
+      ok: true,
+      env: { XDG_STATE_HOME: tmp },
+      homeDir: tmp,
+      nowIso: "2026-12-18T03:10:00.000Z",
+    });
+    assert.equal(wrote, true);
+    const startsPath = path.join(tmp, "pi-voice", "starts.jsonl");
+    const lines = fs.readFileSync(startsPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(lines.length, 1);
+    assert.deepEqual(lines[0], {
+      ts: "2026-12-18T03:10:00.000Z",
+      engine: "Parakeet TDT v3 · CPU",
+      wait_s: 0.019,
+      ok: true,
+    });
+
+    // Fail-safe when telemetry helpers are absent or throw
+    assert.equal(
+      recordVoiceStartTelemetry({
+        appendRecord: () => { throw new Error("disk full"); },
+        stateDir: mods.stateDir,
+        engine: "Parakeet",
+        wait_s: 0.1,
+        ok: false,
+        env: { XDG_STATE_HOME: tmp },
+        homeDir: tmp,
+      }),
+      false,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const bridgeSrc = fs.readFileSync(new URL("./herdr-voice-bridge.mjs", import.meta.url), "utf8");
+  assert.match(bridgeSrc, /started:\s*\(\s*\{\s*wait_s\s*,\s*ok\s*\}\s*\)\s*=>/);
+});

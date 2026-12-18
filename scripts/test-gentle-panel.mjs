@@ -49,6 +49,7 @@ import {
 import { buildStatsCardModel } from "../mods/thiscloud-gentle-panel/cards/stats-model.js";
 import { buildIntegrationsCardModel } from "../mods/thiscloud-gentle-panel/cards/integrations-model.js";
 import {
+  MCP_SCOPE_MODES,
   buildMcpServersCardModel,
   buildMcpInspectorModel,
   parseMcpConfigFallback,
@@ -413,6 +414,123 @@ test("matchSessionSnapshot matches deterministically by paneId, foregroundPid, t
   assert.equal(noHijack.matchBy, null);
 });
 
+test("TMH-46 S3: buildStatsCardModel accepts both canonical context.window and legacy context.contextWindow", () => {
+  const legacyContextSnap = {
+    identity: { sessionId: "s-legacy-ctx" },
+    context: { percent: 25, tokens: 50000, contextWindow: 200000 },
+    stats: { turns: 1, toolCalls: 2, toolErrors: 0, cost: 0.01, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, cacheHitRate: 0, durationMs: 1000, models: [] },
+  };
+  const stats = buildStatsCardModel(legacyContextSnap);
+  assert.ok(stats.context, "expected context bar to render when only contextWindow is provided");
+  assert.equal(stats.context.percent, 25);
+  assert.match(stats.context.label, /200k/);
+});
+
+test("TMH-46 S2: main.js enforces excludeTerminalPids on every matchSessionSnapshot call and watches all desktop telemetry dirs", () => {
+  const mainSource = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSource, /buildMatchTarget\s*\(/, "main.js must centralize snapshot matching target in buildMatchTarget()");
+
+  const callRegex = /matchSessionSnapshot\s*\(([\s\S]*?)\)\s*;/g;
+  const calls = [...mainSource.matchAll(callRegex)];
+  assert.ok(calls.length >= 4, `expected at least 4 matchSessionSnapshot call sites, found ${calls.length}`);
+  for (const match of calls) {
+    const body = match[1];
+    assert.ok(
+      body.includes("buildMatchTarget(") || body.includes("excludeTerminalPids"),
+      `matchSessionSnapshot call missing multi-terminal PID isolation:\n${body.slice(0, 200)}`,
+    );
+  }
+
+  const watcherBlock = mainSource.match(/ensureWatchers\s*\([^)]*\)\s*\{[\s\S]*?for\s*\(const root of roots\)\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(watcherBlock, "ensureWatchers(roots, cx) loop must exist");
+  for (const sub of ["desktop/sessions", "desktop/bridge", "desktop/thiscloud-mcp", "desktop/thiscloud-statuses", "desktop/thiscloud-commands"]) {
+    assert.ok(watcherBlock[1].includes(sub), `ensureWatchers must watch ${sub}`);
+  }
+});
+
+test("TMH-46 S1: forward-compatible desktop-feed v1.x, dropped todos, planned denominator, and rail open count", () => {
+  // 1. parseDesktopSnapshot accepts minor forward-compatible v1.x and preserves additive statuses/integrations
+  const minorSnap = parseDesktopSnapshot(
+    JSON.stringify({
+      schema: "gentle-shell.desktop-feed/v1.2",
+      updatedAt: "2026-12-18T03:00:00.000Z",
+      identity: { sessionId: "sess-v12", cwd: "/repo" },
+      statuses: [{ key: "engram", text: "🧠 repo · ready" }],
+      integrations: [{ id: "native-int", kind: "account", label: "Native", detail: "Pro", state: "ready" }],
+      todo: {
+        items: [
+          { id: 1, title: "Done task", state: "done", note: null },
+          { id: 2, title: "Dropped task", state: "dropped", note: null },
+          { id: 3, title: "Legacy status task", status: "in_progress", note: "working" },
+        ],
+        progress: { done: 1, total: 3, open: 1 },
+        current: "Legacy status task",
+        truncated: false,
+      },
+    }),
+  );
+  assert.ok(minorSnap);
+  assert.equal(minorSnap.schema, "gentle-shell.desktop-feed/v1.2");
+  assert.equal(Array.isArray(minorSnap.statuses), true);
+  assert.equal(Array.isArray(minorSnap.integrations), true);
+  assert.equal(parseDesktopSnapshot(JSON.stringify({ schema: "gentle-shell.desktop-feed/v2", identity: { sessionId: "x" } })), null);
+
+  // 2. buildTodosCardModel maps dropped/abandoned/obsolete to cancelled and excludes them from planned denominator
+  const model = buildTodosCardModel(minorSnap);
+  assert.equal(model.done, 1);
+  assert.equal(model.total, 2);
+  assert.equal(model.open, 1);
+  assert.equal(model.counterText, "1/2");
+  assert.equal(model.items[1].state, "cancelled");
+  assert.equal(model.items[1].isCancelled, true);
+  assert.equal(model.items[1].glyph, "×");
+  assert.equal(model.items[2].state, "in_progress");
+  assert.equal(model.items[2].isActive, true);
+
+  // 3. When all remaining tasks are done and one is dropped, counter is 2/2 and rail badge is null
+  const allDoneWithDropped = {
+    identity: { sessionId: "sess-done" },
+    todo: {
+      items: [
+        { id: 1, title: "A", state: "done" },
+        { id: 2, title: "B", state: "done" },
+        { id: 3, title: "C", state: "dropped" },
+      ],
+      progress: { done: 2, total: 3, open: 0 },
+    },
+  };
+  assert.equal(buildTodosCardModel(allDoneWithDropped).counterText, "2/2");
+  assert.equal(buildRailBadges(allDoneWithDropped).todos, null);
+
+  // 4. Forward-compatible unknown future terminal status trusts progress.open === 0 for rail badge
+  const futureTerminalSnap = {
+    identity: { sessionId: "sess-future" },
+    todo: {
+      items: [
+        { id: 1, title: "A", state: "done" },
+        { id: 2, title: "B", state: "superseded_future_status" },
+      ],
+      progress: { done: 1, total: 2, open: 0 },
+    },
+  };
+  assert.equal(buildRailBadges(futureTerminalSnap).todos, null);
+  assert.equal(buildTodosCardModel(futureTerminalSnap).counterText, "1/1");
+
+  // 5. Fallback without progress object still excludes dropped/skipped/abandoned/obsolete
+  const noProgressDropped = {
+    identity: { sessionId: "sess-noprogress" },
+    todo: {
+      items: [
+        { id: 1, title: "A", state: "dropped" },
+        { id: 2, title: "B", state: "skipped" },
+        { id: 3, title: "C", state: "abandoned" },
+      ],
+    },
+  };
+  assert.equal(buildRailBadges(noProgressDropped).todos, null);
+  assert.equal(buildTodosCardModel(noProgressDropped).counterText, "0/0");
+});
+
 test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy payloads and green completed state", () => {
   const emptyNoSession = buildTodosCardModel(null);
   assert.equal(emptyNoSession.title, "To Do");
@@ -452,7 +570,7 @@ test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy p
   assert.equal(model.title, "To Do");
   assert.equal(model.shortcutHint, undefined);
   assert.equal(model.hasSession, true);
-  assert.equal(model.counterText, "1/5");
+  assert.equal(model.counterText, "1/4");
   assert.equal(model.items[0].glyph, "✓");
   assert.equal(model.items[0].isCompleted, true);
   assert.equal(model.items[1].glyph, "◐");
@@ -477,7 +595,7 @@ test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy p
 
   // Copy content formats readable Markdown checklist with progress and notes
   const content = buildTodoContentCopyText(model, "HakunaMatata");
-  assert.match(content, /^# To Do \(1\/5\) — HakunaMatata/m);
+  assert.match(content, /^# To Do \(1\/4\) — HakunaMatata/m);
   assert.match(content, /^- \[x\] M0: Done task$/m);
   assert.match(content, /^- \[ \] \[in_progress\] M1: Generalized payment connectors store, schema & gateway RBAC$/m);
   assert.match(content, /^  - starting backend connectors store, encryption, schema, and gateway proxy\/RBAC$/m);
@@ -1685,4 +1803,97 @@ test("TMH-31 (S3): INTEGRATIONS card exposes quick Iniciar sesión action when a
   );
   assert.match(viewSrc, /integration-action-/);
   assert.match(viewSrc, /onQuickAction\(action,\s*cx\)/);
+});
+
+test("TMH-47 S10: MCP Esta sesión | Global scope mode, action whitelist, snapshot passthrough, and view wiring", () => {
+  assert.deepEqual(
+    MCP_SCOPE_MODES.map((m) => m.id),
+    ["session", "global"],
+  );
+
+  // 1. Action builder accepts set_global_enabled
+  const action = buildThiscloudMcpAction("sess_1", "set_global_enabled", { name: "shakers", enabled: false });
+  assert.ok(action, "buildThiscloudMcpAction must allow set_global_enabled");
+  assert.equal(action.kind, "set_global_enabled");
+
+  // 2. parseMcpStateSnapshot preserves inGlobalConfig & globalEnabled
+  const live = parseMcpStateSnapshot(
+    JSON.stringify({
+      schema: "thiscloud.mcp-state/v1",
+      sessionId: "sess_1",
+      servers: [
+        {
+          name: "shakers",
+          enabled: true,
+          defaultEnabled: true,
+          inGlobalConfig: true,
+          globalEnabled: true,
+          sourceScope: "global",
+          sourceLabel: "Global",
+          state: "connected",
+          toolCount: 38,
+        },
+        {
+          name: "playwright",
+          enabled: true,
+          defaultEnabled: false,
+          inGlobalConfig: true,
+          globalEnabled: false,
+          hasSessionOverride: true,
+          sourceScope: "global",
+          sourceLabel: "Global",
+          state: "connected",
+          toolCount: 33,
+        },
+        {
+          name: "localOnly",
+          enabled: true,
+          defaultEnabled: true,
+          inGlobalConfig: false,
+          globalEnabled: false,
+          sourceScope: "project",
+          sourceLabel: "Proyecto",
+          state: "connected",
+          toolCount: 5,
+        },
+      ],
+    }),
+  );
+  assert.equal(live.servers.find((s) => s.name === "shakers").inGlobalConfig, true);
+  assert.equal(live.servers.find((s) => s.name === "shakers").globalEnabled, true);
+  assert.equal(live.servers.find((s) => s.name === "playwright").globalEnabled, false);
+  assert.equal(live.servers.find((s) => s.name === "localOnly").inGlobalConfig, false);
+
+  // 3. Session mode shows all 3 active servers; playwright keeps globalEnabled: false metadata
+  const sessionModel = buildMcpServersCardModel(null, [], { mcpState: live, scopeMode: "session" });
+  assert.equal(sessionModel.scopeMode, "session");
+  assert.equal(sessionModel.activeServers.length, 3);
+  assert.equal(sessionModel.activeServers.find((s) => s.name === "playwright").globalEnabled, false);
+  assert.equal(sessionModel.globalTotalCount, 2);
+  assert.equal(sessionModel.globalEnabledCount, 1);
+
+  // 4. Global mode shows ONLY inGlobalConfig servers, partitioned by globalEnabled with disabled visible immediately
+  const globalModel = buildMcpServersCardModel(null, [], { mcpState: live, scopeMode: "global" });
+  assert.equal(globalModel.scopeMode, "global");
+  assert.deepEqual(globalModel.activeServers.map((s) => s.name), ["shakers"]);
+  assert.deepEqual(globalModel.visibleDisabled.map((s) => s.name), ["playwright"]);
+  assert.equal(globalModel.allServers.some((s) => s.name === "localOnly"), false);
+  assert.equal(globalModel.countLabel, "1 global");
+
+  // 5. UI & main.js wiring
+  const mcpViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/mcp-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mcpViewSrc, /mcp-scope-\$\{mode\.id\}/);
+  assert.match(mcpViewSrc, /mcp-global-scope-banner/);
+  assert.match(mcpViewSrc, /onToggleServerGlobal/);
+  assert.doesNotMatch(mcpViewSrc, /\.(?:bg|border_color)\(\s*[^)]*["']transparent["']/, "GPUI rejects CSS 'transparent' color strings");
+  assert.doesNotMatch(mcpViewSrc, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/);
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /set_global_enabled/);
 });

@@ -14,7 +14,7 @@ Extensión open source para [Herdr](https://herdr.dev) basada en [Gentle Shell](
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-334155"></a>
   <img alt="Node >= 22" src="https://img.shields.io/badge/Node-%3E%3D22-455a64?logo=nodedotjs&logoColor=white">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.1"><img alt="Release v0.6.1" src="https://img.shields.io/badge/release-v0.6.1-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.2"><img alt="Release v0.6.2" src="https://img.shields.io/badge/release-v0.6.2-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell Pi y Pi puro" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Pi_puro-6a1b9a">
@@ -97,13 +97,13 @@ Usar agentes Pi solo en TUI te obliga a elegir entre la agilidad de la terminal 
 
 ## Estado del proyecto
 
-Versión publicada: **`v0.6.1`**. Cada estado se mantiene separado a propósito:
+Versión publicada: **`v0.6.2`**. Cada estado se mantiene separado a propósito:
 
 | Dimensión | Estado actual |
 | --- | --- |
 | **Implementado** | Layout `thiscloud-herdr`, mods `thiscloud-gentle-panel` y `thiscloud-tabs`, 9 presets de temas live (`Importar`/`Exportar JSON`), escalado tipográfico en vivo en todas las vistas (cards laterales, composer, popovers, modales, inspectores, rail y pestañas) + Mesa de lectura, íconos oficiales de marcas en Integraciones/Proveedores/Actualizaciones, menú rápido del composer, soporte Gentle Shell Pi + Pi puro, extensiones Pi (`tui-sync`, `mcp`, `transcribe`, `voice`), actualizador por UI con progreso y log en vivo (stack y Thiscloud Mod), GitHub CLI `5.000 req/h` + caché ETag `304`, aislamiento multi-instancia de `herdr-panel-state.json`, [`CHANGELOG.md`](CHANGELOG.md) + Novedades e instalación dual (`bootstrap.mjs` + dentro de Herdr). |
-| **Verificado** | `npm run check` (`169` tests unitarios en 9 suites —incluyendo runtime offline de voz y guard tipográfico repo-wide— + validación de enlaces Markdown), `herdr-app check` sobre ambos mods, capturas y verificación visual en vivo en instancia aislada `Xvfb`, y gate AppSec (LabSecurity: 0 bloqueantes, 0 secretos). |
-| **Publicado** | Release oficial [`v0.6.1`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.1) en `main` con repositorio público bajo licencia MIT. |
+| **Verificado** | `npm run check` (`180` tests unitarios en 10 suites —incluyendo compatibilidad forward de telemetría/To Do, menú `+` multi-home, runtime offline de voz y guard tipográfico repo-wide— + validación de enlaces Markdown), `herdr-app check` sobre ambos mods, capturas y verificación visual en vivo en instancia aislada `Xvfb`, y gate AppSec (LabSecurity: 0 bloqueantes, 0 secretos). |
+| **Publicado** | Release oficial [`v0.6.2`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.6.2) en `main` con repositorio público bajo licencia MIT. |
 | **Pendiente** | Próximas mejoras incrementales sobre `develop` siguiendo Gitflow. |
 
 ## Cómo instalarlo
