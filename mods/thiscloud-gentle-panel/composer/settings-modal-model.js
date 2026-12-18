@@ -4,6 +4,7 @@
  */
 
 export const VOICE_WAVEFORM_SHARED_KEY = "thiscloud.composer.voiceWaveformStyle.v1";
+export const CLEAN_SESSION_SCREEN_SHARED_KEY = "thiscloud.session.cleanScreen.v1";
 export const DEFAULT_SETTINGS_PAGE = "general.gentle-shell";
 
 export const SETTINGS_CATEGORIES = [
@@ -17,7 +18,7 @@ export const SETTINGS_CATEGORIES = [
         id: "general.gentle-shell",
         label: "Gentle Shell",
         subtitle: "Carpetas, lanzador, estado y la configuración activa",
-        keywords: ["general", "gentle", "shell", "carpetas", "lanzador", "persona", "modelos", "agent", "inicio"],
+        keywords: ["general", "gentle", "shell", "carpetas", "lanzador", "persona", "modelos", "agent", "inicio", "banner", "pantalla", "limpia", "clear", "cls", "new", "quit"],
       },
     ],
   },

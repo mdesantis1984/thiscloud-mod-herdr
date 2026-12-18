@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  CLEAN_SESSION_SCREEN_SHARED_KEY,
   HERDR_PANEL_STATE_SCHEMA,
   buildHerdrPanelState,
   resolveHerdrPanelStatePaths,
@@ -22,6 +23,11 @@ import {
   THISCLOUD_PROMPT_HISTORY_SCHEMA,
   THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   VANILLA_DESKTOP_FEED_SOURCE,
+  TERMINAL_CLEAR_SEQUENCE,
+  TERMINAL_CLEAR_ON_EXIT_SEQUENCE,
+  isCleanSessionScreenEnabled,
+  clearTerminalScreen,
+  createExitScreenClearController,
   buildMultimodalUserContent,
   buildSessionCommandsCatalog,
   buildSessionModelsCatalog,
@@ -1418,4 +1424,121 @@ test("TMH-41: sandbox herdr-panel-state isolation blocks real-home writes and fo
     isForeignSandboxPanelState(parsedLive, { HC_TERMINAL_SOCKET: "/run/user/1000/herdr-core/default.sock" }),
     false,
   );
+});
+
+test("TMH-47 S6-S7: cleanSessionScreen suppresses startup header & loadedResources, clears /new viewport, and arms cross-platform exit clear on /quit", () => {
+  // 1. Default cleanSessionScreen is true; explicit false disables it
+  assert.equal(isCleanSessionScreenEnabled(null), true);
+  assert.equal(isCleanSessionScreenEnabled({}), true);
+  assert.equal(isCleanSessionScreenEnabled({ cleanSessionScreen: false }), false);
+
+  const parsedDefault = parseHerdrPanelState(JSON.stringify({ schema: HERDR_PANEL_STATE_SCHEMA, activePanel: "gentle-shell" }));
+  assert.equal(parsedDefault.cleanSessionScreen, true);
+  const parsedOff = parseHerdrPanelState(JSON.stringify({ schema: HERDR_PANEL_STATE_SCHEMA, activePanel: "gentle-shell", cleanSessionScreen: false }));
+  assert.equal(parsedOff.cleanSessionScreen, false);
+
+  // 2. clearTerminalScreen writes cross-platform VT/ConPTY clear+scrollback sequence only for TTY
+  const writes = [];
+  assert.equal(clearTerminalScreen({ isTTY: false, write: (s) => writes.push(s) }), false);
+  assert.deepEqual(writes, []);
+  assert.equal(clearTerminalScreen({ isTTY: true, write: (s) => writes.push(s) }), true);
+  assert.equal(clearTerminalScreen({ isTTY: true, onExit: true, write: (s) => writes.push(s) }), true);
+  assert.deepEqual(writes, [TERMINAL_CLEAR_SEQUENCE, TERMINAL_CLEAR_ON_EXIT_SEQUENCE]);
+  assert.equal(TERMINAL_CLEAR_SEQUENCE, "\x1b[2J\x1b[3J\x1b[H");
+  assert.equal(TERMINAL_CLEAR_ON_EXIT_SEQUENCE, "\x1b[2J\x1b[3J\x1b[H\x1b[?25h");
+
+  // 3. Controller suppresses headerContainer & loadedResourcesContainer while keeping chatContainer intact
+  const headerContainer = { children: [{ render: () => ["GIT: On branch develop", "Tip: run /gentle:guide"] }], render: () => ["GIT: On branch develop", "Tip: run /gentle:guide"] };
+  const loadedResourcesContainer = { children: [{ render: () => ["[Context]", "[Skills]", "[Extensions]"] }], render: () => ["[Context]", "[Skills]", "[Extensions]"] };
+  const chatContainer = {
+    children: [{ render: () => ["User: hola"] }],
+    clear() { this.children = []; },
+    render() { return this.children.flatMap((c) => c.render()); },
+  };
+  const documentContainer = {
+    children: [headerContainer, loadedResourcesContainer, chatContainer],
+    render(w) { return this.children.flatMap((c) => c.render(w)); },
+  };
+  const anchor = { render: () => [] };
+  const pending = { children: [], render: () => [] };
+  const status = { children: [], render: () => [] };
+  const above = { children: [], render: () => [] };
+  const editor = { children: [], render: () => [] };
+  const below = { children: [anchor], render: () => [] };
+  const footer = { children: [], render: () => [] };
+  const renderCalls = [];
+  const fakeTui = {
+    children: [documentContainer, pending, status, above, editor, below, footer],
+    requestRender(force = false) { renderCalls.push(force); },
+  };
+
+  const controller = createHerdrSidebarController();
+  controller.attach(fakeTui, anchor);
+
+  // Default cleanSessionScreen=true hides banner + loadedResources immediately, leaves chat intact
+  assert.deepEqual(headerContainer.render(120), []);
+  assert.deepEqual(loadedResourcesContainer.render(120), []);
+  assert.deepEqual(chatContainer.render(120), ["User: hola"]);
+  assert.deepEqual(documentContainer.render(120), ["User: hola"]);
+
+  // Clearing viewport for /new wipes chatContainer, emits ANSI clear, and forces full TUI repaint
+  const clearedWrites = [];
+  assert.equal(controller.clearSessionViewport({ isTTY: true, write: (s) => clearedWrites.push(s), clearChat: true }), true);
+  assert.deepEqual(chatContainer.children, []);
+  assert.deepEqual(clearedWrites, [TERMINAL_CLEAR_SEQUENCE]);
+  assert.equal(renderCalls.includes(true), true);
+
+  // Toggling cleanSessionScreen=false restores header & loadedResources live
+  controller.setCleanScreen(false);
+  assert.deepEqual(headerContainer.render(120), ["GIT: On branch develop", "Tip: run /gentle:guide"]);
+  assert.deepEqual(loadedResourcesContainer.render(120), ["[Context]", "[Skills]", "[Extensions]"]);
+
+  // Re-enabling hides again; dispose cleanly unwraps
+  controller.setCleanScreen(true);
+  assert.deepEqual(headerContainer.render(120), []);
+  controller.dispose();
+  assert.deepEqual(headerContainer.render(120), ["GIT: On branch develop", "Tip: run /gentle:guide"]);
+  assert.deepEqual(loadedResourcesContainer.render(120), ["[Context]", "[Skills]", "[Extensions]"]);
+
+  // 4. Exit screen clear controller clears on /quit exit, and disarms cleanly on /reload
+  const exitListeners = new Set();
+  const fakeProc = {
+    once(ev, fn) { if (ev === "exit") exitListeners.add(fn); },
+    off(ev, fn) { if (ev === "exit") exitListeners.delete(fn); },
+    emitExit() { for (const fn of [...exitListeners]) { exitListeners.delete(fn); fn(0); } },
+  };
+  const exitWrites = [];
+  let cleanEnabled = true;
+  const exitCtrl = createExitScreenClearController({
+    proc: fakeProc,
+    isEnabled: () => cleanEnabled,
+    isTTY: () => true,
+    write: (s) => exitWrites.push(s),
+  });
+
+  // Simulated /reload: session_shutdown arms, then session_start disarms -> no exit clear
+  exitCtrl.arm();
+  exitCtrl.disarm();
+  fakeProc.emitExit();
+  assert.deepEqual(exitWrites, []);
+
+  // Simulated /quit with cleanScreen disabled -> no exit clear
+  cleanEnabled = false;
+  exitCtrl.arm();
+  fakeProc.emitExit();
+  assert.deepEqual(exitWrites, []);
+
+  // Simulated /quit with cleanScreen enabled -> clears screen+scrollback+cursor once
+  cleanEnabled = true;
+  exitCtrl.arm();
+  exitCtrl.arm(); // idempotent
+  fakeProc.emitExit();
+  assert.deepEqual(exitWrites, [TERMINAL_CLEAR_ON_EXIT_SEQUENCE]);
+
+  // 5. buildHerdrPanelState publishes cleanSessionScreen (default true, honors false)
+  const defaultPayload = buildHerdrPanelState({ activePanel: "gentle-shell" });
+  assert.equal(defaultPayload.cleanSessionScreen, true);
+  const offPayload = buildHerdrPanelState({ activePanel: "gentle-shell", cleanSessionScreen: false });
+  assert.equal(offPayload.cleanSessionScreen, false);
+  assert.equal(CLEAN_SESSION_SCREEN_SHARED_KEY, "thiscloud.session.cleanScreen.v1");
 });
