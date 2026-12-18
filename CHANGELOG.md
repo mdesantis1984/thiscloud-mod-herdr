@@ -4,6 +4,16 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.7.0] — 2026-12-18
+
+### Barra lateral izquierda (`thiscloud-sidebar`)
+- **Nuevo**: nuevo mod autocontenido `mods/thiscloud-sidebar/` (sin mutar `sheet-side`), cableado en `layouts/thiscloud-herdr.json` (`sidebar-top`, `spaces` y `agents`) y desplegado automáticamente por `scripts/install.mjs`.
+- **Quitado**: elimina la barra superior `Search or run` dejando el encabezado superior limpio con la marca `Thiscloud` y el botón para contraer/expandir la barra lateral.
+- **Nuevo**: agrupa los spaces en **Activos** (detectados en vivo 1:1 desde `agents()`, siempre arriba y en orden alfabético natural case-insensitive compatible con QuickJS, manteniendo los worktrees vinculados junto a su checkout principal) e **Inactivos** (minimizables a una sola fila compacta desde el botón de ojo junto a `+` o clickeando el encabezado `Inactivos`, con estado persistido).
+- **Nuevo**: buscador inline dentro de **Spaces** (`Buscar space...`) que filtra por nombre, repo, rama o carpeta mostrando coincidencias tanto activas como inactivas aunque los inactivos estén ocultos (`Escape` o `×` limpia y restaura el filtro; `Enter` salta al primer resultado).
+- **Nuevo**: menú contextual con clic derecho en **Agents** (`Nueva sesión aquí` con `/new` o `/clear` en Claude Code, `Duplicar en nueva pestaña` preservando directorio y perfil multi-home sin crear worktree, `Interrumpir` cuando está en `working`, `Fijar arriba`/`Desfijar`, `Renombrar pestaña` y `Cerrar agente` según cantidad de panes) y menú contextual propio en **Spaces** (`Nueva sesión` en 1 clic, `Elegir agente` con perfiles multi-home y agentes instalados, `/new` + duplicar en spaces activos, `Nueva terminal`, `Renombrar`, `Worktrees`, `Color` y `Cerrar space`).
+- **Pruebas**: nueva suite `scripts/test-thiscloud-sidebar.mjs` (`202` pruebas en `11` suites + guard tipográfico repo-wide y verificación en vivo en `Xvfb :97`).
+
 ## [0.6.3] — 2026-12-18
 
 ### Modales y Popovers
