@@ -413,6 +413,89 @@ test("matchSessionSnapshot matches deterministically by paneId, foregroundPid, t
   assert.equal(noHijack.matchBy, null);
 });
 
+test("TMH-46 S1: forward-compatible desktop-feed v1.x, dropped todos, planned denominator, and rail open count", () => {
+  // 1. parseDesktopSnapshot accepts minor forward-compatible v1.x and preserves additive statuses/integrations
+  const minorSnap = parseDesktopSnapshot(
+    JSON.stringify({
+      schema: "gentle-shell.desktop-feed/v1.2",
+      updatedAt: "2026-12-18T03:00:00.000Z",
+      identity: { sessionId: "sess-v12", cwd: "/repo" },
+      statuses: [{ key: "engram", text: "🧠 repo · ready" }],
+      integrations: [{ id: "native-int", kind: "account", label: "Native", detail: "Pro", state: "ready" }],
+      todo: {
+        items: [
+          { id: 1, title: "Done task", state: "done", note: null },
+          { id: 2, title: "Dropped task", state: "dropped", note: null },
+          { id: 3, title: "Legacy status task", status: "in_progress", note: "working" },
+        ],
+        progress: { done: 1, total: 3, open: 1 },
+        current: "Legacy status task",
+        truncated: false,
+      },
+    }),
+  );
+  assert.ok(minorSnap);
+  assert.equal(minorSnap.schema, "gentle-shell.desktop-feed/v1.2");
+  assert.equal(Array.isArray(minorSnap.statuses), true);
+  assert.equal(Array.isArray(minorSnap.integrations), true);
+  assert.equal(parseDesktopSnapshot(JSON.stringify({ schema: "gentle-shell.desktop-feed/v2", identity: { sessionId: "x" } })), null);
+
+  // 2. buildTodosCardModel maps dropped/abandoned/obsolete to cancelled and excludes them from planned denominator
+  const model = buildTodosCardModel(minorSnap);
+  assert.equal(model.done, 1);
+  assert.equal(model.total, 2);
+  assert.equal(model.open, 1);
+  assert.equal(model.counterText, "1/2");
+  assert.equal(model.items[1].state, "cancelled");
+  assert.equal(model.items[1].isCancelled, true);
+  assert.equal(model.items[1].glyph, "×");
+  assert.equal(model.items[2].state, "in_progress");
+  assert.equal(model.items[2].isActive, true);
+
+  // 3. When all remaining tasks are done and one is dropped, counter is 2/2 and rail badge is null
+  const allDoneWithDropped = {
+    identity: { sessionId: "sess-done" },
+    todo: {
+      items: [
+        { id: 1, title: "A", state: "done" },
+        { id: 2, title: "B", state: "done" },
+        { id: 3, title: "C", state: "dropped" },
+      ],
+      progress: { done: 2, total: 3, open: 0 },
+    },
+  };
+  assert.equal(buildTodosCardModel(allDoneWithDropped).counterText, "2/2");
+  assert.equal(buildRailBadges(allDoneWithDropped).todos, null);
+
+  // 4. Forward-compatible unknown future terminal status trusts progress.open === 0 for rail badge
+  const futureTerminalSnap = {
+    identity: { sessionId: "sess-future" },
+    todo: {
+      items: [
+        { id: 1, title: "A", state: "done" },
+        { id: 2, title: "B", state: "superseded_future_status" },
+      ],
+      progress: { done: 1, total: 2, open: 0 },
+    },
+  };
+  assert.equal(buildRailBadges(futureTerminalSnap).todos, null);
+  assert.equal(buildTodosCardModel(futureTerminalSnap).counterText, "1/1");
+
+  // 5. Fallback without progress object still excludes dropped/skipped/abandoned/obsolete
+  const noProgressDropped = {
+    identity: { sessionId: "sess-noprogress" },
+    todo: {
+      items: [
+        { id: 1, title: "A", state: "dropped" },
+        { id: 2, title: "B", state: "skipped" },
+        { id: 3, title: "C", state: "abandoned" },
+      ],
+    },
+  };
+  assert.equal(buildRailBadges(noProgressDropped).todos, null);
+  assert.equal(buildTodosCardModel(noProgressDropped).counterText, "0/0");
+});
+
 test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy payloads and green completed state", () => {
   const emptyNoSession = buildTodosCardModel(null);
   assert.equal(emptyNoSession.title, "To Do");
@@ -452,7 +535,7 @@ test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy p
   assert.equal(model.title, "To Do");
   assert.equal(model.shortcutHint, undefined);
   assert.equal(model.hasSession, true);
-  assert.equal(model.counterText, "1/5");
+  assert.equal(model.counterText, "1/4");
   assert.equal(model.items[0].glyph, "✓");
   assert.equal(model.items[0].isCompleted, true);
   assert.equal(model.items[1].glyph, "◐");
@@ -477,7 +560,7 @@ test("buildTodosCardModel uses 'To Do' title, omits shortcutHint, formats copy p
 
   // Copy content formats readable Markdown checklist with progress and notes
   const content = buildTodoContentCopyText(model, "HakunaMatata");
-  assert.match(content, /^# To Do \(1\/5\) — HakunaMatata/m);
+  assert.match(content, /^# To Do \(1\/4\) — HakunaMatata/m);
   assert.match(content, /^- \[x\] M0: Done task$/m);
   assert.match(content, /^- \[ \] \[in_progress\] M1: Generalized payment connectors store, schema & gateway RBAC$/m);
   assert.match(content, /^  - starting backend connectors store, encryption, schema, and gateway proxy\/RBAC$/m);

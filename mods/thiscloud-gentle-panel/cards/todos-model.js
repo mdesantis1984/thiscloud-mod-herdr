@@ -1,9 +1,18 @@
 function normalizeState(raw) {
-  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "pending";
-  if (s === "in_progress" || s === "active" || s === "working") return "in_progress";
+  const s = typeof raw === "string" ? raw.trim().toLowerCase().replace(/[\s-]+/g, "_") : "pending";
+  if (s === "in_progress" || s === "active" || s === "working" || s === "doing") return "in_progress";
   if (s === "blocked" || s === "waiting") return "blocked";
-  if (s === "done" || s === "completed") return "done";
-  if (s === "cancelled" || s === "canceled" || s === "skipped") return "cancelled";
+  if (s === "done" || s === "completed" || s === "complete") return "done";
+  if (
+    s === "cancelled"
+    || s === "canceled"
+    || s === "skipped"
+    || s === "dropped"
+    || s === "abandoned"
+    || s === "obsolete"
+  ) {
+    return "cancelled";
+  }
   return "pending";
 }
 
@@ -142,7 +151,7 @@ export function buildTodosCardModel(snapshot, options = {}) {
   const rawItems = Array.isArray(rawTodo.items) ? rawTodo.items : [];
 
   const items = rawItems.map((entry, idx) => {
-    const state = normalizeState(entry?.state);
+    const state = normalizeState(entry?.state ?? entry?.status);
     const note = typeof entry?.note === "string" && entry.note.trim() ? entry.note.trim() : null;
     return {
       id: entry?.id ?? idx,
@@ -158,14 +167,28 @@ export function buildTodosCardModel(snapshot, options = {}) {
   });
 
   const computedDone = items.filter((item) => item.state === "done").length;
-  const done = typeof rawTodo.progress?.done === "number" ? rawTodo.progress.done : computedDone;
-  const total = typeof rawTodo.progress?.total === "number" ? rawTodo.progress.total : items.length;
+  const computedCancelled = items.filter((item) => item.state === "cancelled").length;
+  const computedOpen = Math.max(0, items.length - computedDone - computedCancelled);
+  const done = typeof rawTodo.progress?.done === "number" && Number.isFinite(rawTodo.progress.done)
+    ? Math.max(0, Math.round(rawTodo.progress.done))
+    : computedDone;
+  const rawTotal = typeof rawTodo.progress?.total === "number" && Number.isFinite(rawTodo.progress.total)
+    ? Math.max(0, Math.round(rawTodo.progress.total))
+    : items.length;
+  const hasProgressOpen = typeof rawTodo.progress?.open === "number" && Number.isFinite(rawTodo.progress.open);
+  const open = hasProgressOpen ? Math.max(0, Math.round(rawTodo.progress.open)) : computedOpen;
+  // Forward-compatible planned denominator: matches gentle-pi (`done + open`), automatically
+  // excluding `dropped` and any future terminal non-done status.
+  const total = hasProgressOpen ? done + open : Math.max(done, rawTotal - computedCancelled);
 
   return {
     title: "To Do",
     hasSession: true,
     done,
     total,
+    rawTotal,
+    open,
+    dropped: computedCancelled,
     counterText: `${done}/${total}`,
     truncated: Boolean(rawTodo.truncated),
     items,
