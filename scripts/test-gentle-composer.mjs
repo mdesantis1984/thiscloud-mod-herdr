@@ -3317,13 +3317,14 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
 
   const changelogMd = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, /## \[0\.6\.3\]/);
   assert.match(changelogMd, /## \[0\.6\.2\]/);
   assert.match(changelogMd, /## \[0\.6\.1\]/);
   assert.match(changelogMd, /## \[0\.6\.0\]/);
   assert.match(changelogMd, /## \[0\.5\.0\]/);
   assert.match(changelogMd, /## \[0\.1\.0\]/);
   assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 8, true);
-  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.6.2");
+  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.6.3");
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("thiscloud-mod"), true);
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("pi"), true);
 
@@ -3331,7 +3332,8 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
   assert.equal(modVm.releases[0].mark, "running");
   assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Corrección");
-  assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Nuevo");
+  assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Corrección");
+  assert.equal(modVm.releases[2].modules[0].items[0].kindLabel, "Nuevo");
 
   // GitHub releases parser + newer mark detection
   const parsedReleases = parseGitHubReleasesToChangelog(
@@ -3957,4 +3959,46 @@ test("TMH-47 S12: composer supports followUp queueing and steer sending while wo
   assert.match(mainSrc, /alt-enter/);
   assert.match(mainSrc, /thiscloud_composer_followup/);
   assert.match(mainSrc, /deliverAs:\s*"followUp"/);
+});
+
+test("Modal onClose regression: profilesModal and effortPopover never reference undefined sm / settingsModal", () => {
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  const renderIdx = mainSrc.indexOf("  render(cx) {");
+  assert.ok(renderIdx !== -1, "expected render(cx) method in main.js");
+  const renderSrc = mainSrc.slice(renderIdx);
+  const extractBranch = (propName) => {
+    const startRe = new RegExp(`if \\(this\\.${propName}\\) \\{[\\s\\S]*?\\n    \\}\\n`);
+    const match = renderSrc.match(startRe);
+    assert.ok(match, `expected render branch for this.${propName}`);
+    return match[0];
+  };
+
+  for (const propName of [
+    "profilesModal",
+    "effortPopover",
+    "providersModal",
+    "planLimitsPopover",
+    "usageModal",
+    "contextPopover",
+    "modelPickerPopover",
+    "diffInspector",
+    "fileViewer",
+  ]) {
+    const body = extractBranch(propName);
+    assert.doesNotMatch(
+      body,
+      /\bsm\./,
+      `this.${propName} render branch must never reference undefined 'sm.'`,
+    );
+    assert.doesNotMatch(
+      body,
+      /this\.settingsModal\s*=\s*null/,
+      `this.${propName} render branch must never clear this.settingsModal`,
+    );
+  }
+
+  const profilesBranch = extractBranch("profilesModal");
+  assert.match(profilesBranch, /onClose:\s*\(\)\s*=>\s*\{[\s\S]*?closeOverlay\(props\(\)\.overlay\)/);
+  const effortBranch = extractBranch("effortPopover");
+  assert.match(effortBranch, /onClose:\s*\(\)\s*=>\s*\{?[\s\S]*?closeOverlay\(props\(\)\.overlay\)/);
 });

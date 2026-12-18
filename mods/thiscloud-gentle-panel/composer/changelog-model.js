@@ -60,6 +60,21 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.6.3",
+    date: "2026-12-18",
+    dateLabel: "18 dic 2026",
+    title: "Hotfix de cierre en modales Perfiles y Esfuerzo",
+    modules: [
+      {
+        section: "panel",
+        label: "Modales y Popovers",
+        items: [
+          { kind: "fixed", text: "Corrige el cierre (`×` y botón `Cerrar`) de los overlays Perfiles y Esfuerzo eliminando una referencia indefinida a `sm` en `onClose`." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.6.2",
     date: "2026-12-17",
     dateLabel: "17 dic 2026",
@@ -458,7 +473,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.2" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.3" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

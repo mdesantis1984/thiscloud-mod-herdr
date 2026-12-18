@@ -8476,10 +8476,9 @@ export default class ThiscloudGentlePanel extends View {
           onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pm, FLOATING_WINDOW_PRESETS.profiles, e, innerCx),
           onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
           onClose: () => {
-            sm.updateLogScrollTimer?.cancel?.();
-            sm.updateLogScroll?.release?.();
-            sm.fontListScroll?.release?.();
-            this.settingsModal = null;
+            pm.sidebarScroll?.release?.();
+            pm.tableScroll?.release?.();
+            this.profilesModal = null;
             closeOverlay(props().overlay);
           },
         },
@@ -8621,12 +8620,9 @@ export default class ThiscloudGentlePanel extends View {
               innerCx.notify();
             },
             onClose: () => {
-            sm.updateLogScrollTimer?.cancel?.();
-            sm.updateLogScroll?.release?.();
-            sm.fontListScroll?.release?.();
-            this.settingsModal = null;
-            closeOverlay(props().overlay);
-          },
+              this.effortPopover = null;
+              closeOverlay(props().overlay);
+            },
           }),
         );
     }
@@ -8750,7 +8746,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.2",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.3",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
