@@ -1366,15 +1366,75 @@ export function buildVanillaDesktopFeedSnapshot(
   })();
 
   let totalCost = 0;
+  let todoRawTasks = [];
   try {
     const entries = ctx?.sessionManager?.getBranch?.() ?? [];
     for (const entry of entries) {
       const c = entry?.message?.usage?.cost?.total;
       if (typeof c === "number" && Number.isFinite(c)) totalCost += c;
+      const msg = entry?.message;
+      if (
+        entry?.type === "message"
+        && msg?.role === "toolResult"
+        && msg?.toolName === "todo"
+        && msg?.isError !== true
+      ) {
+        const details = msg.details;
+        if (details && typeof details === "object") {
+          if (Array.isArray(details.gentleTodo?.tasks)) {
+            todoRawTasks = details.gentleTodo.tasks;
+          } else if (Array.isArray(details.tasks)) {
+            todoRawTasks = details.tasks;
+          }
+        }
+      }
     }
   } catch {
     // Ignore unreadable branch entries.
   }
+
+  const TERMINAL_VANILLA_TODO = new Set([
+    "done",
+    "completed",
+    "complete",
+    "cancelled",
+    "canceled",
+    "dropped",
+    "skipped",
+    "abandoned",
+    "obsolete",
+  ]);
+  const todoItems = todoRawTasks
+    .slice(0, 100)
+    .filter((t) => t && typeof t === "object")
+    .map((t, idx) => ({
+      id: typeof t.id === "number" ? t.id : idx + 1,
+      title: typeof t.title === "string" && t.title.trim()
+        ? t.title.trim()
+        : typeof t.subject === "string" && t.subject.trim()
+          ? t.subject.trim()
+          : "(untitled)",
+      state: typeof t.state === "string" && t.state.trim()
+        ? t.state.trim()
+        : typeof t.status === "string" && t.status.trim()
+          ? t.status.trim()
+          : "pending",
+      note: typeof t.note === "string" && t.note.trim() ? t.note.trim() : null,
+    }));
+  const todoDone = todoItems.filter((it) => {
+    const st = it.state.toLowerCase();
+    return st === "done" || st === "completed" || st === "complete";
+  }).length;
+  const todoOpen = todoItems.filter((it) => !TERMINAL_VANILLA_TODO.has(it.state.toLowerCase())).length;
+  const todoCurrent = todoItems.find((it) => it.state.toLowerCase() === "in_progress")?.title ?? null;
+
+  const contextWindow = usage && typeof usage === "object"
+    ? (typeof usage.window === "number" && Number.isFinite(usage.window)
+        ? usage.window
+        : typeof usage.contextWindow === "number" && Number.isFinite(usage.contextWindow)
+          ? usage.contextWindow
+          : 0)
+    : 0;
 
   return {
     schema: "gentle-shell.desktop-feed/v1",
@@ -1402,10 +1462,10 @@ export function buildVanillaDesktopFeedSnapshot(
     context: usage && typeof usage === "object"
       ? {
           tokens: typeof usage.tokens === "number" ? usage.tokens : 0,
-          contextWindow: typeof usage.contextWindow === "number" ? usage.contextWindow : 0,
+          window: contextWindow,
           percent: typeof usage.percent === "number" ? usage.percent : 0,
         }
-      : { tokens: 0, contextWindow: 0, percent: 0 },
+      : { tokens: 0, window: 0, percent: 0 },
     cost: { total: Number(totalCost.toFixed(6)) },
     permission: { mode: "normal", detail: "Pi standalone" },
     activity: {
@@ -1417,7 +1477,12 @@ export function buildVanillaDesktopFeedSnapshot(
       jobs: 0,
     },
     agents: { items: [], active: 0 },
-    todo: { items: [], done: 0, total: 0 },
+    todo: {
+      items: todoItems,
+      progress: { done: todoDone, total: todoItems.length, open: todoOpen },
+      current: todoCurrent,
+      truncated: todoRawTasks.length > 100,
+    },
   };
 }
 

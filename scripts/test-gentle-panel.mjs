@@ -413,6 +413,18 @@ test("matchSessionSnapshot matches deterministically by paneId, foregroundPid, t
   assert.equal(noHijack.matchBy, null);
 });
 
+test("TMH-46 S3: buildStatsCardModel accepts both canonical context.window and legacy context.contextWindow", () => {
+  const legacyContextSnap = {
+    identity: { sessionId: "s-legacy-ctx" },
+    context: { percent: 25, tokens: 50000, contextWindow: 200000 },
+    stats: { turns: 1, toolCalls: 2, toolErrors: 0, cost: 0.01, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, cacheHitRate: 0, durationMs: 1000, models: [] },
+  };
+  const stats = buildStatsCardModel(legacyContextSnap);
+  assert.ok(stats.context, "expected context bar to render when only contextWindow is provided");
+  assert.equal(stats.context.percent, 25);
+  assert.match(stats.context.label, /200k/);
+});
+
 test("TMH-46 S2: main.js enforces excludeTerminalPids on every matchSessionSnapshot call and watches all desktop telemetry dirs", () => {
   const mainSource = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
   assert.match(mainSource, /buildMatchTarget\s*\(/, "main.js must centralize snapshot matching target in buildMatchTarget()");

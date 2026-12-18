@@ -283,7 +283,8 @@ export function buildComposerModel(snapshot, options = {}) {
     : 0;
   const percentRounded = Math.round(rawPercent);
   const usedTokens = typeof ctx.tokens === "number" && Number.isFinite(ctx.tokens) ? Math.max(0, ctx.tokens) : 0;
-  const windowTokens = typeof ctx.window === "number" && Number.isFinite(ctx.window) ? Math.max(0, ctx.window) : 0;
+  const rawWindow = typeof ctx.window === "number" && Number.isFinite(ctx.window) ? ctx.window : ctx.contextWindow;
+  const windowTokens = typeof rawWindow === "number" && Number.isFinite(rawWindow) ? Math.max(0, rawWindow) : 0;
   const tone = rawPercent >= 90 ? "danger" : rawPercent >= 70 ? "warning" : "ok";
   const advice = rawPercent >= 90
     ? "La ventana de contexto está casi llena. Compacta ahora para evitar perder contexto. Agrega qué conservar con /compact <instructions>."
@@ -322,8 +323,13 @@ export function buildComposerModel(snapshot, options = {}) {
     nowMs: options.nowMs ?? Date.now(),
     refreshing: Boolean(options.refreshingUsage),
   });
+  const reviewState = typeof review?.state === "string" ? review.state.trim().toLowerCase() : "";
   const reviewEnabled = Boolean(
-    review && (review.effective === "enabled" || review.enabled === true),
+    review && (
+      review.effective === "enabled"
+      || review.enabled === true
+      || (reviewState.length > 0 && !["off", "disabled", "none", "idle"].includes(reviewState))
+    ),
   );
   const cwd = project.cwd || identity.realCwd || identity.cwd || "";
   const backend = typeof options.machine === "string" && options.machine.trim()

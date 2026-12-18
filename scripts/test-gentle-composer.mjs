@@ -3686,6 +3686,22 @@ test("TMH-39: official third-party brand icons exist on disk, normalize cleanly,
   assert.doesNotMatch(integrationsCardSrc, /🧠/, "Engram row must use official logo, not emoji");
 });
 
+test("TMH-46 S3: buildComposerModel reads context.window ?? context.contextWindow and desktop-feed/v1 review.state", () => {
+  const legacyCtxModel = buildComposerModel({
+    context: { percent: 15, tokens: 30000, contextWindow: 200000 },
+    review: { state: "reviewing", label: "Reviewing", scope: "HEAD" },
+  });
+  assert.equal(legacyCtxModel.context.windowTokens, 200000);
+  assert.equal(legacyCtxModel.context.windowLabel, "200k");
+  assert.equal(legacyCtxModel.reviewMode.enabled, true);
+
+  const inactiveReviewModel = buildComposerModel({
+    context: { percent: 10, tokens: 10000, window: 100000 },
+    review: { state: "off", label: "Off", scope: "global" },
+  });
+  assert.equal(inactiveReviewModel.reviewMode.enabled, false);
+});
+
 test("TMH-40: changelog uses semver + stackUpdatesState consistency and resolves active main-channel gentle-ai binary", async () => {
   const {
     stripProductVersionPrefix,
