@@ -1888,6 +1888,7 @@ test("TMH-47 S10: MCP Esta sesión | Global scope mode, action whitelist, snapsh
   assert.match(mcpViewSrc, /mcp-scope-\$\{mode\.id\}/);
   assert.match(mcpViewSrc, /mcp-global-scope-banner/);
   assert.match(mcpViewSrc, /onToggleServerGlobal/);
+  assert.doesNotMatch(mcpViewSrc, /\.(?:bg|border_color)\(\s*[^)]*["']transparent["']/, "GPUI rejects CSS 'transparent' color strings");
   assert.doesNotMatch(mcpViewSrc, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/);
 
   const mainSrc = fs.readFileSync(

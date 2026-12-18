@@ -206,8 +206,8 @@ export function renderMcpServersCard(
                   .items_center()
                   .cursor_pointer()
                   .border(1)
-                  .border_color(selected ? modeColor : "transparent")
-                  .bg(selected ? withAlpha(modeColor, "24") : "transparent")
+                  .border_color(selected ? modeColor : (t.chrome ?? t.background))
+                  .when(selected, (el) => el.bg(withAlpha(modeColor, "24")))
                   .text_size(sz(10.2))
                   .font_semibold()
                   .text_color(selected ? t.foreground : t.muted)
@@ -484,13 +484,11 @@ export function renderMcpServersCard(
                 .text_size(sz(10))
                 .font_medium()
                 .text_color(
-                  isGlobalMode
-                    ? (srv.globalEnabled ? doneColor : t.dim)
-                    : (srv.state === "error" || srv.state === "failed"
-                      ? failColor
-                      : srv.state === "needs-auth"
-                        ? activeColor
-                        : t.muted),
+                  srv.state === "error" || srv.state === "failed"
+                    ? failColor
+                    : srv.state === "needs-auth"
+                      ? activeColor
+                      : (isGlobalMode ? (srv.globalEnabled ? doneColor : t.dim) : t.muted),
                 )
                 .flex_none()
                 .child(
