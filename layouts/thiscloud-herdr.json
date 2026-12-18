@@ -239,7 +239,7 @@
           },
           "window_drag": true,
           "content": {
-            "mod": "sheet-side",
+            "mod": "thiscloud-sidebar",
             "props": {
               "part": "top"
             }
@@ -263,7 +263,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "sheet-side",
+                "mod": "thiscloud-sidebar",
                 "props": {
                   "part": "spaces"
                 }
@@ -277,7 +277,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "sheet-side",
+                "mod": "thiscloud-sidebar",
                 "props": {
                   "part": "agents"
                 }
