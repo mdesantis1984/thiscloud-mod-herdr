@@ -60,6 +60,30 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.6.2",
+    date: "2026-12-17",
+    dateLabel: "17 dic 2026",
+    title: "Telemetría forward-compatible, fix de To Do y aislamiento multi-terminal",
+    modules: [
+      {
+        section: "panel",
+        label: "Telemetría y To Do",
+        items: [
+          { kind: "fixed", text: "Compatibilidad forward en desktop-feed (v1.x + statuses/integrations aditivos), soporte de estado dropped en To Do y contador del rail basado en progress.open." },
+          { kind: "fixed", text: "Aislamiento multi-terminal (excludeTerminalPids) unificado en drawer, rail y composer, más watchers reactivos para thiscloud-statuses y thiscloud-commands." },
+          { kind: "fixed", text: "Fallback de Pi puro alineado con context.window y replay de todo; stats-model y composer-model tolerantes a window/contextWindow y review.state." },
+        ],
+      },
+      {
+        section: "voice",
+        label: "Motor de voz",
+        items: [
+          { kind: "fixed", text: "herdr-voice-bridge conecta telemetry.mjs (starts.jsonl) para registrar tiempos reales de arranque F8 sin bloquear el dictado." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.6.1",
     date: "2026-12-15",
     dateLabel: "15 dic 2026",
@@ -430,7 +454,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.1" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.2" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

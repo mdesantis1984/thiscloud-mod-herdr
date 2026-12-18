@@ -3313,19 +3313,21 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
 
   const changelogMd = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, /## \[0\.6\.2\]/);
   assert.match(changelogMd, /## \[0\.6\.1\]/);
   assert.match(changelogMd, /## \[0\.6\.0\]/);
   assert.match(changelogMd, /## \[0\.5\.0\]/);
   assert.match(changelogMd, /## \[0\.1\.0\]/);
-  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 7, true);
-  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.6.1");
+  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 8, true);
+  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.6.2");
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("thiscloud-mod"), true);
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("pi"), true);
 
   // Bundled Thiscloud Mod view model marks current running release and maps kind labels
   const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
   assert.equal(modVm.releases[0].mark, "running");
-  assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Nuevo");
+  assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Corrección");
+  assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Nuevo");
 
   // GitHub releases parser + newer mark detection
   const parsedReleases = parseGitHubReleasesToChangelog(
@@ -3684,6 +3686,22 @@ test("TMH-39: official third-party brand icons exist on disk, normalize cleanly,
   assert.match(providersViewSrc, /renderGentleIcon\(brand\.path/);
   assert.match(integrationsCardSrc, /resolveBrandIcon\(item\.id\)/);
   assert.doesNotMatch(integrationsCardSrc, /🧠/, "Engram row must use official logo, not emoji");
+});
+
+test("TMH-46 S3: buildComposerModel reads context.window ?? context.contextWindow and desktop-feed/v1 review.state", () => {
+  const legacyCtxModel = buildComposerModel({
+    context: { percent: 15, tokens: 30000, contextWindow: 200000 },
+    review: { state: "reviewing", label: "Reviewing", scope: "HEAD" },
+  });
+  assert.equal(legacyCtxModel.context.windowTokens, 200000);
+  assert.equal(legacyCtxModel.context.windowLabel, "200k");
+  assert.equal(legacyCtxModel.reviewMode.enabled, true);
+
+  const inactiveReviewModel = buildComposerModel({
+    context: { percent: 10, tokens: 10000, window: 100000 },
+    review: { state: "off", label: "Off", scope: "global" },
+  });
+  assert.equal(inactiveReviewModel.reviewMode.enabled, false);
 });
 
 test("TMH-40: changelog uses semver + stackUpdatesState consistency and resolves active main-channel gentle-ai binary", async () => {

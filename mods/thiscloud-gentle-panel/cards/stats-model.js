@@ -146,12 +146,15 @@ export function buildStatsCardModel(snapshot, opts = {}) {
   const toolErrorsText = toolErrors > 0 ? `${toolErrors} failed` : null;
 
   let context = null;
-  if (snapshot.context && Number.isFinite(snapshot.context.percent) && Number.isFinite(snapshot.context.window) && snapshot.context.window > 0) {
+  const ctxWindow = Number.isFinite(snapshot.context?.window)
+    ? snapshot.context.window
+    : snapshot.context?.contextWindow;
+  if (snapshot.context && Number.isFinite(snapshot.context.percent) && Number.isFinite(ctxWindow) && ctxWindow > 0) {
     const pct = Math.min(100, Math.max(0, Math.round(snapshot.context.percent)));
     context = {
       percent: pct,
       tone: percentTone(pct, pct >= 85),
-      label: `${pct}% · ${formatTokens(snapshot.context.tokens ?? 0)} / ${formatTokens(snapshot.context.window)}`,
+      label: `${pct}% · ${formatTokens(snapshot.context.tokens ?? 0)} / ${formatTokens(ctxWindow)}`,
     };
   }
 

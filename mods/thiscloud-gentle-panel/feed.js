@@ -5,6 +5,13 @@ export const COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
 export const MCP_STATE_SCHEMA = "thiscloud.mcp-state/v1";
 export const MAX_AGENT_ROOTS = 8;
 
+function isCompatibleSchemaVersion(actual, baseSchema) {
+  if (typeof actual !== "string" || typeof baseSchema !== "string") return false;
+  if (actual === baseSchema) return true;
+  if (!actual.startsWith(`${baseSchema}.`)) return false;
+  return /^\d+(?:\.\d+)*$/.test(actual.slice(baseSchema.length + 1));
+}
+
 function trimTrailingSlash(p) {
   if (typeof p !== "string") return "";
   const trimmed = p.trim();
@@ -101,7 +108,7 @@ export function parseDesktopSnapshot(rawJson) {
     return null;
   }
   if (!data || typeof data !== "object") return null;
-  if (data.schema !== DESKTOP_FEED_SCHEMA) return null;
+  if (!isCompatibleSchemaVersion(data.schema, DESKTOP_FEED_SCHEMA)) return null;
   if (!data.identity || typeof data.identity !== "object" || typeof data.identity.sessionId !== "string" || !data.identity.sessionId) {
     return null;
   }
@@ -120,6 +127,8 @@ export function parseDesktopSnapshot(rawJson) {
     usage: data.usage ?? null,
     profiles: data.profiles ?? null,
     permission: data.permission ?? null,
+    statuses: Array.isArray(data.statuses) ? data.statuses : null,
+    integrations: Array.isArray(data.integrations) ? data.integrations : null,
     todo: data.todo ?? null,
     changes: data.changes ?? null,
     agents: data.agents ?? null,
@@ -147,7 +156,7 @@ export function parseBridgeCompanion(rawJson) {
     return null;
   }
   if (!data || typeof data !== "object") return null;
-  if (data.schema !== BRIDGE_FEED_SCHEMA) return null;
+  if (!isCompatibleSchemaVersion(data.schema, BRIDGE_FEED_SCHEMA)) return null;
   if (typeof data.sessionId !== "string" || !data.sessionId) return null;
 
   return {
@@ -177,7 +186,7 @@ export function parseExtensionStatusesSnapshot(rawJson) {
     return null;
   }
   if (!data || typeof data !== "object") return null;
-  if (data.schema !== EXTENSION_STATUSES_SCHEMA) return null;
+  if (!isCompatibleSchemaVersion(data.schema, EXTENSION_STATUSES_SCHEMA)) return null;
   if (typeof data.sessionId !== "string" || !data.sessionId) return null;
   const statuses = Array.isArray(data.statuses)
     ? data.statuses
@@ -207,7 +216,7 @@ export function parseCommandsCatalogSnapshot(rawJson) {
     return null;
   }
   if (!data || typeof data !== "object") return null;
-  if (data.schema !== COMMANDS_CATALOG_SCHEMA) return null;
+  if (!isCompatibleSchemaVersion(data.schema, COMMANDS_CATALOG_SCHEMA)) return null;
   if (typeof data.sessionId !== "string" || !data.sessionId) return null;
   const commands = Array.isArray(data.commands)
     ? data.commands
@@ -240,7 +249,7 @@ export function parseMcpStateSnapshot(rawJson) {
   } catch {
     return null;
   }
-  if (!data || typeof data !== "object" || data.schema !== MCP_STATE_SCHEMA) return null;
+  if (!data || typeof data !== "object" || !isCompatibleSchemaVersion(data.schema, MCP_STATE_SCHEMA)) return null;
   if (typeof data.sessionId !== "string" || !data.sessionId) return null;
 
   const sanitizeMap = (raw) => {

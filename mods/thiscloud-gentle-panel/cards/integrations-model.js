@@ -115,7 +115,12 @@ function parseExtensionStatusEntry(entry) {
  * while strictly excluding MCP namespace summaries (which belong exclusively to Card 6 `MCP Servers`).
  */
 export function buildIntegrationsCardModel(snapshot, companion, extensionStatuses = null) {
-  const statusList = Array.isArray(extensionStatuses) ? extensionStatuses : [];
+  const nativeStatuses = Array.isArray(snapshot?.statuses) ? snapshot.statuses : [];
+  const statusList = [
+    ...(Array.isArray(extensionStatuses) ? extensionStatuses : []),
+    ...nativeStatuses,
+  ];
+  const nativeIntegrations = Array.isArray(snapshot?.integrations) ? snapshot.integrations : [];
   if (!snapshot && !companion && statusList.length === 0) {
     return {
       title: "Integrations",
@@ -164,7 +169,10 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
   }
 
   // 3. Companion integrations (account/bridge, Engram, etc.) — deduplicating against live Pi statuses and never duplicating MCP counts
-  const rawList = Array.isArray(companion?.integrations) ? companion.integrations : [];
+  const rawList = [
+    ...(Array.isArray(companion?.integrations) ? companion.integrations : []),
+    ...nativeIntegrations,
+  ];
   const usagePlan = typeof snapshot?.usage?.plan === "string" && snapshot.usage.plan.trim()
     ? snapshot.usage.plan.trim()
     : null;

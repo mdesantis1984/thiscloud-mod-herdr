@@ -1263,7 +1263,28 @@ test("TMH-32: vanilla Pi desktop-feed/v1 fallback writes 0600 snapshot in standa
         getSessionId: () => "sess-vanilla-1",
         getCwd: () => "/workspace/demo",
         getSessionFile: () => "/home/tester/.pi/agent/sessions/s1.jsonl",
-        getBranch: () => [{ message: { usage: { cost: { total: 0.042 } } } }],
+        getBranch: () => [
+          { message: { usage: { cost: { total: 0.042 } } } },
+          {
+            type: "message",
+            message: {
+              role: "toolResult",
+              toolName: "todo",
+              isError: false,
+              details: {
+                gentleTodo: {
+                  tasks: [
+                    { id: 1, title: "Setup schema", status: "done" },
+                    { id: 2, title: "Wire parser", status: "in_progress", note: "adding tests" },
+                    { id: 3, title: "Old plan", status: "dropped" },
+                  ],
+                  nextId: 4,
+                  updatedTurn: 2,
+                },
+              },
+            },
+          },
+        ],
       },
     };
     const fakePi = { getThinkingLevel: () => "medium" };
@@ -1276,6 +1297,11 @@ test("TMH-32: vanilla Pi desktop-feed/v1 fallback writes 0600 snapshot in standa
     assert.equal(snap.project.cwd, "/workspace/demo");
     assert.equal(snap.project.name, "demo");
     assert.equal(snap.cost.total, 0.042);
+    assert.equal(snap.context.window, 200000);
+    assert.equal(snap.todo.items.length, 3);
+    assert.deepEqual(snap.todo.progress, { done: 1, total: 3, open: 1 });
+    assert.equal(snap.todo.current, "Wire parser");
+    assert.equal(snap.todo.truncated, false);
     assert.equal(writeVanillaDesktopFeedSnapshot(tmp, "sess-vanilla-1", snap, { GENTLE_SHELL_HOME: "/home/tester/.gentle-shell" }), false);
 
     // 2. In standalone vanilla Pi, fallback writes atomic 0600 snapshot and cleans it up on shutdown

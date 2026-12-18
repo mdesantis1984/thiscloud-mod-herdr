@@ -1853,20 +1853,21 @@ export default class ThiscloudGentlePanel extends View {
     return other;
   }
 
+  buildMatchTarget(ctx, meta = null) {
+    const resolvedMeta = meta ?? (ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null);
+    return {
+      pane: ctx.pane,
+      terminal: ctx.terminal,
+      terminalPid: resolvedMeta?.terminalPid ?? null,
+      foregroundPid: resolvedMeta?.foregroundPid ?? null,
+      cwd: resolvedMeta?.cwd ?? ctx.cwd,
+      realCwd: ctx.cwd,
+      excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
+    };
+  }
+
   resolveComposerMatch(ctx) {
-    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    return matchSessionSnapshot(
-      {
-        pane: ctx.pane,
-        terminal: ctx.terminal,
-        terminalPid: meta?.terminalPid ?? null,
-        foregroundPid: meta?.foregroundPid ?? null,
-        cwd: meta?.cwd ?? ctx.cwd,
-        realCwd: ctx.cwd,
-        excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
-      },
-      this.snapshots,
-    );
+    return matchSessionSnapshot(this.buildMatchTarget(ctx), this.snapshots);
   }
 
   resolveComposerSnapshot(ctx, cx) {
@@ -5601,18 +5602,7 @@ export default class ThiscloudGentlePanel extends View {
 
   handleComposerStop(cx) {
     const ctx = readFocusedContext();
-    const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    const { snapshot } = matchSessionSnapshot(
-      {
-        pane: ctx.pane,
-        terminal: ctx.terminal,
-        terminalPid: meta?.terminalPid ?? null,
-        foregroundPid: meta?.foregroundPid ?? null,
-        cwd: meta?.cwd ?? ctx.cwd,
-        realCwd: ctx.cwd,
-      },
-      this.snapshots,
-    );
+    const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx), this.snapshots);
     const terminal = ctx.terminal;
     cx.spawn(async () => {
       if (snapshot) {
@@ -7412,6 +7402,8 @@ export default class ThiscloudGentlePanel extends View {
       wanted.add(`${root}/desktop/sessions`);
       wanted.add(`${root}/desktop/bridge`);
       wanted.add(`${root}/desktop/thiscloud-mcp`);
+      wanted.add(`${root}/desktop/thiscloud-statuses`);
+      wanted.add(`${root}/desktop/thiscloud-commands`);
     }
     for (const [dir, handle] of this.watchers) {
       if (!wanted.has(dir)) {
@@ -7862,18 +7854,7 @@ export default class ThiscloudGentlePanel extends View {
 
         const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
         const preMatch = ctx.terminal
-          ? matchSessionSnapshot(
-              {
-                pane: ctx.pane,
-                terminal: ctx.terminal,
-                terminalPid: existingMeta?.terminalPid ?? null,
-                foregroundPid: existingMeta?.foregroundPid ?? null,
-                cwd: existingMeta?.cwd ?? ctx.cwd,
-                realCwd: ctx.cwd,
-                excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
-              },
-              liveSnapshots,
-            )
+          ? matchSessionSnapshot(this.buildMatchTarget(ctx, existingMeta), liveSnapshots)
           : { snapshot: null, matchBy: null };
         const metaTtlMs = !preMatch.snapshot || preMatch.matchBy === "cwd" ? 1200 : 5000;
         if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > metaTtlMs)) {
@@ -7881,18 +7862,7 @@ export default class ThiscloudGentlePanel extends View {
         }
 
         const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-        const { snapshot: activeSnap } = matchSessionSnapshot(
-          {
-            pane: ctx.pane,
-            terminal: ctx.terminal,
-            terminalPid: meta?.terminalPid ?? null,
-            foregroundPid: meta?.foregroundPid ?? null,
-            cwd: meta?.cwd ?? ctx.cwd,
-            realCwd: ctx.cwd,
-            excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
-          },
-          liveSnapshots,
-        );
+        const { snapshot: activeSnap } = matchSessionSnapshot(this.buildMatchTarget(ctx, meta), liveSnapshots);
         if (activeSnap && !this.composerMode && !this.railMode) {
           await this.resolveOddTaskFileForSnapshot(activeSnap);
           const comp = companions.get(activeSnap.identity.sessionId) ?? null;
@@ -8649,7 +8619,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.1",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.6.2",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
@@ -9174,16 +9144,7 @@ export default class ThiscloudGentlePanel extends View {
         this.lastTerminalKey = termKey;
         cx.timer.after(1, (innerCx) => this.scheduleRefresh(innerCx, true));
       }
-      const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-      const target = {
-        pane: ctx.pane,
-        terminal: ctx.terminal,
-        terminalPid: meta?.terminalPid ?? null,
-        foregroundPid: meta?.foregroundPid ?? null,
-        cwd: meta?.cwd ?? ctx.cwd,
-        realCwd: ctx.cwd,
-      };
-      const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+      const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx), this.snapshots);
       const companion = snapshot ? (this.companions.get(snapshot.identity.sessionId) ?? null) : null;
       const railMcpState = snapshot ? (this.mcpStates?.get(snapshot.identity.sessionId) ?? null) : null;
       const panelNode = findLayoutNode(layout(), "panel");
@@ -9803,16 +9764,7 @@ export default class ThiscloudGentlePanel extends View {
     }
 
     const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
-    const target = {
-      pane: ctx.pane,
-      terminal: ctx.terminal,
-      terminalPid: meta?.terminalPid ?? null,
-      foregroundPid: meta?.foregroundPid ?? null,
-      cwd: meta?.cwd ?? ctx.cwd,
-      realCwd: ctx.cwd,
-    };
-
-    const { snapshot } = matchSessionSnapshot(target, this.snapshots);
+    const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx, meta), this.snapshots);
     const companion = snapshot ? this.companions.get(snapshot.identity.sessionId) ?? null : null;
     const oddTaskFile = snapshot ? (this.oddFileCache.get(snapshot.identity.sessionId)?.path ?? null) : null;
     const activeFilesRoot = !ctx.machine
