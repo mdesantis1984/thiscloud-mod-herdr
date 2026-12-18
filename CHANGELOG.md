@@ -4,6 +4,18 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.6.2] — 2026-12-17
+
+### Telemetría forward-compatible y To Do
+- **Corrección**: `parseDesktopSnapshot()` y los parsers de feeds auxiliares en `feed.js` aceptan versiones menores forward-compatible (`v1.<minor>`) y preservan campos aditivos (`statuses`, `integrations`) con fusión deduplicada en `integrations-model.js`.
+- **Corrección**: la card **To Do** (`todos-model.js`) y el **Activity Rail** (`rail-model.js`) soportan `dropped`/`abandoned`/`obsolete` y `status` de `gentle-shell 5.4.0+`, calculan el denominador planificado (`done + open`) sin contar tareas descartadas y confían en `todo.progress.open` ante futuros estados terminales.
+- **Corrección**: aislamiento multi-terminal unificado (`buildMatchTarget` con `excludeTerminalPids`) en todos los llamados a `matchSessionSnapshot` (drawer, rail, composer y refresh) para evitar enganchar snapshots de terminales hermanas en el mismo repositorio, y watchers reactivos agregados para `desktop/thiscloud-statuses` y `desktop/thiscloud-commands`.
+- **Corrección**: el fallback de Pi puro (`buildVanillaDesktopFeedSnapshot` en `thiscloud-herdr-tui-sync.js`) emite `context.window` y reconstruye `todo` desde la rama activa con `progress: { done, total, open }`; `stats-model.js` y `composer-model.js` aceptan `context.window ?? context.contextWindow` y `composer-model.js` interpreta `review.state` de `desktop-feed/v1`.
+
+### Voz y Pruebas
+- **Corrección**: `scripts/herdr-voice-bridge.mjs` conecta `telemetry.mjs` (`starts.jsonl`) de forma tolerante a fallos en el callback `started` de `Controller` para registrar tiempos de arranque de dictado `F8`.
+- **Pruebas**: suite ampliada a `174` pruebas en `9` suites cubriendo compatibilidad forward de telemetría, To Do `dropped`, aislamiento multi-terminal, fallback Pi puro y `starts.jsonl`.
+
 ## [0.6.1] — 2026-12-15
 
 ### Apariencia y Tipografía en vivo
