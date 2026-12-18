@@ -3890,8 +3890,8 @@ test("TMH-47 S11: composer drafts (text, attachments, selection) are isolated pe
   const keyC = resolveComposerDraftKey({ terminal: "t2b", pane: "p3", cwd: "/repo/Thiscloud Center" });
   assert.notEqual(keyA, keyB, "two terminals sharing the same cwd must have distinct draft keys");
   assert.notEqual(keyA, keyC);
-  assert.equal(resolveComposerDraftKey({ pane: "p9", cwd: "/tmp/x" }), "pane:p9");
-  assert.equal(resolveComposerDraftKey({ cwd: "/tmp/x" }), "cwd:/tmp/x");
+  assert.equal(resolveComposerDraftKey({ pane: "p9", cwd: "/workspace/sample" }), "pane:p9");
+  assert.equal(resolveComposerDraftKey({ cwd: "/workspace/sample" }), "cwd:/workspace/sample");
   assert.equal(resolveComposerDraftKey({}), null);
 
   const drafts = new Map();
