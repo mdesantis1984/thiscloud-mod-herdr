@@ -473,6 +473,8 @@ export function loadMachineMcpCatalog({
           transport: res.transport,
           defaultConfig: res.config,
           defaultEnabled: res.config.enabled !== false,
+          inGlobalConfig: true,
+          globalEnabled: res.config.enabled !== false,
           source: globalPath,
           sourceScope: "global",
           sourceLabel: "Global",
@@ -548,6 +550,8 @@ export function loadMachineMcpCatalog({
             transport: res.transport,
             defaultConfig: res.config,
             defaultEnabled: res.config.enabled !== false,
+            inGlobalConfig: false,
+            globalEnabled: false,
             source: projectPath,
             sourceScope: "project",
             sourceLabel: "Proyecto",
@@ -596,6 +600,69 @@ export function loadMachineMcpCatalog({
  * Sanitizes a partial per-session server override patch.
  * Returns `{ ok: true, patch }` or `{ ok: false, error }`.
  */
+/**
+ * Atomically and losslessly toggles `enabled` for an existing server inside the
+ * user's global `<agentDir>/mcp.json`, preserving all unrelated top-level keys,
+ * server properties (auth/OAuth, headers, env, toolExposure, unknown fields),
+ * and `0o600` permissions. Fails closed on missing/invalid JSON or servers not
+ * defined in the global file.
+ */
+const FORBIDDEN_SERVER_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+
+export function setServerGlobalEnabledInMcpJson(globalMcpPath, serverName, enabled) {
+  const name = typeof serverName === "string" ? serverName.trim() : "";
+  if (!name || !SERVER_NAME_RE.test(name) || FORBIDDEN_SERVER_NAMES.has(name)) {
+    return { ok: false, code: "invalid_name", error: "Nombre de servidor inválido" };
+  }
+  if (typeof enabled !== "boolean") {
+    return { ok: false, code: "invalid_value", error: "enabled debe ser booleano" };
+  }
+  const read = readJsonFileSafe(globalMcpPath);
+  if (read.status === "missing") {
+    return { ok: false, code: "global_config_missing", error: "No existe mcp.json global en este home" };
+  }
+  if (read.status === "invalid") {
+    return { ok: false, code: "global_config_invalid", error: read.error || "mcp.json global inválido" };
+  }
+  const serversMap = read.data.mcpServers;
+  if (
+    !isRecord(serversMap)
+    || !Object.prototype.hasOwnProperty.call(serversMap, name)
+    || !isRecord(serversMap[name])
+  ) {
+    return {
+      ok: false,
+      code: "not_in_global_config",
+      error: `El servidor "${name}" no está definido en el mcp.json global de este home`,
+    };
+  }
+
+  const nextEntry = { ...serversMap[name] };
+  if ("disabled" in nextEntry) {
+    delete nextEntry.disabled;
+  }
+  if (enabled) {
+    if (nextEntry.enabled === false) {
+      delete nextEntry.enabled;
+    }
+  } else {
+    nextEntry.enabled = false;
+  }
+
+  const nextDoc = {
+    ...read.data,
+    mcpServers: {
+      ...serversMap,
+      [name]: nextEntry,
+    },
+  };
+
+  if (!writeAtomicJsonFile(globalMcpPath, nextDoc)) {
+    return { ok: false, code: "write_failed", error: "No se pudo escribir mcp.json global" };
+  }
+  return { ok: true, name, enabled };
+}
+
 export function sanitizeServerOverridePatch(rawPatch) {
   if (!isRecord(rawPatch)) return { ok: false, error: "Invalid server patch" };
   const patch = {};
@@ -1028,6 +1095,8 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
         transport: entry.transport,
         enabled,
         defaultEnabled: entry.defaultEnabled,
+        inGlobalConfig: Boolean(entry.inGlobalConfig),
+        globalEnabled: entry.inGlobalConfig ? Boolean(entry.globalEnabled) : false,
         hasSessionOverride: overrideFields.length > 0,
         overrideFields,
         state,
@@ -1096,6 +1165,8 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
           transport: inferServerTransport(cfg),
           enabled,
           defaultEnabled: enabled,
+          inGlobalConfig: false,
+          globalEnabled: false,
           hasSessionOverride: false,
           overrideFields: [],
           state,
@@ -1350,6 +1421,7 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
     if (effective.enabled === false) {
       rt.state = "disabled";
       rt.error = null;
+      syncDirectToolsActiveSet(name, effective);
       toolsByServer.delete(name);
     } else {
       rt.state = "connecting";
@@ -1361,7 +1433,9 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
     } catch (err) {
       return { ok: false, code: "register_failed", error: scrubErrorMessage(err?.message ?? String(err)) || "Error al aplicar" };
     }
-    syncDirectToolsActiveSet(name, effective);
+    if (effective.enabled !== false) {
+      syncDirectToolsActiveSet(name, effective);
+    }
     syncDiscoveryToolsActiveSet();
     writeStateSnapshotNow();
     setTimeout(() => {
@@ -1388,6 +1462,78 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
       return applyServerPatch(name, args.patch ?? args);
     }
 
+    if (kind === "set_global_enabled") {
+      const name = typeof args.name === "string" ? args.name.trim() : "";
+      if (!name) return { ok: false, code: "missing_name", error: "Falta el nombre del servidor" };
+      if (typeof args.enabled !== "boolean") {
+        return { ok: false, code: "invalid_value", error: "enabled debe ser booleano" };
+      }
+      const prevEntry = catalog.servers.get(name);
+      const prevEffectiveEnabled = prevEntry
+        ? buildEffectiveServerConfig(prevEntry.defaultConfig, sessionState.overrides[name]).enabled !== false
+        : null;
+
+      const globalMcpPath = path.resolve(agentDir, "mcp.json");
+      const writeRes = setServerGlobalEnabledInMcpJson(globalMcpPath, name, args.enabled);
+      if (!writeRes.ok) return writeRes;
+
+      catalog = loadMachineMcpCatalog({
+        agentDir,
+        cwd: activeCwd,
+        projectTrusted: activeProjectTrusted,
+        homeDir,
+        sourcesFilePath,
+      });
+      const entry = catalog.servers.get(name);
+      let nextEffectiveEnabled = args.enabled;
+      if (entry) {
+        // Reconcile any existing session override against the updated global default.
+        if (sessionState.overrides[name]) {
+          const cleaned = mergeServerOverride(entry.defaultConfig, sessionState.overrides[name], {});
+          if (cleaned) sessionState.overrides[name] = cleaned;
+          else delete sessionState.overrides[name];
+          persistSessionState();
+        }
+        const effective = buildEffectiveServerConfig(entry.defaultConfig, sessionState.overrides[name]);
+        nextEffectiveEnabled = effective.enabled !== false;
+
+        if (prevEffectiveEnabled === null || nextEffectiveEnabled !== prevEffectiveEnabled) {
+          const rt = ensureRuntimeRecord(name);
+          if (!nextEffectiveEnabled) {
+            rt.state = "disabled";
+            rt.error = null;
+            syncDirectToolsActiveSet(name, effective);
+            toolsByServer.delete(name);
+          } else {
+            rt.state = "connecting";
+            rt.error = null;
+          }
+          if (typeof pi.registerMcpServer === "function") {
+            try {
+              pi.registerMcpServer(name, effective);
+            } catch (err) {
+              writeStateSnapshotNow();
+              return { ok: false, code: "register_failed", error: scrubErrorMessage(err?.message ?? String(err)) || "Error al aplicar" };
+            }
+          }
+          if (nextEffectiveEnabled) {
+            syncDirectToolsActiveSet(name, effective);
+          }
+          syncDiscoveryToolsActiveSet();
+          setTimeout(() => void captureStatusFromInner().then(() => writeStateSnapshotNow()), 350);
+        }
+      }
+      writeStateSnapshotNow();
+      return {
+        ok: true,
+        result: {
+          name,
+          globalEnabled: args.enabled,
+          enabled: nextEffectiveEnabled,
+        },
+      };
+    }
+
     if (kind === "reset_server") {
       const name = typeof args.name === "string" ? args.name.trim() : "";
       const entry = catalog.servers.get(name);
@@ -1398,9 +1544,14 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
       const rt = ensureRuntimeRecord(name);
       rt.state = effective.enabled === false ? "disabled" : "connecting";
       rt.error = null;
-      if (effective.enabled === false) toolsByServer.delete(name);
+      if (effective.enabled === false) {
+        syncDirectToolsActiveSet(name, effective);
+        toolsByServer.delete(name);
+      }
       pi.registerMcpServer(name, effective);
-      syncDirectToolsActiveSet(name, effective);
+      if (effective.enabled !== false) {
+        syncDirectToolsActiveSet(name, effective);
+      }
       syncDiscoveryToolsActiveSet();
       writeStateSnapshotNow();
       setTimeout(() => void captureStatusFromInner().then(() => writeStateSnapshotNow()), 350);

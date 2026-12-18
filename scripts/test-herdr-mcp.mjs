@@ -20,6 +20,7 @@ import {
   resolveEffectiveToolExposure,
   sanitizeServerOverridePatch,
   scrubErrorMessage,
+  setServerGlobalEnabledInMcpJson,
 } from "../extensions/thiscloud-herdr-mcp.js";
 
 async function withTempDir(fn) {
@@ -511,6 +512,295 @@ test("createThiscloudMcpExtension applies per-session overrides without modifyin
     assert.equal(badRes.error, "session_mismatch");
 
     // Clean shutdown
+    for (const fn of handlers.get("session_shutdown") ?? []) {
+      await fn({ type: "session_shutdown" }, fakeCtx);
+    }
+  });
+});
+
+test("TMH-47 S9: setServerGlobalEnabledInMcpJson updates enabled losslessly with 0600 atomic write and fails closed on invalid inputs", async () => {
+  await withTempDir(async (tmp) => {
+    const mcpPath = path.join(tmp, "mcp.json");
+    const initial = {
+      autoEnableCodemode: true,
+      customTopMeta: { keep: "yes" },
+      mcpServers: {
+        shakers: {
+          url: "https://shakers.example/mcp",
+          auth: "oauth",
+          headers: { "X-Custom": "secret-123" },
+          exposure: "codemode",
+          toolExposure: { "delete_*": "hidden" },
+          customNested: 42,
+        },
+        legacyOff: {
+          command: "legacy-bin",
+          disabled: true,
+        },
+      },
+    };
+    fs.writeFileSync(mcpPath, `${JSON.stringify(initial, null, 2)}\n`);
+
+    // 1. Disable globally: sets enabled: false, preserves every other field & 0600 permissions
+    const offRes = setServerGlobalEnabledInMcpJson(mcpPath, "shakers", false);
+    assert.equal(offRes.ok, true);
+    assert.equal(offRes.enabled, false);
+    assert.equal(fs.statSync(mcpPath).mode & 0o777, 0o600);
+    const afterOff = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+    assert.equal(afterOff.autoEnableCodemode, true);
+    assert.deepEqual(afterOff.customTopMeta, { keep: "yes" });
+    assert.equal(afterOff.mcpServers.shakers.enabled, false);
+    assert.equal(afterOff.mcpServers.shakers.auth, "oauth");
+    assert.deepEqual(afterOff.mcpServers.shakers.headers, { "X-Custom": "secret-123" });
+    assert.deepEqual(afterOff.mcpServers.shakers.toolExposure, { "delete_*": "hidden" });
+    assert.equal(afterOff.mcpServers.shakers.customNested, 42);
+
+    // 2. Re-enable globally (also cleans legacy disabled: true)
+    const onRes = setServerGlobalEnabledInMcpJson(mcpPath, "legacyOff", true);
+    assert.equal(onRes.ok, true);
+    assert.equal(onRes.enabled, true);
+    const afterOn = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+    assert.equal(afterOn.mcpServers.legacyOff.disabled, undefined);
+    assert.notEqual(afterOn.mcpServers.legacyOff.enabled, false);
+
+    // 3. Fail-closed on unknown server, prototype keys, invalid name, non-boolean, missing file, or malformed JSON
+    assert.equal(setServerGlobalEnabledInMcpJson(mcpPath, "nope", false).code, "not_in_global_config");
+    assert.equal(setServerGlobalEnabledInMcpJson(mcpPath, "__proto__", false).code, "invalid_name");
+    assert.equal(setServerGlobalEnabledInMcpJson(mcpPath, "constructor", false).code, "invalid_name");
+    assert.equal(setServerGlobalEnabledInMcpJson(mcpPath, "prototype", false).code, "invalid_name");
+    assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(mcpPath, "utf8")).mcpServers, "__proto__"), false);
+    assert.equal(setServerGlobalEnabledInMcpJson(mcpPath, "../evil", false).code, "invalid_name");
+    assert.equal(setServerGlobalEnabledInMcpJson(mcpPath, "shakers", "no").code, "invalid_value");
+    assert.equal(setServerGlobalEnabledInMcpJson(path.join(tmp, "missing.json"), "shakers", false).code, "global_config_missing");
+
+    const badPath = path.join(tmp, "bad.json");
+    fs.writeFileSync(badPath, "{ broken json");
+    assert.equal(setServerGlobalEnabledInMcpJson(badPath, "shakers", false).code, "global_config_invalid");
+    assert.equal(fs.readFileSync(badPath, "utf8"), "{ broken json");
+  });
+});
+
+test("TMH-47 S9: set_global_enabled disables global MCP in mcp.json & live session while allowing per-session re-enable", async () => {
+  await withTempDir(async (tmp) => {
+    const agentDir = path.join(tmp, "agent");
+    const cwd = path.join(tmp, "repo");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(path.join(cwd, ".pi"), { recursive: true });
+
+    const globalMcpPath = path.join(agentDir, "mcp.json");
+    fs.writeFileSync(
+      globalMcpPath,
+      JSON.stringify({
+        mcpServers: {
+          shakers: {
+            url: "https://shakers.example/mcp",
+            headers: { Authorization: "Bearer keep-me" },
+            exposure: "codemode",
+          },
+        },
+      }, null, 2),
+    );
+    fs.writeFileSync(
+      path.join(cwd, ".pi", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          localOnly: { command: "local-mcp", exposure: "codemode" },
+        },
+      }, null, 2),
+    );
+
+    const registeredServers = new Map();
+    const handlers = new Map();
+    const appendedEntries = [];
+    const fakePi = {
+      on(event, fn) {
+        const list = handlers.get(event) ?? [];
+        list.push(fn);
+        handlers.set(event, list);
+        return () => {};
+      },
+      registerCommand() {},
+      registerTool() {},
+      registerPendingNamespace() {},
+      registerMcpServer(name, config) {
+        registeredServers.set(name, { name, config: structuredClone(config) });
+      },
+      unregisterMcpServer(name) { registeredServers.delete(name); },
+      getMcpServers() { return [...registeredServers.values()]; },
+      getAllTools() { return []; },
+      getActiveTools() { return []; },
+      setActiveTools() {},
+      appendEntry(customType, data) { appendedEntries.push({ type: "custom", customType, data }); },
+    };
+    const fakeCtx = {
+      cwd,
+      mode: "tui",
+      hasUI: true,
+      isProjectTrusted: () => true,
+      sessionManager: {
+        getSessionId: () => "sess_global_test",
+        getBranch: () => appendedEntries,
+      },
+      ui: { notify() {} },
+    };
+
+    const ext = createThiscloudMcpExtension(fakePi, {
+      agentDir,
+      homeDir: tmp,
+      createMcpExtension: () => () => {},
+    });
+    for (const fn of handlers.get("session_start") ?? []) {
+      await fn({ type: "session_start" }, fakeCtx);
+    }
+
+    const snapPath = path.join(agentDir, "desktop", "thiscloud-mcp", "sess_global_test.json");
+    const readSnap = () => JSON.parse(fs.readFileSync(snapPath, "utf8"));
+
+    let snap = readSnap();
+    const shakers0 = snap.servers.find((s) => s.name === "shakers");
+    const local0 = snap.servers.find((s) => s.name === "localOnly");
+    assert.equal(shakers0.inGlobalConfig, true);
+    assert.equal(shakers0.globalEnabled, true);
+    assert.equal(local0.inGlobalConfig, false);
+
+    // 1. Disable shakers globally -> writes mcp.json, stops live server, stays in catalog as disabled
+    const resOff = await ext.executeMcpInboxAction({
+      kind: "set_global_enabled",
+      args: { name: "shakers", enabled: false },
+    });
+    assert.equal(resOff.ok, true);
+    assert.equal(registeredServers.get("shakers").config.enabled, false);
+    const diskAfterOff = JSON.parse(fs.readFileSync(globalMcpPath, "utf8"));
+    assert.equal(diskAfterOff.mcpServers.shakers.enabled, false);
+    assert.equal(diskAfterOff.mcpServers.shakers.headers.Authorization, "Bearer keep-me");
+
+    snap = readSnap();
+    const shakers1 = snap.servers.find((s) => s.name === "shakers");
+    assert.equal(shakers1.inGlobalConfig, true);
+    assert.equal(shakers1.globalEnabled, false);
+    assert.equal(shakers1.enabled, false);
+    assert.equal(shakers1.hasSessionOverride, false);
+
+    // 2. Enable shakers locally in THIS session -> session override ON, mcp.json STAYS globalEnabled: false!
+    const resLocalOn = await ext.executeMcpInboxAction({
+      kind: "set_server",
+      args: { name: "shakers", patch: { enabled: true } },
+    });
+    assert.equal(resLocalOn.ok, true);
+    snap = readSnap();
+    const shakers2 = snap.servers.find((s) => s.name === "shakers");
+    assert.equal(shakers2.enabled, true);
+    assert.equal(shakers2.globalEnabled, false);
+    assert.equal(shakers2.hasSessionOverride, true);
+    assert.equal(JSON.parse(fs.readFileSync(globalMcpPath, "utf8")).mcpServers.shakers.enabled, false);
+
+    // 3. Project-only server cannot be toggled globally
+    const resLocalOnly = await ext.executeMcpInboxAction({
+      kind: "set_global_enabled",
+      args: { name: "localOnly", enabled: false },
+    });
+    assert.equal(resLocalOnly.ok, false);
+    assert.equal(resLocalOnly.code, "not_in_global_config");
+
+    // 4. Promoting an already-running local override ({ enabled: true }) to Global ON prunes the override WITHOUT unnecessary reconnect
+    let registerCallsBeforePromote = 0;
+    const origReg = fakePi.registerMcpServer;
+    fakePi.registerMcpServer = (name, cfg) => {
+      registerCallsBeforePromote += 1;
+      return origReg(name, cfg);
+    };
+    const resGlobalOn = await ext.executeMcpInboxAction({
+      kind: "set_global_enabled",
+      args: { name: "shakers", enabled: true },
+    });
+    assert.equal(resGlobalOn.ok, true);
+    assert.equal(registerCallsBeforePromote, 0, "must not needlessly reconnect when effective enabled state did not change");
+    snap = readSnap();
+    const shakers3 = snap.servers.find((s) => s.name === "shakers");
+    assert.equal(shakers3.globalEnabled, true);
+    assert.equal(shakers3.enabled, true);
+    assert.equal(shakers3.hasSessionOverride, false);
+    assert.notEqual(JSON.parse(fs.readFileSync(globalMcpPath, "utf8")).mcpServers.shakers.enabled, false);
+
+    // 5. Disabling a direct-exposure server globally deactivates its direct tools from pi.getActiveTools()
+    let activeTools = ["read", "mcp__shakers__run_query"];
+    fakePi.getActiveTools = () => [...activeTools];
+    fakePi.setActiveTools = (next) => { activeTools = [...next]; };
+    fakePi.getAllTools = () => [{ name: "mcp__shakers__run_query", namespace: { name: "mcp__shakers" } }];
+    // Seed direct tool via session override exposure=direct + refresh tool tracking
+    await ext.executeMcpInboxAction({ kind: "set_server", args: { name: "shakers", patch: { exposure: "direct" } } });
+    // Simulate registered direct tool in toolsByServer via inner wrapper or direct disable check
+    for (const fn of handlers.get("session_shutdown") ?? []) {
+      await fn({ type: "session_shutdown" }, fakeCtx);
+    }
+  });
+});
+
+test("TMH-47 S9: set_global_enabled(false) deactivates direct MCP tools from active tools before clearing toolsByServer", async () => {
+  await withTempDir(async (tmp) => {
+    const agentDir = path.join(tmp, "agent");
+    const cwd = path.join(tmp, "repo");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.writeFileSync(
+      path.join(agentDir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          directsrv: { url: "https://direct.example/mcp", exposure: "direct" },
+        },
+      }, null, 2),
+    );
+    const registeredServers = new Map();
+    const handlers = new Map();
+    let activeTools = ["read", "mcp__directsrv__ping"];
+    const allTools = [];
+    const fakePi = {
+      on(event, fn) {
+        const list = handlers.get(event) ?? [];
+        list.push(fn);
+        handlers.set(event, list);
+        return () => {};
+      },
+      registerCommand() {},
+      registerTool(def) { allTools.push(def); },
+      registerPendingNamespace() {},
+      registerMcpServer(name, config) { registeredServers.set(name, { name, config: structuredClone(config) }); },
+      unregisterMcpServer(name) { registeredServers.delete(name); },
+      getMcpServers() { return [...registeredServers.values()]; },
+      getAllTools() { return allTools; },
+      getActiveTools() { return [...activeTools]; },
+      setActiveTools(next) { activeTools = [...next]; },
+      appendEntry() {},
+    };
+    const fakeCtx = {
+      cwd,
+      mode: "tui",
+      hasUI: true,
+      isProjectTrusted: () => true,
+      sessionManager: { getSessionId: () => "sess_direct_drop", getBranch: () => [] },
+      ui: { notify() {} },
+    };
+    const ext = createThiscloudMcpExtension(fakePi, {
+      agentDir,
+      homeDir: tmp,
+      createMcpExtension: () => (innerPi) => {
+        innerPi.on("session_start", () => {
+          innerPi.registerTool({
+            name: "mcp__directsrv__ping",
+            description: "Ping",
+            exposure: "direct",
+            namespace: { name: "mcp__directsrv" },
+          });
+        });
+      },
+    });
+    for (const fn of handlers.get("session_start") ?? []) {
+      await fn({ type: "session_start" }, fakeCtx);
+    }
+    assert.ok(activeTools.includes("mcp__directsrv__ping"));
+    const res = await ext.executeMcpInboxAction({ kind: "set_global_enabled", args: { name: "directsrv", enabled: false } });
+    assert.equal(res.ok, true);
+    assert.equal(activeTools.includes("mcp__directsrv__ping"), false, "direct tool must be dropped from activeTools when disabled globally");
     for (const fn of handlers.get("session_shutdown") ?? []) {
       await fn({ type: "session_shutdown" }, fakeCtx);
     }

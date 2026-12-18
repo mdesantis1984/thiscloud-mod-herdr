@@ -3,6 +3,7 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import {
   MCP_EXPOSURE_OPTIONS,
+  MCP_SCOPE_MODES,
   MCP_SOURCE_FILTERS,
   buildMcpServersCardModel,
 } from "./mcp-model.js";
@@ -31,6 +32,7 @@ export function renderMcpServersCard(
     collapsed = false,
     showDisabled = false,
     mcpState = null,
+    scopeMode = "session",
     filter = "all",
     search = "",
     searchInput = null,
@@ -40,9 +42,11 @@ export function renderMcpServersCard(
     errorMessage = null,
     onToggle = () => {},
     onToggleDisabled = () => {},
+    onSelectScopeMode = () => {},
     onSelectFilter = () => {},
     onToggleExpandServer = () => {},
     onToggleServerEnabled = () => {},
+    onToggleServerGlobal = () => {},
     onSetServerExposure = () => {},
     onReconnectServer = () => {},
     onLoginServer = () => {},
@@ -58,9 +62,11 @@ export function renderMcpServersCard(
   const model = buildMcpServersCardModel(companion, fallbackServers, {
     showDisabled,
     mcpState,
+    scopeMode,
     filter,
     search,
   });
+  const isGlobalMode = model.scopeMode === "global";
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const failColor = t.blocked ?? "#f87171";
@@ -121,7 +127,15 @@ export function renderMcpServersCard(
     .on_click(onToggle)
     .child(div().text_size(sz(11)).text_color(t.muted).flex_none().child(collapsed ? "▸" : "▾"))
     .child(div().text_size(sz(11.5)).font_semibold().text_color(t.foreground).flex_none().child(model.title))
-    .when(model.hasLiveControl, (el) => el.child(renderBadge("por sesión", accentColor, "20")))
+    .when(model.hasLiveControl, (el) =>
+      el.child(
+        renderBadge(
+          isGlobalMode ? "global" : "por sesión",
+          isGlobalMode ? activeColor : accentColor,
+          "20",
+        ),
+      ),
+    )
     .child(div().flex_1().h(1).mx(3).bg(t.border))
     .child(
       div()
@@ -152,6 +166,10 @@ export function renderMcpServersCard(
       ),
     );
 
+  const visibleFilters = isGlobalMode
+    ? MCP_SOURCE_FILTERS.filter((tab) => tab.id !== "overrides")
+    : MCP_SOURCE_FILTERS;
+
   const renderControlsStrip = () =>
     v_flex()
       .w_full()
@@ -159,6 +177,72 @@ export function renderMcpServersCard(
       .pb(4)
       .border_b(1)
       .border_color(t.border)
+      // Scope segmented selector: Esta sesión | Global
+      .when(model.hasLiveControl && model.globalTotalCount > 0, (el) =>
+        el.child(
+          h_flex()
+            .w_full()
+            .p(2)
+            .gap(3)
+            .rounded(7)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.chrome ?? t.background)
+            .children(
+              MCP_SCOPE_MODES.map((mode) => {
+                const selected = model.scopeMode === mode.id;
+                const modeColor = mode.id === "global" ? activeColor : accentColor;
+                const labelText = mode.id === "global"
+                  ? `${mode.label} (${model.globalEnabledCount}/${model.globalTotalCount})`
+                  : mode.label;
+                return div()
+                  .id(`mcp-scope-${mode.id}`)
+                  .flex_1()
+                  .px(6)
+                  .py(3)
+                  .rounded(5)
+                  .flex()
+                  .justify_center()
+                  .items_center()
+                  .cursor_pointer()
+                  .border(1)
+                  .border_color(selected ? modeColor : (t.chrome ?? t.background))
+                  .when(selected, (el) => el.bg(withAlpha(modeColor, "24")))
+                  .text_size(sz(10.2))
+                  .font_semibold()
+                  .text_color(selected ? t.foreground : t.muted)
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip(
+                    mode.id === "global"
+                      ? "Configura qué servidores arrancan globalmente en mcp.json para todas las sesiones de este home"
+                      : "Prende o apaga servidores solo en la sesión actual sin tocar mcp.json",
+                  )
+                  .on_mouse_down("left", stop)
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    if (!selected) onSelectScopeMode(mode.id, cx);
+                  })
+                  .child(labelText);
+              }),
+            ),
+        ),
+      )
+      .when(isGlobalMode, (el) =>
+        el.child(
+          div()
+            .id("mcp-global-scope-banner")
+            .w_full()
+            .px(7)
+            .py(5)
+            .rounded(6)
+            .border(1)
+            .border_color(withAlpha(activeColor, "55"))
+            .bg(withAlpha(activeColor, "14"))
+            .text_size(sz(9.8, 8))
+            .text_color(t.muted)
+            .child("Actualiza mcp.json para todas las sesiones nuevas de este home. Los apagados siguen disponibles en «Esta sesión»."),
+        ),
+      )
       // Search input (when provided)
       .when(Boolean(searchInput), (el) =>
         el.child(
@@ -192,7 +276,7 @@ export function renderMcpServersCard(
           .items_center()
           .flex_wrap()
           .children(
-            MCP_SOURCE_FILTERS.map((tab) => {
+            visibleFilters.map((tab) => {
               const active = filter === tab.id;
               const badgeCount = tab.id === "all"
                 ? model.totalCount
@@ -368,7 +452,7 @@ export function renderMcpServersCard(
                       .truncate()
                       .text_size(sz(11.2))
                       .font_semibold()
-                      .text_color(srv.enabled ? t.foreground : t.dim)
+                      .text_color((isGlobalMode ? srv.globalEnabled : srv.enabled) ? t.foreground : t.dim)
                       .child(srv.name),
                   )
                   .when(srv.hasSessionOverride, (el) => el.child(renderBadge("sesión", accentColor, "22"))),
@@ -394,7 +478,7 @@ export function renderMcpServersCard(
                   ),
               ),
           )
-          .when(Boolean(srv.rightText), (el) =>
+          .when(Boolean(isGlobalMode || srv.rightText), (el) =>
             el.child(
               div()
                 .text_size(sz(10))
@@ -404,23 +488,39 @@ export function renderMcpServersCard(
                     ? failColor
                     : srv.state === "needs-auth"
                       ? activeColor
-                      : t.muted,
+                      : (isGlobalMode ? (srv.globalEnabled ? doneColor : t.dim) : t.muted),
                 )
                 .flex_none()
-                .child(isBusy ? "aplicando…" : srv.rightText),
+                .child(
+                  isBusy
+                    ? "aplicando…"
+                    : (isGlobalMode
+                      ? (srv.globalEnabled ? (srv.rightText || "global") : "bajo demanda")
+                      : srv.rightText),
+                ),
             ),
           )
           .when(canEdit, (el) =>
             el.child(
-              renderToggleSwitch(
-                `mcp-toggle-${safeId}`,
-                srv.enabled,
-                isBusy,
-                (_e, cx) => onToggleServerEnabled(srv, !srv.enabled, cx),
-                srv.enabled
-                  ? `Deshabilitar ${srv.name} en esta sesión`
-                  : `Habilitar ${srv.name} en esta sesión`,
-              ),
+              isGlobalMode
+                ? renderToggleSwitch(
+                    `mcp-global-toggle-${safeId}`,
+                    srv.globalEnabled,
+                    isBusy,
+                    (_e, cx) => onToggleServerGlobal(srv, !srv.globalEnabled, cx),
+                    srv.globalEnabled
+                      ? `Quitar ${srv.name} del inicio global (mcp.json) — quedará disponible bajo demanda`
+                      : `Habilitar ${srv.name} globalmente (mcp.json) para todas las sesiones`,
+                  )
+                : renderToggleSwitch(
+                    `mcp-toggle-${safeId}`,
+                    srv.enabled,
+                    isBusy,
+                    (_e, cx) => onToggleServerEnabled(srv, !srv.enabled, cx),
+                    srv.enabled
+                      ? `Deshabilitar ${srv.name} en esta sesión`
+                      : `Habilitar ${srv.name} en esta sesión`,
+                  ),
             ),
           ),
       )
@@ -567,6 +667,21 @@ export function renderMcpServersCard(
                     ),
                   ),
                 )
+                .when(canEdit && srv.inGlobalConfig && !isGlobalMode, (row) =>
+                  row.child(
+                    renderSmallActionBtn(
+                      `mcp-quick-global-${safeId}`,
+                      srv.globalEnabled ? "Quitar de Global" : "Hacer Global",
+                      (_e, cx) => onToggleServerGlobal(srv, !srv.globalEnabled, cx),
+                      {
+                        tone: srv.globalEnabled ? "warning" : "muted",
+                        tooltip: srv.globalEnabled
+                          ? "Deshabilita este servidor en mcp.json para todas las sesiones (seguirá disponible bajo demanda)"
+                          : "Habilita este servidor en mcp.json para que arranque automáticamente en todas las sesiones",
+                      },
+                    ),
+                  ),
+                )
                 .when(canEdit && srv.hasSessionOverride, (row) =>
                   row.child(
                     renderSmallActionBtn(
@@ -665,7 +780,18 @@ export function renderMcpServersCard(
           .mt(1)
           .gap(4)
           .when(model.activeServers.length > 0, (box) => box.border_t(1).border_color(t.border))
-          .when(filter === "all" && !search, (box) =>
+          .when(isGlobalMode && model.visibleDisabled.length > 0, (box) =>
+            box.child(
+              div()
+                .px(4)
+                .py(2)
+                .text_size(sz(9.8, 8))
+                .font_semibold()
+                .text_color(t.dim)
+                .child(`BAJO DEMANDA / DESHABILITADOS GLOBALMENTE (${model.disabledCount})`),
+            ),
+          )
+          .when(!isGlobalMode && filter === "all" && !search, (box) =>
             box.child(
               div()
                 .id("mcp-toggle-disabled")

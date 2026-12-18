@@ -15,10 +15,11 @@ Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`
 ### Menú `+` multi-home y pantalla limpia de sesión
 - **Nuevo**: menú `+` personalizado en `mods/thiscloud-tabs/` (`new-menu-model.js` + `main.js`, sin mutar `mods/new-menu` de Herdr) con autodetección 100 % genérica de todos los homes existentes de Gentle Shell y Pi (`~/.gentle-shell/config.json`, hermanos `~/.gentle-shell*`/`~/.pi*` y `<appHome>/gentle-shell-roots.json`), lanzamiento 1-clic con soporte automático de wrappers de shell (`gs-personal`, `gs-work`, `gs-<slug>`, `pi-<slug>`) o `gentle-shell --isolated` / `--home=<ruta>` / `PI_CODING_AGENT_DIR=... pi` directo, atajos `1..9`, íconos oficiales y formulario inline **`+ Home`** para agregar/quitar homes personalizados con persistencia CAS sincronizada con `feed.js` y `panel-state.js`.
 - **Nuevo**: **Pantalla limpia de sesión** (activa por defecto dentro de Herdr y configurable desde Configuración → General → Gentle Shell): `thiscloud-herdr-tui-sync.js` suprime el banner inicial y los listados `[Context]`/`[Skills]`/`[Extensions]`/`[Skill warnings]` sin mutar `gentle-pi` ni `pi-coding-agent`, y limpia pantalla completa + scrollback de forma cross-platform (Linux, macOS y Windows) al iniciar nueva sesión (`/new`) o salir (`/quit`).
+- **Nuevo**: selector **`Esta sesión | Global`** en la card **MCP Servers** (más botón rápido `Quitar de Global` / `Hacer Global` en el drawer) con acción atómica lossless `set_global_enabled` (`0o600`) sobre `<agentDir>/mcp.json` en `extensions/thiscloud-herdr-mcp.js`, permitiendo deshabilitar MCPs globales sin borrarlos y prenderlos bajo demanda por sesión.
 
 ### Voz y Pruebas
 - **Corrección**: `scripts/herdr-voice-bridge.mjs` conecta `telemetry.mjs` (`starts.jsonl`) de forma tolerante a fallos en el callback `started` de `Controller` para registrar tiempos de arranque de dictado `F8`.
-- **Pruebas**: suite ampliada a `182` pruebas en `10` suites cubriendo compatibilidad forward de telemetría, To Do `dropped`, aislamiento multi-terminal, menú `+` multi-home, pantalla limpia (`/new` y `/quit`), fallback Pi puro y `starts.jsonl`.
+- **Pruebas**: suite ampliada a `185` pruebas en `10` suites cubriendo compatibilidad forward de telemetría, To Do `dropped`, aislamiento multi-terminal, menú `+` multi-home, pantalla limpia (`/new` y `/quit`), control global/sesión de MCP, fallback Pi puro y `starts.jsonl`.
 
 ## [0.6.1] — 2026-12-15
 

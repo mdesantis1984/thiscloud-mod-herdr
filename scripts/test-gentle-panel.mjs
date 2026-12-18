@@ -49,6 +49,7 @@ import {
 import { buildStatsCardModel } from "../mods/thiscloud-gentle-panel/cards/stats-model.js";
 import { buildIntegrationsCardModel } from "../mods/thiscloud-gentle-panel/cards/integrations-model.js";
 import {
+  MCP_SCOPE_MODES,
   buildMcpServersCardModel,
   buildMcpInspectorModel,
   parseMcpConfigFallback,
@@ -1802,4 +1803,97 @@ test("TMH-31 (S3): INTEGRATIONS card exposes quick Iniciar sesión action when a
   );
   assert.match(viewSrc, /integration-action-/);
   assert.match(viewSrc, /onQuickAction\(action,\s*cx\)/);
+});
+
+test("TMH-47 S10: MCP Esta sesión | Global scope mode, action whitelist, snapshot passthrough, and view wiring", () => {
+  assert.deepEqual(
+    MCP_SCOPE_MODES.map((m) => m.id),
+    ["session", "global"],
+  );
+
+  // 1. Action builder accepts set_global_enabled
+  const action = buildThiscloudMcpAction("sess_1", "set_global_enabled", { name: "shakers", enabled: false });
+  assert.ok(action, "buildThiscloudMcpAction must allow set_global_enabled");
+  assert.equal(action.kind, "set_global_enabled");
+
+  // 2. parseMcpStateSnapshot preserves inGlobalConfig & globalEnabled
+  const live = parseMcpStateSnapshot(
+    JSON.stringify({
+      schema: "thiscloud.mcp-state/v1",
+      sessionId: "sess_1",
+      servers: [
+        {
+          name: "shakers",
+          enabled: true,
+          defaultEnabled: true,
+          inGlobalConfig: true,
+          globalEnabled: true,
+          sourceScope: "global",
+          sourceLabel: "Global",
+          state: "connected",
+          toolCount: 38,
+        },
+        {
+          name: "playwright",
+          enabled: true,
+          defaultEnabled: false,
+          inGlobalConfig: true,
+          globalEnabled: false,
+          hasSessionOverride: true,
+          sourceScope: "global",
+          sourceLabel: "Global",
+          state: "connected",
+          toolCount: 33,
+        },
+        {
+          name: "localOnly",
+          enabled: true,
+          defaultEnabled: true,
+          inGlobalConfig: false,
+          globalEnabled: false,
+          sourceScope: "project",
+          sourceLabel: "Proyecto",
+          state: "connected",
+          toolCount: 5,
+        },
+      ],
+    }),
+  );
+  assert.equal(live.servers.find((s) => s.name === "shakers").inGlobalConfig, true);
+  assert.equal(live.servers.find((s) => s.name === "shakers").globalEnabled, true);
+  assert.equal(live.servers.find((s) => s.name === "playwright").globalEnabled, false);
+  assert.equal(live.servers.find((s) => s.name === "localOnly").inGlobalConfig, false);
+
+  // 3. Session mode shows all 3 active servers; playwright keeps globalEnabled: false metadata
+  const sessionModel = buildMcpServersCardModel(null, [], { mcpState: live, scopeMode: "session" });
+  assert.equal(sessionModel.scopeMode, "session");
+  assert.equal(sessionModel.activeServers.length, 3);
+  assert.equal(sessionModel.activeServers.find((s) => s.name === "playwright").globalEnabled, false);
+  assert.equal(sessionModel.globalTotalCount, 2);
+  assert.equal(sessionModel.globalEnabledCount, 1);
+
+  // 4. Global mode shows ONLY inGlobalConfig servers, partitioned by globalEnabled with disabled visible immediately
+  const globalModel = buildMcpServersCardModel(null, [], { mcpState: live, scopeMode: "global" });
+  assert.equal(globalModel.scopeMode, "global");
+  assert.deepEqual(globalModel.activeServers.map((s) => s.name), ["shakers"]);
+  assert.deepEqual(globalModel.visibleDisabled.map((s) => s.name), ["playwright"]);
+  assert.equal(globalModel.allServers.some((s) => s.name === "localOnly"), false);
+  assert.equal(globalModel.countLabel, "1 global");
+
+  // 5. UI & main.js wiring
+  const mcpViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/mcp-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mcpViewSrc, /mcp-scope-\$\{mode\.id\}/);
+  assert.match(mcpViewSrc, /mcp-global-scope-banner/);
+  assert.match(mcpViewSrc, /onToggleServerGlobal/);
+  assert.doesNotMatch(mcpViewSrc, /\.(?:bg|border_color)\(\s*[^)]*["']transparent["']/, "GPUI rejects CSS 'transparent' color strings");
+  assert.doesNotMatch(mcpViewSrc, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/);
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /set_global_enabled/);
 });
