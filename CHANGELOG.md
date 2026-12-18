@@ -4,6 +4,12 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.6.3] — 2026-12-18
+
+### Modales y Popovers
+- **Corrección**: corrige el handler `onClose` de los overlays **Perfiles** (`profilesModal`) y **Esfuerzo** (`effortPopover`) en `mods/thiscloud-gentle-panel/main.js`, que referenciaban una variable `sm` inexistente (`ReferenceError`) antes de llamar a `closeOverlay(props().overlay)`, impidiendo cerrarlos con `×` o `Cerrar`.
+- **Pruebas**: guard estático en `scripts/test-gentle-composer.mjs` que audita todas las ramas de modales/popovers de `render()` para evitar referencias indebidas a `sm.` / `settingsModal` (`190` pruebas en `10` suites).
+
 ## [0.6.2] — 2026-12-17
 
 ### Telemetría forward-compatible y To Do

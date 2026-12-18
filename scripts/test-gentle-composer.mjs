@@ -3317,13 +3317,14 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const { SETTINGS_CATEGORIES } = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
 
   const changelogMd = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, /## \[0\.6\.3\]/);
   assert.match(changelogMd, /## \[0\.6\.2\]/);
   assert.match(changelogMd, /## \[0\.6\.1\]/);
   assert.match(changelogMd, /## \[0\.6\.0\]/);
   assert.match(changelogMd, /## \[0\.5\.0\]/);
   assert.match(changelogMd, /## \[0\.1\.0\]/);
   assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 8, true);
-  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.6.2");
+  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.6.3");
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("thiscloud-mod"), true);
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("pi"), true);
 
@@ -3331,7 +3332,8 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
   assert.equal(modVm.releases[0].mark, "running");
   assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Corrección");
-  assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Nuevo");
+  assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Corrección");
+  assert.equal(modVm.releases[2].modules[0].items[0].kindLabel, "Nuevo");
 
   // GitHub releases parser + newer mark detection
   const parsedReleases = parseGitHubReleasesToChangelog(
