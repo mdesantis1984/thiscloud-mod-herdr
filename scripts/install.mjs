@@ -20,7 +20,7 @@ const THEMES = [
   "clay.json",
   "clay-light.json",
 ];
-const MODS = ["thiscloud-tabs", "thiscloud-gentle-panel"];
+const MODS = ["thiscloud-tabs", "thiscloud-sidebar", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js", "thiscloud-herdr-mcp.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
 export const BUNDLED_VOICE_DATA_SUBDIR = path.join("data", "thiscloud-herdr-voice");
