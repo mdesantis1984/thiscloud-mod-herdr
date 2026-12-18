@@ -84,11 +84,14 @@ import {
   buildUsagePopoverModel,
   computeUsagePopoverHeight,
   isBlockingPendingQuestion,
+  loadComposerDraft,
   normalizeComposerPrompt,
   parseLastAssistantUsage,
   parseSessionMessageBreakdown,
   readAutoCompactEnabled,
+  resolveComposerDraftKey,
   resolveContextPopoverHeight,
+  saveComposerDraft,
   toggleAutoCompactInSettings,
 } from "./composer/composer-model.js";
 import {
@@ -1469,6 +1472,8 @@ export default class ThiscloudGentlePanel extends View {
     this.composerMode = props()?.view === "composer";
     if (this.composerMode) {
       this.composerText = "";
+      this.composerDraftsByKey = new Map();
+      this.activeComposerDraftKey = null;
       this.composerFocused = false;
       this.composerSending = false;
       this.mascotFrame = 0;
@@ -1890,6 +1895,52 @@ export default class ThiscloudGentlePanel extends View {
       realCwd: ctx.cwd,
       excludeTerminalPids: this.collectOtherTerminalPids(ctx.terminal),
     };
+  }
+
+  syncComposerDraftForContext(ctx, cx) {
+    if (!this.composerMode || !this.composerInput) return;
+    if (!(this.composerDraftsByKey instanceof Map)) {
+      this.composerDraftsByKey = new Map();
+    }
+    const nextKey = resolveComposerDraftKey(ctx);
+    if (!nextKey) return;
+    const prevKey = this.activeComposerDraftKey;
+    if (!prevKey) {
+      this.activeComposerDraftKey = nextKey;
+      return;
+    }
+    if (prevKey === nextKey) return;
+
+    const currentText = this.composerInput.value() ?? this.composerText ?? "";
+    saveComposerDraft(this.composerDraftsByKey, prevKey, {
+      text: currentText,
+      attachments: this.composerAttachments,
+      selectedRange: this.composerLastRange,
+    });
+
+    const restored = loadComposerDraft(this.composerDraftsByKey, nextKey);
+    this.activeComposerDraftKey = nextKey;
+    this.composerProgrammaticSet = true;
+    try {
+      this.composerText = restored.text;
+      this.composerAttachments = restored.attachments;
+      this.composerLastRange = restored.selectedRange;
+      this.composerInput.set_value(restored.text);
+      if (typeof this.composerInput.set_selected_range === "function") {
+        this.composerInput.set_selected_range(restored.selectedRange.start, restored.selectedRange.end);
+      }
+    } finally {
+      this.composerProgrammaticSet = false;
+    }
+    this.closeComposerAutocomplete();
+    this.composerAttachMenuOpen = false;
+    this.composerPermissionsMenuOpen = false;
+    this.composerPendingUpRecall = null;
+    this.composerPreservedRemoval = null;
+    this.composerHistoryCaretUntouched = false;
+    if (cx && !checking()) {
+      cx.notify();
+    }
   }
 
   resolveComposerMatch(ctx) {
@@ -5487,6 +5538,9 @@ export default class ThiscloudGentlePanel extends View {
     this.composerText = "";
     this.composerLastRange = { start: 0, end: 0 };
     this.composerAttachments = [];
+    if (this.activeComposerDraftKey && this.composerDraftsByKey instanceof Map) {
+      this.composerDraftsByKey.delete(this.activeComposerDraftKey);
+    }
     this.composerAttachMenuOpen = false;
     this.composerPermissionsMenuOpen = false;
 
@@ -9290,6 +9344,7 @@ export default class ThiscloudGentlePanel extends View {
       const termKey = `${ctx.pane ?? ""}|${ctx.terminal ?? ""}|${ctx.cwd ?? ""}`;
       if (!checking() && termKey !== this.lastTerminalKey) {
         this.lastTerminalKey = termKey;
+        this.syncComposerDraftForContext(ctx, cx);
         this.scheduleRefresh(cx, true);
       }
       const snapshot = this.resolveComposerSnapshot(ctx, cx);
