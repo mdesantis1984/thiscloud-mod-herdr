@@ -189,7 +189,46 @@ export function loadVoicePluginModules(pluginDir) {
   const { FallbackTransport, enginePolicy, engineRuntime } = pluginRequire("./engines.mjs");
   const { capture } = pluginRequire("./capture.mjs");
   const { resolvePvRecorder } = pluginRequire("./pvrecorder-resolve.mjs");
-  return { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder };
+  let appendRecord = null;
+  let stateDir = null;
+  try {
+    const telemetry = pluginRequire("./telemetry.mjs");
+    if (typeof telemetry?.appendRecord === "function" && typeof telemetry?.stateDir === "function") {
+      appendRecord = telemetry.appendRecord;
+      stateDir = telemetry.stateDir;
+    }
+  } catch {
+    // Optional local timing telemetry; never block dictation.
+  }
+  return { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder, appendRecord, stateDir };
+}
+
+export function recordVoiceStartTelemetry({
+  appendRecord,
+  stateDir,
+  engine,
+  wait_s,
+  ok,
+  env = process.env,
+  homeDir = os.homedir(),
+  nowIso = new Date().toISOString(),
+} = {}) {
+  if (typeof appendRecord !== "function" || typeof stateDir !== "function") return false;
+  try {
+    const dir = stateDir(env, homeDir);
+    if (!dir) return false;
+    const waitValue = Number(wait_s);
+    if (!Number.isFinite(waitValue)) return false;
+    appendRecord(path.join(dir, "starts.jsonl"), {
+      ts: nowIso,
+      engine: typeof engine === "string" && engine.trim() ? engine.trim() : "Voice",
+      wait_s: waitValue,
+      ok: Boolean(ok),
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function writeJsonAtomic(filePath, payload, mode = 0o600) {
@@ -275,7 +314,7 @@ async function main() {
     return;
   }
 
-  const { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder } =
+  const { Controller, FallbackTransport, enginePolicy, engineRuntime, capture, resolvePvRecorder, appendRecord, stateDir } =
     loadVoicePluginModules(pluginDir);
 
   const activeFile = opts.stateFile
@@ -428,6 +467,15 @@ async function main() {
     paste: (text) => {
       finalText = typeof text === "string" ? text : "";
       void finish(true, finalText, null);
+    },
+    started: ({ wait_s, ok }) => {
+      recordVoiceStartTelemetry({
+        appendRecord,
+        stateDir,
+        engine: voice.label,
+        wait_s,
+        ok,
+      });
     },
     error: (message) => {
       void finish(false, "", String(message ?? "Error en dictado de voz"));
