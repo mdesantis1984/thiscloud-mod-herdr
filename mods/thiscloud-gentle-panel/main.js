@@ -8476,10 +8476,9 @@ export default class ThiscloudGentlePanel extends View {
           onResizeMove: (e, innerCx) => this.handleFloatingWindowResizeMove(pm, FLOATING_WINDOW_PRESETS.profiles, e, innerCx),
           onResizeEnd: (innerCx) => this.handleFloatingWindowResizeEnd(pm, FLOATING_WINDOW_PRESETS.profiles, innerCx),
           onClose: () => {
-            sm.updateLogScrollTimer?.cancel?.();
-            sm.updateLogScroll?.release?.();
-            sm.fontListScroll?.release?.();
-            this.settingsModal = null;
+            pm.sidebarScroll?.release?.();
+            pm.tableScroll?.release?.();
+            this.profilesModal = null;
             closeOverlay(props().overlay);
           },
         },
@@ -8621,12 +8620,9 @@ export default class ThiscloudGentlePanel extends View {
               innerCx.notify();
             },
             onClose: () => {
-            sm.updateLogScrollTimer?.cancel?.();
-            sm.updateLogScroll?.release?.();
-            sm.fontListScroll?.release?.();
-            this.settingsModal = null;
-            closeOverlay(props().overlay);
-          },
+              this.effortPopover = null;
+              closeOverlay(props().overlay);
+            },
           }),
         );
     }

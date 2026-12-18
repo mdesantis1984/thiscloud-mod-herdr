@@ -3958,3 +3958,45 @@ test("TMH-47 S12: composer supports followUp queueing and steer sending while wo
   assert.match(mainSrc, /thiscloud_composer_followup/);
   assert.match(mainSrc, /deliverAs:\s*"followUp"/);
 });
+
+test("Modal onClose regression: profilesModal and effortPopover never reference undefined sm / settingsModal", () => {
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  const renderIdx = mainSrc.indexOf("  render(cx) {");
+  assert.ok(renderIdx !== -1, "expected render(cx) method in main.js");
+  const renderSrc = mainSrc.slice(renderIdx);
+  const extractBranch = (propName) => {
+    const startRe = new RegExp(`if \\(this\\.${propName}\\) \\{[\\s\\S]*?\\n    \\}\\n`);
+    const match = renderSrc.match(startRe);
+    assert.ok(match, `expected render branch for this.${propName}`);
+    return match[0];
+  };
+
+  for (const propName of [
+    "profilesModal",
+    "effortPopover",
+    "providersModal",
+    "planLimitsPopover",
+    "usageModal",
+    "contextPopover",
+    "modelPickerPopover",
+    "diffInspector",
+    "fileViewer",
+  ]) {
+    const body = extractBranch(propName);
+    assert.doesNotMatch(
+      body,
+      /\bsm\./,
+      `this.${propName} render branch must never reference undefined 'sm.'`,
+    );
+    assert.doesNotMatch(
+      body,
+      /this\.settingsModal\s*=\s*null/,
+      `this.${propName} render branch must never clear this.settingsModal`,
+    );
+  }
+
+  const profilesBranch = extractBranch("profilesModal");
+  assert.match(profilesBranch, /onClose:\s*\(\)\s*=>\s*\{[\s\S]*?closeOverlay\(props\(\)\.overlay\)/);
+  const effortBranch = extractBranch("effortPopover");
+  assert.match(effortBranch, /onClose:\s*\(\)\s*=>\s*\{?[\s\S]*?closeOverlay\(props\(\)\.overlay\)/);
+});
