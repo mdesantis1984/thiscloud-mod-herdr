@@ -12,9 +12,12 @@ Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`
 - **Corrección**: aislamiento multi-terminal unificado (`buildMatchTarget` con `excludeTerminalPids`) en todos los llamados a `matchSessionSnapshot` (drawer, rail, composer y refresh) para evitar enganchar snapshots de terminales hermanas en el mismo repositorio, y watchers reactivos agregados para `desktop/thiscloud-statuses` y `desktop/thiscloud-commands`.
 - **Corrección**: el fallback de Pi puro (`buildVanillaDesktopFeedSnapshot` en `thiscloud-herdr-tui-sync.js`) emite `context.window` y reconstruye `todo` desde la rama activa con `progress: { done, total, open }`; `stats-model.js` y `composer-model.js` aceptan `context.window ?? context.contextWindow` y `composer-model.js` interpreta `review.state` de `desktop-feed/v1`.
 
+### Menú `+` multi-home de Gentle Shell y Pi
+- **Nuevo**: menú `+` personalizado en `mods/thiscloud-tabs/` (`new-menu-model.js` + `main.js`, sin mutar `mods/new-menu` de Herdr) con autodetección 100 % genérica de todos los homes existentes de Gentle Shell y Pi (`~/.gentle-shell/config.json`, hermanos `~/.gentle-shell*`/`~/.pi*` y `<appHome>/gentle-shell-roots.json`), lanzamiento 1-clic con soporte automático de wrappers de shell (`gs-personal`, `gs-work`, `gs-<slug>`, `pi-<slug>`) o `gentle-shell --home` / `PI_CODING_AGENT_DIR=... pi` directo, atajos `1..9`, íconos oficiales y formulario inline **`+ Home`** para agregar/quitar homes personalizados con persistencia CAS sincronizada con `feed.js` y `panel-state.js`.
+
 ### Voz y Pruebas
 - **Corrección**: `scripts/herdr-voice-bridge.mjs` conecta `telemetry.mjs` (`starts.jsonl`) de forma tolerante a fallos en el callback `started` de `Controller` para registrar tiempos de arranque de dictado `F8`.
-- **Pruebas**: suite ampliada a `174` pruebas en `9` suites cubriendo compatibilidad forward de telemetría, To Do `dropped`, aislamiento multi-terminal, fallback Pi puro y `starts.jsonl`.
+- **Pruebas**: suite ampliada a `180` pruebas en `10` suites cubriendo compatibilidad forward de telemetría, To Do `dropped`, aislamiento multi-terminal, menú `+` multi-home, fallback Pi puro y `starts.jsonl`.
 
 ## [0.6.1] — 2026-12-15
 

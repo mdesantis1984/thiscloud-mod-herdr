@@ -226,3 +226,19 @@ test("TMH-47 S3: thiscloud-tabs opens its own multi-home new-menu overlay withou
   assert.match(src, /removeCustomHomeFromRootsJson/);
   assert.doesNotMatch(src, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/, "thiscloud-tabs must scale all text_size() via typo.sz(...)");
 });
+
+test("TMH-47 S4: feed.js resolveRoots and panel-state.js resolveHerdrPanelStatePaths also honor homes[].path entries", async () => {
+  const { resolveRoots } = await import("../mods/thiscloud-gentle-panel/feed.js");
+  const { resolveHerdrPanelStatePaths } = await import("../mods/thiscloud-tabs/panel-state.js");
+
+  const homesOnlyJson = JSON.stringify({
+    homes: [
+      { path: "~/.gentle-shell-acme/agent", label: "ACME", runtime: "gentle-shell" },
+    ],
+  });
+  const roots = resolveRoots("/home/alice", homesOnlyJson, null);
+  assert.equal(roots.includes("/home/alice/.gentle-shell-acme/agent"), true);
+
+  const statePaths = resolveHerdrPanelStatePaths("/home/alice", homesOnlyJson, null, "/home/alice/.config/herdr-app");
+  assert.equal(statePaths.includes("/home/alice/.gentle-shell-acme/agent/desktop/herdr-panel-state.json"), true);
+});
