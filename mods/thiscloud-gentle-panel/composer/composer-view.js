@@ -949,6 +949,7 @@ export function renderComposerBar(
   const attachmentList = Array.isArray(attachments) ? attachments : [];
   const hasAttachments = attachmentList.length > 0;
   const canSend = (liveHasText || hasAttachments) && !sending;
+  const compactWorkingActions = Boolean(model.isWorking && canSend);
   const isShellMode = liveText.startsWith("!");
   const voiceActive = Boolean(voice && voice.state && voice.state !== "idle" && voice.state !== "error");
   const acOpen = Boolean(autocomplete?.open && Array.isArray(autocomplete.items) && autocomplete.items.length > 0);
@@ -1099,15 +1100,16 @@ export function renderComposerBar(
     .child(
       h_flex()
         .w_full()
+        .min_w(0)
         .flex_none()
         .items_center()
-        .gap(7)
+        .gap(compactWorkingActions ? 4 : 7)
         .bg(t.chrome ?? t.background)
         // Left toolbar group: Commands, Paperclip, Voice (preserved) + Model, Effort, Plan Limits (Gentle GPUI layout)
         .child(
           div()
             .id("composer-plus-btn")
-            .size(32)
+            .size(compactWorkingActions ? 28 : 32)
             .flex_none()
             .flex()
             .items_center()
@@ -1119,14 +1121,14 @@ export function renderComposerBar(
             .tooltip("Comandos y skills (/ comandos · @ archivos · ! consola)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onPlusClick?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(19)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/commands.svg").size(compactWorkingActions ? 17 : 19)),
         )
         // Paperclip attachment button (opens native Herdr `popup` overlay right above the clip)
         .child(
           div()
             .id("composer-attach-btn")
             .relative()
-            .size(32)
+            .size(compactWorkingActions ? 28 : 32)
             .flex_none()
             .flex()
             .items_center()
@@ -1140,7 +1142,7 @@ export function renderComposerBar(
               cx.stop_propagation();
               onAttachClick?.(e, cx);
             })
-            .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(19))
+            .child(svg("mods/thiscloud-gentle-panel/icons/paperclip.svg").size(compactWorkingActions ? 17 : 19))
             .when(hasAttachments, (el) =>
               el.child(
                 div()
@@ -1161,7 +1163,7 @@ export function renderComposerBar(
         .child(
           div()
             .id("composer-voice-btn")
-            .size(32)
+            .size(compactWorkingActions ? 28 : 32)
             .flex_none()
             .flex()
             .items_center()
@@ -1174,7 +1176,7 @@ export function renderComposerBar(
             .tooltip(voiceActive ? "Detener dictado (F8 / Enter · Esc cancelar)" : "Dictado por voz — PI Voice To Text (F8)")
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onVoiceToggle?.(cx))
-            .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(19)),
+            .child(svg("mods/thiscloud-gentle-panel/icons/mic.svg").size(compactWorkingActions ? 17 : 19)),
         )
         // Model indicator (dot + model name + chevron, clickable to open Model Picker & Profiles)
         .child((() => {
@@ -1209,9 +1211,9 @@ export function renderComposerBar(
           return h_flex()
             .id("composer-effort-pill")
             .flex_none()
-            .px(7)
+            .px(compactWorkingActions ? 4 : 7)
             .py(3.5)
-            .gap(5)
+            .gap(compactWorkingActions ? 3 : 5)
             .items_center()
             .rounded(8)
             .cursor_pointer()
@@ -1319,8 +1321,8 @@ export function renderComposerBar(
               .child(div().text_size(sz(11)).font_semibold().text_color(warnColor).child("! Consola")),
           ),
         )
-        // Live working / subagent status pill (shown only while working and not dictating)
-        .when(!voiceActive && !isShellMode && Boolean(mascot?.active), (el) =>
+        // Live working / subagent status pill (shown only while working, not dictating, and when +Cola/Send/Stop trio is not active — mascot badge already displays active role)
+        .when(!voiceActive && !isShellMode && !compactWorkingActions && Boolean(mascot?.active), (el) =>
           el.child(
             h_flex()
               .id("composer-working-pill")
@@ -1394,7 +1396,7 @@ export function renderComposerBar(
         .child(
           h_flex()
             .id("composer-cost-pill")
-            .px(11)
+            .px(compactWorkingActions ? 7 : 11)
             .py(4)
             .flex_none()
             .items_center()
@@ -1411,65 +1413,70 @@ export function renderComposerBar(
         )
         // #5 Follow-up queue + Send + Stop controls:
         // Never hide Send/Follow-up behind Stop when the user has composed text while working!
-        .when(model.isWorking && canSend, (el) =>
-          el
-            .child(
-              h_flex()
-                .id("composer-followup-btn")
-                .h(30)
-                .px(8)
-                .gap(4)
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(15)
-                .border(1)
-                .border_color(t.border)
-                .bg(t.raised ?? t.hover)
-                .text_color(t.foreground)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover).border_color(t.accent ?? t.border))
-                .tooltip("Encolar para cuando se libere el orquestador (Alt+Enter · follow-up)")
-                .on_mouse_down("left", stopMouseDown)
-                .on_click((_e, cx) => onQueueFollowUp?.(cx))
-                .child(div().text_size(sz(11)).font_semibold().child("+ Cola")),
-            )
-            .child(
-              div()
-                .id("composer-send-btn")
-                .size(30)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(15)
-                .bg(t.accent ?? t.selected)
-                .text_color(t.background)
-                .cursor_pointer()
-                .hover((s) => s.opacity(0.9))
-                .tooltip("Enviar ahora al orquestador (Enter · steer)")
-                .on_mouse_down("left", stopMouseDown)
-                .on_click((_e, cx) => onSubmit?.(cx))
-                .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(17)),
-            )
-            .child(
-              div()
-                .id("composer-stop-btn")
-                .size(30)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(15)
-                .bg(dangerColor)
-                .text_color(t.background)
-                .cursor_pointer()
-                .hover((s) => s.opacity(0.9))
-                .tooltip("Detener turno actual")
-                .on_mouse_down("left", stopMouseDown)
-                .on_click((_e, cx) => onStop?.(cx))
-                .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(16)),
-            ),
+        .when(compactWorkingActions, (el) =>
+          el.child(
+            h_flex()
+              .flex_none()
+              .items_center()
+              .gap(4)
+              .child(
+                h_flex()
+                  .id("composer-followup-btn")
+                  .h(28)
+                  .px(7)
+                  .gap(3)
+                  .flex_none()
+                  .items_center()
+                  .justify_center()
+                  .rounded(14)
+                  .border(1)
+                  .border_color(t.border)
+                  .bg(t.raised ?? t.hover)
+                  .text_color(t.foreground)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover).border_color(t.accent ?? t.border))
+                  .tooltip("Encolar para cuando se libere el orquestador (Alt+Enter · follow-up)")
+                  .on_mouse_down("left", stopMouseDown)
+                  .on_click((_e, cx) => onQueueFollowUp?.(cx))
+                  .child(div().text_size(sz(10.5)).font_semibold().child("+ Cola")),
+              )
+              .child(
+                div()
+                  .id("composer-send-btn")
+                  .size(28)
+                  .flex_none()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(14)
+                  .bg(t.accent ?? t.selected)
+                  .text_color(t.background)
+                  .cursor_pointer()
+                  .hover((s) => s.opacity(0.9))
+                  .tooltip("Enviar ahora al orquestador (Enter · steer)")
+                  .on_mouse_down("left", stopMouseDown)
+                  .on_click((_e, cx) => onSubmit?.(cx))
+                  .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(16)),
+              )
+              .child(
+                div()
+                  .id("composer-stop-btn")
+                  .size(28)
+                  .flex_none()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(14)
+                  .bg(dangerColor)
+                  .text_color(t.background)
+                  .cursor_pointer()
+                  .hover((s) => s.opacity(0.9))
+                  .tooltip("Detener turno actual")
+                  .on_mouse_down("left", stopMouseDown)
+                  .on_click((_e, cx) => onStop?.(cx))
+                  .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(15)),
+              ),
+          ),
         )
         .when(model.isWorking && !canSend, (el) =>
           el.child(

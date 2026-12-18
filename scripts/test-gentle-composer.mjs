@@ -3950,6 +3950,8 @@ test("TMH-47 S12: composer supports followUp queueing and steer sending while wo
   assert.match(viewSrc, /composer-stop-btn/);
   assert.match(viewSrc, /onQueueFollowUp/);
   assert.match(viewSrc, /thiscloud_composer_followup/);
+  assert.match(viewSrc, /compactWorkingActions/, "working+canSend must use compact toolbar spacing so +Cola, Send, and Stop never clip on narrow panes");
+  assert.match(viewSrc, /!compactWorkingActions\s*&&\s*Boolean\(mascot\?\.active\)/, "must suppress redundant working pill when +Cola/Send/Stop trio is shown");
 
   const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
   assert.match(mainSrc, /alt-enter/);
