@@ -47,6 +47,11 @@ export const MCP_SOURCE_FILTERS = Object.freeze([
   { id: "overrides", label: "Sesión" },
 ]);
 
+export const MCP_SCOPE_MODES = Object.freeze([
+  { id: "session", label: "Esta sesión" },
+  { id: "global", label: "Global" },
+]);
+
 function parseMcpJsonSafe(rawJson) {
   if (typeof rawJson !== "string" || !rawJson.trim()) return null;
   try {
@@ -96,6 +101,8 @@ export function parseMcpConfigFallback(globalRawJson, projectRawJson = null, ext
         name,
         enabled,
         defaultEnabled: enabled,
+        inGlobalConfig: true,
+        globalEnabled: enabled,
         state: enabled ? "configured" : "disabled",
         transport: inferTransport(entry),
         tools: null,
@@ -142,6 +149,8 @@ export function parseMcpConfigFallback(globalRawJson, projectRawJson = null, ext
           name: prev?.name ?? name,
           enabled,
           defaultEnabled: enabled,
+          inGlobalConfig: false,
+          globalEnabled: false,
           state: enabled ? "configured" : "disabled",
           transport: transport ?? prev?.transport ?? null,
           tools: prev?.tools ?? null,
@@ -179,6 +188,8 @@ export function parseMcpConfigFallback(globalRawJson, projectRawJson = null, ext
           name,
           enabled: false,
           defaultEnabled: false,
+          inGlobalConfig: false,
+          globalEnabled: false,
           state: "disabled",
           transport,
           tools: null,
@@ -249,11 +260,22 @@ function formatServerRow(server) {
           ? "accent"
           : "muted";
 
+  const sourceScope = typeof server.sourceScope === "string" ? server.sourceScope : "global";
+  const inGlobalConfig = typeof server.inGlobalConfig === "boolean"
+    ? server.inGlobalConfig
+    : sourceScope === "global";
+  const defaultEnabled = server.defaultEnabled !== undefined ? Boolean(server.defaultEnabled) : Boolean(server.enabled);
+  const globalEnabled = typeof server.globalEnabled === "boolean"
+    ? server.globalEnabled
+    : (inGlobalConfig ? defaultEnabled : false);
+
   return {
     name: server.name,
     namespace: typeof server.namespace === "string" ? server.namespace : server.name.replace(/-/g, "_"),
     enabled: Boolean(server.enabled),
-    defaultEnabled: server.defaultEnabled !== undefined ? Boolean(server.defaultEnabled) : Boolean(server.enabled),
+    defaultEnabled,
+    inGlobalConfig,
+    globalEnabled,
     hasSessionOverride: Boolean(server.hasSessionOverride),
     overrideFields: Array.isArray(server.overrideFields) ? server.overrideFields : [],
     state,
@@ -275,7 +297,7 @@ function formatServerRow(server) {
     usesOAuth: Boolean(server.usesOAuth),
     usesProviderAuth: Boolean(server.usesProviderAuth),
     providerAuthName: typeof server.providerAuthName === "string" ? server.providerAuthName : null,
-    sourceScope: typeof server.sourceScope === "string" ? server.sourceScope : "global",
+    sourceScope,
     sourceLabel: typeof server.sourceLabel === "string" && server.sourceLabel.trim() ? server.sourceLabel.trim() : "Global",
     projectOverride: Boolean(server.projectOverride),
     readOnly: Boolean(server.readOnly),
@@ -303,7 +325,9 @@ function formatServerRow(server) {
  */
 export function buildMcpServersCardModel(companion, fallbackServers = [], opts = {}) {
   const showDisabled = Boolean(opts?.showDisabled);
-  const filter = typeof opts?.filter === "string" ? opts.filter : "all";
+  const scopeMode = opts?.scopeMode === "global" ? "global" : "session";
+  const rawFilter = typeof opts?.filter === "string" ? opts.filter : "all";
+  const filter = scopeMode === "global" && rawFilter === "overrides" ? "all" : rawFilter;
   const search = typeof opts?.search === "string" ? opts.search.trim().toLowerCase() : "";
   const liveState = opts?.mcpState && typeof opts.mcpState === "object" ? opts.mcpState : null;
 
@@ -318,6 +342,14 @@ export function buildMcpServersCardModel(companion, fallbackServers = [], opts =
     .filter((s) => s && typeof s.name === "string" && s.name.trim())
     .map(formatServerRow);
 
+  const globalPool = allNormalized.filter((s) => s.inGlobalConfig);
+  const globalTotalCount = globalPool.length;
+  const globalEnabledCount = globalPool.filter((s) => s.globalEnabled).length;
+  const globalDisabledCount = globalTotalCount - globalEnabledCount;
+
+  const scopePool = scopeMode === "global" ? globalPool : allNormalized;
+  const isRowEnabledInScope = (s) => (scopeMode === "global" ? s.globalEnabled : s.enabled);
+
   const matchesSearch = (s) => {
     if (!search) return true;
     return (
@@ -328,36 +360,44 @@ export function buildMcpServersCardModel(companion, fallbackServers = [], opts =
     );
   };
 
-  const filtered = allNormalized.filter((s) => {
+  const filtered = scopePool.filter((s) => {
     if (!matchesSearch(s)) return false;
-    if (filter === "active") return s.enabled;
-    if (filter === "disabled") return !s.enabled;
+    if (filter === "active") return isRowEnabledInScope(s);
+    if (filter === "disabled") return !isRowEnabledInScope(s);
     if (filter === "overrides") return s.hasSessionOverride;
     return true;
   });
 
-  const activeServers = filtered.filter((s) => s.enabled);
-  const disabledServers = filtered.filter((s) => !s.enabled);
-  const totalActiveCount = allNormalized.filter((s) => s.enabled).length;
-  const totalDisabledCount = allNormalized.filter((s) => !s.enabled).length;
+  const activeServers = filtered.filter(isRowEnabledInScope);
+  const disabledServers = filtered.filter((s) => !isRowEnabledInScope(s));
+  const totalActiveCount = scopePool.filter(isRowEnabledInScope).length;
+  const totalDisabledCount = scopePool.filter((s) => !isRowEnabledInScope(s)).length;
   const totalOverrideCount = allNormalized.filter((s) => s.hasSessionOverride).length;
   const attentionCount = allNormalized.filter(
     (s) => s.enabled && (s.state === "needs-auth" || s.state === "error" || s.state === "failed"),
   ).length;
 
-  const countLabel = totalActiveCount === 0
-    ? "none"
-    : `${totalActiveCount} active`;
+  const countLabel = scopeMode === "global"
+    ? (globalEnabledCount === 0
+      ? "0 globales"
+      : (globalEnabledCount === 1 ? "1 global" : `${globalEnabledCount} globales`))
+    : (totalActiveCount === 0
+      ? "none"
+      : `${totalActiveCount} active`);
 
-  const showDisabledRows = showDisabled || filter === "disabled" || filter === "overrides" || Boolean(search);
+  const showDisabledRows = scopeMode === "global" || showDisabled || filter === "disabled" || filter === "overrides" || Boolean(search);
 
   return {
     title: "MCP Servers",
+    scopeMode,
     countLabel,
-    totalCount: allNormalized.length,
+    totalCount: scopePool.length,
     totalActiveCount,
     totalDisabledCount,
     totalOverrideCount,
+    globalTotalCount,
+    globalEnabledCount,
+    globalDisabledCount,
     attentionCount,
     hasLiveControl,
     autoEnableCodemode: liveState ? liveState.autoEnableCodemode !== false : true,
@@ -368,15 +408,19 @@ export function buildMcpServersCardModel(companion, fallbackServers = [], opts =
     sessionOverrideCount: liveState?.sessionOverrideCount ?? totalOverrideCount,
     configErrors: Array.isArray(liveState?.errors) ? liveState.errors : [],
     projectTrusted: Boolean(liveState?.projectTrusted),
-    allServers: allNormalized,
+    allServers: scopePool,
     activeServers,
     disabledCount: disabledServers.length,
     visibleDisabled: showDisabledRows ? disabledServers : [],
-    emptyText: allNormalized.length === 0
-      ? "Sin servidores MCP configurados"
+    emptyText: scopePool.length === 0
+      ? (scopeMode === "global" ? "Sin servidores MCP globales en mcp.json" : "Sin servidores MCP configurados")
       : (activeServers.length === 0 && disabledServers.length === 0
         ? "Ningún servidor coincide con el filtro"
-        : (activeServers.length === 0 ? "Sin servidores MCP activos en esta sesión" : null)),
+        : (activeServers.length === 0
+          ? (scopeMode === "global"
+            ? "Todos los MCP globales están bajo demanda"
+            : "Sin servidores MCP activos en esta sesión")
+          : null)),
   };
 }
 

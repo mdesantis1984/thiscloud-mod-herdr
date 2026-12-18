@@ -1666,6 +1666,7 @@ export default class ThiscloudGentlePanel extends View {
     this.changesShowAll = false;
     this.mcpShowDisabled = false;
     this.mcpFilter = "all";
+    this.mcpScopeMode = "session";
     this.mcpSearch = "";
     this.mcpSearchInput = InputState.new({ placeholder: "Buscar servidor MCP…" });
     this.mcpSearchInput.on("change", (_e, innerCx) => {
@@ -10041,6 +10042,7 @@ export default class ThiscloudGentlePanel extends View {
           collapsed: false,
           showDisabled: Boolean(this.mcpShowDisabled),
           mcpState,
+          scopeMode: this.mcpScopeMode ?? "session",
           filter: this.mcpFilter,
           search: this.mcpSearch,
           searchInput: this.mcpSearchInput,
@@ -10051,6 +10053,13 @@ export default class ThiscloudGentlePanel extends View {
           onToggle: () => {},
           onToggleDisabled: (_e, innerCx) => {
             this.mcpShowDisabled = !this.mcpShowDisabled;
+            innerCx.notify();
+          },
+          onSelectScopeMode: (nextMode, innerCx) => {
+            this.mcpScopeMode = nextMode === "global" ? "global" : "session";
+            if (this.mcpScopeMode === "global" && this.mcpFilter === "overrides") {
+              this.mcpFilter = "all";
+            }
             innerCx.notify();
           },
           onSelectFilter: (nextFilter, innerCx) => {
@@ -10065,6 +10074,14 @@ export default class ThiscloudGentlePanel extends View {
             this.handleMcpAction(snapshot, "set_server", { name: srv.name, patch: { enabled } }, innerCx, {
               serverName: srv.name,
               successText: enabled ? `${srv.name} habilitado en esta sesión.` : `${srv.name} deshabilitado en esta sesión.`,
+            });
+          },
+          onToggleServerGlobal: (srv, enabled, innerCx) => {
+            this.handleMcpAction(snapshot, "set_global_enabled", { name: srv.name, enabled }, innerCx, {
+              serverName: srv.name,
+              successText: enabled
+                ? `${srv.name} activado globalmente en mcp.json.`
+                : `${srv.name} quitado del inicio global (disponible por sesión).`,
             });
           },
           onSetServerExposure: (srv, exposure, innerCx) => {

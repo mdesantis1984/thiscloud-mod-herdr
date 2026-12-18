@@ -13,6 +13,7 @@ export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
 export const THISCLOUD_MCP_ACTION_SCHEMA = "thiscloud.mcp-action/v1";
 const ALLOWED_MCP_ACTION_KINDS = new Set([
   "set_server",
+  "set_global_enabled",
   "reset_server",
   "reset_all",
   "set_auto_enable_codemode",

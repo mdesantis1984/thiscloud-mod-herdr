@@ -279,6 +279,12 @@ export function parseMcpStateSnapshot(rawJson) {
           transport: s.transport === "http" || s.transport === "stdio" ? s.transport : null,
           enabled: s.enabled !== false,
           defaultEnabled: s.defaultEnabled !== false,
+          inGlobalConfig: typeof s.inGlobalConfig === "boolean"
+            ? s.inGlobalConfig
+            : (typeof s.sourceScope === "string" ? s.sourceScope === "global" : true),
+          globalEnabled: typeof s.globalEnabled === "boolean"
+            ? s.globalEnabled
+            : (s.defaultEnabled !== false),
           hasSessionOverride: Boolean(s.hasSessionOverride),
           overrideFields: Array.isArray(s.overrideFields)
             ? s.overrideFields.filter((f) => typeof f === "string")
