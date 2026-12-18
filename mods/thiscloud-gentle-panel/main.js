@@ -120,6 +120,7 @@ import {
 } from "./composer/review-mode-model.js";
 import { renderReviewModePopover } from "./composer/review-mode-view.js";
 import {
+  CLEAN_SESSION_SCREEN_SHARED_KEY,
   DEFAULT_SETTINGS_PAGE,
   VOICE_WAVEFORM_SHARED_KEY,
   buildGentleShellInfoRows,
@@ -558,6 +559,23 @@ function saveShowIgnoredState(val) {
   if (checking()) return;
   try {
     localStorage.setItem(SHOW_IGNORED_STORAGE_KEY, val ? "true" : "false");
+  } catch {}
+}
+
+const CLEAN_SESSION_SCREEN_STORAGE_KEY = "thiscloud-clean-session-screen-v1";
+
+function loadCleanSessionScreenPref() {
+  try {
+    const raw = localStorage.getItem(CLEAN_SESSION_SCREEN_STORAGE_KEY);
+    if (raw === "false") return false;
+  } catch {}
+  return true;
+}
+
+function saveCleanSessionScreenPref(val) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(CLEAN_SESSION_SCREEN_STORAGE_KEY, val ? "true" : "false");
   } catch {}
 }
 
@@ -1296,6 +1314,10 @@ export default class ThiscloudGentlePanel extends View {
       const themeAccentInputState = InputState.new({ placeholder: "#f4a1b5" });
       const fontSearchInputState = InputState.new({ placeholder: "Buscar fuente instalada…" });
       const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
+      const cleanSessionScreen = shared(CLEAN_SESSION_SCREEN_SHARED_KEY) ?? loadCleanSessionScreenPref();
+      if (!checking() && shared(CLEAN_SESSION_SCREEN_SHARED_KEY) === undefined) {
+        setShared(CLEAN_SESSION_SCREEN_SHARED_KEY, cleanSessionScreen !== false);
+      }
       const cachedUpdates = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       const currentSettings = settings() ?? {};
       const activeThemeId = shared(ACTIVE_THEME_SHARED_KEY) ?? currentSettings.theme ?? "rosefall-pink";
@@ -1501,6 +1523,9 @@ export default class ThiscloudGentlePanel extends View {
       this.composerFilesList = [];
       this.composerFilesLoading = false;
       this.voiceWaveformStyle = loadVoiceWaveformStyle();
+      if (!checking() && shared(CLEAN_SESSION_SCREEN_SHARED_KEY) === undefined) {
+        setShared(CLEAN_SESSION_SCREEN_SHARED_KEY, loadCleanSessionScreenPref());
+      }
       this.voiceWaveformWidth = 620;
       this.reviewModeByCwd = new Map();
       this.reviewModeLoadingCwds = new Set();
@@ -8599,6 +8624,7 @@ export default class ThiscloudGentlePanel extends View {
           previewPhase: sm.previewPhase,
           infoRows: sm.infoRows,
           healthOk: sm.healthOk,
+          cleanSessionScreen: shared(CLEAN_SESSION_SCREEN_SHARED_KEY) !== false,
           reviewModeViewModel: reviewVm,
           reviewPendingConfirm: sm.reviewPendingConfirm,
           reviewBusy: sm.reviewBusy,
@@ -8845,6 +8871,12 @@ export default class ThiscloudGentlePanel extends View {
             const saved = saveVoiceWaveformStyle(styleId);
             sm.voiceWaveformStyle = saved;
             setShared(VOICE_WAVEFORM_SHARED_KEY, saved);
+            innerCx.notify();
+          },
+          onToggleCleanSessionScreen: (next, innerCx) => {
+            const enabled = next !== false;
+            saveCleanSessionScreenPref(enabled);
+            setShared(CLEAN_SESSION_SCREEN_SHARED_KEY, enabled);
             innerCx.notify();
           },
           onRequestReviewToggle: (scope, nextEnabled, blockedByGlobal, innerCx) => {

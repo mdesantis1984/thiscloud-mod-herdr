@@ -285,7 +285,14 @@ function renderVoiceWaveformPage(
     );
 }
 
-function renderGentleShellPage({ infoRows = [], healthOk = true }, t, fonts) {
+function renderGentleShellPage(
+  { infoRows = [], healthOk = true, cleanSessionScreen = true },
+  t,
+  fonts,
+  { onToggleCleanSessionScreen } = {},
+) {
+  const sz = resolveUiFontScaler(fonts);
+  const enabled = cleanSessionScreen !== false;
   return v_flex()
     .w_full()
     .gap(14)
@@ -301,6 +308,52 @@ function renderGentleShellPage({ infoRows = [], healthOk = true }, t, fonts) {
           children: infoRows.map((row, idx) =>
             renderGentleKeyValueRow({ ...row, first: idx === 0 }, t, fonts),
           ),
+        },
+        t,
+        fonts,
+      ),
+    )
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-clean-session-screen-card",
+          icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+          title: "Pantalla limpia de sesión",
+          subtitle: "Oculta el banner y los listados iniciales al abrir el agente, y limpia la pantalla completa al hacer /new o /quit.",
+          badge: enabled
+            ? { label: "Activa", tone: "done" }
+            : { label: "Desactivada", tone: "muted" },
+          children: [
+            h_flex()
+              .w_full()
+              .items_center()
+              .justify_between()
+              .gap(12)
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .text_size(sz(12))
+                  .text_color(t.muted)
+                  .child(
+                    enabled
+                      ? "Arranque sin banner ni [Skills]/[Extensions] y limpieza cross-platform en /new y /quit."
+                      : "Muestra el banner inicial y conserva el historial en pantalla al iniciar o cerrar sesión.",
+                  ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-clean-session-screen-toggle",
+                    label: enabled ? "Mostrar banner" : "Activar pantalla limpia",
+                    variant: enabled ? "neutral" : "accent",
+                    onClick: (_e, cx) => onToggleCleanSessionScreen?.(!enabled, cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              ),
+          ],
         },
         t,
         fonts,
@@ -3246,6 +3299,7 @@ export function renderSettingsModal(
     onOpenProfiles,
     onOpenProviders,
     onOpenUsage,
+    onToggleCleanSessionScreen,
     onKeyDown,
     onToggleExpand,
     onResizeStart,
@@ -3432,9 +3486,14 @@ export function renderSettingsModal(
     );
   } else {
     pageBody = renderGentleShellPage(
-      { infoRows: state?.infoRows ?? [], healthOk: state?.healthOk !== false },
+      {
+        infoRows: state?.infoRows ?? [],
+        healthOk: state?.healthOk !== false,
+        cleanSessionScreen: state?.cleanSessionScreen !== false,
+      },
       t,
       fonts,
+      { onToggleCleanSessionScreen },
     );
   }
 

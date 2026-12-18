@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  CLEAN_SESSION_SCREEN_SHARED_KEY,
   HERDR_PANEL_STATE_SCHEMA,
   buildHerdrPanelState,
   resolveHerdrPanelStatePaths,
@@ -1533,4 +1534,11 @@ test("TMH-47 S6-S7: cleanSessionScreen suppresses startup header & loadedResourc
   exitCtrl.arm(); // idempotent
   fakeProc.emitExit();
   assert.deepEqual(exitWrites, [TERMINAL_CLEAR_ON_EXIT_SEQUENCE]);
+
+  // 5. buildHerdrPanelState publishes cleanSessionScreen (default true, honors false)
+  const defaultPayload = buildHerdrPanelState({ activePanel: "gentle-shell" });
+  assert.equal(defaultPayload.cleanSessionScreen, true);
+  const offPayload = buildHerdrPanelState({ activePanel: "gentle-shell", cleanSessionScreen: false });
+  assert.equal(offPayload.cleanSessionScreen, false);
+  assert.equal(CLEAN_SESSION_SCREEN_SHARED_KEY, "thiscloud.session.cleanScreen.v1");
 });

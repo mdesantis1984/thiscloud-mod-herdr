@@ -71,6 +71,7 @@ export const THISCLOUD_MOD_CHANGELOG = [
         items: [
           { kind: "fixed", text: "Compatibilidad forward en desktop-feed (v1.x + statuses/integrations aditivos), soporte de estado dropped en To Do y contador del rail basado en progress.open." },
           { kind: "added", text: "Menú '+' en thiscloud-tabs con autodetección genérica de todos los homes de Gentle Shell y Pi, lanzamiento 1-clic (wrappers de shell o --home directo) y formulario inline '+ Home'." },
+          { kind: "added", text: "Pantalla limpia de sesión (configurable en General → Gentle Shell): oculta el banner y los listados iniciales al arrancar el agente y limpia pantalla + scrollback cross-platform en /new y /quit." },
           { kind: "fixed", text: "Aislamiento multi-terminal (excludeTerminalPids) unificado en drawer, rail y composer, más watchers reactivos para thiscloud-statuses y thiscloud-commands." },
           { kind: "fixed", text: "Fallback de Pi puro alineado con context.window y replay de todo; stats-model y composer-model tolerantes a window/contextWindow y review.state." },
         ],

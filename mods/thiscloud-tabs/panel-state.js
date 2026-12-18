@@ -1,4 +1,5 @@
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
+export const CLEAN_SESSION_SCREEN_SHARED_KEY = "thiscloud.session.cleanScreen.v1";
 
 export function isTempSandboxPath(dirPath) {
   if (typeof dirPath !== "string") return false;
@@ -107,6 +108,7 @@ export function buildHerdrPanelState({
   savedPanelsMap = {},
   composerActive = false,
   railVisible = false,
+  cleanSessionScreen = true,
   appHome = null,
   updatedAt = new Date().toISOString(),
 } = {}) {
@@ -166,6 +168,7 @@ export function buildHerdrPanelState({
     panelByPane,
     panelByTerminal,
     composerByTerminal,
+    cleanSessionScreen: cleanSessionScreen !== false,
     updatedAt,
   };
 }
