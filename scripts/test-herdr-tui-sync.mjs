@@ -1542,3 +1542,52 @@ test("TMH-47 S6-S7: cleanSessionScreen suppresses startup header & loadedResourc
   assert.equal(offPayload.cleanSessionScreen, false);
   assert.equal(CLEAN_SESSION_SCREEN_SHARED_KEY, "thiscloud.session.cleanScreen.v1");
 });
+
+test("TMH-47 S12: processComposerSubmitFile forwards deliverAs followUp or steer to sendUserMessage and records it in receipt", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-followup-"));
+  try {
+    const outboxDir = path.join(tmp, "outbox");
+    const calls = [];
+    const sendUserMessage = (content, opts) => calls.push({ content, opts });
+
+    const followUpFile = path.join(tmp, "act_fu_1.json");
+    fs.writeFileSync(
+      followUpFile,
+      JSON.stringify({
+        schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+        id: "act_fu_1",
+        sessionId: "sess-1",
+        text: "Cuando termines avisame",
+        images: [],
+        deliverAs: "followUp",
+      }),
+    );
+    const resFu = processComposerSubmitFile(followUpFile, outboxDir, "sess-1", sendUserMessage);
+    assert.equal(resFu.ok, true);
+    assert.equal(resFu.result.deliverAs, "followUp");
+    assert.deepEqual(calls[0], {
+      content: "Cuando termines avisame",
+      opts: { deliverAs: "followUp", expandPromptTemplates: true },
+    });
+
+    // Invalid or omitted deliverAs falls back safely to steer
+    const steerFile = path.join(tmp, "act_st_1.json");
+    fs.writeFileSync(
+      steerFile,
+      JSON.stringify({
+        schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+        id: "act_st_1",
+        sessionId: "sess-1",
+        text: "Frena y revisa",
+        images: [],
+        deliverAs: "unknownMode",
+      }),
+    );
+    const resSt = processComposerSubmitFile(steerFile, outboxDir, "sess-1", sendUserMessage);
+    assert.equal(resSt.ok, true);
+    assert.equal(resSt.result.deliverAs, "steer");
+    assert.equal(calls[1].opts.deliverAs, "steer");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

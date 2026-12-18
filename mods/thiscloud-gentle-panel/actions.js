@@ -368,6 +368,7 @@ export function buildMultimodalSubmitAction(
   images = [],
   createdAtIso = new Date().toISOString(),
   actionId = generateActionId(),
+  deliverAs = "steer",
 ) {
   if (typeof sessionId !== "string" || !sessionId.trim()) return null;
   const cleanText = typeof text === "string" ? text.trim() : "";
@@ -384,23 +385,25 @@ export function buildMultimodalSubmitAction(
     : [];
   if (!cleanText && cleanImages.length === 0) return null;
   if (typeof actionId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(actionId)) return null;
+  const normalizedDeliverAs = deliverAs === "followUp" ? "followUp" : "steer";
   return {
     schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
     id: actionId,
     sessionId: sessionId.trim(),
     text: cleanText,
     images: cleanImages,
+    deliverAs: normalizedDeliverAs,
     createdAt: createdAtIso,
   };
 }
 
-export async function dispatchMultimodalPrompt(snapshot, { text, images = [] }, writeTextFile) {
+export async function dispatchMultimodalPrompt(snapshot, { text, images = [], deliverAs = "steer" }, writeTextFile) {
   const sessionId = snapshot?.identity?.sessionId;
   const agentDir = snapshot?.identity?.agentDir;
   if (!sessionId || !agentDir || typeof writeTextFile !== "function") {
     return { ok: false, reason: "missing_session_context" };
   }
-  const action = buildMultimodalSubmitAction(sessionId, text, images);
+  const action = buildMultimodalSubmitAction(sessionId, text, images, new Date().toISOString(), generateActionId(), deliverAs);
   if (!action) {
     return { ok: false, reason: "invalid_action" };
   }

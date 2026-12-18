@@ -34,6 +34,7 @@ import {
   THISCLOUD_SET_THINKING_SCHEMA,
   THISCLOUD_SUBMIT_COMMAND_SCHEMA,
   buildApplyProfileAction,
+  buildMultimodalSubmitAction,
   buildSubmitCommandAction,
   buildThiscloudClearProfileAction,
   buildThiscloudCommandsCatalogPath,
@@ -2367,7 +2368,7 @@ test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidde
 
   // handleComposerSubmit must catch unexpected errors (never drop user text) and fall back through
   // dispatchSubmitCommand + dispatchMultimodalPrompt when send_prompt rejects synthetic question_open
-  const submitMatch = mainSrc.match(/handleComposerSubmit\(cx\)\s*\{[\s\S]*?\n  \}\n\n  handleComposerStop/);
+  const submitMatch = mainSrc.match(/handleComposerSubmit\(cx[^)]*\)\s*\{[\s\S]*?\n  \}\n\n  handleComposerStop/);
   assert.ok(submitMatch, "handleComposerSubmit block not found");
   const submitSrc = submitMatch[0];
   assert.match(submitSrc, /\}\s*catch\s*\{/);
@@ -3921,4 +3922,24 @@ test("TMH-47 S11: composer drafts (text, attachments, selection) are isolated pe
   assert.match(mainSrc, /saveComposerDraft/);
   assert.match(mainSrc, /loadComposerDraft/);
   assert.match(mainSrc, /syncComposerDraftForContext/);
+});
+
+test("TMH-47 S12: composer supports followUp queueing and steer sending while working without hiding stop button", () => {
+  const fuAction = buildMultimodalSubmitAction("sess-1", "Seguimos luego", [], "2026-12-18T00:00:00Z", "act_fu1", "followUp");
+  assert.ok(fuAction);
+  assert.equal(fuAction.deliverAs, "followUp");
+
+  const defAction = buildMultimodalSubmitAction("sess-1", "Ahora", [], "2026-12-18T00:00:00Z", "act_st1");
+  assert.equal(defAction.deliverAs, "steer");
+
+  const viewSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url), "utf8");
+  assert.match(viewSrc, /composer-followup-btn/);
+  assert.match(viewSrc, /composer-stop-btn/);
+  assert.match(viewSrc, /onQueueFollowUp/);
+  assert.match(viewSrc, /thiscloud_composer_followup/);
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /alt-enter/);
+  assert.match(mainSrc, /thiscloud_composer_followup/);
+  assert.match(mainSrc, /deliverAs:\s*"followUp"/);
 });

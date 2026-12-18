@@ -896,7 +896,9 @@ export function renderComposerBar(
     hasText,
     focused,
     sending,
+    deliveryNotice = null,
     onSubmit,
+    onQueueFollowUp,
     onStop,
     onOpenContextPopover,
     onOpenUsagePopover,
@@ -999,6 +1001,7 @@ export function renderComposerBar(
         .on_action("thiscloud_composer_down", (_e, cx) => onVerticalKey?.("down", cx))
         .on_action("thiscloud_composer_tab", (_e, cx) => onTabKey?.(cx))
         .on_action("thiscloud_composer_escape", (_e, cx) => onEscapeKey?.(cx))
+        .on_action("thiscloud_composer_followup", (_e, cx) => onQueueFollowUp?.(cx))
         .on_mouse_down("left", stopMouseDown)
         .on_mouse_up("left", (_e, cx) => onSyncCursorRange?.(cx, { userNavigated: true }))
         .on_key_up((e, cx) => {
@@ -1070,6 +1073,11 @@ export function renderComposerBar(
 
           if (key === "enter") {
             if (mod.shift) return;
+            if (mod.alt && !mod.control && !mod.platform) {
+              cx.stop_propagation();
+              onQueueFollowUp?.(cx);
+              return;
+            }
             if (mod.control || (!mod.alt && !mod.platform)) {
               cx.stop_propagation();
               onSubmit?.(cx);
@@ -1401,32 +1409,108 @@ export function renderComposerBar(
             })
             .child(div().text_size(sz(12.5)).font_medium().text_color(t.foreground).child(model.costShort)),
         )
-        // #5 Send / Stop circular button
-        .child(
-          div()
-            .id("composer-send-btn")
-            .size(34)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(17)
-            .bg(model.isWorking ? dangerColor : canSend ? (t.accent ?? t.selected) : t.raised)
-            .text_color(model.isWorking || canSend ? t.background : t.dim)
-            .when(model.isWorking || canSend, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)))
-            .tooltip(model.isWorking ? "Detener turno actual" : "Enviar mensaje (Enter / Ctrl+Enter)")
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((_e, cx) => {
-              if (model.isWorking) onStop?.(cx);
-              else if (canSend) onSubmit?.(cx);
-            })
+        // #5 Follow-up queue + Send + Stop controls:
+        // Never hide Send/Follow-up behind Stop when the user has composed text while working!
+        .when(model.isWorking && canSend, (el) =>
+          el
             .child(
-              svg(
-                model.isWorking
-                  ? "mods/thiscloud-gentle-panel/icons/stop.svg"
-                  : "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
-              ).size(19),
+              h_flex()
+                .id("composer-followup-btn")
+                .h(30)
+                .px(8)
+                .gap(4)
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(15)
+                .border(1)
+                .border_color(t.border)
+                .bg(t.raised ?? t.hover)
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).border_color(t.accent ?? t.border))
+                .tooltip("Encolar para cuando se libere el orquestador (Alt+Enter · follow-up)")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onQueueFollowUp?.(cx))
+                .child(div().text_size(sz(11)).font_semibold().child("+ Cola")),
+            )
+            .child(
+              div()
+                .id("composer-send-btn")
+                .size(30)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(15)
+                .bg(t.accent ?? t.selected)
+                .text_color(t.background)
+                .cursor_pointer()
+                .hover((s) => s.opacity(0.9))
+                .tooltip("Enviar ahora al orquestador (Enter · steer)")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onSubmit?.(cx))
+                .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(17)),
+            )
+            .child(
+              div()
+                .id("composer-stop-btn")
+                .size(30)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(15)
+                .bg(dangerColor)
+                .text_color(t.background)
+                .cursor_pointer()
+                .hover((s) => s.opacity(0.9))
+                .tooltip("Detener turno actual")
+                .on_mouse_down("left", stopMouseDown)
+                .on_click((_e, cx) => onStop?.(cx))
+                .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(16)),
             ),
+        )
+        .when(model.isWorking && !canSend, (el) =>
+          el.child(
+            div()
+              .id("composer-stop-btn")
+              .size(34)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(17)
+              .bg(dangerColor)
+              .text_color(t.background)
+              .cursor_pointer()
+              .hover((s) => s.opacity(0.9))
+              .tooltip("Detener turno actual")
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => onStop?.(cx))
+              .child(svg("mods/thiscloud-gentle-panel/icons/stop.svg").size(19)),
+          ),
+        )
+        .when(!model.isWorking, (el) =>
+          el.child(
+            div()
+              .id("composer-send-btn")
+              .size(34)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(17)
+              .bg(canSend ? (t.accent ?? t.selected) : t.raised)
+              .text_color(canSend ? t.background : t.dim)
+              .when(canSend, (btn) => btn.cursor_pointer().hover((s) => s.opacity(0.9)))
+              .tooltip("Enviar mensaje (Enter / Ctrl+Enter)")
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, cx) => {
+                if (canSend) onSubmit?.(cx);
+              })
+              .child(svg("mods/thiscloud-gentle-panel/icons/arrow-up.svg").size(19)),
+          ),
         ),
     );
 
@@ -1454,6 +1538,20 @@ export function renderComposerBar(
     .when(voiceActive, (el) => el.items_end().pb(1))
     .when(!voiceActive, (el) => el.items_center())
     .when(Boolean(voiceWaveformStrip), (el) => el.child(voiceWaveformStrip))
+    .when(Boolean(deliveryNotice) && !voiceActive, (el) =>
+      el.child(
+        div()
+          .id("composer-delivery-notice")
+          .px(7)
+          .py(1.5)
+          .rounded(6)
+          .bg(t.raised ?? t.hover)
+          .text_size(sz(11))
+          .font_medium()
+          .text_color(doneColor)
+          .child(deliveryNotice),
+      ),
+    )
     .when(model.changesCount > 0, (el) =>
       el.child(
         h_flex()
