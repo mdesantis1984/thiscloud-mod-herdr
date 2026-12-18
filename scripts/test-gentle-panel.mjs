@@ -413,6 +413,28 @@ test("matchSessionSnapshot matches deterministically by paneId, foregroundPid, t
   assert.equal(noHijack.matchBy, null);
 });
 
+test("TMH-46 S2: main.js enforces excludeTerminalPids on every matchSessionSnapshot call and watches all desktop telemetry dirs", () => {
+  const mainSource = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSource, /buildMatchTarget\s*\(/, "main.js must centralize snapshot matching target in buildMatchTarget()");
+
+  const callRegex = /matchSessionSnapshot\s*\(([\s\S]*?)\)\s*;/g;
+  const calls = [...mainSource.matchAll(callRegex)];
+  assert.ok(calls.length >= 4, `expected at least 4 matchSessionSnapshot call sites, found ${calls.length}`);
+  for (const match of calls) {
+    const body = match[1];
+    assert.ok(
+      body.includes("buildMatchTarget(") || body.includes("excludeTerminalPids"),
+      `matchSessionSnapshot call missing multi-terminal PID isolation:\n${body.slice(0, 200)}`,
+    );
+  }
+
+  const watcherBlock = mainSource.match(/ensureWatchers\s*\([^)]*\)\s*\{[\s\S]*?for\s*\(const root of roots\)\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(watcherBlock, "ensureWatchers(roots, cx) loop must exist");
+  for (const sub of ["desktop/sessions", "desktop/bridge", "desktop/thiscloud-mcp", "desktop/thiscloud-statuses", "desktop/thiscloud-commands"]) {
+    assert.ok(watcherBlock[1].includes(sub), `ensureWatchers must watch ${sub}`);
+  }
+});
+
 test("TMH-46 S1: forward-compatible desktop-feed v1.x, dropped todos, planned denominator, and rail open count", () => {
   // 1. parseDesktopSnapshot accepts minor forward-compatible v1.x and preserves additive statuses/integrations
   const minorSnap = parseDesktopSnapshot(
