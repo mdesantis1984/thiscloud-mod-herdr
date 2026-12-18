@@ -9,6 +9,8 @@ import {
   NEW_MENU_HOMES_SHARED_KEY,
   collectCandidateHomePaths,
   buildWrapperCandidates,
+  buildWrapperProbeCommand,
+  parseWrapperProbeOutput,
   buildAgentHomesCatalog,
   mergeNewMenuAgents,
   upsertCustomHomeInRootsJson,
@@ -412,47 +414,18 @@ export default class ThiscloudTabs extends View {
         );
 
         const wrapperCandidates = [...new Set(candidates.flatMap((c) => buildWrapperCandidates(c)))];
-        let gentleShellInstalled = false;
-        let piInstalled = nm.agents.some((a) => a?.key === "pi" && a?.installed);
-        let shellBin = "bash";
-        const shellWrappers = new Map();
-
-        const probeScript =
-          'command -v gentle-shell >/dev/null 2>&1 && echo "BIN:gentle-shell"; ' +
-          'command -v pi >/dev/null 2>&1 && echo "BIN:pi"; ' +
-          'printf "SHELL:%s\\n" "${SHELL:-bash}"; ' +
-          'for w in "$@"; do t=$(type -t "$w" 2>/dev/null || true); [ -n "$t" ] && printf "WRAP:%s=%s\\n" "$w" "$t"; done';
-
+        const probe = buildWrapperProbeCommand(wrapperCandidates);
         let probeRes = null;
         try {
-          probeRes = await exec("bash", ["-ic", probeScript, "_", ...wrapperCandidates], { timeout: 2500 });
+          probeRes = await exec(probe.command, probe.args, { timeout: 3000 });
         } catch {
           probeRes = null;
         }
-        if (!probeRes || probeRes.code !== 0) {
-          try {
-            probeRes = await exec(
-              "sh",
-              ["-c", 'command -v gentle-shell >/dev/null 2>&1 && echo "BIN:gentle-shell"; command -v pi >/dev/null 2>&1 && echo "BIN:pi"'],
-              { timeout: 1500 },
-            );
-          } catch {
-            probeRes = null;
-          }
-        }
-        for (const rawLine of String(probeRes?.stdout ?? "").split("\n")) {
-          const line = rawLine.trim();
-          if (line === "BIN:gentle-shell") gentleShellInstalled = true;
-          else if (line === "BIN:pi") piInstalled = true;
-          else if (line.startsWith("SHELL:")) {
-            const detected = line.slice(6).trim();
-            if (detected) shellBin = detected;
-          } else if (line.startsWith("WRAP:")) {
-            const kv = line.slice(5);
-            const eq = kv.indexOf("=");
-            if (eq > 0) shellWrappers.set(kv.slice(0, eq), kv.slice(eq + 1));
-          }
-        }
+        const parsedProbe = parseWrapperProbeOutput(probeRes?.stdout ?? "");
+        const gentleShellInstalled = parsedProbe.gentleShellInstalled;
+        const piInstalled = parsedProbe.piInstalled || nm.agents.some((a) => a?.key === "pi" && a?.installed);
+        const shellBin = parsedProbe.shellBin;
+        const shellWrappers = parsedProbe.shellWrappers;
 
         const homes = buildAgentHomesCatalog({
           homeDir: cleanHome,
