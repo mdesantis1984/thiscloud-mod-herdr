@@ -60,6 +60,24 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.7.0",
+    date: "2026-12-18",
+    dateLabel: "18 dic 2026",
+    title: "Barra lateral thiscloud-sidebar: Activos/Inactivos, buscador y menús contextuales",
+    modules: [
+      {
+        section: "sidebar",
+        label: "Barra lateral izquierda (thiscloud-sidebar)",
+        items: [
+          { kind: "removed", text: "Elimina el buscador superior 'Search or run' dejando la cabecera superior limpia y arrastrable junto al botón de contraer." },
+          { kind: "added", text: "Agrupa Spaces en Activos (siempre arriba y en orden alfabético case-insensitive) e Inactivos minimizables desde el botón de ojo o desde su encabezado." },
+          { kind: "added", text: "Buscador inline dentro de Spaces que muestra coincidencias activas e inactivas aunque los inactivos estén ocultos." },
+          { kind: "added", text: "Menú contextual con clic derecho en Agents (/new, duplicar en nueva pestaña preservando home/directorio, interrumpir, fijar, renombrar y cerrar) y en Spaces (nueva sesión 1-clic, elegir agente multi-home, nueva terminal, worktrees, color y cerrar)." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.6.3",
     date: "2026-12-18",
     dateLabel: "18 dic 2026",
@@ -473,7 +491,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.6.3" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.7.0" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
