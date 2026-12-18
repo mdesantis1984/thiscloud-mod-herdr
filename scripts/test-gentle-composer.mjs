@@ -3922,6 +3922,19 @@ test("TMH-47 S11: composer drafts (text, attachments, selection) are isolated pe
   assert.match(mainSrc, /saveComposerDraft/);
   assert.match(mainSrc, /loadComposerDraft/);
   assert.match(mainSrc, /syncComposerDraftForContext/);
+
+  // GPUI forbids mutating TextareaState (set_value / set_selected_range) synchronously during render().
+  // syncComposerDraftForContext is invoked from render(), so widget mutations MUST be deferred via cx.timer.after(0, ...).
+  const syncFnMatch = mainSrc.match(/syncComposerDraftForContext\([\s\S]*?\n  \}\n/);
+  assert.ok(syncFnMatch, "expected syncComposerDraftForContext method in main.js");
+  const syncFnBody = syncFnMatch[0];
+  const timerIdx = syncFnBody.indexOf("timer.after(");
+  assert.ok(timerIdx !== -1, "syncComposerDraftForContext must defer widget mutations via cx.timer.after(...)");
+  const beforeTimer = syncFnBody.slice(0, timerIdx);
+  assert.doesNotMatch(beforeTimer, /composerInput\.set_value\(/, "must not call set_value synchronously during render");
+  assert.doesNotMatch(beforeTimer, /composerInput\.set_selected_range\(/, "must not call set_selected_range synchronously during render");
+  assert.match(syncFnBody, /composerDraftApplySeq/, "must guard deferred draft sync against rapid tab switches");
+  assert.match(syncFnBody, /set_selected_range\(\s*\{\s*start\b/, "Herdr set_selected_range expects a { start, end } object, not positional args");
 });
 
 test("TMH-47 S12: composer supports followUp queueing and steer sending while working without hiding stop button", () => {

@@ -1474,6 +1474,8 @@ export default class ThiscloudGentlePanel extends View {
       this.composerText = "";
       this.composerDraftsByKey = new Map();
       this.activeComposerDraftKey = null;
+      this.composerDraftApplySeq = 0;
+      this.composerDraftPendingWidgetSync = false;
       this.composerDeliveryNotice = null;
       this.composerDeliveryNoticeTimer = null;
       this.composerFocused = false;
@@ -1915,7 +1917,9 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (prevKey === nextKey) return;
 
-    const currentText = this.composerInput.value() ?? this.composerText ?? "";
+    const currentText = this.composerDraftPendingWidgetSync
+      ? (this.composerText ?? "")
+      : (this.composerInput.value() ?? this.composerText ?? "");
     saveComposerDraft(this.composerDraftsByKey, prevKey, {
       text: currentText,
       attachments: this.composerAttachments,
@@ -1924,26 +1928,41 @@ export default class ThiscloudGentlePanel extends View {
 
     const restored = loadComposerDraft(this.composerDraftsByKey, nextKey);
     this.activeComposerDraftKey = nextKey;
-    this.composerProgrammaticSet = true;
-    try {
-      this.composerText = restored.text;
-      this.composerAttachments = restored.attachments;
-      this.composerLastRange = restored.selectedRange;
-      this.composerInput.set_value(restored.text);
-      if (typeof this.composerInput.set_selected_range === "function") {
-        this.composerInput.set_selected_range(restored.selectedRange.start, restored.selectedRange.end);
-      }
-    } finally {
-      this.composerProgrammaticSet = false;
-    }
+    this.composerText = restored.text;
+    this.composerAttachments = restored.attachments;
+    this.composerLastRange = restored.selectedRange;
     this.closeComposerAutocomplete();
     this.composerAttachMenuOpen = false;
     this.composerPermissionsMenuOpen = false;
     this.composerPendingUpRecall = null;
     this.composerPreservedRemoval = null;
     this.composerHistoryCaretUntouched = false;
-    if (cx && !checking()) {
-      cx.notify();
+
+    const applySeq = (this.composerDraftApplySeq = (this.composerDraftApplySeq ?? 0) + 1);
+    this.composerDraftPendingWidgetSync = true;
+    if (cx?.timer?.after && !checking()) {
+      cx.timer.after(0, (innerCx) => {
+        if (this.composerDraftApplySeq !== applySeq) return;
+        this.composerDraftPendingWidgetSync = false;
+        if (!this.composerInput) return;
+        this.composerProgrammaticSet = true;
+        try {
+          this.composerInput.set_value(restored.text);
+          if (typeof this.composerInput.set_selected_range === "function") {
+            const maxLen = restored.text.length;
+            const start = Math.max(0, Math.min(maxLen, Number(restored.selectedRange?.start ?? maxLen) || 0));
+            const end = Math.max(start, Math.min(maxLen, Number(restored.selectedRange?.end ?? start) || start));
+            try {
+              this.composerInput.set_selected_range({ start, end });
+            } catch {
+              // Ignore unavailable textarea range during teardown.
+            }
+          }
+        } finally {
+          this.composerProgrammaticSet = false;
+        }
+        innerCx?.notify?.();
+      });
     }
   }
 
@@ -5553,6 +5572,8 @@ export default class ThiscloudGentlePanel extends View {
       ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
       : null;
 
+    this.composerDraftApplySeq = (this.composerDraftApplySeq ?? 0) + 1;
+    this.composerDraftPendingWidgetSync = false;
     this.composerInput.set_value("");
     this.composerText = "";
     this.composerLastRange = { start: 0, end: 0 };
