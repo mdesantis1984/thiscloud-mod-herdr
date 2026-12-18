@@ -1,10 +1,72 @@
 import { readdir } from "fs/promises";
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
-import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
+import { Button, Input, InputState, h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { spaces, panes, checking, exec, knownAgents, keys, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths } from "./panel-state.js";
 import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./typography.js";
+import {
+  NEW_MENU_HOMES_SHARED_KEY,
+  collectCandidateHomePaths,
+  buildWrapperCandidates,
+  buildAgentHomesCatalog,
+  mergeNewMenuAgents,
+  upsertCustomHomeInRootsJson,
+  removeCustomHomeFromRootsJson,
+} from "./new-menu-model.js";
+
+const KNOWN_AGENTS_SHARED_KEY = "new-menu.agents";
+
+function formatShortcut(keysText, mac) {
+  const labels = mac
+    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
+    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+  const modifier = new Map([
+    ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
+    ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
+    ["secondary", mac ? "platform" : "control"],
+  ]);
+  const keyLabels = new Map([...Object.entries(labels), ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"]]);
+  const lowerAscii = (text) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+  return (keysText ?? "").split(/\p{White_Space}+/u).filter(Boolean).map((stroke) => {
+    const parts = stroke.split("-");
+    const held = new Set();
+    let key;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      const lower = lowerAscii(part);
+      const mod = modifier.get(lower);
+      if (mod) {
+        held.add(mod);
+      } else if (i === parts.length - 1) {
+        if (/^[A-Z]$/.test(part)) held.add("shift");
+        key = lower;
+      } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
+        key = "-";
+        break;
+      } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
+        key = part;
+        i += 1;
+      } else {
+        return stroke;
+      }
+    }
+    if (key === undefined) {
+      key = ["shift", "control", "alt", "platform", "function"].find((mod) => held.has(mod));
+      if (key === undefined) return stroke;
+      held.delete(key);
+    }
+    const first = [...key][0] ?? "";
+    const labelText = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
+    return [...Object.keys(labels).filter((mod) => held.has(mod)).map((mod) => labels[mod]), labelText].join(mac ? "" : " ");
+  }).join(", ");
+}
+
+function globalShortcut(actionName) {
+  const binding = keys().find((b) => b.section === "global" && b.action === actionName);
+  return formatShortcut(binding?.keys, window()?.platform === "macos");
+}
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
@@ -56,6 +118,30 @@ function resolveEnabledPanels() {
 
 export default class ThiscloudTabs extends View {
   init(_props, cx) {
+    if (props()?.newMenu) {
+      const machine = spaces().find((s) => s.active)?.machine ?? null;
+      const where = machine ?? "";
+      this.newMenu = {
+        machine,
+        where,
+        agents: shared(KNOWN_AGENTS_SHARED_KEY)?.[where] ?? [],
+        homes: machine ? [] : (shared(NEW_MENU_HOMES_SHARED_KEY)?.[where] ?? []),
+        failed: false,
+        adding: false,
+        runtime: "gentle-shell",
+        error: null,
+        saving: false,
+        pathInput: InputState.new({ placeholder: "~/.gentle-shell-work/agent" }),
+        labelInput: InputState.new({ placeholder: "Nombre (opcional, ej. Trabajo)" }),
+        commandInput: InputState.new({ placeholder: "Comando/alias (opcional, ej. gs-work)" }),
+        focus: cx.focus_handle(),
+      };
+      this.newMenu.focus.focus();
+      if (!checking()) {
+        this.refreshNewMenu(cx);
+      }
+      return;
+    }
     if (props()?.hidden) {
       this.menu = { ids: props().hidden, at: 0, focus: cx.focus_handle(), scroll: ScrollHandle.new() };
       this.menu.focus.focus();
@@ -266,6 +352,512 @@ export default class ThiscloudTabs extends View {
     this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx, railVisible);
   }
 
+  refreshNewMenu(cx) {
+    const nm = this.newMenu;
+    if (!nm || checking()) return;
+    const homeDir = home();
+    const appHomeDir = appHome();
+    const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
+
+    cx.spawn(async (innerCx) => {
+      try {
+        const fetchedAgents = await knownAgents({ on: nm.machine });
+        nm.agents = Array.isArray(fetchedAgents) ? fetchedAgents : [];
+        nm.failed = false;
+        setShared(KNOWN_AGENTS_SHARED_KEY, { ...(shared(KNOWN_AGENTS_SHARED_KEY) ?? {}), [nm.where]: nm.agents });
+      } catch {
+        nm.failed = true;
+      }
+      innerCx.notify();
+
+      if (nm.machine) {
+        nm.homes = [];
+        innerCx.notify();
+        return;
+      }
+
+      try {
+        const [rootsOverrideRaw, launcherConfigRaw, homeDirEntries] = await Promise.all([
+          readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
+          cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
+          cleanHome ? readdir(cleanHome).catch(() => []) : [],
+        ]);
+
+        const candidates = collectCandidateHomePaths({
+          homeDir: cleanHome,
+          launcherConfigRaw,
+          rootsOverrideRaw,
+          homeDirEntries,
+        });
+
+        const existingDirs = new Set();
+        const existingGentleAiDirs = new Set();
+        await Promise.all(
+          candidates.map(async (c) => {
+            try {
+              await readdir(c.path);
+              existingDirs.add(c.path);
+            } catch {
+              // Directory does not exist or is unreadable.
+            }
+            if (c.gentleAiDir) {
+              try {
+                await readdir(c.gentleAiDir);
+                existingGentleAiDirs.add(c.gentleAiDir);
+              } catch {
+                // Optional gentle-ai companion dir absent.
+              }
+            }
+          }),
+        );
+
+        const wrapperCandidates = [...new Set(candidates.flatMap((c) => buildWrapperCandidates(c)))];
+        let gentleShellInstalled = false;
+        let piInstalled = nm.agents.some((a) => a?.key === "pi" && a?.installed);
+        let shellBin = "bash";
+        const shellWrappers = new Map();
+
+        const probeScript =
+          'command -v gentle-shell >/dev/null 2>&1 && echo "BIN:gentle-shell"; ' +
+          'command -v pi >/dev/null 2>&1 && echo "BIN:pi"; ' +
+          'printf "SHELL:%s\\n" "${SHELL:-bash}"; ' +
+          'for w in "$@"; do t=$(type -t "$w" 2>/dev/null || true); [ -n "$t" ] && printf "WRAP:%s=%s\\n" "$w" "$t"; done';
+
+        let probeRes = null;
+        try {
+          probeRes = await exec("bash", ["-ic", probeScript, "_", ...wrapperCandidates], { timeout: 2500 });
+        } catch {
+          probeRes = null;
+        }
+        if (!probeRes || probeRes.code !== 0) {
+          try {
+            probeRes = await exec(
+              "sh",
+              ["-c", 'command -v gentle-shell >/dev/null 2>&1 && echo "BIN:gentle-shell"; command -v pi >/dev/null 2>&1 && echo "BIN:pi"'],
+              { timeout: 1500 },
+            );
+          } catch {
+            probeRes = null;
+          }
+        }
+        for (const rawLine of String(probeRes?.stdout ?? "").split("\n")) {
+          const line = rawLine.trim();
+          if (line === "BIN:gentle-shell") gentleShellInstalled = true;
+          else if (line === "BIN:pi") piInstalled = true;
+          else if (line.startsWith("SHELL:")) {
+            const detected = line.slice(6).trim();
+            if (detected) shellBin = detected;
+          } else if (line.startsWith("WRAP:")) {
+            const kv = line.slice(5);
+            const eq = kv.indexOf("=");
+            if (eq > 0) shellWrappers.set(kv.slice(0, eq), kv.slice(eq + 1));
+          }
+        }
+
+        const homes = buildAgentHomesCatalog({
+          homeDir: cleanHome,
+          launcherConfigRaw,
+          rootsOverrideRaw,
+          homeDirEntries,
+          existingDirs,
+          existingGentleAiDirs,
+          installedBinaries: { gentleShell: gentleShellInstalled, pi: piInstalled },
+          shellWrappers,
+          shellBin,
+        });
+        nm.homes = homes;
+        setShared(NEW_MENU_HOMES_SHARED_KEY, { ...(shared(NEW_MENU_HOMES_SHARED_KEY) ?? {}), [nm.where]: homes });
+        innerCx.notify();
+      } catch {
+        // Keep cached homes if discovery hits an unexpected error.
+      }
+    });
+  }
+
+  saveCustomNewMenuHome(cx) {
+    const nm = this.newMenu;
+    if (!nm || nm.saving || checking()) return;
+    const homeDir = home();
+    const rootsPath = `${appHome()}/gentle-shell-roots.json`;
+    const input = {
+      path: nm.pathInput.get_value(),
+      label: nm.labelInput.get_value(),
+      command: nm.commandInput.get_value(),
+      runtime: nm.runtime,
+    };
+    nm.saving = true;
+    nm.error = null;
+    cx.notify();
+
+    cx.spawn(async (innerCx) => {
+      try {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const current = await readTextFile(rootsPath).catch(() => null);
+          const updated = upsertCustomHomeInRootsJson(current, input, homeDir);
+          if (!updated.ok) {
+            nm.error = updated.error;
+            nm.saving = false;
+            innerCx.notify();
+            return;
+          }
+          try {
+            await writeTextFile(rootsPath, updated.json, current);
+            nm.adding = false;
+            nm.saving = false;
+            nm.error = null;
+            nm.pathInput.set_value("");
+            nm.labelInput.set_value("");
+            nm.commandInput.set_value("");
+            nm.focus.focus();
+            this.refreshNewMenu(innerCx);
+            innerCx.notify();
+            return;
+          } catch {
+            // Retry once on CAS conflict.
+          }
+        }
+        nm.error = "No se pudo guardar en gentle-shell-roots.json.";
+      } finally {
+        nm.saving = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  removeCustomNewMenuHome(targetPath, cx) {
+    const nm = this.newMenu;
+    if (!nm || checking() || !targetPath) return;
+    const homeDir = home();
+    const rootsPath = `${appHome()}/gentle-shell-roots.json`;
+    cx.spawn(async (innerCx) => {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const current = await readTextFile(rootsPath).catch(() => null);
+        const updated = removeCustomHomeFromRootsJson(current, targetPath, homeDir);
+        if (!updated.ok) return;
+        try {
+          await writeTextFile(rootsPath, updated.json, current);
+          this.refreshNewMenu(innerCx);
+          return;
+        } catch {
+          // Retry once on CAS conflict.
+        }
+      }
+    });
+  }
+
+  renderNewMenu(t, typo, cx) {
+    const nm = this.newMenu;
+    const sz = typo.sz;
+    const space = spaces().find((s) => s.active);
+    const close = () => closeOverlay(props().overlay);
+    const startAgent = (agent) => run("tab.new", { space: space?.id, argv: agent.run });
+    const merged = mergeNewMenuAgents(nm.homes, nm.agents);
+    const installed = merged.installed;
+    const choices = nm.failed && nm.homes.length === 0 ? installed : merged.choices;
+
+    const row = (id, icon, name, action, hint = "", enabled = true, extra = {}) =>
+      h_flex()
+        .id(id)
+        .h(31)
+        .px(9)
+        .gap(10)
+        .rounded(7)
+        .items_center()
+        .flex_none()
+        .text_color(enabled ? t.foreground : t.dim)
+        .when(Boolean(extra.tooltip), (el) => el.tooltip(extra.tooltip))
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.selected)))
+        .on_click(() => {
+          if (enabled) {
+            close();
+            action();
+          }
+        })
+        .child(icon)
+        .child(div().flex_1().min_w(0).truncate().child(name))
+        .when(Boolean(extra.onRemove), (el) =>
+          el.child(
+            div()
+              .id(`${id}-rm`)
+              .size(18)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .text_size(sz(11))
+              .text_color(t.dim)
+              .cursor_pointer()
+              .tooltip("Quitar home personalizado")
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", (_e, innerCx) => innerCx.stop_propagation())
+              .on_click((_e, innerCx) => {
+                innerCx.stop_propagation();
+                extra.onRemove(innerCx);
+              })
+              .child("×"),
+          ),
+        )
+        .child(div().flex_none().text_size(sz(11)).text_color(t.dim).child(hint));
+
+    if (nm.adding) {
+      const runtimePill = (value, labelText) => {
+        const active = nm.runtime === value;
+        return div()
+          .id(`add-home-rt-${value}`)
+          .px(8)
+          .py(3)
+          .rounded(6)
+          .cursor_pointer()
+          .text_size(sz(11.5))
+          .font_medium()
+          .bg(active ? t.selected : t.raised)
+          .text_color(active ? t.foreground : t.muted)
+          .hover((s) => s.bg(t.selected).text_color(t.foreground))
+          .on_click((_e, innerCx) => {
+            nm.runtime = value;
+            innerCx.notify();
+          })
+          .child(labelText);
+      };
+
+      const field = (id, labelText, inputState) =>
+        v_flex()
+          .gap(3)
+          .child(div().text_size(sz(11)).text_color(t.muted).child(labelText))
+          .child(
+            h_flex()
+              .id(id)
+              .h(28)
+              .px(7)
+              .rounded(6)
+              .border(1)
+              .border_color(t.border)
+              .bg(t.background)
+              .items_center()
+              .child(
+                Input.new(inputState)
+                  .flex_1()
+                  .min_w(0)
+                  .when(Boolean(typo.uiFont), (el) => el.font_family(typo.uiFont))
+                  .text_size(sz(12)),
+              ),
+          );
+
+      return v_flex()
+        .id("new-menu-add-home")
+        .w_full()
+        .bg(t.popover)
+        .p(10)
+        .gap(8)
+        .when(Boolean(typo.uiFont), (el) => el.font_family(typo.uiFont))
+        .text_size(sz(12.5))
+        .on_key_down((e, innerCx) => {
+          if (e.key === "escape") {
+            nm.adding = false;
+            nm.error = null;
+            nm.focus.focus();
+            innerCx.stop_propagation();
+            innerCx.notify();
+          } else if (e.key === "enter") {
+            innerCx.stop_propagation();
+            this.saveCustomNewMenuHome(innerCx);
+          }
+        })
+        .child(
+          h_flex()
+            .items_center()
+            .justify_between()
+            .child(div().font_semibold().text_size(sz(12.5)).text_color(t.foreground).child("Agregar home de agente"))
+            .child(
+              div()
+                .id("add-home-back")
+                .px(6)
+                .py(2)
+                .rounded(5)
+                .cursor_pointer()
+                .text_size(sz(11))
+                .text_color(t.muted)
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, innerCx) => {
+                  nm.adding = false;
+                  nm.error = null;
+                  nm.focus.focus();
+                  innerCx.notify();
+                })
+                .child("Volver"),
+            ),
+        )
+        .child(
+          h_flex()
+            .gap(6)
+            .child(runtimePill("gentle-shell", "Gentle Shell"))
+            .child(runtimePill("pi", "Pi")),
+        )
+        .child(field("add-home-path", "Ruta del directorio agent", nm.pathInput))
+        .child(field("add-home-label", "Nombre visible (opcional)", nm.labelInput))
+        .child(field("add-home-cmd", "Comando o alias de shell (opcional)", nm.commandInput))
+        .when(Boolean(nm.error), (el) =>
+          el.child(div().text_size(sz(11)).text_color(t.blocked ?? t.accent).child(nm.error)),
+        )
+        .child(
+          h_flex()
+            .gap(6)
+            .justify_end()
+            .pt(2)
+            .child(
+              div()
+                .id("add-home-cancel")
+                .px(10)
+                .py(5)
+                .rounded(6)
+                .cursor_pointer()
+                .text_size(sz(12))
+                .bg(t.raised)
+                .text_color(t.muted)
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, innerCx) => {
+                  nm.adding = false;
+                  nm.error = null;
+                  nm.focus.focus();
+                  innerCx.notify();
+                })
+                .child("Cancelar"),
+            )
+            .child(
+              div()
+                .id("add-home-save")
+                .px(10)
+                .py(5)
+                .rounded(6)
+                .cursor_pointer()
+                .text_size(sz(12))
+                .font_medium()
+                .bg(t.selected)
+                .text_color(t.foreground)
+                .hover((s) => s.bg(t.accent).text_color(inkOn(t.accent ?? "#e05697")))
+                .on_click((_e, innerCx) => this.saveCustomNewMenuHome(innerCx))
+                .child(nm.saving ? "Guardando…" : "Guardar"),
+            ),
+        );
+    }
+
+    const menuHeight = Math.min(520, 198 + Math.max(1, choices.length + (nm.failed && choices.length === 0 ? 1 : 0)) * 31);
+
+    return v_flex()
+      .min_h(0)
+      .w_full()
+      .h(menuHeight)
+      .bg(t.popover)
+      .p(5)
+      .when(Boolean(typo.uiFont), (el) => el.font_family(typo.uiFont))
+      .text_size(sz(12.8))
+      .id("new-menu")
+      .track_focus(nm.focus)
+      .on_key_down((e, innerCx) => {
+        if (e.key === "escape") {
+          close();
+          innerCx.stop_propagation();
+          return;
+        }
+        if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
+        const agent = /^[1-9]$/.test(e.key) ? installed[Number(e.key) - 1] : null;
+        if (!agent) return;
+        close();
+        startAgent(agent);
+      })
+      .child(
+        row(
+          "terminal",
+          svg("icons/shell.svg").size(14),
+          "Terminal",
+          () => run("tab.new", { space: space?.id }),
+          globalShortcut("tab.new"),
+        ),
+      )
+      .child(
+        h_flex()
+          .px(9)
+          .pt(8)
+          .pb(4)
+          .items_center()
+          .justify_between()
+          .child(div().text_size(sz(11)).text_color(t.dim).child("Start an agent"))
+          .when(!nm.machine, (el) =>
+            el.child(
+              div()
+                .id("new-menu-add-home-btn")
+                .px(6)
+                .py(1)
+                .rounded(5)
+                .cursor_pointer()
+                .text_size(sz(10.5))
+                .text_color(t.muted)
+                .hover((s) => s.bg(t.selected).text_color(t.foreground))
+                .tooltip("Agregar un home personalizado de Gentle Shell o Pi")
+                .on_click((_e, innerCx) => {
+                  nm.adding = true;
+                  nm.error = null;
+                  innerCx.notify();
+                })
+                .child("+ Home"),
+            ),
+          ),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .children(
+            choices.map((a, i) =>
+              row(
+                `agent-${i}-${a.key}`,
+                a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14),
+                a.name,
+                () => startAgent(a),
+                a.installed ? (i < 9 ? String(i + 1) : "") : "not installed",
+                a.installed,
+                {
+                  tooltip: a.hintPath
+                    ? `${a.name} · ${a.hintPath}${a.wrapper ? ` (${a.wrapper})` : ""}`
+                    : null,
+                  onRemove: a.isCustom ? (innerCx) => this.removeCustomNewMenuHome(a.path, innerCx) : null,
+                },
+              ),
+            ),
+          )
+          .when(nm.failed && choices.length === 0, (el) =>
+            el.child(div().px(9).py(6).text_color(t.dim).child("Could not check installed agents")),
+          )
+          .when(!nm.failed && choices.length === 0, (el) =>
+            el.child(div().px(9).py(6).text_color(t.dim).child("Checking installed agents…")),
+          ),
+      )
+      .child(div().h(1).mx(4).my(5).bg(t.border))
+      .child(row("space", div().w(14).child("+"), "New space", () => run("space.new"), globalShortcut("space.new")))
+      .child(
+        row(
+          "worktree",
+          svg("mods/workspace-chrome/branch.svg").size(14),
+          "New worktree…",
+          () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find((p) => p.focused)?.cwd, action: "new" } }),
+          "",
+          Boolean(space),
+        ),
+      )
+      .child(
+        row(
+          "worktree-open",
+          svg("mods/workspace-chrome/branch.svg").size(14),
+          "Open worktree…",
+          () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find((p) => p.focused)?.cwd, action: "open" } }),
+          "",
+          Boolean(space),
+        ),
+      );
+  }
+
   renderMenu(t, typo) {
     const close = () => closeOverlay(props().overlay);
     const allPanes = panes();
@@ -304,6 +896,7 @@ export default class ThiscloudTabs extends View {
     const t = theme();
     const typo = resolveTabsTypography(shared(TYPOGRAPHY_PREFS_SHARED_KEY), settings());
     const sz = typo.sz;
+    if (this.newMenu) return this.renderNewMenu(t, typo, cx);
     if (this.menu) return this.renderMenu(t, typo);
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
@@ -457,7 +1050,7 @@ export default class ThiscloudTabs extends View {
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
-        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(18), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(18), "New tab", () => openOverlay({ mod: "thiscloud-tabs", kind: "popup", width: 278, height: 520, props: { newMenu: true } }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .children(panelIcons ? activePanels.map(panelButton) : [])

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -213,4 +214,15 @@ test("TMH-47 S3: upsertCustomHomeInRootsJson and removeCustomHomeFromRootsJson k
   const parsedAfter = JSON.parse(removed.json);
   assert.deepEqual(parsedAfter.roots, ["/home/alice/.gentle-shell-existing/agent"]);
   assert.deepEqual(parsedAfter.homes, []);
+});
+
+test("TMH-47 S3: thiscloud-tabs opens its own multi-home new-menu overlay without mutating stock new-menu", () => {
+  const src = fs.readFileSync(new URL("../mods/thiscloud-tabs/main.js", import.meta.url), "utf8");
+  assert.match(src, /props:\s*\{\s*newMenu:\s*true\s*\}/, "tab-new '+' button must open thiscloud-tabs newMenu overlay");
+  assert.doesNotMatch(src, /mod:\s*["']new-menu["']/, "must not delegate '+' button to stock new-menu mod");
+  assert.match(src, /buildAgentHomesCatalog/);
+  assert.match(src, /mergeNewMenuAgents/);
+  assert.match(src, /upsertCustomHomeInRootsJson/);
+  assert.match(src, /removeCustomHomeFromRootsJson/);
+  assert.doesNotMatch(src, /\.text_size\(\s*\d+(?:\.\d+)?\s*\)/, "thiscloud-tabs must scale all text_size() via typo.sz(...)");
 });
