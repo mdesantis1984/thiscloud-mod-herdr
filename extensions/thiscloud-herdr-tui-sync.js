@@ -51,7 +51,12 @@ const WRAPPED_CHAT_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-chat");
 const WRAPPED_HEADER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-header");
 const WRAPPED_RESOURCES_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-resources");
 const WRAPPED_EDITOR_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-editor");
+const WRAPPED_PLAIN_EDITOR_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-plain-editor");
 const WRAPPED_FOOTER_SYM = Symbol("thiscloud.herdr-tui-sync.wrapped-footer");
+const PROGRAMMATIC_SLASH_COMMAND_RE = /^\/(?:reload|new|compact|quit|login|clear|exit|gentle:[a-z0-9_-]+(?:\s+[^\r\n]+)?)$/i;
+const PROGRAMMATIC_SLASH_WINDOW_MS = 350;
+const KITTY_CSI_U_RE = /^\x1b\[(\d+)(?::[0-9:]*)?(?:;(\d+)(?::\d+)?)?u$/;
+const MODIFY_OTHER_KEYS_RE = /^\x1b\[27;(\d+);(\d+)~$/;
 export const TERMINAL_CLEAR_SEQUENCE = "\x1b[2J\x1b[3J\x1b[H";
 export const TERMINAL_CLEAR_ON_EXIT_SEQUENCE = "\x1b[2J\x1b[3J\x1b[H\x1b[?25h";
 const WIDGET_KEY = "thiscloud-herdr-tui-sync";
@@ -1546,6 +1551,79 @@ export function isPlainEditorContainer(editor) {
     && typeof child.setText === "function",
   );
 }
+
+/**
+ * Determines whether raw terminal input targeting the hidden plain TUI editor
+ * should be blocked while the Herdr GPUI composer owns prompt input.
+ * Blocks all clipboard paste shortcuts and stray typing/editing keys while
+ * preserving TUI viewport navigation and control shortcuts (Ctrl+O, Ctrl+C, Esc, etc.).
+ */
+export function isBlockedSuppressedEditorInput(data) {
+  if (typeof data !== "string" || data.length === 0) return false;
+  // Explicit clipboard paste / yank / external-editor / history-recall / Alt+Enter triggers
+  if (
+    data === "\x16" // Ctrl+V
+    || data === "\x19" // Ctrl+Y (yank)
+    || data === "\x07" // Ctrl+G (external editor)
+    || data === "\x1bv" // Alt+V
+    || data === "\x1bV" // Alt+Shift+V
+    || data === "\x1b\r" // Alt+Enter (follow-up submit)
+    || data === "\x1b\n"
+    || data === "\x1b[2;2~" // Shift+Insert
+    || data === "\x1b[3~" // Delete
+    || data === "\x1b[A" // Up arrow (history recall)
+    || data === "\x1b[B" // Down arrow (history recall)
+    || data === "\x1bOA" // App Up arrow
+    || data === "\x1bOB" // App Down arrow
+  ) {
+    return true;
+  }
+  // Kitty keyboard protocol CSI-u sequences
+  const kittyMatch = KITTY_CSI_U_RE.exec(data);
+  if (kittyMatch) {
+    const cp = Number(kittyMatch[1]);
+    const modRaw = kittyMatch[2] ? Number(kittyMatch[2]) : 1;
+    const modBits = Math.max(0, modRaw - 1);
+    const hasNonShiftMod = (modBits & (2 | 4 | 8 | 16 | 32)) !== 0; // Alt/Ctrl/Super/Hyper/Meta
+    // Block paste (v/V), yank (Ctrl+Y), external editor (Ctrl+G), Enter/Tab/Backspace
+    if (
+      cp === 86 || cp === 118 // v / V (any modifier or plain)
+      || cp === 13 || cp === 9 || cp === 127 || cp === 8
+      || ((cp === 121 || cp === 89 || cp === 103 || cp === 71) && (modBits & 4) !== 0)
+    ) {
+      return true;
+    }
+    // Block unmodified or Shift-only printable characters (cp >= 32)
+    if (cp >= 32 && !hasNonShiftMod) {
+      return true;
+    }
+    return false;
+  }
+  // xterm modifyOtherKeys sequences (\x1b[27;<mod>;<cp>~)
+  const mokMatch = MODIFY_OTHER_KEYS_RE.exec(data);
+  if (mokMatch) {
+    const cp = Number(mokMatch[2]);
+    if (cp === 86 || cp === 118 || cp === 13 || cp === 9 || cp === 127 || cp === 8) {
+      return true;
+    }
+    return false;
+  }
+  // Allow standalone Escape and non-paste ANSI escape/CSI/mouse/focus sequences
+  if (data.startsWith("\x1b")) {
+    return false;
+  }
+  // Block editing control keys that mutate or submit the hidden draft
+  if (data === "\r" || data === "\n" || data === "\t" || data === "\x7f" || data === "\x08") {
+    return true;
+  }
+  // Allow low ASCII control chords (Ctrl+C, Ctrl+D, Ctrl+L, Ctrl+O, Ctrl+T, etc.)
+  const code = data.charCodeAt(0);
+  if (data.length === 1 && code < 0x20) {
+    return false;
+  }
+  // Block all printable characters / multi-char text chunks
+  return true;
+}
 function isContainerLike(value) {
   return Boolean(
     value
@@ -1649,6 +1727,8 @@ export function createHerdrSidebarController() {
   let hookedResources = null;
   let hookedChatLeaf = null;
   let hookedEditor = null;
+  let hookedPlainEditor = null;
+  let pendingProgrammaticSlash = null;
   let hookedFooter = null;
   let hookedDockEntry = null;
   let hookedEditorEntry = null;
@@ -1765,9 +1845,147 @@ export function createHerdrSidebarController() {
     }
   };
 
+  const restorePlainEditor = (child) => {
+    if (!child || !child[WRAPPED_PLAIN_EDITOR_SYM]) return;
+    const saved = child[WRAPPED_PLAIN_EDITOR_SYM];
+    if (saved.ownHandleInputDesc) Object.defineProperty(child, "handleInput", saved.ownHandleInputDesc);
+    else delete child.handleInput;
+    if (saved.ownHandlePasteDesc) Object.defineProperty(child, "handlePaste", saved.ownHandlePasteDesc);
+    else delete child.handlePaste;
+    if (saved.ownInsertTextDesc) Object.defineProperty(child, "insertTextAtCursor", saved.ownInsertTextDesc);
+    else delete child.insertTextAtCursor;
+    if (saved.ownOnPasteImageDesc) {
+      Object.defineProperty(child, "onPasteImage", saved.ownOnPasteImageDesc);
+    } else {
+      delete child.onPasteImage;
+    }
+    delete child[WRAPPED_PLAIN_EDITOR_SYM];
+    if (hookedPlainEditor === child) hookedPlainEditor = null;
+    pendingProgrammaticSlash = null;
+  };
+
+  const ensurePlainEditorHook = (editorContainer) => {
+    if (!isPlainEditorContainer(editorContainer)) return;
+    const child = editorContainer.children[0];
+    if (hookedPlainEditor && hookedPlainEditor !== child) {
+      restorePlainEditor(hookedPlainEditor);
+    }
+    if (child[WRAPPED_PLAIN_EDITOR_SYM]) return;
+
+    const childProto = Object.getPrototypeOf(child);
+    const ownHandleInputDesc = Object.getOwnPropertyDescriptor(child, "handleInput") ?? null;
+    const ownHandlePasteDesc = Object.getOwnPropertyDescriptor(child, "handlePaste") ?? null;
+    const ownInsertTextDesc = Object.getOwnPropertyDescriptor(child, "insertTextAtCursor") ?? null;
+    const ownOnPasteImageDesc = Object.getOwnPropertyDescriptor(child, "onPasteImage") ?? null;
+
+    const baseHandleInput =
+      typeof child.handleInput === "function"
+        ? child.handleInput
+        : typeof childProto?.handleInput === "function"
+          ? childProto.handleInput
+          : null;
+    const baseHandlePaste =
+      typeof child.handlePaste === "function"
+        ? child.handlePaste
+        : typeof childProto?.handlePaste === "function"
+          ? childProto.handlePaste
+          : null;
+    const baseInsertText =
+      typeof child.insertTextAtCursor === "function"
+        ? child.insertTextAtCursor
+        : typeof childProto?.insertTextAtCursor === "function"
+          ? childProto.insertTextAtCursor
+          : null;
+
+    let fallbackPasteImageValue =
+      ownOnPasteImageDesc && !ownOnPasteImageDesc.get && !ownOnPasteImageDesc.set
+        ? ownOnPasteImageDesc.value
+        : undefined;
+
+    const isGuardActive = () =>
+      editorSuppressed
+      && isPlainEditorContainer(editorContainer)
+      && editorContainer.children[0] === child;
+
+    child[WRAPPED_PLAIN_EDITOR_SYM] = {
+      ownHandleInputDesc,
+      ownHandlePasteDesc,
+      ownInsertTextDesc,
+      ownOnPasteImageDesc,
+    };
+    hookedPlainEditor = child;
+
+    Object.defineProperty(child, "onPasteImage", {
+      configurable: true,
+      enumerable: ownOnPasteImageDesc ? ownOnPasteImageDesc.enumerable : true,
+      get() {
+        if (isGuardActive()) return () => {};
+        if (ownOnPasteImageDesc?.get) return ownOnPasteImageDesc.get.call(this);
+        return fallbackPasteImageValue;
+      },
+      set(handler) {
+        if (ownOnPasteImageDesc?.set) {
+          ownOnPasteImageDesc.set.call(this, handler);
+        } else {
+          fallbackPasteImageValue = handler;
+        }
+      },
+    });
+
+    if (baseHandlePaste) {
+      child.handlePaste = function wrappedPlainHandlePaste(payload) {
+        if (isGuardActive()) {
+          const text = typeof payload === "string" ? payload.trim() : "";
+          if (text && !text.includes("\n") && !text.includes("\r") && PROGRAMMATIC_SLASH_COMMAND_RE.test(text)) {
+            pendingProgrammaticSlash = { text, at: Date.now() };
+          } else {
+            pendingProgrammaticSlash = null;
+          }
+          return undefined;
+        }
+        return baseHandlePaste.call(this, payload);
+      };
+    }
+
+    if (baseInsertText) {
+      child.insertTextAtCursor = function wrappedPlainInsertText(chunk) {
+        if (isGuardActive()) {
+          return undefined;
+        }
+        return baseInsertText.call(this, chunk);
+      };
+    }
+
+    if (baseHandleInput) {
+      child.handleInput = function wrappedPlainHandleInput(data) {
+        if (isGuardActive() && typeof data === "string" && data.length > 0) {
+          if (
+            (data === "\r" || data === "\n")
+            && pendingProgrammaticSlash
+            && Date.now() - pendingProgrammaticSlash.at <= PROGRAMMATIC_SLASH_WINDOW_MS
+          ) {
+            const cmd = pendingProgrammaticSlash.text;
+            pendingProgrammaticSlash = null;
+            submitTextViaPiEditor(editorContainer, cmd);
+            return undefined;
+          }
+          if (this.isInPaste || data.includes("\x1b[200~")) {
+            return baseHandleInput.call(this, data);
+          }
+          if (isBlockedSuppressedEditorInput(data)) {
+            pendingProgrammaticSlash = null;
+            return undefined;
+          }
+        }
+        return baseHandleInput.call(this, data);
+      };
+    }
+  };
+
   const ensureEditorHook = (editor) => {
     if (!editor) return;
     hookedEditor = editor;
+    ensurePlainEditorHook(editor);
     syncFullscreenDockMinSize(currentTui, editor);
     const proto = Object.getPrototypeOf(editor);
     const protoRender = typeof proto?.render === "function" ? proto.render : null;
@@ -1776,6 +1994,7 @@ export function createHerdrSidebarController() {
     if (!editor.render?.[WRAPPED_EDITOR_SYM]) {
       const ownRender = Object.prototype.hasOwnProperty.call(editor, "render") ? editor.render : null;
       const wrappedRender = function wrappedEditorRender(width) {
+        ensurePlainEditorHook(this);
         syncFullscreenDockMinSize(currentTui, this);
         if (editorSuppressed && isPlainEditorContainer(this)) {
           return [];
@@ -2075,6 +2294,9 @@ export function createHerdrSidebarController() {
       else delete hookedFooter.render;
       delete hookedFooter[WRAPPED_FOOTER_SYM];
       hookedFooter = null;
+    }
+    if (hookedPlainEditor) {
+      restorePlainEditor(hookedPlainEditor);
     }
     if (hookedEditor) {
       if (hookedEditor.render?.[WRAPPED_EDITOR_SYM]) {
