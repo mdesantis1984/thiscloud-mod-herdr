@@ -29,36 +29,40 @@ export function renderReviewModePopover(
   const dangerColor = t.blocked ?? t.ansi1 ?? "#e06c75";
   const warnColor = t.working ?? t.ansi3 ?? "#e5c07b";
 
-  const rows = [
-    renderGentleActionRow(
-      {
-        id: "review-mode-row-clone",
-        title: viewModel.repoRow.title,
-        subtitle: viewModel.repoRow.statusLabel,
-        actionLabel: viewModel.repoRow.actionLabel,
-        highlighted: true,
-        disabled: busy || viewModel.repoRow.disabled,
-        variant: "ghost",
-        onAction: (_e, cx) => onRequestToggle?.("clone", viewModel.repoRow.nextEnabled, viewModel.repoRow.blockedByGlobal, cx),
-      },
-      t,
-      fonts,
-    ),
-    renderGentleActionRow(
-      {
-        id: "review-mode-row-global",
-        title: viewModel.globalRow.title,
-        subtitle: viewModel.globalRow.statusLabel,
-        actionLabel: viewModel.globalRow.actionLabel,
-        highlighted: false,
-        disabled: busy || viewModel.globalRow.disabled,
-        variant: "ghost",
-        onAction: (_e, cx) => onRequestToggle?.("global", viewModel.globalRow.nextEnabled, false, cx),
-      },
-      t,
-      fonts,
-    ),
-  ];
+  const scopeTitle = pendingConfirm?.scope === "clone" ? viewModel.repoRow.title : viewModel.globalRow.title;
+
+  const rows = pendingConfirm
+    ? []
+    : [
+        renderGentleActionRow(
+          {
+            id: "review-mode-row-clone",
+            title: viewModel.repoRow.title,
+            subtitle: viewModel.repoRow.statusLabel,
+            actionLabel: viewModel.repoRow.actionLabel,
+            highlighted: true,
+            disabled: busy || viewModel.repoRow.disabled,
+            variant: "ghost",
+            onAction: (_e, cx) => onRequestToggle?.("clone", viewModel.repoRow.nextEnabled, viewModel.repoRow.blockedByGlobal, cx),
+          },
+          t,
+          fonts,
+        ),
+        renderGentleActionRow(
+          {
+            id: "review-mode-row-global",
+            title: viewModel.globalRow.title,
+            subtitle: viewModel.globalRow.statusLabel,
+            actionLabel: viewModel.globalRow.actionLabel,
+            highlighted: false,
+            disabled: busy || viewModel.globalRow.disabled,
+            variant: "ghost",
+            onAction: (_e, cx) => onRequestToggle?.("global", viewModel.globalRow.nextEnabled, false, cx),
+          },
+          t,
+          fonts,
+        ),
+      ];
 
   if (pendingConfirm) {
     const prompt = buildReviewConfirmationPrompt(pendingConfirm.scope, pendingConfirm.nextEnabled, {
@@ -69,7 +73,7 @@ export function renderReviewModePopover(
         .id("review-mode-confirm-box")
         .w_full()
         .mt(2)
-        .p(12)
+        .p(14)
         .gap(10)
         .rounded(12)
         .border(1)
@@ -78,7 +82,14 @@ export function renderReviewModePopover(
         .child(
           div()
             .text_size(sz(12))
+            .font_semibold()
             .text_color(t.foreground)
+            .child(scopeTitle),
+        )
+        .child(
+          div()
+            .text_size(sz(12))
+            .text_color(t.muted)
             .child(prompt),
         )
         .child(

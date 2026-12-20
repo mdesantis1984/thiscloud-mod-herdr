@@ -183,3 +183,15 @@ export function buildReviewConfirmationPrompt(scope, nextEnabled, { blockedByGlo
   }
   return `¿${verb} el modo de revisión para ${target}?`;
 }
+
+/**
+ * Computes font-scaled popup dimensions for the `MODO DE REVISIÓN` popover so
+ * multi-line summaries, both scope rows, and the bottom footer hint never clip.
+ */
+export function computeReviewPopoverSize({ uiFontSize = 13 } = {}) {
+  const numericSize = Number.isFinite(Number(uiFontSize)) && Number(uiFontSize) > 0 ? Number(uiFontSize) : 13;
+  const scale = Math.max(1, Math.min(1.38, numericSize / 13));
+  const width = Math.min(560, Math.round(416 * scale));
+  const height = Math.min(460, Math.round(312 * scale));
+  return { width, height };
+}

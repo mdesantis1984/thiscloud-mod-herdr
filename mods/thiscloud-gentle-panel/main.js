@@ -71,6 +71,7 @@ import {
   serializePermissionModePolicy,
 } from "./composer/permissions-model.js";
 import {
+  VOICE_EXEC_TIMEOUT_MS,
   buildIsolatedVoiceLaunch,
   mergeVoiceTranscript,
   parseVoiceBridgeResult,
@@ -119,6 +120,7 @@ import {
   REVIEW_MODE_SHARED_KEY,
   buildReviewModeCliArgs,
   buildReviewModeViewModel,
+  computeReviewPopoverSize,
   parseReviewModeCliOutput,
 } from "./composer/review-mode-model.js";
 import { renderReviewModePopover } from "./composer/review-mode-view.js";
@@ -2506,7 +2508,7 @@ export default class ThiscloudGentlePanel extends View {
   handleComposerReviewModeClick(snapshot, ctx, event) {
     const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx?.cwd ?? null;
     const initialState = this.resolveEffectiveReviewState(cwd);
-    const { width, height } = GENTLE_WINDOW_SIZES.reviewPopover;
+    const { width, height } = computeReviewPopoverSize({ uiFontSize: this.gentleFonts?.uiFontSize ?? 13 });
     const at = computeAnchoredPopupAt({
       event,
       width,
@@ -5172,7 +5174,7 @@ export default class ThiscloudGentlePanel extends View {
           ],
           { takeId },
         );
-        const res = await exec(launch.command, launch.args, { timeout: 190_000 });
+        const res = await exec(launch.command, launch.args, { timeout: VOICE_EXEC_TIMEOUT_MS });
         const resultRaw = await readTextFile(resultFile).catch(() => null);
         await exec("rm", ["-f", resultFile], { timeout: 2000 }).catch(() => {});
         const parsed = parseVoiceBridgeResult(res?.stdout, resultRaw);

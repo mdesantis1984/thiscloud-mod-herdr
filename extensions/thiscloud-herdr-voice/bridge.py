@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 MAX_LINE = 65536
+MAX_TAKE_SECONDS = 900  # 15 minutes per dictation take
 OUTPUT_LOCK = threading.Lock()  # Engine workers emit partials from their own thread.
 
 
@@ -58,7 +59,7 @@ class Bridge:
             if not raw or len(raw) > 1024 or len(raw) % 2:
                 raise ValueError('PCM frame limit')
             self.samples += len(raw) // 2
-            if self.samples > 16000 * 300:
+            if self.samples > 16000 * MAX_TAKE_SECONDS:
                 raise ValueError('Duration limit')
             audio = [sample[0] / 32768.0 for sample in struct.iter_unpack('<h', raw)]
             self.stream.add_audio(audio, 16000)

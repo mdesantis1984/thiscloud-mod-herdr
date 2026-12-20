@@ -8,6 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+export const MAX_VOICE_TAKE_MS = 900_000; // 15 minutes per dictation take
+export const VOICE_FINALIZE_GRACE_MS = 20_000; // 20 seconds grace to flush final transcript on cap
+
 function resolveDefaultAgentDir() {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
   const gentleDir = path.join(os.homedir(), ".gentle-shell", "agent");
@@ -500,10 +503,28 @@ async function main() {
     }
   }, 80);
 
-  // Safety cap: max 3 minutes per dictation take
+  // Soft cap (15 min): finalize gracefully via controller.toggle() so the full transcript is preserved
   setTimeout(() => {
-    if (!settled) void finish(false, "", "Tiempo máximo de dictado excedido");
-  }, 180_000).unref();
+    if (settled || stopSent || cancelSent) return;
+    stopSent = true;
+    currentPreview = "Límite de 15 min alcanzado · Finalizando…";
+    publish();
+    void controller.toggle().catch((err) => {
+      const salvaged = resolveVoiceBridgeTranscript({ finalText, lastSpokenPreview, cancelled: false });
+      void finish(Boolean(salvaged), salvaged, salvaged ? null : String(err?.message ?? err));
+    });
+  }, MAX_VOICE_TAKE_MS).unref();
+
+  // Hard fallback safety cap after finalize grace: salvage spoken transcript instead of losing text
+  setTimeout(() => {
+    if (settled) return;
+    const salvaged = resolveVoiceBridgeTranscript({ finalText, lastSpokenPreview, cancelled: false });
+    void finish(
+      Boolean(salvaged),
+      salvaged,
+      salvaged ? null : "Tiempo máximo de dictado excedido (15 min)",
+    );
+  }, MAX_VOICE_TAKE_MS + VOICE_FINALIZE_GRACE_MS).unref();
 
   try {
     await controller.toggle();
