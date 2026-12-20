@@ -5949,6 +5949,9 @@ export default class ThiscloudGentlePanel extends View {
       } catch {
         delivered = false;
       } finally {
+        if (delivered && terminal) {
+          run("terminal.scroll", { to: "bottom", terminal });
+        }
         if (!delivered && this.composerInput) {
           this.composerText = prompt;
           this.composerInput.set_value(prompt);

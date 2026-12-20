@@ -1713,12 +1713,113 @@ export function createExitScreenClearController({
   };
 }
 
+export const AUTO_SCROLL_IDLE_RETURN_MS = 5 * 60_000;
+
+/**
+ * Supervises `TuiAltScreen` viewport scroll without fighting manual reading:
+ * - Never forces scroll down while the user scrolls up or holds a text selection.
+ * - Resets the idle clock on every scroll-offset change or active selection.
+ * - Automatically calls `tui.scrollToBottom()` after `idleReturnMs` (default 5 min)
+ *   of scroll inactivity while scrolled up.
+ * - Snaps immediately to bottom when `scrollToBottomNow(tui)` is called on submit.
+ */
+export function createAutoScrollSupervisor({ idleReturnMs = AUTO_SCROLL_IDLE_RETURN_MS } = {}) {
+  const thresholdMs = Number.isFinite(Number(idleReturnMs)) && Number(idleReturnMs) > 0
+    ? Math.floor(Number(idleReturnMs))
+    : AUTO_SCROLL_IDLE_RETURN_MS;
+  let scrolledUpSince = null;
+  let lastObservedOffset = null;
+  let lastScrollActivityAt = null;
+
+  const reset = () => {
+    scrolledUpSince = null;
+    lastObservedOffset = null;
+    lastScrollActivityAt = null;
+  };
+
+  const readFollowing = (tui) => {
+    if (!tui || typeof tui.scrollToBottom !== "function") return null;
+    if (typeof tui.isFollowingOutput === "boolean") return tui.isFollowingOutput;
+    try {
+      const sv = tui.getPrimaryScrollView?.();
+      if (typeof sv?.isFollowingEnd === "boolean") return sv.isFollowingEnd;
+    } catch {
+      // Ignore unavailable primary scroll view.
+    }
+    return null;
+  };
+
+  const readOffset = (tui) => {
+    if (typeof tui?.scrollOffset === "number") return tui.scrollOffset;
+    try {
+      const sv = tui?.getPrimaryScrollView?.();
+      if (typeof sv?.scrollTop === "number") return sv.scrollTop;
+    } catch {
+      // Ignore unavailable scroll offset.
+    }
+    return null;
+  };
+
+  const scrollToBottomNow = (tui) => {
+    reset();
+    if (!tui || typeof tui.scrollToBottom !== "function") return false;
+    try {
+      tui.scrollToBottom();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const tick = (tui, now = Date.now()) => {
+    const following = readFollowing(tui);
+    if (following === null) {
+      reset();
+      return "unsupported";
+    }
+    if (following) {
+      reset();
+      return "following";
+    }
+    const offset = readOffset(tui);
+    let hasSelection = false;
+    try {
+      hasSelection = typeof tui.hasActiveSelection === "function" && Boolean(tui.hasActiveSelection());
+    } catch {
+      hasSelection = false;
+    }
+    if (scrolledUpSince === null) {
+      scrolledUpSince = now;
+      lastScrollActivityAt = now;
+      lastObservedOffset = offset;
+      return "paused";
+    }
+    if (offset !== lastObservedOffset || hasSelection) {
+      lastScrollActivityAt = now;
+      lastObservedOffset = offset;
+      return "paused";
+    }
+    if (now - lastScrollActivityAt >= thresholdMs) {
+      scrollToBottomNow(tui);
+      return "auto_returned";
+    }
+    return "paused";
+  };
+
+  return {
+    tick,
+    scrollToBottomNow,
+    reset,
+  };
+}
+
 export function createHerdrSidebarController() {
   let suppressed = false;
   let editorSuppressed = false;
   let cleanScreen = true;
   let currentTui = null;
   let currentAnchor = null;
+  const autoScroll = createAutoScrollSupervisor();
   let hookedBelow = null;
   let hookedAbove = null;
   let hookedStatus = null;
@@ -2345,6 +2446,7 @@ export function createHerdrSidebarController() {
       delete part[WRAPPED_PART_SYM];
     }
     wrappedParts.clear();
+    autoScroll.reset();
     bumpCacheAndRender(currentTui);
     currentTui = null;
   };
@@ -2367,10 +2469,15 @@ export function createHerdrSidebarController() {
     }
   };
 
+  const scrollToBottom = () => autoScroll.scrollToBottomNow(currentTui);
+
+  const tickAutoScroll = (now = Date.now()) => autoScroll.tick(currentTui, now);
+
   const submitEditorCommand = (text) => {
     ensureHooks(currentTui);
     const res = submitTextViaPiEditor(hookedEditor, text);
     if (res.ok) {
+      autoScroll.scrollToBottomNow(currentTui);
       try {
         currentTui?.requestRender?.();
       } catch {
@@ -2387,6 +2494,8 @@ export function createHerdrSidebarController() {
     setCleanScreen,
     isCleanScreenEnabled: () => cleanScreen,
     clearSessionViewport,
+    scrollToBottom,
+    tickAutoScroll,
     renderBottomBar,
     readExtensionStatuses,
     submitEditorCommand,
@@ -2985,12 +3094,15 @@ export default function thiscloudHerdrTuiSync(pi) {
         continue;
       }
       if (typeof pi?.sendUserMessage !== "function") continue;
-      processComposerSubmitFile(
+      const submitRes = processComposerSubmitFile(
         fullPath,
         activeOutboxDir,
         activeSessionId,
         (content, opts) => pi.sendUserMessage(content, opts),
       );
+      if (submitRes?.ok) {
+        controller.scrollToBottom();
+      }
     }
   };
 
@@ -3084,7 +3196,10 @@ export default function thiscloudHerdrTuiSync(pi) {
       }
     }
     if (!pollTimer) {
-      pollTimer = setInterval(() => refreshFromDisk(false), 500);
+      pollTimer = setInterval(() => {
+        refreshFromDisk(false);
+        controller.tickAutoScroll();
+      }, 500);
       pollTimer.unref?.();
     }
   };
@@ -3221,6 +3336,13 @@ export default function thiscloudHerdrTuiSync(pi) {
   pi.on?.("input", () => {
     sessionActivitySeen = true;
     clearPendingScreenTimers();
+    controller.scrollToBottom();
+  });
+
+  pi.on?.("message_start", (event) => {
+    if (event?.message?.role === "user") {
+      controller.scrollToBottom();
+    }
   });
 
   pi.on("turn_start", () => {

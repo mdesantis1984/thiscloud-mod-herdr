@@ -1808,3 +1808,117 @@ test("TMH-50: suppressed plain TUI editor blocks image paste, bracketed paste, d
   swappedEditor.handleInput("\x16");
   assert.equal(swappedEditor.log.pasteImageCalls, 1);
 });
+
+test("TMH-56: auto-scroll supervisor respects manual scroll-up, returns to bottom after 5 min idle, and snaps immediately on prompt/command submit", async () => {
+  const syncMod = await import("../extensions/thiscloud-herdr-tui-sync.js");
+  assert.equal(syncMod.AUTO_SCROLL_IDLE_RETURN_MS, 5 * 60_000, "idle auto-return must be exactly 5 minutes (300_000 ms)");
+  assert.equal(typeof syncMod.createAutoScrollSupervisor, "function", "createAutoScrollSupervisor must be exported");
+
+  let following = true;
+  let offset = 120;
+  let selectionActive = false;
+  let scrollBottomCalls = 0;
+  const fakeAltTui = {
+    get isFollowingOutput() {
+      return following;
+    },
+    get scrollOffset() {
+      return offset;
+    },
+    hasActiveSelection() {
+      return selectionActive;
+    },
+    scrollToBottom() {
+      scrollBottomCalls += 1;
+      following = true;
+      offset = 120;
+    },
+    requestRender() {},
+  };
+
+  const sup = syncMod.createAutoScrollSupervisor({ idleReturnMs: syncMod.AUTO_SCROLL_IDLE_RETURN_MS });
+
+  // 1. Already at bottom -> stays following, zero redundant calls
+  assert.equal(sup.tick(fakeAltTui, 1_000), "following");
+  assert.equal(scrollBottomCalls, 0);
+
+  // 2. User scrolls up with mouse wheel -> MUST NOT force down while reading
+  following = false;
+  offset = 45;
+  assert.equal(sup.tick(fakeAltTui, 10_000), "paused");
+  assert.equal(sup.tick(fakeAltTui, 10_000 + 299_999), "paused");
+  assert.equal(scrollBottomCalls, 0);
+
+  // 3. User moves scroll wheel again -> resets the 5-minute idle timer
+  offset = 30;
+  assert.equal(sup.tick(fakeAltTui, 10_000 + 299_999), "paused");
+  assert.equal(sup.tick(fakeAltTui, 10_000 + 299_999 + 299_999), "paused");
+  assert.equal(scrollBottomCalls, 0);
+
+  // 4. Active text selection also postpones auto-return
+  selectionActive = true;
+  assert.equal(sup.tick(fakeAltTui, 10_000 + 299_999 + 300_000), "paused");
+  assert.equal(scrollBottomCalls, 0);
+  selectionActive = false;
+
+  // 5. After 5 full minutes with no scroll movement or selection -> auto-returns to bottom!
+  assert.equal(sup.tick(fakeAltTui, 10_000 + 299_999 + 300_000 + 300_000), "auto_returned");
+  assert.equal(scrollBottomCalls, 1);
+  assert.equal(following, true);
+
+  // 6. Sending a prompt/command snaps immediately to bottom even 1s after scrolling up
+  following = false;
+  offset = 12;
+  assert.equal(sup.tick(fakeAltTui, 1_000_000), "paused");
+  assert.equal(sup.scrollToBottomNow(fakeAltTui), true);
+  assert.equal(scrollBottomCalls, 2);
+  assert.equal(following, true);
+
+  // 7. Unsupported TuiMainScreen (no scrollToBottom) fails safe
+  assert.equal(sup.tick({ requestRender() {} }, 1_001_000), "unsupported");
+  assert.equal(sup.scrollToBottomNow({ requestRender() {} }), false);
+
+  // 8. Controller integration: scrollToBottom() & submitEditorCommand() snap to bottom
+  const submitted = [];
+  const plainEditor = {
+    getText: () => "",
+    setText: () => {},
+    onSubmit: (cmd) => submitted.push(cmd),
+    handleInput() {},
+  };
+  const editorContainer = { children: [plainEditor], render: () => [] };
+  const anchor = { render: () => [] };
+  const below = { children: [anchor], render: () => [] };
+  const ctrlTui = Object.assign(Object.create(Object.getPrototypeOf(fakeAltTui)), {
+    children: [editorContainer, below],
+    get isFollowingOutput() { return following; },
+    get scrollOffset() { return offset; },
+    hasActiveSelection: () => false,
+    scrollToBottom() {
+      scrollBottomCalls += 1;
+      following = true;
+      offset = 120;
+    },
+    requestRender() {},
+  });
+  const ctrl = createHerdrSidebarController();
+  ctrl.attach(ctrlTui, anchor);
+  following = false;
+  offset = 20;
+  const cmdRes = ctrl.submitEditorCommand("/status");
+  assert.equal(cmdRes.ok, true);
+  assert.deepEqual(submitted, ["/status"]);
+  assert.equal(following, true, "submitEditorCommand must snap TUI scroll to bottom");
+  assert.equal(scrollBottomCalls, 3);
+  ctrl.dispose();
+
+  // 9. Verify extension hooks user message_start + input (never assistant message_start or turn_start)
+  //    and main.js calls terminal.scroll({ to: "bottom", terminal }) when composer delivers.
+  const extSrc = fs.readFileSync(new URL("../extensions/thiscloud-herdr-tui-sync.js", import.meta.url), "utf8");
+  assert.match(extSrc, /pi\.on\?\.\("message_start"/);
+  assert.match(extSrc, /event\?\.message\?\.role === "user"/);
+  assert.match(extSrc, /tickAutoScroll/);
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /run\("terminal\.scroll",\s*\{\s*to:\s*"bottom",\s*terminal\s*\}\)/);
+});
