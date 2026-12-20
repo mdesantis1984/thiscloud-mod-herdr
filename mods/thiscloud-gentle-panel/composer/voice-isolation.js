@@ -134,3 +134,24 @@ export function shouldIgnoreDuplicateVoiceToggle({
   const elapsed = now - lastToggleAt;
   return elapsed >= 0 && elapsed < debounceMs;
 }
+
+/**
+ * Extracts a concise single-line diagnostic from `herdr-voice-bridge.mjs` stderr
+ * so unexpected bridge crashes never hide behind an opaque generic error badge.
+ */
+export function formatVoiceBridgeStderrError(stderr, exitCode = 1) {
+  const fallback = Number.isInteger(exitCode)
+    ? `Falló el dictado por voz (código ${exitCode})`
+    : "Falló el dictado por voz";
+  if (typeof stderr !== "string" || !stderr.trim()) return fallback;
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim())
+    .filter((line) => line && !line.startsWith("at ") && !line.startsWith("Node.js "));
+  const explicitErr = lines.find((line) =>
+    /^(?:[A-Z][A-Za-z]*Error|Error):/.test(line),
+  );
+  const chosen = explicitErr || lines[lines.length - 1] || "";
+  if (!chosen) return fallback;
+  return chosen.length > 120 ? `${chosen.slice(0, 117)}…` : chosen;
+}

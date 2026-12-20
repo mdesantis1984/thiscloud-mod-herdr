@@ -74,6 +74,7 @@ import {
   VOICE_EXEC_TIMEOUT_MS,
   VOICE_STATE_POLL_INTERVAL_MS,
   buildIsolatedVoiceLaunch,
+  formatVoiceBridgeStderrError,
   mergeVoiceTranscript,
   parseVoiceBridgeResult,
   shouldConsumeEnterForVoice,
@@ -5409,9 +5410,20 @@ export default class ThiscloudGentlePanel extends View {
           this.focusComposerInputAtEnd(innerCx);
           innerCx.notify();
         } else if (parsed.error) {
+          console.error("[thiscloud-gentle-panel] voice bridge reported error:", {
+            code: res?.code ?? null,
+            error: parsed.error,
+            stderr: typeof res?.stderr === "string" ? res.stderr.slice(0, 600) : "",
+          });
           showVoiceError(parsed.error, innerCx);
         } else if (res && res.code !== 0) {
-          showVoiceError("Falló el dictado por voz", innerCx);
+          const detail = formatVoiceBridgeStderrError(res?.stderr, res.code);
+          console.error("[thiscloud-gentle-panel] voice bridge failed:", {
+            code: res.code,
+            detail,
+            stderr: typeof res?.stderr === "string" ? res.stderr.slice(0, 600) : "",
+          });
+          showVoiceError(detail, innerCx);
         }
       } catch (err) {
         await exec("rm", ["-f", resultFile], { timeout: 2000 }).catch(() => {});

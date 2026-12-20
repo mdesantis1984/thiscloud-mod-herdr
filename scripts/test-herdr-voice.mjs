@@ -884,3 +884,156 @@ test("TMH-54: QuickJS OOM guard — voice polling throttled with pollInFlight + 
   const tabsMainSrc = fs.readFileSync(new URL("../mods/thiscloud-tabs/main.js", import.meta.url), "utf8");
   assert.match(tabsMainSrc, /\n  close\(\)\s*\{/, "ThiscloudTabs root view must cancel timers in close()");
 });
+
+test("TMH-55: herdr-voice-bridge finish() completes cleanly without spokenLines crash, logs takes.jsonl telemetry, and main.js surfaces stderr", async () => {
+  const bridgeMod = await import("./herdr-voice-bridge.mjs");
+  const isoMod = await import("../mods/thiscloud-gentle-panel/composer/voice-isolation.js");
+
+  // 1. No stale spokenLines reference anywhere in herdr-voice-bridge.mjs
+  const bridgeSrc = fs.readFileSync(new URL("./herdr-voice-bridge.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(bridgeSrc, /\bspokenLines\b/, "stale spokenLines ReferenceError must be removed");
+
+  // 2. streamAcc.clear() resets state cleanly
+  const acc = bridgeMod.createVoiceStreamAccumulator();
+  assert.equal(typeof acc.clear, "function", "createVoiceStreamAccumulator must expose clear()");
+  assert.equal(acc.push({ kind: "partial", line: "0", text: "Hola mundo" }), "Hola mundo");
+  acc.clear();
+  assert.equal(acc.push({ kind: "partial", line: "1", text: "Nueva toma" }), "Nueva toma");
+
+  // 3. recordVoiceTakeTelemetry writes privacy-safe takes.jsonl metrics
+  assert.equal(typeof bridgeMod.recordVoiceTakeTelemetry, "function", "recordVoiceTakeTelemetry must be exported");
+  const tmpTel = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-voice-take-tel-"));
+  try {
+    const mods = bridgeMod.loadVoicePluginModules(VOICE_DIR);
+    const wrote = bridgeMod.recordVoiceTakeTelemetry({
+      appendRecord: mods.appendRecord,
+      stateDir: mods.stateDir,
+      engine: "Parakeet TDT v3 · CPU",
+      ok: true,
+      cancelled: false,
+      durationMs: 4320,
+      chars: 86,
+      exitCode: 0,
+      error: null,
+      env: { XDG_STATE_HOME: tmpTel },
+      homeDir: tmpTel,
+      nowIso: "2026-12-20T04:05:00.000Z",
+    });
+    assert.equal(wrote, true);
+    const takesPath = path.join(tmpTel, "pi-voice", "takes.jsonl");
+    const rows = fs.readFileSync(takesPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0], {
+      ts: "2026-12-20T04:05:00.000Z",
+      engine: "Parakeet TDT v3 · CPU",
+      ok: true,
+      cancelled: false,
+      duration_ms: 4320,
+      chars: 86,
+      exit_code: 0,
+      error: null,
+    });
+  } finally {
+    fs.rmSync(tmpTel, { recursive: true, force: true });
+  }
+
+  // 4. formatVoiceBridgeStderrError extracts concise diagnostic without losing exit code
+  assert.equal(typeof isoMod.formatVoiceBridgeStderrError, "function", "formatVoiceBridgeStderrError must be exported");
+  assert.match(
+    isoMod.formatVoiceBridgeStderrError("ReferenceError: spokenLines is not defined\n    at finish (file:///x.mjs:514:5)", 1),
+    /ReferenceError: spokenLines is not defined/,
+  );
+  assert.equal(isoMod.formatVoiceBridgeStderrError("", 1), "Falló el dictado por voz (código 1)");
+
+  // 5. End-to-end execution of herdr-voice-bridge.mjs finish() with a mock voice plugin
+  const tmpRun = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-voice-e2e-"));
+  try {
+    const pluginDir = path.join(tmpRun, "fake-voice");
+    const desktopDir = path.join(tmpRun, "agent", "desktop");
+    const stateHome = path.join(tmpRun, "state");
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.mkdirSync(desktopDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, "package.json"), JSON.stringify({ name: "fake-voice", type: "module" }));
+    fs.writeFileSync(
+      path.join(pluginDir, "telemetry.mjs"),
+      `import fs from "node:fs"; import path from "node:path";
+       export function stateDir(env = process.env) { return path.join(env.XDG_STATE_HOME, "pi-voice"); }
+       export function appendRecord(file, rec) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, JSON.stringify(rec) + "\\n"); }`,
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, "engines.mjs"),
+      `export function enginePolicy() { return { candidates: ["mock"] }; }
+       export function engineRuntime() { return { root: "/tmp" }; }
+       export class FallbackTransport {
+         constructor(opts) { this.opts = opts; this.label = "MockEngine"; }
+         async send() {}
+         async close() {}
+       }`,
+    );
+    fs.writeFileSync(path.join(pluginDir, "capture.mjs"), `export function capture() { return { stop() {} }; }`);
+    fs.writeFileSync(path.join(pluginDir, "pvrecorder-resolve.mjs"), `export function resolvePvRecorder() { return { PvRecorder: null }; }`);
+    fs.writeFileSync(
+      path.join(pluginDir, "controller.mjs"),
+      `export class Controller {
+         constructor(opts) { this.opts = opts; }
+         receive() {}
+         fail() {}
+         cancel() {}
+         async toggle() {
+           this.opts.started?.({ wait_s: 0.015, ok: true });
+           this.opts.state?.("recording");
+           this.opts.preview?.("Hola prueba final");
+           setTimeout(() => this.opts.paste?.("Hola prueba final"), 30);
+         }
+       }`,
+    );
+
+    const stateFile = path.join(desktopDir, "herdr-voice-state.json");
+    const stopFile = path.join(desktopDir, "herdr-voice-stop-e2e");
+    const cancelFile = path.join(desktopDir, "herdr-voice-cancel-e2e");
+    const resultFile = path.join(desktopDir, "herdr-voice-result-e2e.json");
+    const activeFile = path.join(desktopDir, "herdr-voice-active.json");
+    fs.writeFileSync(stopFile, "stop\n");
+
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.resolve("scripts/herdr-voice-bridge.mjs"),
+        "--plugin-dir", pluginDir,
+        "--agent-dir", path.join(tmpRun, "agent"),
+        "--state", stateFile,
+        "--stop", stopFile,
+        "--cancel", cancelFile,
+        "--result", resultFile,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: { ...process.env, XDG_STATE_HOME: stateHome },
+      },
+    );
+    assert.equal(run.status, 0, `bridge e2e failed (code=${run.status}):\nstdout=${run.stdout}\nstderr=${run.stderr}`);
+    const out = JSON.parse(run.stdout.trim().split("\n").pop());
+    assert.equal(out.ok, true);
+    assert.equal(out.text, "Hola prueba final");
+    assert.equal(fs.existsSync(resultFile), true, "resultFile must be written atomically");
+    assert.equal(fs.existsSync(activeFile), false, "herdr-voice-active.json must be cleaned up on finish");
+    assert.equal(fs.existsSync(stopFile), false, "stopFile must be cleaned up on finish");
+
+    const takesPath = path.join(stateHome, "pi-voice", "takes.jsonl");
+    assert.equal(fs.existsSync(takesPath), true, "takes.jsonl telemetry must be written on finish");
+    const takeRow = JSON.parse(fs.readFileSync(takesPath, "utf8").trim().split("\n").pop());
+    assert.equal(takeRow.ok, true);
+    assert.equal(takeRow.chars, "Hola prueba final".length);
+    assert.equal(takeRow.exit_code, 0);
+    assert.equal(takeRow.error, null);
+    assert.equal(JSON.stringify(takeRow).includes("Hola prueba final"), false, "takes.jsonl must never log private transcript text");
+  } finally {
+    fs.rmSync(tmpRun, { recursive: true, force: true });
+  }
+
+  // 6. main.js wires formatVoiceBridgeStderrError and logs stderr on non-zero exit
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /formatVoiceBridgeStderrError/);
+  assert.match(mainSrc, /res\?\.stderr/);
+});
