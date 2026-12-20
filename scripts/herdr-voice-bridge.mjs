@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 export const MAX_VOICE_TAKE_MS = 900_000; // 15 minutes per dictation take
 export const VOICE_FINALIZE_GRACE_MS = 20_000; // 20 seconds grace to flush final transcript on cap
+export const VOICE_LEVEL_PUBLISH_MS = 75; // ~13 Hz waveform publish cadence aligned with Herdr poll
 
 function resolveDefaultAgentDir() {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
@@ -573,7 +574,7 @@ async function main() {
       currentLevel = normalized.level;
       currentBands = normalized.bands;
       const now = Date.now();
-      if (now - lastLevelPublishAt >= 45) {
+      if (now - lastLevelPublishAt >= VOICE_LEVEL_PUBLISH_MS) {
         lastLevelPublishAt = now;
         publish();
       }

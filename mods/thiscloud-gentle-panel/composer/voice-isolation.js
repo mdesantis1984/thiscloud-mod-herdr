@@ -1,5 +1,6 @@
 export const DEFAULT_VOICE_SLICE = "pi-voice.slice";
 export const VOICE_EXEC_TIMEOUT_MS = 930_000; // 15 min dictation + 30 s finalize grace
+export const VOICE_STATE_POLL_INTERVAL_MS = 85; // ~12 Hz serialized polling to prevent QuickJS GC/OOM churn
 
 export function sanitizeVoiceUnitId(takeId) {
   const raw = typeof takeId === "string" ? takeId.toLowerCase() : "";

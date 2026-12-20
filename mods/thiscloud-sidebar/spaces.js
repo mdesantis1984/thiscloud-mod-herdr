@@ -160,14 +160,32 @@ export class SpaceList {
     } catch {
       this.folded = new Set();
     }
+    this._timers = [];
     if (checking()) return;
     this.refreshMachines(cx);
-    cx.timer.every(15000, (c) => {
-      if (window()?.visible) this.refreshMachines(c);
-    });
-    cx.timer.every(250, (c) => {
-      if (window()?.visible) this.checkNew(c);
-    });
+    this._timers.push(
+      cx.timer.every(15000, (c) => {
+        if (window()?.visible) this.refreshMachines(c);
+      }),
+    );
+    this._timers.push(
+      cx.timer.every(250, (c) => {
+        if (window()?.visible) this.checkNew(c);
+      }),
+    );
+  }
+
+  close() {
+    for (const timer of this._timers ?? []) {
+      timer?.cancel?.();
+    }
+    this._timers = [];
+    if (this.watching) {
+      for (const pending of this.watching.values()) {
+        pending?.cancel?.();
+      }
+      this.watching.clear();
+    }
   }
 
   save(key, value) {

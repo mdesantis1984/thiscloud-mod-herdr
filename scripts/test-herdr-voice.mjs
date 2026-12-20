@@ -848,3 +848,39 @@ print("PY_NATIVE_REPLACEMENTS_OK")
   assert.match(mainSrc, /resolveVoiceReplacementsPath/);
   assert.match(mainSrc, /THISCLOUD_VOICE_REPLACEMENTS|--replacements/);
 });
+
+test("TMH-54: QuickJS OOM guard — voice polling throttled with pollInFlight + raw dedup and all mods cancel timers in close()", async () => {
+  const isoMod = await import("../mods/thiscloud-gentle-panel/composer/voice-isolation.js");
+  const bridgeMod = await import("./herdr-voice-bridge.mjs");
+
+  assert.ok(
+    typeof isoMod.VOICE_STATE_POLL_INTERVAL_MS === "number" && isoMod.VOICE_STATE_POLL_INTERVAL_MS >= 75,
+    `expected VOICE_STATE_POLL_INTERVAL_MS >= 75, got ${isoMod.VOICE_STATE_POLL_INTERVAL_MS}`,
+  );
+  assert.ok(
+    typeof bridgeMod.VOICE_LEVEL_PUBLISH_MS === "number" && bridgeMod.VOICE_LEVEL_PUBLISH_MS >= 70,
+    `expected VOICE_LEVEL_PUBLISH_MS >= 70, got ${bridgeMod.VOICE_LEVEL_PUBLISH_MS}`,
+  );
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.doesNotMatch(mainSrc, /cx\.timer\.every\(40\s*,/, "unguarded 40ms voice polling must be replaced with VOICE_STATE_POLL_INTERVAL_MS");
+  assert.match(mainSrc, /cx\.timer\.every\(VOICE_STATE_POLL_INTERVAL_MS\s*,/);
+  assert.match(mainSrc, /v\.pollInFlight/);
+  assert.match(mainSrc, /raw === v\.lastStateRaw/);
+  assert.match(mainSrc, /\n  close\(\)\s*\{/, "ThiscloudGentlePanel must implement close() to cancel timers on unmount/reload");
+  assert.match(mainSrc, /this\.stopVoiceStatePolling\(\)/);
+  assert.match(mainSrc, /liveSessionFiles/, "scheduleRefresh must only read companion/MCP JSON files belonging to live sessions");
+  assert.match(mainSrc, /SHARED_FEED_CACHE\.lastRefreshAt/, "scheduleRefresh must deduplicate overlapping refreshes across panel/composer/rail views");
+
+  const spacesSrc = fs.readFileSync(new URL("../mods/thiscloud-sidebar/spaces.js", import.meta.url), "utf8");
+  assert.match(spacesSrc, /\n  close\(\)\s*\{/, "thiscloud-sidebar spaces view must cancel timers in close()");
+
+  const agentsSrc = fs.readFileSync(new URL("../mods/thiscloud-sidebar/agents.js", import.meta.url), "utf8");
+  assert.match(agentsSrc, /\n  close\(\)\s*\{/, "thiscloud-sidebar agents view must cancel timers in close()");
+
+  const sidebarMainSrc = fs.readFileSync(new URL("../mods/thiscloud-sidebar/main.js", import.meta.url), "utf8");
+  assert.match(sidebarMainSrc, /\n  close\(\)\s*\{/, "ThiscloudSidebar root view must delegate close()");
+
+  const tabsMainSrc = fs.readFileSync(new URL("../mods/thiscloud-tabs/main.js", import.meta.url), "utf8");
+  assert.match(tabsMainSrc, /\n  close\(\)\s*\{/, "ThiscloudTabs root view must cancel timers in close()");
+});
