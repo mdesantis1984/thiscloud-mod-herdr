@@ -4086,3 +4086,48 @@ test("TMH-58: voice Spectrum Glow renders pure GPUI Quads without paint_path/Pat
     "Popup.new('composer-above-popup') must only be mounted inside .when(hasAboveContent, ...)",
   );
 });
+
+test("TMH-59: handleComposerSubmit safely submits attachments with empty text without startsWith(null) crash or null rollback", () => {
+  assert.equal(normalizeComposerPrompt(""), null);
+  assert.equal(normalizeComposerPrompt("   "), null);
+
+  const attPayload = buildPromptWithAttachments(null, [
+    {
+      uid: "att-1",
+      kind: "image",
+      name: "portapapeles.png",
+      sourcePath: "/tmp/portapapeles.png",
+      stagedAbsPath: "/tmp/portapapeles.png",
+      mimeType: "image/png",
+      fromClipboard: true,
+    },
+  ]);
+  assert.equal(attPayload.hasAttachments, true);
+  assert.equal(attPayload.images.length, 1);
+  assert.ok(attPayload.text.includes("[Imagen 1]"));
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const submitStart = mainSrc.indexOf("  handleComposerSubmit(cx, {");
+  const submitEnd = mainSrc.indexOf("  handleComposerStop(cx)", submitStart);
+  assert.ok(submitStart >= 0 && submitEnd > submitStart, "handleComposerSubmit must exist");
+  const submitBody = mainSrc.slice(submitStart, submitEnd);
+
+  // Must NEVER call prompt.startsWith directly when prompt can be null (attachment-only submit)
+  assert.doesNotMatch(
+    submitBody,
+    /\bprompt\.startsWith\(/,
+    "handleComposerSubmit must guard null prompt before calling startsWith()",
+  );
+  // Must normalize promptText = prompt ?? "" and never pass raw nullable prompt to set_value()
+  assert.match(submitBody, /const\s+promptText\s*=\s*prompt\s*\?\?\s*""/);
+  assert.match(submitBody, /promptText\.startsWith\("!"\)/);
+  assert.doesNotMatch(
+    submitBody,
+    /this\.composerInput\.set_value\(prompt\)/,
+    "rollback must never call set_value(null) when attachment-only submit fails",
+  );
+  assert.match(submitBody, /this\.composerInput\.set_value\(promptText\)/);
+});

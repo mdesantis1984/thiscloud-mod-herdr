@@ -5789,18 +5789,19 @@ export default class ThiscloudGentlePanel extends View {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const rawText = this.composerInput.value() || this.composerText || "";
     const prompt = normalizeComposerPrompt(rawText);
+    const promptText = prompt ?? "";
     const pendingAttachments = Array.isArray(this.composerAttachments) ? this.composerAttachments.slice() : [];
     if (!prompt && pendingAttachments.length === 0) return;
 
-    if (prompt.startsWith("!")) {
-      const cmd = prompt.slice(1).trim();
+    if (promptText.startsWith("!")) {
+      const cmd = promptText.slice(1).trim();
       if (cmd) {
         this.composerShellHistory = [cmd, ...this.composerShellHistory.filter((c) => c !== cmd)].slice(0, 20);
       }
     }
 
-    const payload = buildPromptWithAttachments(prompt, pendingAttachments);
-    const finalPrompt = payload.text || prompt;
+    const payload = buildPromptWithAttachments(promptText, pendingAttachments);
+    const finalPrompt = payload.text || promptText;
     if (!finalPrompt && payload.images.length === 0) return;
 
     const ctx = readFocusedContext();
@@ -5813,7 +5814,7 @@ export default class ThiscloudGentlePanel extends View {
       this.persistComposerPromptHistory(snapshot, hist, cx);
     }
     const terminal = this.resolveComposerTerminal(ctx, snapshot);
-    const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
+    const isSlashOrBang = !payload.hasAttachments && Boolean(finalPrompt) && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
     const initialHasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
     const initialCommandRoute = isSlashOrBang && !initialHasPendingQuestion
       ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
@@ -5969,8 +5970,8 @@ export default class ThiscloudGentlePanel extends View {
           run("terminal.scroll", { to: "bottom", terminal });
         }
         if (!delivered && this.composerInput) {
-          this.composerText = prompt;
-          this.composerInput.set_value(prompt);
+          this.composerText = promptText;
+          this.composerInput.set_value(promptText);
           this.composerAttachments = pendingAttachments;
           this.focusComposerInputAtEnd(innerCx);
         }
