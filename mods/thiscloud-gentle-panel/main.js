@@ -153,6 +153,7 @@ import {
   normalizeFullSha,
   parseChannelStateJson,
   parseCliVersionLine,
+  parseExtensionPackageUpdatesJson,
   parseGentleShellVersionJson,
   parseGitHubCompareNotes,
   parseStackUpdateRunState,
@@ -3349,14 +3350,19 @@ export default class ThiscloudGentlePanel extends View {
       innerCx.notify();
     });
     if (!skipUpdateCheck) {
-      this.checkStackUpdates(cx, { force: !isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes });
+      this.checkStackUpdates(cx, {
+        force:
+          !isStackUpdatesCacheFresh(sm.stackUpdatesState)
+          || !sm.stackUpdatesState?.releaseNotes
+          || !Array.isArray(sm.stackUpdatesState?.extensionUpdates),
+      });
     }
   }
 
   checkStackUpdates(cx, { force = false } = {}) {
     if (checking() || this.stackUpdatesCheckInFlight) return;
     const cached = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
-    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes) {
+    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes && Array.isArray(cached?.extensionUpdates)) {
       if (this.settingsModal) {
         this.settingsModal.stackUpdatesState = cached;
         this.settingsModal.stackUpdatesChecking = false;
@@ -3431,6 +3437,7 @@ export default class ThiscloudGentlePanel extends View {
           }
           return exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null);
         };
+        const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
         const [
           shellVerRes,
           gentleAiVerRes,
@@ -3438,6 +3445,7 @@ export default class ThiscloudGentlePanel extends View {
           latestShellSha,
           latestGentleAiSha,
           latestEngramSha,
+          extCheckRes,
         ] = await Promise.all([
           exec("gentle-shell", ["--version", "--json"], { timeout: 5000 }).catch(() => null),
           probeGentleAiVersion(),
@@ -3445,11 +3453,13 @@ export default class ThiscloudGentlePanel extends View {
           fetchMainSha(STACK_UPDATE_REPOS.gentleShell, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.gentleAi, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.engram, authStatus),
+          exec("node", [updaterScript, "--check-extensions"], { timeout: 20_000 }).catch(() => null),
         ]);
 
         const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
         const gentleAiInfo = gentleAiVerRes?.code === 0 ? parseCliVersionLine(gentleAiVerRes.stdout, "gentle-ai") : null;
         const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
+        const extInfo = extCheckRes?.code === 0 ? parseExtensionPackageUpdatesJson(extCheckRes.stdout) : null;
 
         const resolvedShellCommit = channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null;
         const resolvedGentleAiCommit = channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null;
@@ -3476,6 +3486,9 @@ export default class ThiscloudGentlePanel extends View {
           latestShellSha: resolvedLatestShell,
           latestGentleAiSha: resolvedLatestAi,
           latestEngramSha: resolvedLatestEngram,
+          extensionUpdates: extInfo ? extInfo.updates : (Array.isArray(cached?.extensionUpdates) ? cached.extensionUpdates : []),
+          extensionCheckedCount: extInfo ? extInfo.checkedCount : (cached?.extensionCheckedCount ?? 0),
+          extensionHomesChecked: extInfo ? extInfo.homesChecked : (Array.isArray(cached?.extensionHomesChecked) ? cached.extensionHomesChecked : []),
           releaseNotes: {
             gentleShell: shellNotes,
             gentleAi: aiNotes,
@@ -3663,6 +3676,7 @@ export default class ThiscloudGentlePanel extends View {
     if (checking()) return;
     const sm = this.settingsModal;
     const isModScope = scope === "thiscloud-mod";
+    const isExtensionsScope = scope === "extensions";
     const currentRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm?.stackUpdateRun ?? null;
     if (currentRun?.status === "running") {
       if (sm) {
@@ -3681,7 +3695,9 @@ export default class ThiscloudGentlePanel extends View {
       sm.stackUpdateLogExpanded = true;
       sm.stackUpgradeLaunched = isModScope
         ? "Iniciando actualización de Thiscloud Mod en segundo plano…"
-        : "Iniciando actualización del stack en segundo plano…";
+        : isExtensionsScope
+          ? "Iniciando actualización de extensiones de Pi en segundo plano…"
+          : "Iniciando actualización del stack en segundo plano…";
       cx.notify();
     }
 
@@ -9088,7 +9104,11 @@ export default class ThiscloudGentlePanel extends View {
               this.pollStackUpdateRun(innerCx);
               this.scrollSettingsUpdateLogToEof(innerCx);
               this.loadVersionInventory(innerCx);
-              if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
+              if (
+                !isStackUpdatesCacheFresh(sm.stackUpdatesState)
+                || !sm.stackUpdatesState?.releaseNotes
+                || !Array.isArray(sm.stackUpdatesState?.extensionUpdates)
+              ) {
                 this.checkStackUpdates(innerCx, { force: true });
               }
             } else if (pageId === "updates.herdr") {
