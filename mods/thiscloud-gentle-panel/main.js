@@ -5949,6 +5949,9 @@ export default class ThiscloudGentlePanel extends View {
       } catch {
         delivered = false;
       } finally {
+        if (delivered && terminal) {
+          run("terminal.scroll", { to: "bottom", terminal });
+        }
         if (!delivered && this.composerInput) {
           this.composerText = prompt;
           this.composerInput.set_value(prompt);
@@ -9025,7 +9028,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.7.0",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.8.0",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
