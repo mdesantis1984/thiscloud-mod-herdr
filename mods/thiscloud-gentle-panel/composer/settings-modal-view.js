@@ -15,6 +15,10 @@ import {
   VOICE_WAVEFORM_STYLE_OPTIONS,
   normalizeVoiceWaveformStyle,
 } from "./voice-waveform-model.js";
+import {
+  VOICE_REPLACEMENTS_FILENAME,
+  applyVoiceReplacements,
+} from "./voice-replacements-model.js";
 import { renderVoiceWaveformStrip } from "./voice-waveform-view.js";
 import { buildReviewConfirmationPrompt } from "./review-mode-model.js";
 import {
@@ -179,18 +183,318 @@ function renderSettingsSidebar(
 }
 
 function renderVoiceWaveformPage(
-  { voiceWaveformStyle = "spectrum", previewPhase = 1.4 },
+  {
+    voiceWaveformStyle = "spectrum",
+    previewPhase = 1.4,
+    voiceReplacements = [],
+    voiceReplacementsFromInput = null,
+    voiceReplacementsToInput = null,
+    voiceReplacementsTestInput = null,
+    voiceReplacementsTestValue = "",
+    voiceReplacementsStatus = null,
+    voiceReplacementsError = null,
+    voiceReplacementsBusy = false,
+  },
   t,
   fonts,
-  { onSelectVoiceWaveformStyle },
+  {
+    onSelectVoiceWaveformStyle,
+    onAddVoiceReplacement,
+    onRemoveVoiceReplacement,
+    onMergeSuggestedVoiceReplacements,
+  } = {},
 ) {
   const activeStyle = normalizeVoiceWaveformStyle(voiceWaveformStyle);
   const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a1b5";
+  const rules = Array.isArray(voiceReplacements) ? voiceReplacements : [];
+  const sampleRaw = typeof voiceReplacementsTestValue === "string" && voiceReplacementsTestValue.trim()
+    ? voiceReplacementsTestValue
+    : "Usamos Disclose Center con Geminai, OpenI y Hat GPT";
+  const samplePolished = applyVoiceReplacements(sampleRaw, rules);
+  const sampleChanged = samplePolished !== sampleRaw;
+
+  const replacementChildren = [
+    // Add rule inline form
+    h_flex()
+      .w_full()
+      .gap(8)
+      .items_center()
+      .when(Boolean(voiceReplacementsFromInput), (row) =>
+        row.child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .px(10)
+            .py(6)
+            .rounded(8)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.input ?? t.background ?? t.chrome)
+            .on_mouse_down("left", stopMouseDown)
+            .child(
+              Input.new(voiceReplacementsFromInput)
+                .flex_1()
+                .min_w(0)
+                .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
+                .text_size(sz(12.5)),
+            ),
+        ),
+      )
+      .child(
+        div()
+          .text_size(sz(12))
+          .text_color(t.muted)
+          .child("→"),
+      )
+      .when(Boolean(voiceReplacementsToInput), (row) =>
+        row.child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .px(10)
+            .py(6)
+            .rounded(8)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.input ?? t.background ?? t.chrome)
+            .on_mouse_down("left", stopMouseDown)
+            .child(
+              Input.new(voiceReplacementsToInput)
+                .flex_1()
+                .min_w(0)
+                .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
+                .text_size(sz(12.5)),
+            ),
+        ),
+      )
+      .child(
+        renderGentlePillButton(
+          {
+            id: "settings-voice-repl-add-btn",
+            label: "+ Agregar",
+            variant: "primary",
+            disabled: voiceReplacementsBusy,
+            onClick: (_e, cx) => onAddVoiceReplacement?.(cx),
+          },
+          t,
+          fonts,
+        ),
+      ),
+
+    // Quick actions & status
+    h_flex()
+      .w_full()
+      .items_center()
+      .justify_between()
+      .gap(10)
+      .child(
+        div()
+          .min_w(0)
+          .flex_1()
+          .text_size(sz(11.5))
+          .text_color(t.muted)
+          .child(`data/${VOICE_REPLACEMENTS_FILENAME} · Recarga en vivo en cada toma (F8).`),
+      )
+      .child(
+        div()
+          .flex_none()
+          .child(
+            renderGentlePillButton(
+              {
+                id: "settings-voice-repl-suggest-btn",
+                label: "Cargar sugerencias dev/IA",
+                variant: "ghost",
+                disabled: voiceReplacementsBusy,
+                onClick: (_e, cx) => onMergeSuggestedVoiceReplacements?.(cx),
+              },
+              t,
+              fonts,
+            ),
+          ),
+      ),
+  ];
+
+  if (voiceReplacementsError) {
+    replacementChildren.push(
+      div()
+        .id("settings-voice-repl-error")
+        .w_full()
+        .px(10)
+        .py(6)
+        .rounded(8)
+        .bg(t.background ?? t.chrome)
+        .text_size(sz(12))
+        .text_color(t.blocked ?? t.ansi1 ?? "#e06c75")
+        .child(voiceReplacementsError),
+    );
+  } else if (voiceReplacementsStatus) {
+    replacementChildren.push(
+      div()
+        .id("settings-voice-repl-status")
+        .w_full()
+        .px(10)
+        .py(6)
+        .rounded(8)
+        .bg(t.background ?? t.chrome)
+        .text_size(sz(12))
+        .text_color(t.ready ?? t.ansi2 ?? "#98c379")
+        .child(voiceReplacementsStatus),
+    );
+  }
+
+  // Live tester
+  replacementChildren.push(
+    v_flex()
+      .id("settings-voice-repl-tester")
+      .w_full()
+      .p(12)
+      .gap(6)
+      .rounded(10)
+      .border(1)
+      .border_color(t.border)
+      .bg(t.background ?? t.chrome)
+      .child(
+        div()
+          .text_size(sz(11))
+          .font_semibold()
+          .text_color(t.muted)
+          .child("PROBADOR EN VIVO"),
+      )
+      .when(Boolean(voiceReplacementsTestInput), (box) =>
+        box.child(
+          h_flex()
+            .w_full()
+            .px(8)
+            .py(5)
+            .rounded(7)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.input ?? t.surface ?? t.raised)
+            .on_mouse_down("left", stopMouseDown)
+            .child(
+              Input.new(voiceReplacementsTestInput)
+                .flex_1()
+                .min_w(0)
+                .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
+                .text_size(sz(12.5)),
+            ),
+        ),
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .gap(6)
+          .items_center()
+          .child(
+            div()
+              .text_size(sz(11.5))
+              .text_color(t.muted)
+              .child("Resultado:"),
+          )
+          .child(
+            div()
+              .min_w(0)
+              .flex_1()
+              .text_size(sz(12))
+              .font_medium()
+              .text_color(sampleChanged ? (t.ready ?? t.accent ?? t.foreground) : t.foreground)
+              .child(samplePolished),
+          ),
+      ),
+  );
+
+  // Active rules list
+  if (rules.length === 0) {
+    replacementChildren.push(
+      div()
+        .w_full()
+        .py(10)
+        .text_size(sz(12))
+        .text_color(t.muted)
+        .child("Todavía no hay reglas cargadas. Agregá una arriba o tocá «Cargar sugerencias dev/IA»."),
+    );
+  } else {
+    replacementChildren.push(
+      v_flex()
+        .id("settings-voice-repl-list")
+        .w_full()
+        .gap(6)
+        .children(
+          rules.map((rule, idx) =>
+            h_flex()
+              .id(`settings-voice-repl-row-${idx}`)
+              .w_full()
+              .px(12)
+              .py(8)
+              .gap(10)
+              .rounded(9)
+              .border(1)
+              .border_color(t.border)
+              .bg(t.background ?? t.chrome)
+              .items_center()
+              .justify_between()
+              .child(
+                h_flex()
+                  .min_w(0)
+                  .flex_1()
+                  .gap(8)
+                  .items_center()
+                  .child(
+                    div()
+                      .text_size(sz(12.5))
+                      .text_color(t.muted)
+                      .child(rule.from),
+                  )
+                  .child(
+                    div()
+                      .text_size(sz(12))
+                      .text_color(accent)
+                      .child("→"),
+                  )
+                  .child(
+                    div()
+                      .text_size(sz(12.5))
+                      .font_semibold()
+                      .text_color(t.foreground)
+                      .child(rule.to),
+                  ),
+              )
+              .child(
+                renderGentlePillButton(
+                  {
+                    id: `settings-voice-repl-del-${idx}`,
+                    label: "Eliminar",
+                    variant: "ghost",
+                    disabled: voiceReplacementsBusy,
+                    onClick: (_e, cx) => onRemoveVoiceReplacement?.(rule.from, cx),
+                  },
+                  t,
+                  fonts,
+                ),
+              ),
+          ),
+        ),
+    );
+  }
 
   return v_flex()
     .w_full()
     .gap(14)
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-voice-replacements-card",
+          icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+          title: "Diccionario nativo de reemplazos de voz",
+          subtitle: "Corrige en vivo términos técnicos, marcas o acrónimos mal transcritos por el motor local de Thiscloud Mod Herdr.",
+          badge: { label: `${rules.length} ${rules.length === 1 ? "regla" : "reglas"}`, tone: rules.length > 0 ? "accent" : "muted", mono: true },
+          children: replacementChildren,
+        },
+        t,
+        fonts,
+      ),
+    )
     .child(
       renderGentleSurfaceCard(
         {
@@ -3255,6 +3559,9 @@ export function renderSettingsModal(
     onRefresh,
     onClose,
     onSelectVoiceWaveformStyle,
+    onAddVoiceReplacement,
+    onRemoveVoiceReplacement,
+    onMergeSuggestedVoiceReplacements,
     onSelectTheme,
     onSetThemeModeFilter,
     onPickAccentSwatch,
@@ -3335,10 +3642,26 @@ export function renderSettingsModal(
     );
   } else if (meta.item.id === "appearance.voice-wave") {
     pageBody = renderVoiceWaveformPage(
-      { voiceWaveformStyle: state?.voiceWaveformStyle, previewPhase: state?.previewPhase ?? 1.4 },
+      {
+        voiceWaveformStyle: state?.voiceWaveformStyle,
+        previewPhase: state?.previewPhase ?? 1.4,
+        voiceReplacements: state?.voiceReplacements ?? [],
+        voiceReplacementsFromInput: state?.voiceReplacementsFromInput ?? null,
+        voiceReplacementsToInput: state?.voiceReplacementsToInput ?? null,
+        voiceReplacementsTestInput: state?.voiceReplacementsTestInput ?? null,
+        voiceReplacementsTestValue: state?.voiceReplacementsTestValue ?? "",
+        voiceReplacementsStatus: state?.voiceReplacementsStatus ?? null,
+        voiceReplacementsError: state?.voiceReplacementsError ?? null,
+        voiceReplacementsBusy: Boolean(state?.voiceReplacementsBusy),
+      },
       t,
       fonts,
-      { onSelectVoiceWaveformStyle },
+      {
+        onSelectVoiceWaveformStyle,
+        onAddVoiceReplacement,
+        onRemoveVoiceReplacement,
+        onMergeSuggestedVoiceReplacements,
+      },
     );
   } else if (meta.item.id === "appearance.typography") {
     pageBody = renderTypographyPage(

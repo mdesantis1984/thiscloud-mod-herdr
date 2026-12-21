@@ -838,4 +838,13 @@ print("PY_NATIVE_REPLACEMENTS_OK")
   const removed = vrMod.removeVoiceReplacementRule(upserted.rules, "Geminai");
   assert.equal(removed.length, 2);
 
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(settingsViewSrc, /settings-voice-replacements-card/);
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /resolveVoiceReplacementsPath/);
+  assert.match(mainSrc, /THISCLOUD_VOICE_REPLACEMENTS|--replacements/);
 });

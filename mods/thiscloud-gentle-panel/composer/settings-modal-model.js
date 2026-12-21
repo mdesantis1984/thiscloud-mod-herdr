@@ -37,8 +37,8 @@ export const SETTINGS_CATEGORIES = [
       {
         id: "appearance.voice-wave",
         label: "Dictado y onda de voz",
-        subtitle: "Elegí en vivo entre las 3 animaciones luminosas para el dictado por voz",
-        keywords: ["voz", "dictado", "onda", "waveform", "animacion", "spectrum", "ribbon", "aurora", "microfono", "audio"],
+        subtitle: "Animación luminosa y diccionario nativo de reemplazos de voz (recarga en vivo en cada toma)",
+        keywords: ["voz", "dictado", "onda", "waveform", "animacion", "spectrum", "ribbon", "aurora", "microfono", "audio", "reemplazos", "diccionario", "correccion", "tsv", "palabras"],
       },
       {
         id: "appearance.typography",
