@@ -806,3 +806,75 @@ test("TMH-47 S9: set_global_enabled(false) deactivates direct MCP tools from act
     }
   });
 });
+
+test("TMH-54: pruneDeadMcpStateFiles sweeps stale dead-PID snapshots and session_shutdown deletes own snapshot", async () => {
+  const mcpMod = await import("../extensions/thiscloud-herdr-mcp.js");
+  assert.equal(typeof mcpMod.pruneDeadMcpStateFiles, "function", "pruneDeadMcpStateFiles must be exported");
+
+  await withTempDir(async (tmp) => {
+    const stateDir = path.join(tmp, "thiscloud-mcp");
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    const deadFile = path.join(stateDir, "sess_dead.json");
+    const aliveFile = path.join(stateDir, "sess_alive.json");
+    const currentFile = path.join(stateDir, "sess_current.json");
+    fs.writeFileSync(deadFile, JSON.stringify({ sessionId: "sess_dead", pid: 999991 }));
+    fs.writeFileSync(aliveFile, JSON.stringify({ sessionId: "sess_alive", pid: process.pid }));
+    fs.writeFileSync(currentFile, JSON.stringify({ sessionId: "sess_current", pid: 999992 }));
+
+    const removed = mcpMod.pruneDeadMcpStateFiles(stateDir, {
+      currentSessionId: "sess_current",
+      isPidAlive: (pid) => pid === process.pid,
+    });
+    assert.equal(removed, 1);
+    assert.equal(fs.existsSync(deadFile), false, "dead-PID snapshot must be swept");
+    assert.equal(fs.existsSync(aliveFile), true, "alive-PID snapshot must be preserved");
+    assert.equal(fs.existsSync(currentFile), true, "current session snapshot must be preserved");
+
+    const agentDir = path.join(tmp, "agent");
+    const cwd = path.join(tmp, "repo");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(cwd, { recursive: true });
+    const handlers = new Map();
+    const fakePi = {
+      on(event, fn) {
+        const list = handlers.get(event) ?? [];
+        list.push(fn);
+        handlers.set(event, list);
+        return () => {};
+      },
+      registerCommand() {},
+      registerTool() {},
+      registerPendingNamespace() {},
+      registerMcpServer() {},
+      unregisterMcpServer() {},
+      getMcpServers() { return []; },
+      getAllTools() { return []; },
+      getActiveTools() { return []; },
+      setActiveTools() {},
+      appendEntry() {},
+    };
+    const fakeCtx = {
+      cwd,
+      mode: "tui",
+      hasUI: true,
+      isProjectTrusted: () => true,
+      sessionManager: { getSessionId: () => "sess_clean_exit", getBranch: () => [] },
+      ui: { notify() {} },
+    };
+    createThiscloudMcpExtension(fakePi, {
+      agentDir,
+      homeDir: tmp,
+      createMcpExtension: () => () => {},
+    });
+    for (const fn of handlers.get("session_start") ?? []) {
+      await fn({ type: "session_start" }, fakeCtx);
+    }
+    const ownSnap = path.join(agentDir, "desktop", "thiscloud-mcp", "sess_clean_exit.json");
+    assert.equal(fs.existsSync(ownSnap), true, "session_start must create snapshot");
+    for (const fn of handlers.get("session_shutdown") ?? []) {
+      await fn({ type: "session_shutdown" }, fakeCtx);
+    }
+    assert.equal(fs.existsSync(ownSnap), false, "session_shutdown must delete own snapshot so stale JSONs never accumulate");
+  });
+});

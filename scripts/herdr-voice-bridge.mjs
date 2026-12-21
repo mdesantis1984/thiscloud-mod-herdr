@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 export const MAX_VOICE_TAKE_MS = 900_000; // 15 minutes per dictation take
 export const VOICE_FINALIZE_GRACE_MS = 20_000; // 20 seconds grace to flush final transcript on cap
+export const VOICE_LEVEL_PUBLISH_MS = 75; // ~13 Hz waveform publish cadence aligned with Herdr poll
 
 function resolveDefaultAgentDir() {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
@@ -156,6 +157,11 @@ export function createVoiceStreamAccumulator() {
     clearCarryover() {
       carryover = null;
       return [...lines.values()].filter(Boolean).join(" ").trim();
+    },
+    clear() {
+      lines.clear();
+      lastPartialByLine.clear();
+      carryover = null;
     },
   };
 }
@@ -337,6 +343,46 @@ export function recordVoiceStartTelemetry({
   }
 }
 
+export function recordVoiceTakeTelemetry({
+  appendRecord,
+  stateDir,
+  engine,
+  ok,
+  cancelled = false,
+  durationMs = 0,
+  chars = 0,
+  exitCode = ok ? 0 : 1,
+  error = null,
+  env = process.env,
+  homeDir = os.homedir(),
+  nowIso = new Date().toISOString(),
+} = {}) {
+  if (typeof appendRecord !== "function" || typeof stateDir !== "function") return false;
+  try {
+    const dir = stateDir(env, homeDir);
+    if (!dir) return false;
+    const dur = Number.isFinite(Number(durationMs)) ? Math.max(0, Math.round(Number(durationMs))) : 0;
+    const len = Number.isFinite(Number(chars)) ? Math.max(0, Math.round(Number(chars))) : 0;
+    const code = Number.isFinite(Number(exitCode)) ? Math.round(Number(exitCode)) : (ok ? 0 : 1);
+    const cleanErr = typeof error === "string" && error.trim()
+      ? error.replace(/[\r\n]+/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "").trim().slice(0, 240)
+      : null;
+    appendRecord(path.join(dir, "takes.jsonl"), {
+      ts: nowIso,
+      engine: typeof engine === "string" && engine.trim() ? engine.trim() : "Voice",
+      ok: Boolean(ok),
+      cancelled: Boolean(cancelled),
+      duration_ms: dur,
+      chars: len,
+      exit_code: code,
+      error: cleanErr,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeJsonAtomic(filePath, payload, mode = 0o600) {
   if (!filePath) return;
   try {
@@ -451,6 +497,7 @@ async function main() {
   }
 
   const { candidates } = enginePolicy();
+  const takeStartedAt = Date.now();
   let settled = false;
   let finalText = "";
   let lastSpokenPreview = "";
@@ -510,9 +557,21 @@ async function main() {
       cancelled: cancelSent || !ok,
     });
     currentSpokenText = "";
-    spokenLines.clear();
+    streamAcc.clear();
     finalError = error;
+    const exitCode = ok ? 0 : 1;
     const out = { ok, text: finalText, engine: voice.label, error: finalError };
+    recordVoiceTakeTelemetry({
+      appendRecord,
+      stateDir,
+      engine: voice?.label ?? "Voice",
+      ok,
+      cancelled: cancelSent,
+      durationMs: Date.now() - takeStartedAt,
+      chars: finalText.length,
+      exitCode,
+      error: finalError,
+    });
     writeState(opts.stateFile, {
       state: "idle",
       level: 0,
@@ -538,8 +597,31 @@ async function main() {
         // Ignore cleanup errors.
       }
     }
-    exitAfterStdout(out, ok ? 0 : 1);
+    exitAfterStdout(out, exitCode);
   };
+
+  const handleFatal = (err) => {
+    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? "Error inesperado de voz");
+    if (!settled) {
+      void finish(false, "", msg);
+    } else {
+      recordVoiceTakeTelemetry({
+        appendRecord,
+        stateDir,
+        engine: voice?.label ?? "Voice",
+        ok: false,
+        cancelled: cancelSent,
+        durationMs: Date.now() - takeStartedAt,
+        chars: finalText.length,
+        exitCode: 1,
+        error: msg,
+      });
+      process.stderr.write(`${msg}\n`);
+      process.exit(1);
+    }
+  };
+  process.once("uncaughtException", handleFatal);
+  process.once("unhandledRejection", handleFatal);
 
   const invalidRoots = () => candidates.some((name) => !path.isAbsolute(engineRuntime(name).root));
 
@@ -573,7 +655,7 @@ async function main() {
       currentLevel = normalized.level;
       currentBands = normalized.bands;
       const now = Date.now();
-      if (now - lastLevelPublishAt >= 45) {
+      if (now - lastLevelPublishAt >= VOICE_LEVEL_PUBLISH_MS) {
         lastLevelPublishAt = now;
         publish();
       }
