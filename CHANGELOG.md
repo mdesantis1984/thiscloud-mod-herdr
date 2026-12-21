@@ -4,6 +4,20 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.8.0] — 2026-12-20
+
+### Dictado por voz, Diccionario nativo y Telemetría (`TMH-52`, `TMH-53`, `TMH-55`)
+- **Nuevo**: streaming en vivo sin retrocesos al finalizar dictado (`carryover` en `scripts/herdr-voice-bridge.mjs` y limpieza de archivos huérfanos), límite ampliado a **15 minutos** (`900 s`) con cierre limpio en lugar de abortar y diccionario nativo de reemplazos `<appHome>/data/thiscloud-voice-replacements.tsv` con hot-reload por `mtime` en `extensions/thiscloud-herdr-voice/bridge.py` + `postprocess.py`.
+- **Nuevo**: pantalla CRUD + probador en vivo de **Reemplazos de voz** en Configuración (`settings-modal-view.js` + `voice-replacements-model.js`) con pack genérico curado de **66 reglas** dev e IA afinadas desde telemetría real.
+- **Corrección**: corrige `ReferenceError: spokenLines is not defined` en `finish()` de `scripts/herdr-voice-bridge.mjs`, suma telemetría privada por toma (`takes.jsonl`) + manejadores fatales y registra/expone `stderr` en `mods/thiscloud-gentle-panel/main.js`.
+
+### Estabilidad QuickJS y Composer / TUI (`TMH-50`, `TMH-51`, `TMH-54`, `TMH-56`)
+- **Nuevo**: supervisor no intrusivo de **auto-scroll al fondo** en `extensions/thiscloud-herdr-tui-sync.js` + `terminal.scroll` en `mods/thiscloud-gentle-panel/main.js`: baja al fondo al enviar instrucciones desde el composer, respeta scroll manual o selección activa y retorna automáticamente al fondo tras 5 minutos de inactividad arriba.
+- **Corrección**: elimina OOM de QuickJS (`out of memory` → `Null"null"` en todas las vistas de Herdr) podando snapshots `desktop/thiscloud-mcp/*.json` de PIDs muertos en `extensions/thiscloud-herdr-mcp.js`, filtrando por sesiones vivas, deduplicando lecturas con `SHARED_FEED_CACHE`, serializando el polling de voz (`85 ms`) y cerrando timers/watchers en `close()` en los 3 mods (`thiscloud-gentle-panel`, `thiscloud-sidebar` y `thiscloud-tabs`).
+- **Corrección**: bloquea pegado de imágenes/texto, tipeo suelto, historial, yank y editor externo en el editor TUI suprimido de Gentle Shell cuando el composer GPUI está activo (`thiscloud-herdr-tui-sync.js`), preservando diálogos modales y `/reload`.
+- **Corrección**: corrige el recorte inferior del popover **Modo de revisión** (`review-mode-view.js` + `gentle-window-kit.js`) cuando `uiFontSize` sube a `14 px`+.
+- **Pruebas**: suite ampliada a `211` pruebas en `11` suites + `docs:check`, stress test OOM con 120 archivos en `Xvfb :97` y gate LabSecurity PASS (`0` bloqueantes, `0` secretos).
+
 ## [0.7.0] — 2026-12-18
 
 ### Barra lateral izquierda (`thiscloud-sidebar`)

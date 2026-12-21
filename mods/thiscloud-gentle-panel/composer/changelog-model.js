@@ -60,6 +60,32 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.8.0",
+    date: "2026-12-20",
+    dateLabel: "20 dic 2026",
+    title: "Estabilidad QuickJS anti-OOM, voz 15 min con diccionario nativo y auto-scroll TUI",
+    modules: [
+      {
+        section: "voice",
+        label: "Dictado por voz y Diccionario nativo",
+        items: [
+          { kind: "added", text: "Streaming en vivo sin retrocesos al finalizar dictado, límite ampliado a 15 minutos con cierre limpio y diccionario nativo `thiscloud-voice-replacements.tsv` con hot-reload." },
+          { kind: "added", text: "Editor CRUD y probador en vivo de Reemplazos de voz en Configuración con pack curado de 66 reglas dev e IA." },
+          { kind: "fixed", text: "Corrige ReferenceError de `spokenLines` al finalizar dictado y suma telemetría privada `takes.jsonl` y diagnósticos `stderr`." },
+        ],
+      },
+      {
+        section: "composer",
+        label: "Estabilidad QuickJS, Composer y TUI",
+        items: [
+          { kind: "added", text: "Auto-scroll no intrusivo al fondo al enviar instrucciones desde el composer, respetando lectura manual y volviendo tras 5 minutos de inactividad arriba." },
+          { kind: "fixed", text: "Elimina OOM de QuickJS (`Null\"null\"`) podando snapshots MCP de PIDs muertos, deduplicando lecturas con caché compartida y cerrando timers/watchers en `close()` en los 3 mods." },
+          { kind: "fixed", text: "Bloquea pegado y tipeo accidental en el editor TUI suprimido cuando el composer GPUI está activo y corrige el recorte del popover Modo de revisión." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.7.0",
     date: "2026-12-18",
     dateLabel: "18 dic 2026",
@@ -491,7 +517,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.7.0" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.8.0" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
