@@ -616,3 +616,72 @@ test("TMH-46 S4: herdr-voice-bridge loads telemetry.mjs and records F8 start tim
   const bridgeSrc = fs.readFileSync(new URL("./herdr-voice-bridge.mjs", import.meta.url), "utf8");
   assert.match(bridgeSrc, /started:\s*\(\s*\{\s*wait_s\s*,\s*ok\s*\}\s*\)\s*=>/);
 });
+
+test("TMH-52: voice dictation supports 15-minute takes consistently across bridge.py, controller.mjs, herdr-voice-bridge.mjs, and main.js with graceful stop", async () => {
+  const ctrlMod = await import("../extensions/thiscloud-herdr-voice/controller.mjs");
+  const bridgeMod = await import("./herdr-voice-bridge.mjs");
+  const isoMod = await import("../mods/thiscloud-gentle-panel/composer/voice-isolation.js");
+
+  assert.equal(ctrlMod.MAX_TAKE_DURATION_MS, 900_000, "Controller take timer must be 15 minutes (900_000 ms)");
+  assert.ok(ctrlMod.MAX_TRANSCRIPT_LINES >= 2048, "Controller must allow >= 2048 lines for long dictations");
+  assert.ok(ctrlMod.MAX_TRANSCRIPT_CHARS >= 131072, "Controller must allow >= 128 KiB text for long dictations");
+
+  assert.equal(bridgeMod.MAX_VOICE_TAKE_MS, 900_000, "herdr-voice-bridge soft limit must be 15 minutes (900_000 ms)");
+  assert.ok(bridgeMod.VOICE_FINALIZE_GRACE_MS >= 15_000, "herdr-voice-bridge must grant >= 15s finalize grace");
+  assert.ok(
+    isoMod.VOICE_EXEC_TIMEOUT_MS >= bridgeMod.MAX_VOICE_TAKE_MS + bridgeMod.VOICE_FINALIZE_GRACE_MS,
+    "main.js exec timeout must exceed voice bridge soft limit + finalize grace",
+  );
+
+  // Verify bridge.py accepts audio past 300s (e.g. 600s) and rejects only past 900s
+  const pyCheck = `
+import base64, sys
+sys.path.insert(0, sys.argv[1])
+import bridge
+
+assert bridge.MAX_TAKE_SECONDS == 900, f"expected 900, got {bridge.MAX_TAKE_SECONDS}"
+
+class FakeStream:
+    def add_listener(self, fn): pass
+    def start(self): pass
+    def add_audio(self, samples, rate): pass
+    def stop(self):
+        class R: lines = []
+        return R()
+    def close(self): pass
+
+class FakeEngine:
+    def create_stream(self, update_interval=0.5): return FakeStream()
+    def close(self): pass
+
+events = []
+b = bridge.Bridge(FakeEngine(), events.append)
+b.handle({"op": "START", "id": "long1"})
+pcm = base64.b64encode(b"\\x00\\x00" * 512).decode()
+# Jump samples to 600s (well beyond old 300s cap) -> must succeed
+b.samples = 16000 * 600
+assert b.handle({"op": "AUDIO", "id": "long1", "pcm": pcm}) is True
+# Jump past 900s -> must raise Duration limit
+b.samples = 16000 * 900
+try:
+    b.handle({"op": "AUDIO", "id": "long1", "pcm": pcm})
+    raise AssertionError("expected Duration limit")
+except ValueError as e:
+    assert "Duration limit" in str(e)
+print("PY_LONG_TAKE_OK")
+`;
+  const pyRes = spawnSync("python3", ["-c", pyCheck, VOICE_DIR], { encoding: "utf8", timeout: 10000 });
+  assert.equal(pyRes.status, 0, `bridge.py long take test failed:\n${pyRes.stdout}\n${pyRes.stderr}`);
+  assert.match(pyRes.stdout, /PY_LONG_TAKE_OK/);
+
+  // Verify herdr-voice-bridge.mjs triggers graceful stop on MAX_VOICE_TAKE_MS rather than hard aborting at 180s
+  const bridgeSrc = fs.readFileSync(new URL("./herdr-voice-bridge.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(bridgeSrc, /180_000/, "stale 3-minute hard cap must be removed from herdr-voice-bridge.mjs");
+  assert.match(bridgeSrc, /MAX_VOICE_TAKE_MS/);
+  assert.match(bridgeSrc, /VOICE_FINALIZE_GRACE_MS/);
+
+  // Verify main.js uses VOICE_EXEC_TIMEOUT_MS instead of 190_000
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.doesNotMatch(mainSrc, /timeout:\s*190_000/, "stale 190s voice exec timeout must be replaced");
+  assert.match(mainSrc, /timeout:\s*VOICE_EXEC_TIMEOUT_MS/);
+});

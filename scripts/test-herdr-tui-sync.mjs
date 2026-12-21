@@ -28,6 +28,7 @@ import {
   isCleanSessionScreenEnabled,
   clearTerminalScreen,
   createExitScreenClearController,
+  isBlockedSuppressedEditorInput,
   buildMultimodalUserContent,
   buildSessionCommandsCatalog,
   buildSessionModelsCatalog,
@@ -1590,4 +1591,220 @@ test("TMH-47 S12: processComposerSubmitFile forwards deliverAs followUp or steer
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("TMH-50: isBlockedSuppressedEditorInput blocks paste shortcuts and stray text while preserving terminal controls", () => {
+  // Paste shortcuts must always be blocked
+  assert.equal(isBlockedSuppressedEditorInput("\x16"), true); // Ctrl+V
+  assert.equal(isBlockedSuppressedEditorInput("\x1bv"), true); // Alt+V
+  assert.equal(isBlockedSuppressedEditorInput("\x1bV"), true); // Alt+Shift+V
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[118;5u"), true); // Kitty Ctrl+V
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[118;3u"), true); // Kitty Alt+V
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[86;6u"), true); // Kitty Ctrl+Shift+V
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[118;6u"), true); // Kitty Ctrl+Shift+v
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[2;2~"), true); // Shift+Insert
+
+  // Stray printable text / editing keys / Kitty CSI-u printable / history / yank must be blocked in suppressed TUI editor
+  assert.equal(isBlockedSuppressedEditorInput("a"), true);
+  assert.equal(isBlockedSuppressedEditorInput("hola"), true);
+  assert.equal(isBlockedSuppressedEditorInput(" "), true);
+  assert.equal(isBlockedSuppressedEditorInput("\r"), true);
+  assert.equal(isBlockedSuppressedEditorInput("\x1b\r"), true); // Alt+Enter
+  assert.equal(isBlockedSuppressedEditorInput("\x7f"), true);
+  assert.equal(isBlockedSuppressedEditorInput("\x19"), true); // Ctrl+Y (yank)
+  assert.equal(isBlockedSuppressedEditorInput("\x07"), true); // Ctrl+G (external editor)
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[97u"), true); // Kitty 'a'
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[65;2u"), true); // Kitty Shift+'A'
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[97:65;2u"), true); // Kitty shifted alternate
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[13u"), true); // Kitty Enter
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[13;3u"), true); // Kitty Alt+Enter
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[127u"), true); // Kitty Backspace
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[27;2;13~"), true); // modifyOtherKeys Shift+Enter
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[121;5u"), true); // Kitty Ctrl+Y
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[103;5u"), true); // Kitty Ctrl+G
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[A"), true); // Up arrow (history recall)
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[B"), true); // Down arrow (history recall)
+  assert.equal(isBlockedSuppressedEditorInput("\x1bOA"), true); // App Up arrow
+  assert.equal(isBlockedSuppressedEditorInput("\x1bOB"), true); // App Down arrow
+
+  // Legitimate TUI controls & viewport navigation must remain allowed
+  assert.equal(isBlockedSuppressedEditorInput("\x0f"), false); // Ctrl+O (expand tools)
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[111;5u"), false); // Kitty Ctrl+O
+  assert.equal(isBlockedSuppressedEditorInput("\x14"), false); // Ctrl+T (thinking)
+  assert.equal(isBlockedSuppressedEditorInput("\x03"), false); // Ctrl+C (interrupt)
+  assert.equal(isBlockedSuppressedEditorInput("\x04"), false); // Ctrl+D
+  assert.equal(isBlockedSuppressedEditorInput("\x0c"), false); // Ctrl+L
+  assert.equal(isBlockedSuppressedEditorInput("\x1b"), false); // Escape
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[27u"), false); // Kitty Escape
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[5~"), false); // PageUp
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[6~"), false); // PageDown
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[1;5F"), false); // Ctrl+End
+  assert.equal(isBlockedSuppressedEditorInput("\x1b[<64;10;20M"), false); // Mouse wheel
+});
+
+test("TMH-50: suppressed plain TUI editor blocks image paste, bracketed paste, direct insert, and stray typing while keeping dialogs, terminal shortcuts, hc send slash commands, and restore", () => {
+  const createFakeGentleEditor = () => {
+    const log = {
+      pasteImageCalls: 0,
+      pastedPayloads: [],
+      insertedTexts: [],
+      handledInputs: [],
+      submitted: [],
+    };
+    let text = "";
+    let piPasteHandler = () => {
+      log.pasteImageCalls += 1;
+      text += "[Image#1]";
+    };
+
+    const editor = {
+      isInPaste: false,
+      pasteBuffer: "",
+      getText: () => text,
+      setText: (v) => {
+        text = String(v ?? "");
+      },
+      onSubmit: (v) => {
+        log.submitted.push(v);
+      },
+      insertTextAtCursor(chunk) {
+        log.insertedTexts.push(chunk);
+        text += chunk;
+      },
+      handlePaste(payload) {
+        log.pastedPayloads.push(payload);
+        text += payload;
+      },
+      handleInput(data) {
+        if (data === "\x16") {
+          this.onPasteImage?.();
+          return;
+        }
+        if (data.includes("\x1b[200~")) {
+          this.isInPaste = true;
+          this.pasteBuffer = "";
+          data = data.replace("\x1b[200~", "");
+        }
+        if (this.isInPaste) {
+          this.pasteBuffer += data;
+          const endIndex = this.pasteBuffer.indexOf("\x1b[201~");
+          if (endIndex !== -1) {
+            const payload = this.pasteBuffer.slice(0, endIndex);
+            if (payload.length > 0) this.handlePaste(payload);
+            this.isInPaste = false;
+            const remaining = this.pasteBuffer.slice(endIndex + 6);
+            this.pasteBuffer = "";
+            if (remaining.length > 0) this.handleInput(remaining);
+          }
+          return;
+        }
+        log.handledInputs.push(data);
+        if (data.length === 1 && data >= " ") text += data;
+      },
+      log,
+    };
+
+    // Mimic Gentle Shell's configurable getter/setter property for onPasteImage
+    Object.defineProperty(editor, "onPasteImage", {
+      configurable: true,
+      enumerable: true,
+      get: () => (piPasteHandler ? () => piPasteHandler() : undefined),
+      set: (fn) => {
+        piPasteHandler = fn;
+      },
+    });
+    return editor;
+  };
+
+  const plainEditor = createFakeGentleEditor();
+  const editorContainer = {
+    children: [plainEditor],
+    render() {
+      return ["editor-line"];
+    },
+    handleMouse() {
+      return "mouse-handled";
+    },
+  };
+  const anchor = { render: () => [] };
+  const below = { children: [anchor], render: () => [] };
+  const tui = {
+    children: [editorContainer, below],
+    requestRender() {},
+  };
+
+  const ctrl = createHerdrSidebarController();
+  ctrl.attach(tui, anchor);
+  ctrl.setSuppressed(true, true);
+
+  // 1. Ctrl+V / Alt+V / direct onPasteImage must NEVER attach [Image#1]
+  plainEditor.handleInput("\x16");
+  plainEditor.handleInput("\x1bv");
+  plainEditor.handleInput("\x1b[118;5u");
+  plainEditor.onPasteImage?.();
+  assert.equal(plainEditor.log.pasteImageCalls, 0);
+  assert.equal(plainEditor.getText(), "");
+
+  // 2. Single-chunk & multi-chunk bracketed paste (image paths and text) must be dropped cleanly
+  plainEditor.handleInput("\x1b[200~/tmp/screenshot.png\x1b[201~");
+  plainEditor.handleInput("\x1b[200~texto pegado ");
+  plainEditor.handleInput("en dos chunks\x1b[201~");
+  assert.deepEqual(plainEditor.log.pastedPayloads, []);
+  assert.equal(plainEditor.isInPaste, false);
+  assert.equal(plainEditor.getText(), "");
+
+  // 3. Direct insertTextAtCursor (e.g., async clipboard callback) and stray typing are blocked
+  plainEditor.insertTextAtCursor("[Image#1]");
+  plainEditor.handleInput("a");
+  plainEditor.handleInput("hola");
+  plainEditor.handleInput("\r");
+  assert.deepEqual(plainEditor.log.insertedTexts, []);
+  assert.equal(plainEditor.getText(), "");
+
+  // 4. Legitimate terminal shortcuts (Ctrl+O, Ctrl+C, Escape, PageUp) still reach the TUI
+  plainEditor.handleInput("\x0f");
+  plainEditor.handleInput("\x03");
+  plainEditor.handleInput("\x1b");
+  plainEditor.handleInput("\x1b[5~");
+  assert.deepEqual(plainEditor.log.handledInputs, ["\x0f", "\x03", "\x1b", "\x1b[5~"]);
+
+  // 5. Programmatic `hc send` slash command (`\x1b[200~/reload\x1b[201~` + `\r`) submits via onSubmit without polluting draft
+  plainEditor.handleInput("\x1b[200~/reload\x1b[201~");
+  assert.equal(plainEditor.getText(), "");
+  assert.deepEqual(plainEditor.log.submitted, []);
+  plainEditor.handleInput("\r");
+  assert.deepEqual(plainEditor.log.submitted, ["/reload"]);
+  assert.equal(plainEditor.getText(), "");
+
+  // Same for `/new` sent in a single chunk with trailing `\r`
+  plainEditor.handleInput("\x1b[200~/new\x1b[201~\r");
+  assert.deepEqual(plainEditor.log.submitted, ["/reload", "/new"]);
+
+  // Human pasting arbitrary text followed by Enter must NOT submit
+  plainEditor.handleInput("\x1b[200~normal pasted text\x1b[201~");
+  plainEditor.handleInput("\r");
+  assert.deepEqual(plainEditor.log.submitted, ["/reload", "/new"]);
+
+  // 6. When composer is turned OFF (editorSuppressed=false), pasting and typing work normally again
+  ctrl.setSuppressed(true, false);
+  plainEditor.handleInput("\x16");
+  plainEditor.handleInput("\x1b[200~hello\x1b[201~");
+  assert.equal(plainEditor.log.pasteImageCalls, 1);
+  assert.deepEqual(plainEditor.log.pastedPayloads, ["hello"]);
+  assert.equal(plainEditor.getText(), "[Image#1]hello");
+
+  // 7. Re-enabling suppression hooks a newly swapped editor instance automatically on render()
+  const swappedEditor = createFakeGentleEditor();
+  editorContainer.children = [swappedEditor];
+  ctrl.setSuppressed(true, true);
+  editorContainer.render(80);
+  swappedEditor.handleInput("\x16");
+  swappedEditor.handleInput("\x1b[200~/tmp/another.png\x1b[201~");
+  assert.equal(swappedEditor.log.pasteImageCalls, 0);
+  assert.equal(swappedEditor.getText(), "");
+
+  // 8. dispose() cleanly restores descriptors and methods on hooked plain editor
+  ctrl.dispose();
+  swappedEditor.handleInput("\x16");
+  assert.equal(swappedEditor.log.pasteImageCalls, 1);
 });

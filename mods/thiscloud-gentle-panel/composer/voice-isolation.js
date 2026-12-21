@@ -1,4 +1,5 @@
 export const DEFAULT_VOICE_SLICE = "pi-voice.slice";
+export const VOICE_EXEC_TIMEOUT_MS = 930_000; // 15 min dictation + 30 s finalize grace
 
 export function sanitizeVoiceUnitId(takeId) {
   const raw = typeof takeId === "string" ? takeId.toLowerCase() : "";

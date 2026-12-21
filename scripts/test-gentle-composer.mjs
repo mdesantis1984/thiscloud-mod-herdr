@@ -4003,3 +4003,40 @@ test("Modal onClose regression: profilesModal and effortPopover never reference 
   const effortBranch = extractBranch("effortPopover");
   assert.match(effortBranch, /onClose:\s*\(\)\s*=>\s*\{?[\s\S]*?closeOverlay\(props\(\)\.overlay\)/);
 });
+
+test("TMH-51: Review Mode popover scales cleanly with uiFontSize, never clips bottom hint, and renders compact confirmation view", async () => {
+  const reviewMod = await import("../mods/thiscloud-gentle-panel/composer/review-mode-model.js");
+  assert.equal(typeof reviewMod.computeReviewPopoverSize, "function", "computeReviewPopoverSize must be exported");
+
+  const sz13 = reviewMod.computeReviewPopoverSize({ uiFontSize: 13 });
+  assert.ok(sz13.width >= 412, `expected width >= 412 at 13px, got ${sz13.width}`);
+  assert.ok(sz13.height >= 306, `expected height >= 306 at 13px, got ${sz13.height}`);
+
+  const sz14 = reviewMod.computeReviewPopoverSize({ uiFontSize: 14 });
+  assert.ok(sz14.width > sz13.width, "width must scale up at 14px");
+  assert.ok(sz14.height > sz13.height, "height must scale up at 14px");
+
+  const sz18 = reviewMod.computeReviewPopoverSize({ uiFontSize: 18 });
+  assert.ok(sz18.width <= 560 && sz18.height <= 460, "popover size must stay clamped at large font sizes");
+
+  const kitSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/ui/gentle-window-kit.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(kitSrc, /reviewPopover:\s*\{\s*width:\s*41[2-9]|reviewPopover:\s*\{\s*width:\s*4[2-9]\d/);
+  assert.match(kitSrc, /renderGentlePillButton\(\s*\{[\s\S]*?onClick:\s*onAction,\s*\},\s*t,\s*fonts,/);
+
+  const mainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mainSrc, /computeReviewPopoverSize\(/);
+
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/review-mode-view.js", import.meta.url),
+    "utf8",
+  );
+  // Confirmation mode must replace scope rows rather than stacking 2 rows + confirm card past popup height
+  assert.match(viewSrc, /if\s*\(pendingConfirm\)\s*\{[\s\S]*?review-mode-confirm-box/);
+  assert.match(viewSrc, /const\s+rows\s*=\s*pendingConfirm\s*\?/);
+});

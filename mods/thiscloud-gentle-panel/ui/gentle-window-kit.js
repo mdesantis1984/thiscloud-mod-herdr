@@ -28,8 +28,8 @@ export const GENTLE_WINDOW_SIZES = Object.freeze({
   settings: { width: 980, height: 680 },
   standard: { width: 820, height: 620 },
   compact: { width: 640, height: 480 },
-  reviewPopover: { width: 356, height: 274 },
-  reviewPopoverConfirm: { width: 356, height: 332 },
+  reviewPopover: { width: 416, height: 312 },
+  reviewPopoverConfirm: { width: 416, height: 340 },
 });
 
 export const GENTLE_TYPOGRAPHY = DEFAULT_GENTLE_TYPOGRAPHY;
@@ -356,6 +356,7 @@ export function renderGentleActionRow(
             onClick: onAction,
           },
           t,
+          fonts,
         ),
       ),
     );
