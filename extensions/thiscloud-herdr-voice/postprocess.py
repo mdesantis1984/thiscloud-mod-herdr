@@ -32,15 +32,26 @@ def restore_voseo(text):
 
 
 def load_rules(content):
-    """Parse TSV replacement rules; malformed lines are skipped, never fatal."""
-    rules = []
-    for line in content.splitlines():
+    """Parse TSV replacement rules sorted longest-phrase-first; malformed lines are skipped, never fatal."""
+    raw_entries = []
+    seen = set()
+    for idx, line in enumerate(content.splitlines()):
         if not line.strip() or line.lstrip().startswith('#') or '\t' not in line:
             continue
         source, target = (part.strip() for part in line.split('\t', 1))
-        if source and target:
-            pattern = r'\s+'.join(re.escape(word) for word in source.split())
-            rules.append((re.compile(r'(?<!\w)' + pattern + r'(?!\w)', re.I), target))
+        if not source or not target:
+            continue
+        norm_key = ' '.join(source.split()).lower()
+        if norm_key in seen:
+            continue
+        seen.add(norm_key)
+        words = source.split()
+        raw_entries.append((len(words), len(source), idx, words, target))
+    raw_entries.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    rules = []
+    for _wc, _clen, _idx, words, target in raw_entries:
+        pattern = r'\s+'.join(re.escape(word) for word in words)
+        rules.append((re.compile(r'(?<!\w)' + pattern + r'(?!\w)', re.I), target))
     return tuple(rules)
 
 

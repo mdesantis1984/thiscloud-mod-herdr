@@ -13,8 +13,9 @@ OUTPUT_LOCK = threading.Lock()  # Engine workers emit partials from their own th
 
 
 class Bridge:
-    def __init__(self, engine, emit):
+    def __init__(self, engine, emit, environ=None):
         self.engine, self.emit = engine, emit
+        self.environ = environ if environ is not None else os.environ
         self.stream = None
         self.id = None
         self.samples = 0
@@ -47,6 +48,7 @@ class Bridge:
             raise ValueError('Invalid take')
         if op == 'START':
             self.discard()
+            configure(self.engine, self.environ)
             self.id, self.samples, self.failed = take, 0, False
             self.stream = self.engine.create_stream(update_interval=0.5)
             self.stream.add_listener(self.event)
@@ -171,18 +173,60 @@ def out_of_memory(error):
     return isinstance(error, MemoryError) or any(marker in str(error).lower() for marker in OOM_MARKERS)
 
 
-def configure(engine, environ):
-    """Load the user's replacement rules into Whisper engines; a bad or missing file never blocks dictation."""
+def resolve_replacements_paths(environ=None):
+    """Return candidate replacement TSV paths in priority order (Thiscloud Mod Herdr native first)."""
+    env = os.environ if environ is None else environ
+    candidates = []
+    def push(raw_path):
+        if not raw_path:
+            return
+        p = Path(raw_path).expanduser()
+        if p not in candidates:
+            candidates.append(p)
+
+    push(env.get('THISCLOUD_VOICE_REPLACEMENTS'))
+    push(env.get('PI_VOICE_REPLACEMENTS'))
+    herdr_home = env.get('HERDR_APP_HOME')
+    home_dir = env.get('HOME')
+    if herdr_home:
+        push(Path(herdr_home) / 'data' / 'thiscloud-voice-replacements.tsv')
+    elif home_dir:
+        push(Path(home_dir) / '.config' / 'herdr-app' / 'data' / 'thiscloud-voice-replacements.tsv')
+    # Optional legacy fallback (lower priority than native Herdr dictionary)
+    if home_dir:
+        push(Path(home_dir) / '.gentle-shell' / 'voice-replacements.tsv')
+    return candidates
+
+
+def configure(engine, environ=None):
+    """Load/hot-reload replacement rules into ASR engines; a bad or missing file never blocks dictation."""
     if not hasattr(engine, 'replacements'):
         return  # Moonshine has no text polish.
-    path = environ.get('PI_VOICE_REPLACEMENTS') or (
-        environ.get('HOME') and str(Path(environ['HOME']) / '.gentle-shell' / 'voice-replacements.tsv'))
-    if not path:
+    paths = resolve_replacements_paths(environ)
+    sig = []
+    existing = []
+    for p in paths:
+        try:
+            st = p.stat()
+            if p.is_file():
+                sig.append((str(p), st.st_mtime_ns, st.st_size))
+                existing.append(p)
+        except OSError:
+            sig.append((str(p), None, None))
+    sig_tuple = tuple(sig)
+    if getattr(engine, '_replacements_sig', None) == sig_tuple:
         return
+    chunks = []
+    for p in existing:
+        try:
+            chunks.append(p.read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError):
+            pass
     try:
         from postprocess import load_rules
-        engine.replacements = load_rules(Path(path).read_text(encoding='utf-8'))
-    except (OSError, UnicodeDecodeError):
+        engine.replacements = load_rules('\n'.join(chunks)) if chunks else ()
+        engine._replacements_sig = sig_tuple
+    except Exception:
         pass
 
 
