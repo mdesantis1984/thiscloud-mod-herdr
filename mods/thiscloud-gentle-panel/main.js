@@ -113,6 +113,15 @@ import {
   updateVoiceAgcPeak,
 } from "./composer/voice-waveform-model.js";
 import {
+  VOICE_REPLACEMENTS_SHARED_KEY,
+  mergeSuggestedVoiceReplacements,
+  parseVoiceReplacementsTsv,
+  removeVoiceReplacementRule,
+  resolveVoiceReplacementsPath,
+  serializeVoiceReplacementsTsv,
+  upsertVoiceReplacementRule,
+} from "./composer/voice-replacements-model.js";
+import {
   GENTLE_WINDOW_SIZES,
   resolveGentleFontStack,
 } from "./ui/gentle-window-kit.js";
@@ -1318,6 +1327,9 @@ export default class ThiscloudGentlePanel extends View {
       const themeSearchInputState = InputState.new({ placeholder: "Buscar temas…" });
       const themeAccentInputState = InputState.new({ placeholder: "#f4a1b5" });
       const fontSearchInputState = InputState.new({ placeholder: "Buscar fuente instalada…" });
+      const voiceReplFromInput = InputState.new({ placeholder: "Cuando escucha… ej. Disclose Center" });
+      const voiceReplToInput = InputState.new({ placeholder: "Reemplazar por… ej. Thiscloud Center" });
+      const voiceReplTestInput = InputState.new({ placeholder: "Escribí una frase para probar los reemplazos en vivo…" });
       const sharedWave = shared(VOICE_WAVEFORM_SHARED_KEY);
       const cleanSessionScreen = shared(CLEAN_SESSION_SCREEN_SHARED_KEY) ?? loadCleanSessionScreenPref();
       if (!checking() && shared(CLEAN_SESSION_SCREEN_SHARED_KEY) === undefined) {
@@ -1357,6 +1369,14 @@ export default class ThiscloudGentlePanel extends View {
         })(),
         typographyStatusMsg: null,
         voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
+        voiceReplacements: Array.isArray(shared(VOICE_REPLACEMENTS_SHARED_KEY)) ? shared(VOICE_REPLACEMENTS_SHARED_KEY) : [],
+        voiceReplacementsFromInput: voiceReplFromInput,
+        voiceReplacementsToInput: voiceReplToInput,
+        voiceReplacementsTestInput: voiceReplTestInput,
+        voiceReplacementsTestValue: "",
+        voiceReplacementsStatus: null,
+        voiceReplacementsError: null,
+        voiceReplacementsBusy: false,
         previewPhase: 1.4,
         infoRows: [],
         healthOk: true,
@@ -1414,7 +1434,15 @@ export default class ThiscloudGentlePanel extends View {
           innerCx.notify();
         }
       });
+      voiceReplTestInput.on("change", (_e, innerCx) => {
+        const next = voiceReplTestInput.value() ?? "";
+        if (next !== this.settingsModal.voiceReplacementsTestValue) {
+          this.settingsModal.voiceReplacementsTestValue = next;
+          innerCx.notify();
+        }
+      });
       if (!checking()) {
+        this.loadVoiceReplacementsForSettings(cx);
         this.loadSettingsModalState(cx);
         this.loadVersionInventory(cx);
         this.probeGithubAuthStatus(cx);
@@ -3099,6 +3127,71 @@ export default class ThiscloudGentlePanel extends View {
         }
       }
       innerCx.notify();
+    });
+  }
+
+  loadVoiceReplacementsForSettings(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const tsvPath = resolveVoiceReplacementsPath(appHome());
+    if (!tsvPath) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const raw = await readTextFile(tsvPath).catch(() => null);
+        const parsed = parseVoiceReplacementsTsv(raw ?? "");
+        if (this.settingsModal) {
+          this.settingsModal.voiceReplacements = parsed;
+          setShared(VOICE_REPLACEMENTS_SHARED_KEY, parsed);
+          innerCx.notify();
+        }
+      } catch {
+        // Non-fatal: missing TSV simply starts empty.
+      }
+    });
+  }
+
+  saveVoiceReplacementsForSettings(nextRules, statusLabel, cx) {
+    const sm = this.settingsModal;
+    if (!sm || sm.voiceReplacementsBusy || checking()) return;
+    const tsvPath = resolveVoiceReplacementsPath(appHome());
+    if (!tsvPath) return;
+    sm.voiceReplacementsBusy = true;
+    sm.voiceReplacementsError = null;
+    sm.voiceReplacementsStatus = null;
+    cx.notify();
+    const serialized = serializeVoiceReplacementsTsv(nextRules);
+    cx.spawn(async (innerCx) => {
+      try {
+        let saved = false;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const current = await readTextFile(tsvPath).catch(() => null);
+          try {
+            await writeTextFile(tsvPath, serialized, current);
+            saved = true;
+            break;
+          } catch {
+            // Retry once on CAS conflict.
+          }
+        }
+        if (!saved) {
+          throw new Error("No se pudo guardar el diccionario de reemplazos.");
+        }
+        if (this.settingsModal) {
+          this.settingsModal.voiceReplacements = nextRules;
+          this.settingsModal.voiceReplacementsStatus = statusLabel;
+          this.settingsModal.voiceReplacementsError = null;
+          setShared(VOICE_REPLACEMENTS_SHARED_KEY, nextRules);
+        }
+      } catch (err) {
+        if (this.settingsModal) {
+          this.settingsModal.voiceReplacementsError = String(err?.message ?? err ?? "Error al guardar");
+        }
+      } finally {
+        if (this.settingsModal) {
+          this.settingsModal.voiceReplacementsBusy = false;
+          innerCx.notify();
+        }
+      }
     });
   }
 
@@ -5158,20 +5251,25 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (innerCx) => {
       try {
+        const replacementsFile = resolveVoiceReplacementsPath(appHome());
+        const bridgeArgs = [
+          "--state",
+          stateFile,
+          "--stop",
+          stopFile,
+          "--cancel",
+          cancelFile,
+          "--result",
+          resultFile,
+          "--agent-dir",
+          agentDir,
+        ];
+        if (replacementsFile) {
+          bridgeArgs.push("--replacements", replacementsFile);
+        }
         const launch = buildIsolatedVoiceLaunch(
           bridgeScript,
-          [
-            "--state",
-            stateFile,
-            "--stop",
-            stopFile,
-            "--cancel",
-            cancelFile,
-            "--result",
-            resultFile,
-            "--agent-dir",
-            agentDir,
-          ],
+          bridgeArgs,
           { takeId },
         );
         const res = await exec(launch.command, launch.args, { timeout: VOICE_EXEC_TIMEOUT_MS });
@@ -8724,6 +8822,14 @@ export default class ThiscloudGentlePanel extends View {
           uiFontSize,
           terminalFontSize,
           voiceWaveformStyle: sm.voiceWaveformStyle,
+          voiceReplacements: sm.voiceReplacements ?? [],
+          voiceReplacementsFromInput: sm.voiceReplacementsFromInput ?? null,
+          voiceReplacementsToInput: sm.voiceReplacementsToInput ?? null,
+          voiceReplacementsTestInput: sm.voiceReplacementsTestInput ?? null,
+          voiceReplacementsTestValue: sm.voiceReplacementsTestValue ?? "",
+          voiceReplacementsStatus: sm.voiceReplacementsStatus ?? null,
+          voiceReplacementsError: sm.voiceReplacementsError ?? null,
+          voiceReplacementsBusy: Boolean(sm.voiceReplacementsBusy),
           previewPhase: sm.previewPhase,
           infoRows: sm.infoRows,
           healthOk: sm.healthOk,
@@ -8828,6 +8934,7 @@ export default class ThiscloudGentlePanel extends View {
           },
           onRefresh: (_e, innerCx) => {
             this.loadSettingsModalState(innerCx);
+            this.loadVoiceReplacementsForSettings(innerCx);
             if (sm.activePage === "updates.stack") {
               this.pollStackUpdateRun(innerCx);
               this.checkStackUpdates(innerCx, { force: true });
@@ -8845,6 +8952,42 @@ export default class ThiscloudGentlePanel extends View {
             closeOverlay(props().overlay);
           },
           onSelectTheme: (themeId, innerCx) => this.handleSelectHerdrTheme(themeId, innerCx),
+          onAddVoiceReplacement: (innerCx) => {
+            const from = sm.voiceReplacementsFromInput?.value?.() ?? "";
+            const to = sm.voiceReplacementsToInput?.value?.() ?? "";
+            const res = upsertVoiceReplacementRule(sm.voiceReplacements ?? [], from, to);
+            if (!res.ok) {
+              sm.voiceReplacementsError = res.error;
+              sm.voiceReplacementsStatus = null;
+              innerCx.notify();
+              return;
+            }
+            sm.voiceReplacementsFromInput?.set_value?.("");
+            sm.voiceReplacementsToInput?.set_value?.("");
+            this.saveVoiceReplacementsForSettings(
+              res.rules,
+              res.updated ? `Regla actualizada: «${from.trim()}» → «${to.trim()}».` : `Regla agregada: «${from.trim()}» → «${to.trim()}».`,
+              innerCx,
+            );
+          },
+          onRemoveVoiceReplacement: (from, innerCx) => {
+            const next = removeVoiceReplacementRule(sm.voiceReplacements ?? [], from);
+            this.saveVoiceReplacementsForSettings(next, `Regla eliminada: «${from}».`, innerCx);
+          },
+          onMergeSuggestedVoiceReplacements: (innerCx) => {
+            const res = mergeSuggestedVoiceReplacements(sm.voiceReplacements ?? []);
+            if (res.addedCount === 0) {
+              sm.voiceReplacementsStatus = "Todas las sugerencias dev/IA ya estaban cargadas.";
+              sm.voiceReplacementsError = null;
+              innerCx.notify();
+              return;
+            }
+            this.saveVoiceReplacementsForSettings(
+              res.rules,
+              `Se cargaron ${res.addedCount} reglas sugeridas dev/IA.`,
+              innerCx,
+            );
+          },
           onSetThemeModeFilter: (mode, innerCx) => {
             sm.themeModeFilter = mode;
             innerCx.notify();
