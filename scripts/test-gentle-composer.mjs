@@ -2638,7 +2638,7 @@ test("TMH-24 (S4): voice bridge emits 8-band FFT + untruncated live spokenText, 
   assert.match(mainSrc, /applyComposerVoiceStreamText\(v\.baseText,\s*spoken,\s*innerCx\)/);
   assert.match(mainSrc, /mergeVoiceTranscript\(baseTextSnapshot,\s*parsed\.text\)/);
   assert.match(mainSrc, /setVoiceWaveformStyle\(nextStyle/);
-  assert.match(waveViewSrc, /function appendRoundedPill/);
+  assert.match(waveViewSrc, /function snapCoord/);
   assert.match(waveViewSrc, /function renderSpectrumGlow/);
   assert.match(waveViewSrc, /function renderNeonRibbon/);
   assert.match(waveViewSrc, /function renderAuroraDoble/);
@@ -4040,4 +4040,49 @@ test("TMH-51: Review Mode popover scales cleanly with uiFontSize, never clips bo
   // Confirmation mode must replace scope rows rather than stacking 2 rows + confirm card past popup height
   assert.match(viewSrc, /if\s*\(pendingConfirm\)\s*\{[\s\S]*?review-mode-confirm-box/);
   assert.match(viewSrc, /const\s+rows\s*=\s*pendingConfirm\s*\?/);
+});
+
+test("TMH-58: voice Spectrum Glow renders pure GPUI Quads without paint_path/PathBuilder and composer-above-popup mounts only when hasAboveContent is true", () => {
+  const waveViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/voice-waveform-view.js", import.meta.url),
+    "utf8",
+  );
+  const composerViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/composer-view.js", import.meta.url),
+    "utf8",
+  );
+
+  // Extract renderSpectrumGlow body
+  const specStart = waveViewSrc.indexOf("function renderSpectrumGlow");
+  const specEnd = waveViewSrc.indexOf("function renderNeonRibbon");
+  assert.ok(specStart >= 0 && specEnd > specStart, "renderSpectrumGlow must exist before renderNeonRibbon");
+  const specBody = waveViewSrc.slice(specStart, specEnd);
+
+  // Spectrum Glow must use pure native GPUI Quads (zero paint_path / PathBuilder / overlapping haloPb)
+  assert.doesNotMatch(specBody, /paint_path/, "renderSpectrumGlow must not invoke window.paint_path");
+  assert.doesNotMatch(specBody, /PathBuilder/, "renderSpectrumGlow must not construct PathBuilder paths");
+  assert.doesNotMatch(specBody, /linear_gradient/, "renderSpectrumGlow must not use Background.linear_gradient");
+  assert.match(specBody, /composer-voice-waveform-spectrum/);
+  assert.match(specBody, /voice-spec-bar-/);
+
+  // Ribbon & Aurora must not mix Background.linear_gradient into paint_path on Wayland/Vulkan
+  const curvesBody = waveViewSrc.slice(specEnd);
+  assert.doesNotMatch(curvesBody, /linear_gradient/, "ribbon/aurora paint_path must use solid colors instead of linear_gradient");
+
+  // `on_size_change` is only needed for path-based ribbon/aurora, never for responsive flex spectrum
+  assert.match(
+    waveViewSrc,
+    /\.when\(resolvedStyle !== "spectrum" && typeof onWidthChange === "function"/,
+    "on_size_change must be skipped for spectrum so layout width callbacks cannot churn dictation frames",
+  );
+
+  // `composer-above-popup` must only mount Popup.new when `hasAboveContent` is actually true
+  const colStart = composerViewSrc.indexOf("const composerColumn = v_flex()");
+  assert.ok(colStart >= 0, "composerColumn must exist in composer-view.js");
+  const colBody = composerViewSrc.slice(colStart, colStart + 2000);
+  assert.match(
+    colBody,
+    /\.when\(hasAboveContent,\s*\([a-zA-Z_$][\w$]*\)\s*=>[\s\S]*?Popup\.new\("composer-above-popup"/,
+    "Popup.new('composer-above-popup') must only be mounted inside .when(hasAboveContent, ...)",
+  );
 });

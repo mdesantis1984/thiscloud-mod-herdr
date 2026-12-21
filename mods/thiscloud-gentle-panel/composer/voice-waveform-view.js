@@ -1,4 +1,4 @@
-import { div, PathBuilder, Background } from "gpui-kit";
+import { div, PathBuilder } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import {
   DEFAULT_VOICE_WAVEFORM_STYLE,
@@ -37,24 +37,8 @@ function withAlpha(hex, alphaHex) {
   return toHexColor(rgb.r, rgb.g, rgb.b, alphaHex);
 }
 
-/**
- * Appends a smooth rounded pill/capsule subpath (`x, y, w, h`) onto an existing
- * `PathBuilder.fill()` so dozens of glowing equalizer bars render in ONE GPU draw call.
- */
-function appendRoundedPill(pb, x, y, w, h) {
-  const r = Math.min(w / 2, h / 2);
-  const x2 = x + w;
-  const y2 = y + h;
-  pb.move_to(x + r, y);
-  pb.line_to(x2 - r, y);
-  pb.curve_to(x2, y + r, x2, y);
-  pb.line_to(x2, y2 - r);
-  pb.curve_to(x2 - r, y2, x2, y2);
-  pb.line_to(x + r, y2);
-  pb.curve_to(x, y2 - r, x, y2);
-  pb.line_to(x, y + r);
-  pb.curve_to(x + r, y, x, y);
-  pb.close();
+function snapCoord(v) {
+  return Math.round(v * 2) / 2;
 }
 
 function buildSmoothStrokePath(points, strokeWidth) {
@@ -62,17 +46,17 @@ function buildSmoothStrokePath(points, strokeWidth) {
     return null;
   }
   const pb = PathBuilder.stroke(strokeWidth);
-  pb.move_to(points[0].x, points[0].y);
+  pb.move_to(snapCoord(points[0].x), snapCoord(points[0].y));
   for (let i = 0; i < points.length - 1; i += 1) {
     const p0 = points[Math.max(0, i - 1)];
     const p1 = points[i];
     const p2 = points[i + 1];
     const p3 = points[Math.min(points.length - 1, i + 2)];
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = p1.y + (p2.y - p0.y) / 6;
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = p2.y - (p3.y - p1.y) / 6;
-    pb.cubic_bezier_to(p2.x, p2.y, cp1x, cp1y, cp2x, cp2y);
+    const cp1x = snapCoord(p1.x + (p2.x - p0.x) / 6);
+    const cp1y = snapCoord(p1.y + (p2.y - p0.y) / 6);
+    const cp2x = snapCoord(p2.x - (p3.x - p1.x) / 6);
+    const cp2y = snapCoord(p2.y - (p3.y - p1.y) / 6);
+    pb.cubic_bezier_to(snapCoord(p2.x), snapCoord(p2.y), cp1x, cp1y, cp2x, cp2y);
   }
   return pb.build();
 }
@@ -82,115 +66,43 @@ function buildAuroraFillPath(points, height) {
     return null;
   }
   const pb = PathBuilder.fill();
-  pb.move_to(points[0].x, height);
-  pb.line_to(points[0].x, points[0].y);
+  const hSnap = snapCoord(height);
+  pb.move_to(snapCoord(points[0].x), hSnap);
+  pb.line_to(snapCoord(points[0].x), snapCoord(points[0].y));
   for (let i = 0; i < points.length - 1; i += 1) {
     const p0 = points[Math.max(0, i - 1)];
     const p1 = points[i];
     const p2 = points[i + 1];
     const p3 = points[Math.min(points.length - 1, i + 2)];
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = p1.y + (p2.y - p0.y) / 6;
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = p2.y - (p3.y - p1.y) / 6;
-    pb.cubic_bezier_to(p2.x, p2.y, cp1x, cp1y, cp2x, cp2y);
+    const cp1x = snapCoord(p1.x + (p2.x - p0.x) / 6);
+    const cp1y = snapCoord(p1.y + (p2.y - p0.y) / 6);
+    const cp2x = snapCoord(p2.x - (p3.x - p1.x) / 6);
+    const cp2y = snapCoord(p2.y - (p3.y - p1.y) / 6);
+    pb.cubic_bezier_to(snapCoord(p2.x), snapCoord(p2.y), cp1x, cp1y, cp2x, cp2y);
   }
-  pb.line_to(points[points.length - 1].x, height);
+  pb.line_to(snapCoord(points[points.length - 1].x), hSnap);
   pb.close();
   return pb.build();
 }
 
 /**
- * Style C (Default) — Spectrum Glow (Native GPU Batched `paint_path`):
- * Renders ~56 densely spaced vertical rounded equalizer pills across the exact measured
- * strip width in 4 luminous GPU layers: wide outer glow halo, medium neon aura, vertical
- * theme-gradient bar body, and bright white-tinted peak caps — zero div-thrashing.
+ * Style C (Default) — Spectrum Glow (Pure Native GPUI Quads):
+ * Renders densely spaced rounded equalizer pills across the strip using hardware-instanced
+ * GPUI `div` quads with integer pixel snapping and a static element tree (zero `paint_path`,
+ * zero `PathBuilder` tessellation, zero offscreen Vulkan path passes on Wayland).
  */
 function renderSpectrumGlow(bands, t, { phase, recording, width = 620, height = 34 }) {
   const accent = t.accent ?? t.ansi5 ?? "#f29bb2";
-  const brightMid = lightenHex(accent, 0.42);
+  const brightMid = lightenHex(accent, 0.36);
   const hotTip = lightenHex(accent, 0.86, "f4");
-  const canPaint = typeof globalThis.window?.paint_path === "function" && typeof PathBuilder?.fill === "function";
+  const baseLineColor = withAlpha(accent, "2e");
+  const quietBarColor = withAlpha(accent, "b8");
+  const activeBarColor = withAlpha(accent, "ec");
 
   const safeW = Math.max(180, Math.round(width));
-  const barCount = Math.max(28, Math.min(64, Math.floor(safeW / 11)));
+  const barCount = Math.max(28, Math.min(56, Math.floor(safeW / 11)));
   const energies = expandSpectrumBars(bands, barCount, phase, { recording });
-
-  if (!canPaint) {
-    return h_flex()
-      .id("composer-voice-waveform-spectrum")
-      .flex_1()
-      .h(height)
-      .items_end()
-      .justify_between()
-      .gap(4)
-      .children(
-        energies.map((energy, idx) =>
-          div()
-            .id(`voice-spec-bar-${idx}`)
-            .w(5)
-            .h(Math.max(4, Math.round(4 + energy * (height - 6))))
-            .rounded(2.5)
-            .bg(energy > 0.45 ? brightMid : withAlpha(accent, "e0")),
-        ),
-      );
-  }
-
-  const padX = 6;
-  const usableW = Math.max(80, safeW - padX * 2);
-  const step = usableW / barCount;
-  const barW = Math.max(3.6, Math.min(6.2, step * 0.52));
-  const baseY = height - 2;
-  const maxBarH = height - 5;
-
-  const haloPb = PathBuilder.fill();
-  const auraPb = PathBuilder.fill();
-  const bodyPb = PathBuilder.fill();
-  const tipPb = PathBuilder.fill();
-  let hasHalo = false;
-  let hasTip = false;
-
-  for (let i = 0; i < barCount; i += 1) {
-    const energy = energies[i];
-    const barH = Math.max(4, 4 + energy * (maxBarH - 4));
-    const cx = padX + step * (i + 0.5);
-    const x = cx - barW / 2;
-    const y = baseY - barH;
-
-    // 1. Wide outer bloom behind active bars
-    if (energy > 0.12) {
-      const haloW = barW + 6.5;
-      const haloH = Math.min(height - 1, barH + 7);
-      appendRoundedPill(haloPb, cx - haloW / 2, Math.max(0.5, baseY - haloH + 1), haloW, haloH);
-      hasHalo = true;
-
-      const auraW = barW + 2.8;
-      const auraH = Math.min(height - 1, barH + 3.2);
-      appendRoundedPill(auraPb, cx - auraW / 2, Math.max(0.5, baseY - auraH + 0.6), auraW, auraH);
-    }
-
-    // 2. Primary pill body
-    appendRoundedPill(bodyPb, x, y, barW, barH);
-
-    // 3. Hot glowing crown on energetic peaks
-    if (energy > 0.34) {
-      const tipH = Math.max(3, Math.min(8, barH * 0.3));
-      appendRoundedPill(tipPb, x + 0.35, y + 0.3, Math.max(2, barW - 0.7), tipH);
-      hasTip = true;
-    }
-  }
-
-  const baseLine = typeof PathBuilder?.stroke === "function"
-    ? PathBuilder.stroke(1.2).move_to(padX, baseY).line_to(safeW - padX, baseY).build()
-    : null;
-  const haloPath = hasHalo ? haloPb.build() : null;
-  const auraPath = hasHalo ? auraPb.build() : null;
-  const bodyPath = bodyPb.build();
-  const tipPath = hasTip ? tipPb.build() : null;
-
-  const bodyBg = typeof Background?.linear_gradient === "function"
-    ? Background.linear_gradient(0, withAlpha(accent, "d8"), brightMid)
-    : withAlpha(accent, "ec");
+  const maxBarH = Math.max(16, Math.round(height - 5));
 
   return div()
     .id("composer-voice-waveform-spectrum")
@@ -198,18 +110,71 @@ function renderSpectrumGlow(bands, t, { phase, recording, width = 620, height = 
     .flex_1()
     .h(height)
     .overflow_hidden()
-    .when(Boolean(baseLine), (el) =>
-      el.child(globalThis.window.paint_path(baseLine, withAlpha(accent, "36")).absolute().top(0).left(0).size_full()),
+    .child(
+      div()
+        .absolute()
+        .bottom(1)
+        .left(6)
+        .right(6)
+        .h(1)
+        .bg(baseLineColor),
     )
-    .when(Boolean(haloPath), (el) =>
-      el.child(globalThis.window.paint_path(haloPath, withAlpha(accent, "24")).absolute().top(0).left(0).size_full()),
-    )
-    .when(Boolean(auraPath), (el) =>
-      el.child(globalThis.window.paint_path(auraPath, withAlpha(accent, "52")).absolute().top(0).left(0).size_full()),
-    )
-    .child(globalThis.window.paint_path(bodyPath, bodyBg).absolute().top(0).left(0).size_full())
-    .when(Boolean(tipPath), (el) =>
-      el.child(globalThis.window.paint_path(tipPath, hotTip).absolute().top(0).left(0).size_full()),
+    .child(
+      h_flex()
+        .size_full()
+        .px(6)
+        .pb(2)
+        .items_end()
+        .justify_between()
+        .children(
+          energies.map((energy, idx) => {
+            const barH = Math.max(4, Math.round(4 + energy * (maxBarH - 4)));
+            const hasGlow = energy > 0.14;
+            const glowH = hasGlow ? Math.min(height - 2, barH + 4) : barH;
+            const glowColor = energy > 0.42
+              ? withAlpha(accent, "34")
+              : hasGlow
+                ? withAlpha(accent, "1e")
+                : withAlpha(accent, "00");
+            const bodyColor = energy > 0.52 ? brightMid : energy > 0.2 ? activeBarColor : quietBarColor;
+            const tipH = energy > 0.34 ? Math.max(2, Math.min(7, Math.round(barH * 0.28))) : 0;
+
+            return div()
+              .id(`voice-spec-bar-${idx}`)
+              .relative()
+              .w(7)
+              .h(maxBarH)
+              .flex()
+              .items_end()
+              .justify_center()
+              .child(
+                div()
+                  .absolute()
+                  .bottom(0)
+                  .left(0)
+                  .w(7)
+                  .h(glowH)
+                  .rounded(3)
+                  .bg(glowColor),
+              )
+              .child(
+                div()
+                  .relative()
+                  .w(5)
+                  .h(barH)
+                  .rounded(2)
+                  .overflow_hidden()
+                  .bg(bodyColor)
+                  .child(
+                    div()
+                      .w_full()
+                      .h(tipH)
+                      .rounded(2)
+                      .bg(tipH > 0 ? hotTip : bodyColor),
+                  ),
+              );
+          }),
+        ),
     );
 }
 
@@ -239,9 +204,7 @@ function renderNeonRibbon(bands, t, { phase, recording, width = 620, height = 34
   const outerHalo = buildSmoothStrokePath(pts, 12.0);
   const midAura = buildSmoothStrokePath(pts, 5.5);
   const core = buildSmoothStrokePath(pts, 2.2);
-  const coreBg = typeof Background?.linear_gradient === "function"
-    ? Background.linear_gradient(90, bright, hotWhite)
-    : hotWhite;
+  const coreBg = hotWhite;
 
   return div()
     .id("composer-voice-waveform-ribbon")
@@ -316,9 +279,7 @@ function renderAuroraDoble(bands, t, { phase, recording, width = 620, height = 3
   });
 
   const fillMesh = buildAuroraFillPath(primaryPts, height);
-  const fillBg = typeof Background?.linear_gradient === "function"
-    ? Background.linear_gradient(180, withAlpha(accent, "3a"), withAlpha(accent, "04"))
-    : withAlpha(accent, "22");
+  const fillBg = withAlpha(accent, "24");
 
   const primaryHalo = buildSmoothStrokePath(primaryPts, 9.5);
   const primaryCore = buildSmoothStrokePath(primaryPts, 2.3);
@@ -395,7 +356,7 @@ export function renderVoiceWaveformStrip(
     .pl(padLeft)
     .pr(padLeft > 0 ? 8 : 0)
     .items_end()
-    .when(typeof onWidthChange === "function", (el) =>
+    .when(resolvedStyle !== "spectrum" && typeof onWidthChange === "function", (el) =>
       el.on_size_change((size, cx) => {
         if (size && typeof size.width === "number" && size.width > 0) {
           onWidthChange(size.width, cx);
