@@ -685,3 +685,157 @@ print("PY_LONG_TAKE_OK")
   assert.doesNotMatch(mainSrc, /timeout:\s*190_000/, "stale 190s voice exec timeout must be replaced");
   assert.match(mainSrc, /timeout:\s*VOICE_EXEC_TIMEOUT_MS/);
 });
+
+test("TMH-53: zero-flicker stream carryover, orphan cleanup, native Herdr voice-replacements hot-reload, and Settings CRUD model", async () => {
+  // 1. Live stream carryover prevents 8-second Parakeet window drops
+  const bridgeMod = await import("./herdr-voice-bridge.mjs");
+  assert.equal(typeof bridgeMod.createVoiceStreamAccumulator, "function", "createVoiceStreamAccumulator must be exported");
+  const acc = bridgeMod.createVoiceStreamAccumulator();
+  const s1 = acc.push({
+    kind: "partial",
+    line: "0",
+    text: "Bueno, lo que vamos a hacer es lo siguiente. Vamos a agarrar y vamos a generar un módulo dentro de disclosure.",
+  });
+  assert.equal(s1.length, 110);
+
+  // Parakeet commits line 0 at an earlier pause -> MUST retain carryover suffix until line 1 arrives!
+  const s2 = acc.push({
+    kind: "final",
+    line: "0",
+    text: "Bueno, lo que vamos a hacer es lo siguiente.",
+  });
+  assert.ok(s2.includes("Bueno, lo que vamos a hacer es lo siguiente."), "committed prefix must stay intact");
+  assert.ok(
+    s2.includes("Vamos a agarrar y vamos a generar un módulo"),
+    `expected carryover suffix to prevent flicker drop, got: ${s2}`,
+  );
+
+  // Once line 1 partial arrives, carryover clears immediately and real line 1 takes over
+  const s3 = acc.push({
+    kind: "partial",
+    line: "1",
+    text: "Vamos a agarrar y vamos a generar un módulo dentro de Thiscloud Center para poder",
+  });
+  assert.equal(
+    s3,
+    "Bueno, lo que vamos a hacer es lo siguiente. Vamos a agarrar y vamos a generar un módulo dentro de Thiscloud Center para poder",
+  );
+
+  // 2. Orphan voice file sweep cleans stale result/stop/cancel files while preserving active & state files
+  assert.equal(typeof bridgeMod.cleanupStaleVoiceFiles, "function", "cleanupStaleVoiceFiles must be exported");
+  const tmpSweep = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-voice-sweep-"));
+  try {
+    const staleResult = path.join(tmpSweep, "herdr-voice-result-old1.json");
+    const staleStop = path.join(tmpSweep, "herdr-voice-stop-old1");
+    const freshResult = path.join(tmpSweep, "herdr-voice-result-cur1.json");
+    const stateFile = path.join(tmpSweep, "herdr-voice-state.json");
+    fs.writeFileSync(staleResult, "{}");
+    fs.writeFileSync(staleStop, "stop");
+    fs.writeFileSync(freshResult, "{}");
+    fs.writeFileSync(stateFile, "{}");
+    const oldTime = new Date(Date.now() - 20 * 60_000);
+    fs.utimesSync(staleResult, oldTime, oldTime);
+    fs.utimesSync(staleStop, oldTime, oldTime);
+
+    const removed = bridgeMod.cleanupStaleVoiceFiles(tmpSweep, {
+      maxAgeMs: 10 * 60_000,
+      keepPaths: [freshResult],
+    });
+    assert.equal(removed, 2);
+    assert.equal(fs.existsSync(staleResult), false);
+    assert.equal(fs.existsSync(staleStop), false);
+    assert.equal(fs.existsSync(freshResult), true);
+    assert.equal(fs.existsSync(stateFile), true);
+  } finally {
+    fs.rmSync(tmpSweep, { recursive: true, force: true });
+  }
+
+  // 3. Python native replacements: longest-phrase specificity + Herdr-native path + hot-reload on START
+  const pyCheck = `
+import os, sys, tempfile, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import bridge, postprocess
+
+# Specificity: longer multi-word phrase must win even when listed AFTER shorter rule
+rules = postprocess.load_rules("Disclose\\tThiscloud\\nDisclose Center\\tThiscloud Center\\nGeminai\\tGemini\\n")
+out = postprocess.polish("vamos a armar Disclose Center con Disclose y Geminai", rules)
+assert out == "vamos a armar Thiscloud Center con Thiscloud y Gemini", f"unexpected polish: {out!r}"
+
+with tempfile.TemporaryDirectory() as td:
+    herdr_home = Path(td) / "herdr-app"
+    data_dir = herdr_home / "data"
+    data_dir.mkdir(parents=True)
+    native_tsv = data_dir / "thiscloud-voice-replacements.tsv"
+    native_tsv.write_text("OpenI\\tOpenAI\\n", encoding="utf-8")
+
+    env = {"HOME": td, "HERDR_APP_HOME": str(herdr_home)}
+    paths = bridge.resolve_replacements_paths(env)
+    assert paths[0] == native_tsv, f"expected native path first, got {paths}"
+
+    class FakeStream:
+        def add_listener(self, fn): pass
+        def start(self): pass
+        def close(self): pass
+    class FakeEngine:
+        replacements = ()
+        def create_stream(self, update_interval=0.5): return FakeStream()
+
+    eng = FakeEngine()
+    bridge.configure(eng, env)
+    assert postprocess.polish("usando OpenI hoy", eng.replacements) == "usando OpenAI hoy"
+
+    # Mutate native TSV on disk and trigger Bridge START -> must hot-reload WITHOUT recreating engine!
+    time.sleep(0.02)
+    native_tsv.write_text("OpenI\\tOpenAI\\nHat GPT\\tChatGPT\\n", encoding="utf-8")
+    os.utime(native_tsv, (time.time() + 2, time.time() + 2))
+    b = bridge.Bridge(eng, lambda m: None, environ=env)
+    b.handle({"op": "START", "id": "hot-1"})
+    assert postprocess.polish("probando Hat GPT y OpenI", eng.replacements) == "probando ChatGPT y OpenAI"
+    b.discard()
+
+print("PY_NATIVE_REPLACEMENTS_OK")
+`;
+  const pyRes = spawnSync("python3", ["-c", pyCheck, VOICE_DIR], { encoding: "utf8", timeout: 10000 });
+  assert.equal(pyRes.status, 0, `python native replacements test failed:\n${pyRes.stdout}\n${pyRes.stderr}`);
+  assert.match(pyRes.stdout, /PY_NATIVE_REPLACEMENTS_OK/);
+
+  // 4. Settings UI voice-replacements-model CRUD + live preview + preset merge + view/main wiring
+  const vrMod = await import("../mods/thiscloud-gentle-panel/composer/voice-replacements-model.js");
+  assert.equal(vrMod.VOICE_REPLACEMENTS_FILENAME, "thiscloud-voice-replacements.tsv");
+  assert.equal(
+    vrMod.resolveVoiceReplacementsPath("/home/u/.config/herdr-app"),
+    "/home/u/.config/herdr-app/data/thiscloud-voice-replacements.tsv",
+  );
+
+  const parsed = vrMod.parseVoiceReplacementsTsv("# Comentario\nGeminai\tGemini\nDisclose Center\tThiscloud Center\n");
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed[0], { from: "Geminai", to: "Gemini" });
+
+  const upserted = vrMod.upsertVoiceReplacementRule(parsed, "hat gpt", "ChatGPT");
+  assert.equal(upserted.ok, true);
+  assert.equal(upserted.rules.length, 3);
+
+  const merged = vrMod.mergeSuggestedVoiceReplacements(upserted.rules);
+  assert.ok(merged.addedCount >= 35, `suggested dev/AI pack should add curated phonetic rules, got ${merged.addedCount}`);
+  assert.equal(
+    vrMod.applyVoiceReplacements(
+      "Usamos MSP con un pront de Antropic, Cloud Code, Bridget, work trick, ConfiUI, Prosmox, apí, guía local y dictado por vos",
+      merged.rules,
+    ),
+    "Usamos MCP con un prompt de Anthropic, Claude Code, Bridge, worktree, ComfyUI, Proxmox, API, IA local y dictado por voz",
+  );
+  // Zero false positives on real Spanish / HTTP words
+  assert.equal(
+    vrMod.applyVoiceReplacements("El header HTTP lo hago por vos con todo en la guía", merged.rules),
+    "El header HTTP lo hago por vos con todo en la guía",
+  );
+
+  const serialized = vrMod.serializeVoiceReplacementsTsv(upserted.rules);
+  assert.match(serialized, /Geminai\tGemini/);
+  assert.match(serialized, /hat gpt\tChatGPT/);
+
+  const removed = vrMod.removeVoiceReplacementRule(upserted.rules, "Geminai");
+  assert.equal(removed.length, 2);
+
+});

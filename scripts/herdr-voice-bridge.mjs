@@ -28,6 +28,7 @@ function parseArgs(argv) {
     resultFile: null,
     agentDir: resolveDefaultAgentDir(),
     pluginDir: null,
+    replacementsFile: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -37,6 +38,7 @@ function parseArgs(argv) {
     else if (arg === "--result") opts.resultFile = argv[++i];
     else if (arg === "--agent-dir") opts.agentDir = argv[++i];
     else if (arg === "--plugin-dir") opts.pluginDir = argv[++i];
+    else if (arg === "--replacements") opts.replacementsFile = argv[++i];
   }
   return opts;
 }
@@ -88,6 +90,107 @@ export function accumulateVoiceStreamLines(linesMap, msg) {
   const clean = msg.text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
   linesMap.set(key, clean);
   return [...linesMap.values()].filter(Boolean).join(" ").trim();
+}
+
+function normalizeCarryoverCompare(str) {
+  return String(str ?? "")
+    .toLowerCase()
+    .replace(/[.,;:!?¿¡"“”'’()\-–—]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Extracts the trailing portion of `prevPartial` that was deferred to the next
+ * utterance when Parakeet/Whisper commits an earlier forced pause boundary.
+ */
+function extractCarryoverSuffix(prevPartial, committedFinal) {
+  if (!prevPartial || !committedFinal) return "";
+  if (prevPartial.length <= committedFinal.length + 10) return "";
+  const normPrev = normalizeCarryoverCompare(prevPartial);
+  const normFinal = normalizeCarryoverCompare(committedFinal);
+  if (!normFinal || !normPrev.startsWith(normFinal)) return "";
+  const finalWords = normFinal.split(" ").filter(Boolean);
+  const prevTokens = prevPartial.trim().split(/\s+/);
+  if (finalWords.length === 0 || prevTokens.length <= finalWords.length) return "";
+  const suffix = prevTokens.slice(finalWords.length).join(" ").replace(/^[.,;:!?¿¡\s]+/, "").trim();
+  return suffix;
+}
+
+/**
+ * Stateful live stream accumulator that eliminates visual flicker/backtracking
+ * when Parakeet commits a forced 8s boundary before emitting the next line's first partial.
+ */
+export function createVoiceStreamAccumulator() {
+  const lines = new Map();
+  const lastPartialByLine = new Map();
+  let carryover = null; // { afterKey: string, text: string }
+
+  return {
+    push(msg) {
+      if (!msg || typeof msg !== "object") return null;
+      if (msg.kind !== "partial" && msg.kind !== "final") return null;
+      if (typeof msg.text !== "string") return null;
+      const key = msg.line !== undefined && msg.line !== null ? String(msg.line) : String(lines.size);
+      const clean = msg.text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
+
+      if (carryover && key !== carryover.afterKey) {
+        carryover = null;
+      }
+
+      if (msg.kind === "partial") {
+        lastPartialByLine.set(key, clean);
+        lines.set(key, clean);
+      } else {
+        const prevPartial = lastPartialByLine.get(key) || "";
+        const suffix = extractCarryoverSuffix(prevPartial, clean);
+        lines.set(key, clean);
+        lastPartialByLine.delete(key);
+        carryover = suffix ? { afterKey: key, text: suffix } : null;
+      }
+
+      const parts = [...lines.values()].filter(Boolean);
+      if (carryover?.text) parts.push(carryover.text);
+      return parts.join(" ").trim();
+    },
+    clearCarryover() {
+      carryover = null;
+      return [...lines.values()].filter(Boolean).join(" ").trim();
+    },
+  };
+}
+
+const STALE_VOICE_FILE_RE = /^herdr-voice-(?:result|stop|cancel)-/;
+
+/**
+ * Sweeps orphaned `herdr-voice-{result,stop,cancel}-*` files older than `maxAgeMs`
+ * while never touching `herdr-voice-state.json` or files belonging to the current take.
+ */
+export function cleanupStaleVoiceFiles(dirPath, { maxAgeMs = 10 * 60_000, keepPaths = [], nowMs = Date.now() } = {}) {
+  if (!dirPath || typeof dirPath !== "string") return 0;
+  const keepSet = new Set(keepPaths.filter(Boolean).map((p) => path.resolve(p)));
+  let removed = 0;
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch {
+    return 0;
+  }
+  for (const name of entries) {
+    if (!STALE_VOICE_FILE_RE.test(name)) continue;
+    const full = path.resolve(path.join(dirPath, name));
+    if (keepSet.has(full)) continue;
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && nowMs - st.mtimeMs >= maxAgeMs) {
+        fs.unlinkSync(full);
+        removed += 1;
+      }
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+  return removed;
 }
 
 export function resolveVoiceBridgeTranscript({ finalText = "", lastSpokenPreview = "", cancelled = false } = {}) {
@@ -324,6 +427,11 @@ async function main() {
     ? path.join(path.dirname(opts.stateFile), "herdr-voice-active.json")
     : null;
   await cancelOrphanHerdrVoiceBridge(activeFile);
+  if (opts.stateFile) {
+    cleanupStaleVoiceFiles(path.dirname(opts.stateFile), {
+      keepPaths: [opts.resultFile, opts.stopFile, opts.cancelFile],
+    });
+  }
   if (activeFile) {
     writeJsonAtomic(
       activeFile,
@@ -332,12 +440,22 @@ async function main() {
     );
   }
 
+  // Wire native Thiscloud Mod Herdr replacements dictionary so bridge.py & voice_server.py
+  // stay 100% independent of ~/.gentle-shell/ and hot-reload on every START.
+  const nativeReplacements =
+    opts.replacementsFile
+    || process.env.THISCLOUD_VOICE_REPLACEMENTS
+    || path.join(path.dirname(pluginDir), "thiscloud-voice-replacements.tsv");
+  if (nativeReplacements) {
+    process.env.THISCLOUD_VOICE_REPLACEMENTS = nativeReplacements;
+  }
+
   const { candidates } = enginePolicy();
   let settled = false;
   let finalText = "";
   let lastSpokenPreview = "";
   let currentSpokenText = "";
-  const spokenLines = new Map();
+  const streamAcc = createVoiceStreamAccumulator();
   let finalError = null;
   let currentState = "starting";
   let currentLevel = 0;
@@ -364,7 +482,7 @@ async function main() {
     candidates,
     bridge: path.join(pluginDir, "bridge.py"),
     event: (m) => {
-      const streamed = accumulateVoiceStreamLines(spokenLines, m);
+      const streamed = streamAcc.push(m);
       if (typeof streamed === "string" && streamed !== currentSpokenText) {
         currentSpokenText = streamed;
         if (streamed) lastSpokenPreview = streamed;
