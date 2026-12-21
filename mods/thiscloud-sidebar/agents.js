@@ -157,12 +157,22 @@ export class AgentList {
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) {
       this.changed = {};
     }
+    this._timers = [];
     if (checking()) return;
     if (persist) {
-      cx.timer.every(30000, (c) => {
-        if (window()?.visible && agents().length) c.notify();
-      });
+      this._timers.push(
+        cx.timer.every(30000, (c) => {
+          if (window()?.visible && agents().length) c.notify();
+        }),
+      );
     }
+  }
+
+  close() {
+    for (const timer of this._timers ?? []) {
+      timer?.cancel?.();
+    }
+    this._timers = [];
   }
 
   openAgentMenu(agent, displayTitle) {

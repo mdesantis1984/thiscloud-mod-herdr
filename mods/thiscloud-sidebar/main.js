@@ -81,6 +81,11 @@ export default class ThiscloudSidebar extends View {
     }
   }
 
+  close() {
+    this.spaces?.close?.();
+    this.agents?.close?.();
+  }
+
   clearSearch(cx) {
     if (!this.searchQuery && !this.searchInput?.value()) return;
     this.searchQuery = "";

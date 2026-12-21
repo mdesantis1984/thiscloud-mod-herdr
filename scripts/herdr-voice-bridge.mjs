@@ -8,6 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+export const MAX_VOICE_TAKE_MS = 900_000; // 15 minutes per dictation take
+export const VOICE_FINALIZE_GRACE_MS = 20_000; // 20 seconds grace to flush final transcript on cap
+export const VOICE_LEVEL_PUBLISH_MS = 75; // ~13 Hz waveform publish cadence aligned with Herdr poll
+
 function resolveDefaultAgentDir() {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
   const gentleDir = path.join(os.homedir(), ".gentle-shell", "agent");
@@ -25,6 +29,7 @@ function parseArgs(argv) {
     resultFile: null,
     agentDir: resolveDefaultAgentDir(),
     pluginDir: null,
+    replacementsFile: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -34,6 +39,7 @@ function parseArgs(argv) {
     else if (arg === "--result") opts.resultFile = argv[++i];
     else if (arg === "--agent-dir") opts.agentDir = argv[++i];
     else if (arg === "--plugin-dir") opts.pluginDir = argv[++i];
+    else if (arg === "--replacements") opts.replacementsFile = argv[++i];
   }
   return opts;
 }
@@ -85,6 +91,112 @@ export function accumulateVoiceStreamLines(linesMap, msg) {
   const clean = msg.text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
   linesMap.set(key, clean);
   return [...linesMap.values()].filter(Boolean).join(" ").trim();
+}
+
+function normalizeCarryoverCompare(str) {
+  return String(str ?? "")
+    .toLowerCase()
+    .replace(/[.,;:!?¿¡"“”'’()\-–—]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Extracts the trailing portion of `prevPartial` that was deferred to the next
+ * utterance when Parakeet/Whisper commits an earlier forced pause boundary.
+ */
+function extractCarryoverSuffix(prevPartial, committedFinal) {
+  if (!prevPartial || !committedFinal) return "";
+  if (prevPartial.length <= committedFinal.length + 10) return "";
+  const normPrev = normalizeCarryoverCompare(prevPartial);
+  const normFinal = normalizeCarryoverCompare(committedFinal);
+  if (!normFinal || !normPrev.startsWith(normFinal)) return "";
+  const finalWords = normFinal.split(" ").filter(Boolean);
+  const prevTokens = prevPartial.trim().split(/\s+/);
+  if (finalWords.length === 0 || prevTokens.length <= finalWords.length) return "";
+  const suffix = prevTokens.slice(finalWords.length).join(" ").replace(/^[.,;:!?¿¡\s]+/, "").trim();
+  return suffix;
+}
+
+/**
+ * Stateful live stream accumulator that eliminates visual flicker/backtracking
+ * when Parakeet commits a forced 8s boundary before emitting the next line's first partial.
+ */
+export function createVoiceStreamAccumulator() {
+  const lines = new Map();
+  const lastPartialByLine = new Map();
+  let carryover = null; // { afterKey: string, text: string }
+
+  return {
+    push(msg) {
+      if (!msg || typeof msg !== "object") return null;
+      if (msg.kind !== "partial" && msg.kind !== "final") return null;
+      if (typeof msg.text !== "string") return null;
+      const key = msg.line !== undefined && msg.line !== null ? String(msg.line) : String(lines.size);
+      const clean = msg.text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
+
+      if (carryover && key !== carryover.afterKey) {
+        carryover = null;
+      }
+
+      if (msg.kind === "partial") {
+        lastPartialByLine.set(key, clean);
+        lines.set(key, clean);
+      } else {
+        const prevPartial = lastPartialByLine.get(key) || "";
+        const suffix = extractCarryoverSuffix(prevPartial, clean);
+        lines.set(key, clean);
+        lastPartialByLine.delete(key);
+        carryover = suffix ? { afterKey: key, text: suffix } : null;
+      }
+
+      const parts = [...lines.values()].filter(Boolean);
+      if (carryover?.text) parts.push(carryover.text);
+      return parts.join(" ").trim();
+    },
+    clearCarryover() {
+      carryover = null;
+      return [...lines.values()].filter(Boolean).join(" ").trim();
+    },
+    clear() {
+      lines.clear();
+      lastPartialByLine.clear();
+      carryover = null;
+    },
+  };
+}
+
+const STALE_VOICE_FILE_RE = /^herdr-voice-(?:result|stop|cancel)-/;
+
+/**
+ * Sweeps orphaned `herdr-voice-{result,stop,cancel}-*` files older than `maxAgeMs`
+ * while never touching `herdr-voice-state.json` or files belonging to the current take.
+ */
+export function cleanupStaleVoiceFiles(dirPath, { maxAgeMs = 10 * 60_000, keepPaths = [], nowMs = Date.now() } = {}) {
+  if (!dirPath || typeof dirPath !== "string") return 0;
+  const keepSet = new Set(keepPaths.filter(Boolean).map((p) => path.resolve(p)));
+  let removed = 0;
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch {
+    return 0;
+  }
+  for (const name of entries) {
+    if (!STALE_VOICE_FILE_RE.test(name)) continue;
+    const full = path.resolve(path.join(dirPath, name));
+    if (keepSet.has(full)) continue;
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && nowMs - st.mtimeMs >= maxAgeMs) {
+        fs.unlinkSync(full);
+        removed += 1;
+      }
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+  return removed;
 }
 
 export function resolveVoiceBridgeTranscript({ finalText = "", lastSpokenPreview = "", cancelled = false } = {}) {
@@ -231,6 +343,46 @@ export function recordVoiceStartTelemetry({
   }
 }
 
+export function recordVoiceTakeTelemetry({
+  appendRecord,
+  stateDir,
+  engine,
+  ok,
+  cancelled = false,
+  durationMs = 0,
+  chars = 0,
+  exitCode = ok ? 0 : 1,
+  error = null,
+  env = process.env,
+  homeDir = os.homedir(),
+  nowIso = new Date().toISOString(),
+} = {}) {
+  if (typeof appendRecord !== "function" || typeof stateDir !== "function") return false;
+  try {
+    const dir = stateDir(env, homeDir);
+    if (!dir) return false;
+    const dur = Number.isFinite(Number(durationMs)) ? Math.max(0, Math.round(Number(durationMs))) : 0;
+    const len = Number.isFinite(Number(chars)) ? Math.max(0, Math.round(Number(chars))) : 0;
+    const code = Number.isFinite(Number(exitCode)) ? Math.round(Number(exitCode)) : (ok ? 0 : 1);
+    const cleanErr = typeof error === "string" && error.trim()
+      ? error.replace(/[\r\n]+/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "").trim().slice(0, 240)
+      : null;
+    appendRecord(path.join(dir, "takes.jsonl"), {
+      ts: nowIso,
+      engine: typeof engine === "string" && engine.trim() ? engine.trim() : "Voice",
+      ok: Boolean(ok),
+      cancelled: Boolean(cancelled),
+      duration_ms: dur,
+      chars: len,
+      exit_code: code,
+      error: cleanErr,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeJsonAtomic(filePath, payload, mode = 0o600) {
   if (!filePath) return;
   try {
@@ -321,6 +473,11 @@ async function main() {
     ? path.join(path.dirname(opts.stateFile), "herdr-voice-active.json")
     : null;
   await cancelOrphanHerdrVoiceBridge(activeFile);
+  if (opts.stateFile) {
+    cleanupStaleVoiceFiles(path.dirname(opts.stateFile), {
+      keepPaths: [opts.resultFile, opts.stopFile, opts.cancelFile],
+    });
+  }
   if (activeFile) {
     writeJsonAtomic(
       activeFile,
@@ -329,12 +486,23 @@ async function main() {
     );
   }
 
+  // Wire native Thiscloud Mod Herdr replacements dictionary so bridge.py & voice_server.py
+  // stay 100% independent of ~/.gentle-shell/ and hot-reload on every START.
+  const nativeReplacements =
+    opts.replacementsFile
+    || process.env.THISCLOUD_VOICE_REPLACEMENTS
+    || path.join(path.dirname(pluginDir), "thiscloud-voice-replacements.tsv");
+  if (nativeReplacements) {
+    process.env.THISCLOUD_VOICE_REPLACEMENTS = nativeReplacements;
+  }
+
   const { candidates } = enginePolicy();
+  const takeStartedAt = Date.now();
   let settled = false;
   let finalText = "";
   let lastSpokenPreview = "";
   let currentSpokenText = "";
-  const spokenLines = new Map();
+  const streamAcc = createVoiceStreamAccumulator();
   let finalError = null;
   let currentState = "starting";
   let currentLevel = 0;
@@ -361,7 +529,7 @@ async function main() {
     candidates,
     bridge: path.join(pluginDir, "bridge.py"),
     event: (m) => {
-      const streamed = accumulateVoiceStreamLines(spokenLines, m);
+      const streamed = streamAcc.push(m);
       if (typeof streamed === "string" && streamed !== currentSpokenText) {
         currentSpokenText = streamed;
         if (streamed) lastSpokenPreview = streamed;
@@ -389,9 +557,21 @@ async function main() {
       cancelled: cancelSent || !ok,
     });
     currentSpokenText = "";
-    spokenLines.clear();
+    streamAcc.clear();
     finalError = error;
+    const exitCode = ok ? 0 : 1;
     const out = { ok, text: finalText, engine: voice.label, error: finalError };
+    recordVoiceTakeTelemetry({
+      appendRecord,
+      stateDir,
+      engine: voice?.label ?? "Voice",
+      ok,
+      cancelled: cancelSent,
+      durationMs: Date.now() - takeStartedAt,
+      chars: finalText.length,
+      exitCode,
+      error: finalError,
+    });
     writeState(opts.stateFile, {
       state: "idle",
       level: 0,
@@ -417,8 +597,31 @@ async function main() {
         // Ignore cleanup errors.
       }
     }
-    exitAfterStdout(out, ok ? 0 : 1);
+    exitAfterStdout(out, exitCode);
   };
+
+  const handleFatal = (err) => {
+    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? "Error inesperado de voz");
+    if (!settled) {
+      void finish(false, "", msg);
+    } else {
+      recordVoiceTakeTelemetry({
+        appendRecord,
+        stateDir,
+        engine: voice?.label ?? "Voice",
+        ok: false,
+        cancelled: cancelSent,
+        durationMs: Date.now() - takeStartedAt,
+        chars: finalText.length,
+        exitCode: 1,
+        error: msg,
+      });
+      process.stderr.write(`${msg}\n`);
+      process.exit(1);
+    }
+  };
+  process.once("uncaughtException", handleFatal);
+  process.once("unhandledRejection", handleFatal);
 
   const invalidRoots = () => candidates.some((name) => !path.isAbsolute(engineRuntime(name).root));
 
@@ -452,7 +655,7 @@ async function main() {
       currentLevel = normalized.level;
       currentBands = normalized.bands;
       const now = Date.now();
-      if (now - lastLevelPublishAt >= 45) {
+      if (now - lastLevelPublishAt >= VOICE_LEVEL_PUBLISH_MS) {
         lastLevelPublishAt = now;
         publish();
       }
@@ -500,10 +703,28 @@ async function main() {
     }
   }, 80);
 
-  // Safety cap: max 3 minutes per dictation take
+  // Soft cap (15 min): finalize gracefully via controller.toggle() so the full transcript is preserved
   setTimeout(() => {
-    if (!settled) void finish(false, "", "Tiempo máximo de dictado excedido");
-  }, 180_000).unref();
+    if (settled || stopSent || cancelSent) return;
+    stopSent = true;
+    currentPreview = "Límite de 15 min alcanzado · Finalizando…";
+    publish();
+    void controller.toggle().catch((err) => {
+      const salvaged = resolveVoiceBridgeTranscript({ finalText, lastSpokenPreview, cancelled: false });
+      void finish(Boolean(salvaged), salvaged, salvaged ? null : String(err?.message ?? err));
+    });
+  }, MAX_VOICE_TAKE_MS).unref();
+
+  // Hard fallback safety cap after finalize grace: salvage spoken transcript instead of losing text
+  setTimeout(() => {
+    if (settled) return;
+    const salvaged = resolveVoiceBridgeTranscript({ finalText, lastSpokenPreview, cancelled: false });
+    void finish(
+      Boolean(salvaged),
+      salvaged,
+      salvaged ? null : "Tiempo máximo de dictado excedido (15 min)",
+    );
+  }, MAX_VOICE_TAKE_MS + VOICE_FINALIZE_GRACE_MS).unref();
 
   try {
     await controller.toggle();

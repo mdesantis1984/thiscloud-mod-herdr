@@ -12,6 +12,9 @@ function canonicalLineId(value) {
 
 export const MAX_PCM_BUFFER_BYTES = 16000 * 2 * 60; // 60 s of 16 kHz 16-bit mono PCM (~1.92 MB raw)
 const MAX_PCM_BUFFER_B64 = Math.ceil((MAX_PCM_BUFFER_BYTES * 4) / 3);
+export const MAX_TAKE_DURATION_MS = 900_000; // 15 minutes per dictation take
+export const MAX_TRANSCRIPT_LINES = 2048;
+export const MAX_TRANSCRIPT_CHARS = 131072;
 
 export class Controller {
   state = 'idle';
@@ -102,7 +105,7 @@ export class Controller {
           if (this.take === take && (this.state === 'starting' || this.state === 'recording')) this.io.level?.(level);
         });
         const micWait = Math.round(performance.now() - began) / 1000;
-        take.timer = setTimeout(() => this.toggle(), 300000);
+        take.timer = setTimeout(() => this.toggle(), MAX_TAKE_DURATION_MS);
         await start;
         if (this.take !== take) return;
         take.ready = true;
@@ -146,7 +149,7 @@ export class Controller {
     const clean = m.text.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').trim();
     take.lines.set(lineId, { text: clean, final: m.kind === 'final' });
     const text = [...take.lines.values()].map(l => l.text).join(' ');
-    if (take.lines.size > 512 || text.length > 32768) return this.fail('Dictado excede el límite de texto.');
+    if (take.lines.size > MAX_TRANSCRIPT_LINES || text.length > MAX_TRANSCRIPT_CHARS) return this.fail('Dictado excede el límite de texto.');
     this.io.preview(text.slice(-600));
   }
 

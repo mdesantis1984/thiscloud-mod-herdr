@@ -150,12 +150,21 @@ export default class ThiscloudTabs extends View {
       return;
     }
     this.pressed = null;
+    this.measuring = null;
+    this.pendingTimer = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
     this.lastPanelStateSig = null;
+  }
+
+  close() {
+    this.measuring?.cancel?.();
+    this.measuring = null;
+    this.pendingTimer?.cancel?.();
+    this.pendingTimer = null;
   }
 
   measure(cx) {
@@ -191,7 +200,9 @@ export default class ThiscloudTabs extends View {
   showPanel(value, cx) {
     const pending = { want: value };
     this.pending = pending;
-    cx.timer.after(1000, cx => {
+    this.pendingTimer?.cancel?.();
+    this.pendingTimer = cx.timer.after(1000, cx => {
+      this.pendingTimer = null;
       if (this.pending !== pending) return;
       this.pending = null;
       cx.notify();

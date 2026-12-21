@@ -953,6 +953,48 @@ function isToolSearchTool(tool) {
   return tool?.name === "tool_search" && Boolean(tool?.reachesTools);
 }
 
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+/**
+ * Sweeps stale dead-PID snapshots from `<agentDir>/desktop/thiscloud-mcp` so
+ * Herdr's QuickJS runtime never accumulates megabytes of dead MCP tool schemas.
+ */
+export function pruneDeadMcpStateFiles(stateDir, { currentSessionId = null, isPidAlive = defaultIsPidAlive } = {}) {
+  if (!stateDir || typeof stateDir !== "string") return 0;
+  let entries;
+  try {
+    entries = fs.readdirSync(stateDir);
+  } catch {
+    return 0;
+  }
+  const currentFile = currentSessionId ? `${desktopSessionSlug(currentSessionId)}.json` : null;
+  let removed = 0;
+  for (const name of entries) {
+    if (!name.endsWith(".json") || (currentFile && name === currentFile)) continue;
+    const fullPath = path.join(stateDir, name);
+    try {
+      const raw = fs.readFileSync(fullPath, "utf8");
+      const parsed = JSON.parse(raw);
+      const pid = Number(parsed?.pid);
+      if (Number.isInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+        fs.rmSync(fullPath, { force: true });
+        removed += 1;
+      }
+    } catch {
+      // Leave unreadable or concurrently-written files untouched.
+    }
+  }
+  return removed;
+}
+
 /**
  * Core factory wiring Pi's official `createMcpExtension` with per-session overrides,
  * machine-wide catalog discovery, sanitized live state snapshots, and inbox actions.
@@ -1922,6 +1964,7 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
     }
 
     if (activeSessionId) {
+      pruneDeadMcpStateFiles(stateDir, { currentSessionId: activeSessionId });
       startInboxWatch(activeSessionId);
       writeStateSnapshotNow();
     }
@@ -1953,6 +1996,14 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
 
   pi.on("session_shutdown", () => {
     stopInboxWatch();
+    const closingSlug = desktopSessionSlug(activeSessionId);
+    if (closingSlug) {
+      try {
+        fs.rmSync(path.join(stateDir, `${closingSlug}.json`), { force: true });
+      } catch {
+        // Ignore cleanup errors on shutdown.
+      }
+    }
     activeSessionId = null;
     activeSessionCtx = null;
     startupSettled = false;
