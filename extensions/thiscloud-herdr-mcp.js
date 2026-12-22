@@ -11,7 +11,6 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 export const THISCLOUD_MCP_STATE_SCHEMA = "thiscloud.mcp-state/v1";
 export const THISCLOUD_MCP_ACTION_SCHEMA = "thiscloud.mcp-action/v1";
@@ -2118,14 +2117,14 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
   };
 }
 
-async function loadClearConfigValueCache() {
+function loadClearConfigValueCache() {
   try {
     const req = createRequire(import.meta.url);
     const piEntry = fs.realpathSync(req.resolve("@earendil-works/pi-coding-agent"));
     const piDistDir = path.dirname(piEntry);
     const candidate = path.resolve(piDistDir, "core", "resolve-config-value.js");
     if (!candidate.startsWith(`${piDistDir}${path.sep}`) || !fs.existsSync(candidate)) return null;
-    const mod = await import(pathToFileURL(candidate).href);
+    const mod = req(candidate);
     return typeof mod?.clearConfigValueCache === "function" ? mod.clearConfigValueCache : null;
   } catch {
     return null;

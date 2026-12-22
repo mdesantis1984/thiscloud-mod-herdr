@@ -379,7 +379,8 @@ test("transcribe runner supports pause, resume, cancel and output reading on rea
     const agentDir = path.join(tmp, "agent");
     const sessionId = "sess-tr-1";
     const jobId = "tr_test_1";
-    const paths = buildTranscribeJobPaths(agentDir, sessionId, jobId, "/tmp/demo.mp3");
+    const sourceMediaPath = path.join(tmp, "demo.mp3");
+    const paths = buildTranscribeJobPaths(agentDir, sessionId, jobId, sourceMediaPath);
     fs.mkdirSync(paths.jobsDir, { recursive: true });
     fs.writeFileSync(paths.outputPath, "# Transcripción\n\nHola mundo\n", "utf8");
 
@@ -393,7 +394,7 @@ test("transcribe runner supports pause, resume, cancel and output reading on rea
         label: "Audio (demo.mp3)",
         fileName: "demo.mp3",
         mediaKind: "audio",
-        sourcePath: "/tmp/demo.mp3",
+        sourcePath: sourceMediaPath,
         outputPath: paths.outputPath,
         status: "transcribing",
         model: "large-v3",
@@ -507,7 +508,7 @@ test("feed.js, actions.js, jobs-model.js and rail-model.js unify adapters, capab
       percent: 65,
       etaSec: 20,
       startedAt: new Date(nowMs - 30_000).toISOString(),
-      outputPath: "/tmp/tr_1.transcript.md",
+      outputPath: "/fixtures/tr_1.transcript.md",
       pid: 9999,
     },
   ];
