@@ -117,7 +117,14 @@ export function resolveRailSectionClick(currentSection, drawerOpen, clickedSecti
  * Computes compact indicator badges for the right Activity Rail from live
  * `desktop-feed/v1` snapshot and `thiscloud.bridge-feed/v1` companion payloads.
  */
-export function buildRailBadges(snapshot, companion = null, fallbackMcp = [], mcpState = null) {
+export function buildRailBadges(
+  snapshot,
+  companion = null,
+  fallbackMcp = [],
+  mcpState = null,
+  jobsState = null,
+  transcribeJobs = [],
+) {
   const changesCount = Array.isArray(snapshot?.changes?.files) ? snapshot.changes.files.length : 0;
 
   // Forward-compatible active todo count: prefer `todo.progress.open` emitted by gentle-pi
@@ -165,6 +172,36 @@ export function buildRailBadges(snapshot, companion = null, fallbackMcp = [], mc
   const compActive = compActiveCount > 0 || isActiveAgentState(companion?.state);
   const runningAgentsTotal = Math.max(gentleActiveCount, gentleRunningItems) + compRunningSubs + (compActive && compRunningSubs === 0 ? Math.max(1, compActiveCount) : 0);
 
+  // Active background jobs (`desktop-feed/v1`, enriched `thiscloud.jobs-state/v1`, and active `transcribe` jobs).
+  const activeJobIds = new Set();
+  if (Array.isArray(snapshot?.jobs?.running)) {
+    for (const j of snapshot.jobs.running) {
+      if (j && typeof j.id === "string" && j.id.trim()) activeJobIds.add(`gentle-pi:${j.id.trim()}`);
+    }
+  }
+  if (Array.isArray(jobsState?.jobs)) {
+    for (const j of jobsState.jobs) {
+      if (!j || typeof j.id !== "string" || !j.id.trim()) continue;
+      const st = String(j.status || "").toLowerCase();
+      const key = `${j.source || "gentle-pi"}:${j.id.trim()}`;
+      if (j.paused || st === "running" || st === "paused" || st === "starting" || st === "transcribing") {
+        activeJobIds.add(key);
+      } else {
+        activeJobIds.delete(key);
+      }
+    }
+  }
+  if (Array.isArray(transcribeJobs)) {
+    for (const tj of transcribeJobs) {
+      if (!tj || typeof tj.jobId !== "string" || !tj.jobId.trim()) continue;
+      const st = String(tj.status || "").toLowerCase();
+      if (st !== "done" && st !== "error" && st !== "stopped") {
+        activeJobIds.add(`transcribe:${tj.jobId.trim()}`);
+      }
+    }
+  }
+  const activeAgentsAndJobsTotal = runningAgentsTotal + activeJobIds.size;
+
   const liveMcp = Array.isArray(mcpState?.servers) ? mcpState.servers : [];
   const compMcp = Array.isArray(companion?.mcpServers) ? companion.mcpServers : [];
   const sourceMcp = liveMcp.length > 0 ? liveMcp : (compMcp.length > 0 ? compMcp : (Array.isArray(fallbackMcp) ? fallbackMcp : []));
@@ -175,7 +212,7 @@ export function buildRailBadges(snapshot, companion = null, fallbackMcp = [], mc
   return {
     changes: changesCount > 0 ? { count: changesCount, tone: "warning" } : null,
     todos: activeTodosCount > 0 ? { count: activeTodosCount, tone: "accent" } : null,
-    agents: runningAgentsTotal > 0 ? { count: runningAgentsTotal, tone: "done" } : null,
+    agents: activeAgentsAndJobsTotal > 0 ? { count: activeAgentsAndJobsTotal, tone: "done" } : null,
     mcp: activeMcpCount > 0 ? { count: activeMcpCount, tone: hasMcpProblem ? "warning" : "done" } : null,
   };
 }

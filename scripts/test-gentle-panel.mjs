@@ -1897,3 +1897,160 @@ test("TMH-47 S10: MCP Esta sesión | Global scope mode, action whitelist, snapsh
   );
   assert.match(mainSrc, /set_global_enabled/);
 });
+
+test("TMH-61: Integrations card exposes homogeneous log-in icon action for ANY blocked/unauthenticated CLI bridge", () => {
+  // 1. claude-account extension in blocked state gets homogeneous bridge-login quickAction
+  const claudeBlockedModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-work", cwd: "/work/repo" } },
+    null,
+    [{ key: "claude-account", text: "✗ CLAUDE BLOCKED · WORK" }],
+  );
+  const claudeBlocked = claudeBlockedModel.items.find((i) => i.id === "ext:claude-account");
+  assert.ok(claudeBlocked);
+  assert.equal(claudeBlocked.tone, "blocked");
+  assert.deepEqual(claudeBlocked.quickAction, {
+    id: "bridge-login",
+    label: "Iniciar sesión",
+    providerId: "claude-bridge",
+    providerName: "Claude Code CLI",
+    authType: "cli_bridge",
+  });
+
+  // 2. claude-account in healthy state hides quickAction
+  const claudeHealthyModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-work" } },
+    null,
+    [{ key: "claude-account", text: "● WORK · dev@company.com" }],
+  );
+  const claudeHealthy = claudeHealthyModel.items.find((i) => i.id === "ext:claude-account");
+  assert.ok(claudeHealthy);
+  assert.equal(claudeHealthy.tone, "done");
+  assert.equal(claudeHealthy.quickAction ?? null, null);
+
+  // 3. Probed unauthenticated CLI bridge (even without claude-account-guard extension) surfaces quickAction and deduplicates
+  const probedModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-vanilla" } },
+    null,
+    [],
+    [
+      {
+        id: "claude-bridge",
+        name: "Claude Code CLI",
+        kind: "cli_bridge",
+        configured: false,
+        missingBinary: false,
+        statusDetail: "Requiere inicio de sesión (claude auth login)",
+        cliBridge: { canLogin: true, canLogout: false, loginCommand: "claude auth login" },
+      },
+      {
+        id: "opencode",
+        name: "OpenCode CLI",
+        kind: "cli_bridge",
+        configured: false,
+        missingBinary: false,
+        optionalAuth: true,
+        statusDetail: "Modelos gratuitos activos",
+        cliBridge: { canLogin: true, canLogout: false, loginCommand: "opencode auth login" },
+      },
+    ],
+  );
+  const claudeProbed = probedModel.items.find((i) => i.id === "claude-bridge");
+  assert.ok(claudeProbed, "unauthenticated probed claude-bridge should appear in Integrations");
+  assert.equal(claudeProbed.quickAction?.providerId, "claude-bridge");
+  assert.equal(claudeProbed.quickAction?.authType, "cli_bridge");
+  // OpenCode with optionalAuth must not create a false warning row in Integrations
+  assert.equal(probedModel.items.some((i) => i.id === "opencode"), false);
+
+  // Deduplication: when ext:claude-account already exists, probed claude-bridge must NOT duplicate it
+  const dedupedModel = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-work" } },
+    null,
+    [{ key: "claude-account", text: "✗ CLAUDE BLOCKED · WORK" }],
+    [
+      {
+        id: "claude-bridge",
+        name: "Claude Code CLI",
+        kind: "cli_bridge",
+        configured: false,
+        missingBinary: false,
+        cliBridge: { canLogin: true, canLogout: false },
+      },
+    ],
+  );
+  assert.equal(
+    dedupedModel.items.filter((i) => i.id === "ext:claude-account" || i.id === "claude-bridge").length,
+    1,
+    "must not duplicate claude bridge when extension status is already present",
+  );
+
+  // 4. Generic companion degraded/blocked bridge (e.g. opencode or codex) also gets quickAction
+  const companionBlocked = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-oc" } },
+    {
+      integrations: [
+        {
+          id: "codex-account",
+          kind: "account",
+          label: "Codex CLI",
+          state: "blocked",
+          detail: "Not logged in",
+        },
+      ],
+    },
+  );
+  const codexRow = companionBlocked.items.find((i) => i.id === "codex-account");
+  assert.ok(codexRow);
+  assert.equal(codexRow.tone, "blocked");
+  assert.equal(codexRow.quickAction?.providerId, "codex");
+  assert.equal(codexRow.quickAction?.authType, "cli_bridge");
+
+  // 5. integrations-view renders compact log-in.svg icon button and main.js dispatches ANY cli_bridge quickAction
+  const viewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/integrations-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /mods\/thiscloud-gentle-panel\/icons\/log-in\.svg/);
+  assert.match(viewSrc, /item\.tone\s*===\s*["']blocked["']\s*\?\s*blockedColor/);
+
+  const panelMainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const qaStart = panelMainSrc.indexOf("  handleIntegrationQuickAction(");
+  const qaEnd = panelMainSrc.indexOf("  resolveProvidersHelperPath(", qaStart);
+  assert.ok(qaStart > 0 && qaEnd > qaStart);
+  const qaBody = panelMainSrc.slice(qaStart, qaEnd);
+  assert.doesNotMatch(qaBody, /action\.id\s*!==\s*["']agy-login["']/, "must not hardcode agy-login only");
+  assert.match(qaBody, /cli_bridge/);
+});
+
+test("TMH-63: MCP UI exposes inline quick reconnect/login icons, reauth action, generous reconnect timeout, and immediate post-action state refresh", async () => {
+  const actionsMod = await import("../mods/thiscloud-gentle-panel/actions.js");
+  assert.equal(typeof actionsMod.resolveMcpActionTimeoutMs, "function");
+  assert.ok(actionsMod.resolveMcpActionTimeoutMs("reconnect") >= 15000, "reconnect timeout must allow slow stdio/npx handshakes");
+  assert.ok(actionsMod.resolveMcpActionTimeoutMs("refresh") >= 15000, "refresh timeout must allow multi-server reconnect");
+  assert.ok(actionsMod.resolveMcpActionTimeoutMs("reauth") >= 15000);
+  assert.ok(actionsMod.buildThiscloudMcpAction("sess_1", "reauth", { name: "oauth-srv" }), "buildThiscloudMcpAction must allow reauth");
+
+  const mcpViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/mcp-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mcpViewSrc, /mcp-quick-reconnect-/);
+  assert.match(mcpViewSrc, /mods\/thiscloud-gentle-panel\/icons\/refresh-cw\.svg/);
+  assert.match(mcpViewSrc, /mcp-quick-login-/);
+  assert.match(mcpViewSrc, /mods\/thiscloud-gentle-panel\/icons\/log-in\.svg/);
+  assert.match(mcpViewSrc, /mcp-reauth-/);
+
+  const panelMainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const start = panelMainSrc.indexOf("  handleMcpAction(");
+  const end = panelMainSrc.indexOf("  scheduleRefresh(", start);
+  assert.ok(start > 0 && end > start);
+  const body = panelMainSrc.slice(start, end);
+  assert.match(body, /resolveMcpActionTimeoutMs\(kind\)/, "handleMcpAction must use per-kind timeout instead of 3200ms");
+  assert.match(body, /SHARED_FEED_CACHE\.lastMcpRefreshAt\s*=\s*0/, "handleMcpAction must bypass 1800ms MCP refresh throttle");
+  assert.match(body, /this\.scheduleRefresh\(innerCx,\s*true\)/, "handleMcpAction must force immediate refresh");
+});

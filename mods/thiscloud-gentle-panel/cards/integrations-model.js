@@ -23,6 +23,71 @@ function permissionTone(mode) {
   return "done";
 }
 
+const AUTH_ISSUE_TEXT_RE = /blocked|auth(?:entication)?\s+required|not\s+(?:signed|logged)\s+in|unauthenticated|sin\s+sesi[oó]n|login\s+required|expired/i;
+
+const KNOWN_CLI_BRIDGES = [
+  {
+    providerId: "agy-cli",
+    providerName: "Antigravity CLI",
+    actionId: "agy-login",
+    match: (raw) => raw === "agy-cli" || raw === "agy-account" || raw.includes("antigravity"),
+  },
+  {
+    providerId: "claude-bridge",
+    providerName: "Claude Code CLI",
+    actionId: "bridge-login",
+    match: (raw) => raw === "claude-bridge" || raw === "claude-account" || raw === "ext:claude-account" || raw.includes("claude"),
+  },
+  {
+    providerId: "opencode",
+    providerName: "OpenCode CLI",
+    actionId: "bridge-login",
+    match: (raw) => raw === "opencode" || raw === "opencode-account" || raw === "ext:opencode-account" || raw.includes("opencode"),
+  },
+  {
+    providerId: "codex",
+    providerName: "Codex CLI",
+    actionId: "bridge-login",
+    match: (raw) => raw === "codex" || raw === "codex-cli" || raw === "codex-account" || raw === "ext:codex-account" || raw.includes("codex"),
+  },
+];
+
+function inferBridgeIdentity({ id = "", key = "", label = "", providerId = "" }) {
+  const candidates = [providerId, id, key, label]
+    .filter((v) => typeof v === "string" && v.trim())
+    .map((v) => v.trim().toLowerCase());
+  for (const cand of candidates) {
+    for (const entry of KNOWN_CLI_BRIDGES) {
+      if (entry.match(cand)) return entry;
+    }
+  }
+  return null;
+}
+
+function resolveBridgeQuickAction({ id = "", key = "", label = "", detail = "", kind = "", tone = "", state = "", providerId = "" }) {
+  if (kind === "permission" || kind === "engram") return null;
+  const needsAuth = tone === "blocked"
+    || tone === "working"
+    || state === "degraded"
+    || state === "blocked"
+    || state === "error"
+    || state === "unauthenticated"
+    || AUTH_ISSUE_TEXT_RE.test(detail);
+  if (!needsAuth) return null;
+
+  const known = inferBridgeIdentity({ id, key, label, providerId });
+  if (known) {
+    return {
+      id: known.actionId,
+      label: "Iniciar sesión",
+      providerId: known.providerId,
+      providerName: known.providerId === "agy-cli" && label ? label : known.providerName,
+      authType: "cli_bridge",
+    };
+  }
+  return null;
+}
+
 function parseExtensionStatusEntry(entry) {
   if (!entry || typeof entry !== "object") return null;
   const key = typeof entry.key === "string" ? entry.key.trim() : "";
@@ -39,23 +104,25 @@ function parseExtensionStatusEntry(entry) {
   if (lowerKey === "claude-account") {
     const clean = rawText.replace(/^[●○•✓✔✗✖✘⚠]\s*/, "").trim();
     const sepIdx = clean.indexOf(" · ");
-    if (sepIdx > 0) {
-      return {
-        id: `ext:${lowerKey}`,
-        kind: "account",
-        label: clean.slice(0, sepIdx).trim(),
-        badge: null,
-        detail: clean.slice(sepIdx + 3).trim(),
-        tone,
-      };
-    }
+    const label = sepIdx > 0 ? clean.slice(0, sepIdx).trim() : "Claude";
+    const detail = sepIdx > 0 ? clean.slice(sepIdx + 3).trim() : clean;
+    const quickAction = resolveBridgeQuickAction({
+      id: `ext:${lowerKey}`,
+      key: lowerKey,
+      label,
+      detail,
+      kind: "account",
+      tone,
+    });
     return {
       id: `ext:${lowerKey}`,
       kind: "account",
-      label: "Claude",
+      label,
       badge: null,
-      detail: clean,
+      detail,
       tone,
+      providerId: "claude-bridge",
+      quickAction,
     };
   }
 
@@ -88,40 +155,45 @@ function parseExtensionStatusEntry(entry) {
   // Generic extension status for any user extension in any environment
   const clean = rawText.replace(/^[●○•✓✔✗✖✘⚠]\s*/, "").trim();
   const sepIdx = clean.indexOf(" · ");
-  if (sepIdx > 0) {
-    return {
-      id: `ext:${lowerKey}`,
-      kind: "extension",
-      label: clean.slice(0, sepIdx).trim(),
-      badge: null,
-      detail: clean.slice(sepIdx + 3).trim(),
-      tone,
-    };
-  }
+  const label = sepIdx > 0 ? clean.slice(0, sepIdx).trim() : key;
+  const detail = sepIdx > 0 ? clean.slice(sepIdx + 3).trim() : clean;
+  const knownBridge = inferBridgeIdentity({ id: `ext:${lowerKey}`, key: lowerKey, label });
+  const quickAction = resolveBridgeQuickAction({
+    id: `ext:${lowerKey}`,
+    key: lowerKey,
+    label,
+    detail,
+    kind: knownBridge ? "account" : "extension",
+    tone,
+  });
   return {
     id: `ext:${lowerKey}`,
-    kind: "extension",
-    label: key,
+    kind: knownBridge ? "account" : "extension",
+    label,
     badge: null,
-    detail: clean,
+    detail,
     tone,
+    ...(knownBridge ? { providerId: knownBridge.providerId } : {}),
+    ...(quickAction ? { quickAction } : {}),
   };
 }
 
 /**
  * Pure view-model builder for Card 5 (`Integrations`):
  * merges Gentle Shell `desktop-feed/v1` `permission`, live Pi `extensionStatuses`
- * (`thiscloud.extension-statuses/v1`), and `thiscloud.bridge-feed/v1` `integrations[]`
- * while strictly excluding MCP namespace summaries (which belong exclusively to Card 6 `MCP Servers`).
+ * (`thiscloud.extension-statuses/v1`), `thiscloud.bridge-feed/v1` `integrations[]`,
+ * and probed CLI bridges (`cliBridges`) while strictly excluding MCP namespace
+ * summaries (which belong exclusively to Card 6 `MCP Servers`).
  */
-export function buildIntegrationsCardModel(snapshot, companion, extensionStatuses = null) {
+export function buildIntegrationsCardModel(snapshot, companion, extensionStatuses = null, cliBridges = null) {
   const nativeStatuses = Array.isArray(snapshot?.statuses) ? snapshot.statuses : [];
   const statusList = [
     ...(Array.isArray(extensionStatuses) ? extensionStatuses : []),
     ...nativeStatuses,
   ];
   const nativeIntegrations = Array.isArray(snapshot?.integrations) ? snapshot.integrations : [];
-  if (!snapshot && !companion && statusList.length === 0) {
+  const bridgeList = Array.isArray(cliBridges) ? cliBridges : [];
+  if (!snapshot && !companion && statusList.length === 0 && bridgeList.length === 0) {
     return {
       title: "Integrations",
       countLabel: "0",
@@ -133,6 +205,7 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
   const items = [];
   const seenKinds = new Set();
   const seenSignatures = new Set();
+  const seenBridgeProviders = new Set();
 
   // 1. Permission mode & detail from Gentle Shell desktop-feed/v1
   const perm = snapshot?.permission;
@@ -165,6 +238,7 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
     if (parsed.kind === "engram" && seenKinds.has("engram")) continue;
     seenSignatures.add(sig);
     seenKinds.add(parsed.kind);
+    if (parsed.providerId) seenBridgeProviders.add(parsed.providerId);
     items.push(parsed);
   }
 
@@ -192,7 +266,7 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
 
     const state = typeof entry.state === "string" ? entry.state.trim().toLowerCase() : "ready";
     // Enrich generic provider placeholder with live usage plan (e.g. "Google AI Ultra") when ready
-    if (state !== "degraded" && kind === "account" && usagePlan && (!detail || detail === "agy-cli" || detail === "Antigravity CLI")) {
+    if (state !== "degraded" && state !== "blocked" && state !== "error" && kind === "account" && usagePlan && (!detail || detail === "agy-cli" || detail === "Antigravity CLI")) {
       detail = usagePlan;
     }
 
@@ -201,16 +275,23 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
     seenSignatures.add(sig);
 
     const entryId = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `int-${items.length}`;
-    const tone = state === "degraded" ? "working" : state === "disabled" ? "muted" : "done";
-    const quickAction = entryId === "agy-account" && state === "degraded"
-      ? {
-          id: "agy-login",
-          label: "Iniciar sesión",
-          providerId: "agy-cli",
-          providerName: label || "Antigravity CLI",
-          authType: "cli_bridge",
-        }
-      : null;
+    const tone = (state === "blocked" || state === "error")
+      ? "blocked"
+      : (state === "degraded" || state === "unauthenticated")
+        ? "working"
+        : state === "disabled"
+          ? "muted"
+          : "done";
+    const knownBridge = inferBridgeIdentity({ id: entryId, label, providerId: entry.providerId });
+    const quickAction = resolveBridgeQuickAction({
+      id: entryId,
+      label: label || kind,
+      detail,
+      kind,
+      tone,
+      state,
+      providerId: entry.providerId,
+    });
 
     items.push({
       id: entryId,
@@ -220,12 +301,52 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
       detail,
       state,
       tone,
+      ...(knownBridge ? { providerId: knownBridge.providerId } : {}),
       quickAction,
     });
     seenKinds.add(kind);
+    if (knownBridge) seenBridgeProviders.add(knownBridge.providerId);
   }
 
-  // 4. Fallback account/provider row for non-companion sessions without an explicit account status
+  // 4. Probed CLI bridges for the active agentDir (surfaces unauthenticated/blocked bridges even without a guard extension)
+  for (const bridge of bridgeList) {
+    if (!bridge || typeof bridge !== "object" || !bridge.id) continue;
+    if (seenBridgeProviders.has(bridge.id)) continue;
+    if (bridge.configured) continue;
+    if (bridge.optionalAuth && !bridge.blockedReason) continue;
+
+    const isBlocked = Boolean(bridge.blockedReason || bridge.missingBinary);
+    const tone = isBlocked ? "blocked" : "working";
+    const state = isBlocked ? "blocked" : "degraded";
+    const canLogin = Boolean(bridge.cliBridge?.canLogin && !bridge.missingBinary);
+    const quickAction = canLogin
+      ? resolveBridgeQuickAction({
+          id: bridge.id,
+          label: bridge.name || bridge.id,
+          detail: bridge.statusDetail || "",
+          kind: "account",
+          tone,
+          state,
+          providerId: bridge.id,
+        })
+      : null;
+
+    items.push({
+      id: bridge.id,
+      kind: "account",
+      label: bridge.name || bridge.id,
+      badge: null,
+      detail: bridge.blockedReason || bridge.statusDetail || "Sin sesión",
+      state,
+      tone,
+      providerId: bridge.id,
+      quickAction,
+    });
+    seenBridgeProviders.add(bridge.id);
+    seenKinds.add("account");
+  }
+
+  // 5. Fallback account/provider row for non-companion sessions without an explicit account status
   if (!seenKinds.has("account") && snapshot?.model?.provider) {
     const provider = String(snapshot.model.provider).trim();
     if (provider) {

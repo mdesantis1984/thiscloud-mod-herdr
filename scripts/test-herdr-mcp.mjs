@@ -878,3 +878,146 @@ test("TMH-54: pruneDeadMcpStateFiles sweeps stale dead-PID snapshots and session
     assert.equal(fs.existsSync(ownSnap), false, "session_shutdown must delete own snapshot so stale JSONs never accumulate");
   });
 });
+
+test("TMH-63: reconnect reloads mcp.json, authStorage, clears !command cache, forces status capture, and refresh reconnects errored servers", async () => {
+  await withTempDir(async (tmp) => {
+    const agentDir = path.join(tmp, "agent");
+    const cwd = path.join(tmp, "repo");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(cwd, { recursive: true });
+    const mcpJsonPath = path.join(agentDir, "mcp.json");
+    fs.writeFileSync(
+      mcpJsonPath,
+      JSON.stringify({
+        mcpServers: {
+          "apic-desa-gp": { command: "/usr/bin/true", args: ["v1"] },
+          "oauth-srv": { url: "https://oauth.example/mcp" },
+        },
+      }, null, 2),
+    );
+
+    const registeredServers = new Map();
+    const handlers = new Map();
+    const mcpCommandsInvoked = [];
+    let authReloadCalls = 0;
+    let configCacheClearCalls = 0;
+    let apicState = "failed: 401 Unauthorized";
+
+    const fakePi = {
+      on(event, fn) {
+        const list = handlers.get(event) ?? [];
+        list.push(fn);
+        handlers.set(event, list);
+        return () => {};
+      },
+      registerCommand(name, def) {
+        if (name === "mcp") fakePi._mcpCmd = def;
+      },
+      registerTool() {},
+      registerPendingNamespace() {},
+      registerMcpServer(name, config) { registeredServers.set(name, { name, config: structuredClone(config) }); },
+      unregisterMcpServer(name) { registeredServers.delete(name); },
+      getMcpServers() { return [...registeredServers.values()]; },
+      getAllTools() { return []; },
+      getActiveTools() { return []; },
+      setActiveTools() {},
+      appendEntry() {},
+    };
+    const fakeCtx = {
+      cwd,
+      mode: "tui",
+      hasUI: true,
+      isProjectTrusted: () => true,
+      modelRegistry: {
+        authStorage: {
+          reload() { authReloadCalls += 1; },
+        },
+      },
+      sessionManager: { getSessionId: () => "sess_tmh63", getBranch: () => [] },
+      ui: { notify() {} },
+    };
+
+    const ext = createThiscloudMcpExtension(fakePi, {
+      agentDir,
+      homeDir: tmp,
+      clearConfigValueCache: () => { configCacheClearCalls += 1; },
+      createMcpExtension: () => (innerPi) => {
+        innerPi.registerCommand("mcp", {
+          description: "mock mcp",
+          handler: async (args, ctx) => {
+            mcpCommandsInvoked.push(args);
+            if (!args) {
+              ctx.ui.notify(
+                `apic-desa-gp: ${apicState} (codemode)\noauth-srv: needs sign-in, run /mcp login oauth-srv (codemode)`,
+                "info",
+              );
+              return;
+            }
+            if (args === "reconnect apic-desa-gp") {
+              apicState = "connected, 18 tools";
+              ctx.ui.notify('Reconnected to MCP server "apic-desa-gp" (connected · 18 tools).', "info");
+              return;
+            }
+            if (args === "logout oauth-srv") {
+              ctx.ui.notify('Signed out of MCP server "oauth-srv".', "info");
+              return;
+            }
+            if (args === "login oauth-srv") {
+              ctx.ui.notify('Signed in to MCP server "oauth-srv" (5 tools).', "info");
+            }
+          },
+        });
+      },
+    });
+
+    for (const fn of handlers.get("session_start") ?? []) {
+      await fn({ type: "session_start" }, fakeCtx);
+    }
+
+    // Mutate mcp.json on disk to simulate updated key/arg before pressing Reconectar
+    fs.writeFileSync(
+      mcpJsonPath,
+      JSON.stringify({
+        mcpServers: {
+          "apic-desa-gp": { command: "/usr/bin/true", args: ["v2"] },
+          "oauth-srv": { url: "https://oauth.example/mcp" },
+        },
+      }, null, 2),
+    );
+
+    // 1. Reconnect BEFORE startupSettled timer even fires must STILL capture fresh connected status & reload caches
+    const reconRes = await ext.executeMcpInboxAction({ kind: "reconnect", args: { name: "apic-desa-gp" } });
+    assert.equal(reconRes.ok, true);
+    assert.ok(authReloadCalls >= 1, "reconnect must call modelRegistry.authStorage.reload()");
+    assert.ok(configCacheClearCalls >= 1, "reconnect must clear !command config value cache");
+    assert.deepEqual(registeredServers.get("apic-desa-gp")?.config?.args, ["v2"], "reconnect must pick up edited mcp.json");
+    assert.equal(mcpCommandsInvoked.includes("reconnect apic-desa-gp"), true);
+
+    const snapAfterRecon = ext.buildSnapshotPayload();
+    const apicRow = snapAfterRecon.servers.find((s) => s.name === "apic-desa-gp");
+    assert.equal(apicRow?.state, "connected", "forced status capture after reconnect must immediately update state to connected");
+
+    // 2. Refresh reloads caches AND automatically reconnects failed servers
+    apicState = "failed: 401 token expired";
+    mcpCommandsInvoked.length = 0;
+    const prevReloads = authReloadCalls;
+    const prevClears = configCacheClearCalls;
+    const refreshRes = await ext.executeMcpInboxAction({ kind: "refresh", args: {} });
+    assert.equal(refreshRes.ok, true);
+    assert.ok(authReloadCalls > prevReloads, "refresh must reload authStorage");
+    assert.ok(configCacheClearCalls > prevClears, "refresh must clear !command cache");
+    assert.equal(mcpCommandsInvoked.includes("reconnect apic-desa-gp"), true, "refresh must auto-reconnect failed server");
+    assert.deepEqual(refreshRes.result?.reconnectedServers, ["apic-desa-gp"]);
+
+    // 3. Reauth clears OAuth credentials (logout) and initiates fresh login
+    mcpCommandsInvoked.length = 0;
+    const reauthRes = await ext.executeMcpInboxAction({ kind: "reauth", args: { name: "oauth-srv" } });
+    assert.equal(reauthRes.ok, true);
+    assert.equal(mcpCommandsInvoked.includes("logout oauth-srv"), true, "reauth must run logout first");
+    assert.equal(mcpCommandsInvoked.includes("login oauth-srv"), true, "reauth must start login after logout");
+
+    for (const fn of handlers.get("session_shutdown") ?? []) {
+      await fn({ type: "session_shutdown" }, fakeCtx);
+    }
+  });
+});

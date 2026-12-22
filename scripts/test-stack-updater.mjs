@@ -9,16 +9,21 @@ import {
   buildPlannedSteps,
   buildUpdaterEnv,
   checkActiveRunLock,
+  checkExtensionPackageUpdates,
+  compareSemver,
   computeRunProgressPercent,
   deriveFinalRunStatus,
   discoverExtraHomes,
   extractCommitShaFromVersion,
+  parsePiPackageSource,
   parseUpdatedPackagesFromOutput,
   runStackUpdate,
   scrubLogLine,
 } from "./herdr-stack-updater.mjs";
 import {
   buildStackUpdateRunViewModel,
+  buildStackUpdatesViewModel,
+  parseExtensionPackageUpdatesJson,
   parseStackUpdateRunState,
 } from "../mods/thiscloud-gentle-panel/composer/stack-updates-model.js";
 
@@ -592,4 +597,305 @@ test("TMH-43: runStackUpdate scope thiscloud-mod runs git pull --ff-only when br
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("TMH-57: parsePiPackageSource and compareSemver mirror official Pi package rules", () => {
+  assert.deepEqual(parsePiPackageSource("npm:pi-opencode-cli-bridge"), {
+    type: "npm",
+    source: "npm:pi-opencode-cli-bridge",
+    name: "pi-opencode-cli-bridge",
+    pinned: false,
+  });
+  assert.deepEqual(parsePiPackageSource("npm:pi-claude-bridge@0.13.3"), {
+    type: "npm",
+    source: "npm:pi-claude-bridge@0.13.3",
+    name: "pi-claude-bridge",
+    pinned: true,
+  });
+  assert.deepEqual(parsePiPackageSource({ source: "npm:@scope/pi-plugin" }), {
+    type: "npm",
+    source: "npm:@scope/pi-plugin",
+    name: "@scope/pi-plugin",
+    pinned: false,
+  });
+  assert.deepEqual(parsePiPackageSource("npm:@scope/pi-plugin@2.1.0"), {
+    type: "npm",
+    source: "npm:@scope/pi-plugin@2.1.0",
+    name: "@scope/pi-plugin",
+    pinned: true,
+  });
+  assert.deepEqual(parsePiPackageSource("git:github.com/oniricosistemas/mcp-sidebar"), {
+    type: "git",
+    source: "git:github.com/oniricosistemas/mcp-sidebar",
+    name: "github.com/oniricosistemas/mcp-sidebar",
+    host: "github.com",
+    repoPath: "oniricosistemas/mcp-sidebar",
+    pinned: false,
+  });
+  assert.equal(parsePiPackageSource("git:github.com/org/repo@v1.0.0").pinned, true);
+  assert.equal(parsePiPackageSource("../../../../local/path").type, "local");
+  assert.equal(parsePiPackageSource("/abs/local/ext").type, "local");
+
+  assert.equal(compareSemver("0.2.31", "0.2.30") > 0, true);
+  assert.equal(compareSemver("0.2.30", "0.2.30"), 0);
+  assert.equal(compareSemver("0.2.29", "0.2.30") < 0, true);
+  assert.equal(compareSemver("1.0.0", "1.0.0-beta.1") > 0, true);
+});
+
+test("TMH-57: checkExtensionPackageUpdates detects outdated npm and git packages across homes and skips pinned/local", async () => {
+  const dir = makeTempWorkspace("herdr-ext-check-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const primary = path.join(homeDir, ".gentle-shell", "agent");
+    const work = path.join(homeDir, ".gentle-shell-work", "agent");
+    const vanillaPi = path.join(homeDir, ".pi", "agent");
+
+    fs.mkdirSync(path.join(primary, "npm", "node_modules", "pi-opencode-cli-bridge"), { recursive: true });
+    fs.mkdirSync(path.join(primary, "npm", "node_modules", "pi-web-access"), { recursive: true });
+    fs.mkdirSync(path.join(primary, "npm", "node_modules", "pi-claude-bridge"), { recursive: true });
+    fs.mkdirSync(path.join(primary, "git", "github.com", "oniricosistemas", "mcp-sidebar"), { recursive: true });
+    fs.mkdirSync(path.join(work, "npm", "node_modules", "pi-opencode-cli-bridge"), { recursive: true });
+    fs.mkdirSync(path.join(vanillaPi, "npm", "node_modules", "gentle-engram"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(homeDir, ".gentle-shell", "config.json"),
+      JSON.stringify({ provisioned: { [primary]: {}, [work]: {} } }),
+    );
+    fs.writeFileSync(
+      path.join(primary, "settings.json"),
+      JSON.stringify({
+        packages: [
+          "npm:pi-opencode-cli-bridge",
+          "npm:pi-web-access",
+          "npm:pi-claude-bridge@0.13.3",
+          "git:github.com/oniricosistemas/mcp-sidebar",
+          "../../../../local/dev-plugin",
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(work, "settings.json"),
+      JSON.stringify({ packages: ["npm:pi-opencode-cli-bridge"] }),
+    );
+    fs.writeFileSync(
+      path.join(vanillaPi, "settings.json"),
+      JSON.stringify({ packages: ["npm:gentle-engram@0.4.1"] }),
+    );
+
+    fs.writeFileSync(
+      path.join(primary, "npm", "node_modules", "pi-opencode-cli-bridge", "package.json"),
+      JSON.stringify({ name: "pi-opencode-cli-bridge", version: "0.2.30" }),
+    );
+    fs.writeFileSync(
+      path.join(work, "npm", "node_modules", "pi-opencode-cli-bridge", "package.json"),
+      JSON.stringify({ name: "pi-opencode-cli-bridge", version: "0.2.30" }),
+    );
+    fs.writeFileSync(
+      path.join(primary, "npm", "node_modules", "pi-web-access", "package.json"),
+      JSON.stringify({ name: "pi-web-access", version: "0.49.0" }),
+    );
+    fs.writeFileSync(
+      path.join(primary, "npm", "node_modules", "pi-claude-bridge", "package.json"),
+      JSON.stringify({ name: "pi-claude-bridge", version: "0.13.3" }),
+    );
+    fs.writeFileSync(
+      path.join(vanillaPi, "npm", "node_modules", "gentle-engram", "package.json"),
+      JSON.stringify({ name: "gentle-engram", version: "0.4.1" }),
+    );
+
+    let npmCalls = 0;
+    const execCmd = async (cmd, args = []) => {
+      if (cmd === "npm" && args[0] === "view") {
+        npmCalls += 1;
+        if (args[1] === "pi-opencode-cli-bridge") return { code: 0, stdout: '"0.2.31"\n', stderr: "" };
+        if (args[1] === "pi-web-access") return { code: 0, stdout: '"0.49.0"\n', stderr: "" };
+        throw new Error(`Unexpected npm view for pinned/unknown package: ${args[1]}`);
+      }
+      if (cmd === "git" && args[0] === "rev-parse" && args[1] === "HEAD") {
+        return { code: 0, stdout: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", stderr: "" };
+      }
+      if (cmd === "git" && args.includes("@{upstream}")) {
+        return { code: 0, stdout: "origin/main\n", stderr: "" };
+      }
+      if (cmd === "git" && args[0] === "ls-remote") {
+        return { code: 0, stdout: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/heads/main\n", stderr: "" };
+      }
+      return { code: 1, stdout: "", stderr: "" };
+    };
+
+    const result = await checkExtensionPackageUpdates({ homeDir }, { execCmd });
+    assert.equal(npmCalls, 2, "must deduplicate npm view calls across homes and skip pinned packages");
+    assert.equal(result.checkedCount, 3);
+    assert.deepEqual(result.homesChecked, ["principal", "work"]);
+    assert.equal(result.updates.length, 2);
+
+    const npmUpd = result.updates.find((u) => u.name === "pi-opencode-cli-bridge");
+    assert.deepEqual(npmUpd, {
+      name: "pi-opencode-cli-bridge",
+      source: "npm:pi-opencode-cli-bridge",
+      type: "npm",
+      installed: "0.2.30",
+      latest: "0.2.31",
+      homes: ["principal", "work"],
+    });
+
+    const gitUpd = result.updates.find((u) => u.name === "github.com/oniricosistemas/mcp-sidebar");
+    assert.deepEqual(gitUpd, {
+      name: "github.com/oniricosistemas/mcp-sidebar",
+      source: "git:github.com/oniricosistemas/mcp-sidebar",
+      type: "git",
+      installed: "1111111",
+      latest: "2222222",
+      homes: ["principal"],
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-57: runStackUpdate scope extensions updates packages across homes, cleans jiti, and parses packagesUpdated", async () => {
+  const dir = makeTempWorkspace("herdr-upd-ext-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const primary = path.join(homeDir, ".gentle-shell", "agent");
+    const extraHome = path.join(homeDir, ".gentle-shell-work", "agent");
+    const jitiDir = path.join(homeDir, ".cache", "pi-tmp", "jiti");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(primary, { recursive: true });
+    fs.mkdirSync(extraHome, { recursive: true });
+    fs.mkdirSync(jitiDir, { recursive: true });
+    fs.writeFileSync(path.join(jitiDir, "stale.js"), "old");
+    fs.writeFileSync(
+      path.join(homeDir, ".gentle-shell", "config.json"),
+      JSON.stringify({ provisioned: { [extraHome]: {} } }),
+    );
+
+    const planned = buildPlannedSteps({ scope: "extensions", extraHomes: [extraHome] });
+    assert.deepEqual(
+      planned.map((s) => s.id),
+      ["home-default-extensions", "home-extra-0", "finalize-versions"],
+    );
+
+    const calls = [];
+    const res = await runStackUpdate(
+      { scope: "extensions", homeDir, tmpDir: dir, logDir, stateFile },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args = [], opts = {}) => {
+          calls.push([cmd, ...args].join(" "));
+          if (cmd === "gentle-shell" && args.includes("--extensions")) {
+            const out = "Updated 1 package:\n  npm:pi-opencode-cli-bridge 0.2.30 -> 0.2.31\n";
+            opts.onOutput?.(out);
+            return { code: 0, stdout: out, stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: JSON.stringify({ gentleShell: "5.4.0-main.6ed38f49ea2a", pi: "1.10.0" }) + "\n", stderr: "" };
+          }
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.status, "completed");
+    assert.equal(res.state.scope, "extensions");
+    assert.equal(calls.some((c) => c.includes("gentle-shell --isolated update --extensions")), true);
+    assert.equal(calls.some((c) => c.includes(`gentle-shell --home ${extraHome} update --extensions`)), true);
+    assert.equal(calls.some((c) => c.includes("upgrade --channel main")), false);
+    assert.equal(fs.existsSync(jitiDir), false);
+    assert.equal(res.state.packagesUpdated.length, 2);
+    assert.equal(res.state.packagesUpdated[0].name, "npm:pi-opencode-cli-bridge");
+    assert.equal(res.state.packagesUpdated[0].to, "0.2.31");
+
+    const parsedRun = parseStackUpdateRunState(fs.readFileSync(stateFile, "utf8"));
+    assert.equal(parsedRun.scope, "extensions");
+    const runVm = buildStackUpdateRunViewModel(parsedRun);
+    assert.match(runVm.title, /Extensiones de Pi/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-57: stack-updates-model surfaces outdated Pi extensions in rows, callout, and Activity Rail badge", () => {
+  const parsed = parseExtensionPackageUpdatesJson(
+    JSON.stringify({
+      checkedAt: 1797860500000,
+      checkedCount: 5,
+      homesChecked: ["principal"],
+      updates: [
+        {
+          name: "pi-opencode-cli-bridge",
+          source: "npm:pi-opencode-cli-bridge",
+          type: "npm",
+          installed: "0.2.30",
+          latest: "0.2.31",
+          homes: ["principal"],
+        },
+      ],
+    }),
+  );
+  assert.equal(parsed.checkedCount, 5);
+  assert.equal(parsed.updates.length, 1);
+
+  const vmOutdated = buildStackUpdatesViewModel({
+    channel: "main",
+    gentleShellVersion: "5.4.0-main.6ed38f49ea2a",
+    piVersion: "1.10.0",
+    shellCommit: "6ed38f49ea2a",
+    latestShellSha: "6ed38f49ea2a0000000000000000000000000000",
+    gentleAiCommit: "111111111111",
+    latestGentleAiSha: "1111111111110000000000000000000000000000",
+    engramCommit: "2222222",
+    latestEngramSha: "2222222000000000000000000000000000000000",
+    extensionUpdates: parsed.updates,
+    extensionCheckedCount: parsed.checkedCount,
+    checkedAt: 1797860500000,
+  });
+
+  assert.equal(vmOutdated.hasUpdates, true);
+  assert.equal(vmOutdated.hasExtensionsUpdate, true);
+  assert.equal(vmOutdated.hasShellOrAiUpdate, false);
+  assert.equal(vmOutdated.hasEngramUpdate, false);
+  assert.equal(vmOutdated.updateCount, 1);
+  assert.equal(vmOutdated.primaryCommand, "pi update --extensions");
+  assert.match(vmOutdated.headline, /pi-opencode-cli-bridge/);
+  assert.equal(vmOutdated.railBadge.visible, true);
+  assert.equal(vmOutdated.railBadge.count, 1);
+  assert.match(vmOutdated.railBadge.tooltip, /pi-opencode-cli-bridge/);
+
+  const extRow = vmOutdated.rows.find((r) => r.label === "Extensiones Pi");
+  assert.ok(extRow, "must render Extensiones Pi row");
+  assert.match(extRow.value, /pi-opencode-cli-bridge \(0\.2\.30 → 0\.2\.31\)/);
+  assert.equal(extRow.badge?.label, "1 nueva");
+  assert.equal(extRow.badge?.tone, "accent");
+
+  const vmUpToDate = buildStackUpdatesViewModel({
+    channel: "main",
+    shellCommit: "6ed38f49ea2a",
+    latestShellSha: "6ed38f49ea2a0000000000000000000000000000",
+    gentleAiCommit: "111111111111",
+    latestGentleAiSha: "1111111111110000000000000000000000000000",
+    engramCommit: "2222222",
+    latestEngramSha: "2222222000000000000000000000000000000000",
+    extensionUpdates: [],
+    extensionCheckedCount: 5,
+    checkedAt: 1797860500000,
+  });
+  assert.equal(vmUpToDate.hasUpdates, false);
+  assert.equal(vmUpToDate.hasExtensionsUpdate, false);
+  const upRow = vmUpToDate.rows.find((r) => r.label === "Extensiones Pi");
+  assert.equal(upRow?.badge?.label, "Al día");
+  assert.match(upRow?.value ?? "", /5 paquetes/);
+
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(settingsViewSrc, /settings-updates-run-extensions-btn/);
+  assert.match(settingsViewSrc, /"extensions"/);
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /--check-extensions/);
+  assert.match(mainSrc, /parseExtensionPackageUpdatesJson/);
 });

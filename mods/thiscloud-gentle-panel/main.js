@@ -32,8 +32,10 @@ import {
   buildThiscloudModelsCatalogPath,
   buildThiscloudPromptHistoryPath,
   createHerdrSleep,
+  desktopSessionSlug,
   dispatchApplyProfile,
   dispatchCancelSubagent,
+  dispatchJobsAction,
   dispatchRefreshUsage,
   dispatchSendPrompt,
   dispatchSubmitCommand,
@@ -46,6 +48,7 @@ import {
   dispatchThiscloudSetPermissionMode,
   dispatchThiscloudSetThinkingLevel,
   dispatchAbortTurn,
+  resolveMcpActionTimeoutMs,
   waitForActionResult,
 } from "./actions.js";
 import {
@@ -153,6 +156,7 @@ import {
   normalizeFullSha,
   parseChannelStateJson,
   parseCliVersionLine,
+  parseExtensionPackageUpdatesJson,
   parseGentleShellVersionJson,
   parseGitHubCompareNotes,
   parseStackUpdateRunState,
@@ -229,7 +233,7 @@ import {
   updateProfileRoleInDoc,
 } from "./composer/profiles-modal-model.js";
 import { renderProfilesModal } from "./composer/profiles-modal-view.js";
-import { parseProvidersListOutput } from "./composer/providers-modal-model.js";
+import { parseCliBridgesOutput, parseProvidersListOutput } from "./composer/providers-modal-model.js";
 import { renderProvidersModal } from "./composer/providers-modal-view.js";
 import {
   RAIL_SECTION_STORAGE_KEY,
@@ -268,6 +272,7 @@ import {
   parseCommandsCatalogSnapshot,
   parseDesktopSnapshot,
   parseExtensionStatusesSnapshot,
+  parseJobsStateSnapshot,
   parseMcpStateSnapshot,
   resolveRoots,
 } from "./feed.js";
@@ -276,6 +281,14 @@ import { matchOddTaskFile } from "./cards/todos-model.js";
 import { renderTodosCard } from "./cards/todos-view.js";
 import { matchesSessionHistoricalTask } from "./cards/agents-model.js";
 import { renderAgentsCard } from "./cards/agents-view.js";
+import {
+  JOB_INSPECTOR_SIZE_LIMITS,
+  clampJobInspectorSize,
+  computeResizedJobInspectorSize,
+  normalizeTranscribeJobs,
+} from "./cards/jobs-model.js";
+import { renderJobsCard } from "./cards/jobs-view.js";
+import { renderJobInspector } from "./cards/job-inspector-view.js";
 import { renderChangesCard } from "./cards/changes-view.js";
 import { renderStatsCard } from "./cards/stats-view.js";
 import { renderIntegrationsCard } from "./cards/integrations-view.js";
@@ -367,6 +380,7 @@ const MAX_UNTRACKED_DIFF_BYTES = 512 * 1024;
 const GIT_READ_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 const COLLAPSE_STORAGE_KEY = "thiscloud.gentlePanel.collapsed.v1";
 const INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.agentInspector.size.v1";
+const JOB_INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.jobInspector.size.v1";
 const DIFF_INSPECTOR_SIZE_STORAGE_KEY = "thiscloud.diffInspector.size.v1";
 const FILE_VIEWER_SIZE_STORAGE_KEY = "thiscloud.fileViewer.size.v1";
 const SESSIONS_MODAL_SIZE_STORAGE_KEY = "thiscloud.sessionsModal.size.v1";
@@ -642,6 +656,26 @@ function saveInspectorSize(width, height) {
   } catch {}
 }
 
+function loadJobInspectorSize() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(JOB_INSPECTOR_SIZE_STORAGE_KEY) ?? "null");
+    if (raw && typeof raw === "object") {
+      return clampJobInspectorSize(raw.width, raw.height);
+    }
+  } catch {}
+  return {
+    width: JOB_INSPECTOR_SIZE_LIMITS.defaultWidth,
+    height: JOB_INSPECTOR_SIZE_LIMITS.defaultHeight,
+  };
+}
+
+function saveJobInspectorSize(width, height) {
+  if (checking()) return;
+  try {
+    localStorage.setItem(JOB_INSPECTOR_SIZE_STORAGE_KEY, JSON.stringify(clampJobInspectorSize(width, height)));
+  } catch {}
+}
+
 function loadCollapsedState() {
   try {
     const raw = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY) ?? "{}");
@@ -679,8 +713,11 @@ const SHARED_FEED_CACHE = {
   snapshots: [],
   companions: new Map(),
   extensionStatuses: new Map(),
+  cliBridgeProbes: new Map(),
   commandsCatalogs: new Map(),
   mcpStates: new Map(),
+  jobsStates: new Map(),
+  transcribeBySession: new Map(),
   terminalMeta: new Map(),
   optimisticPermission: new Map(),
   optimisticEffort: new Map(),
@@ -816,6 +853,12 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (this.inspector?.copiedTimer) {
       this.inspector.copiedTimer = this.cancelTimer(this.inspector.copiedTimer);
+    }
+    if (this.jobInspector?.copiedTimer) {
+      this.jobInspector.copiedTimer = this.cancelTimer(this.jobInspector.copiedTimer);
+    }
+    if (this.jobInspector?.noticeTimer) {
+      this.jobInspector.noticeTimer = this.cancelTimer(this.jobInspector.noticeTimer);
     }
     if (this.diffInspector?.copiedTimer) {
       this.diffInspector.copiedTimer = this.cancelTimer(this.diffInspector.copiedTimer);
@@ -1064,11 +1107,13 @@ export default class ThiscloudGentlePanel extends View {
     if (providersModal) {
       const snap = providersModal.snapshot ?? null;
       const agentDir = providersModal.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const cwd = providersModal.cwd ?? snap?.project?.cwd ?? snap?.identity?.realCwd ?? snap?.identity?.cwd ?? null;
       const searchInput = InputState.new({ placeholder: "Buscar proveedores" });
       const answerInput = InputState.new({ placeholder: "" });
       this.providersModal = {
         snapshot: snap,
         agentDir,
+        cwd,
         originId: providersModal.originId ?? null,
         providers: [],
         query: "",
@@ -1174,6 +1219,39 @@ export default class ThiscloudGentlePanel extends View {
         this.trackTimer(cx.timer.every(1200, (cx) => {
           if (this._closed || window()?.active === false) return;
           this.loadInspectorThread(cx);
+        }));
+      }
+      return;
+    }
+
+    const inspectJob = props()?.inspectJob ?? null;
+    if (inspectJob) {
+      const initialSize = loadJobInspectorSize();
+      this.jobInspector = {
+        job: inspectJob.job,
+        agentDir: inspectJob.agentDir ?? null,
+        sessionId: inspectJob.sessionId ?? null,
+        outputText: "",
+        outputPath: inspectJob.job?.outputPath ?? null,
+        truncated: false,
+        loading: true,
+        actionPending: false,
+        actionNotice: null,
+        noticeTimer: null,
+        copiedKind: null,
+        copiedTimer: null,
+        width: initialSize.width,
+        height: initialSize.height,
+        restoreSize: null,
+        resize: null,
+        focus: cx.focus_handle(),
+      };
+      this.jobInspector.focus.focus();
+      if (!checking()) {
+        this.loadJobInspectorOutput(cx);
+        this.trackTimer(cx.timer.every(1200, (innerCx) => {
+          if (this._closed || window()?.active === false) return;
+          this.loadJobInspectorOutput(innerCx, { silent: true });
         }));
       }
       return;
@@ -1557,6 +1635,8 @@ export default class ThiscloudGentlePanel extends View {
       this.snapshots = SHARED_FEED_CACHE.snapshots;
       this.companions = SHARED_FEED_CACHE.companions;
       this.mcpStates = SHARED_FEED_CACHE.mcpStates;
+      this.jobsStates = SHARED_FEED_CACHE.jobsStates;
+      this.transcribeBySession = SHARED_FEED_CACHE.transcribeBySession;
       this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
       this.fallbackMcpServers = [];
       this.roots = [];
@@ -1794,6 +1874,8 @@ export default class ThiscloudGentlePanel extends View {
     this.extensionStatuses = SHARED_FEED_CACHE.extensionStatuses;
     this.commandsCatalogs = SHARED_FEED_CACHE.commandsCatalogs;
     this.mcpStates = SHARED_FEED_CACHE.mcpStates;
+    this.jobsStates = SHARED_FEED_CACHE.jobsStates;
+    this.transcribeBySession = SHARED_FEED_CACHE.transcribeBySession;
     this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
     this.oddFileCache = new Map();
     this.agentLiveSteps = new Map();
@@ -1830,6 +1912,7 @@ export default class ThiscloudGentlePanel extends View {
     this.fallbackMcpServers = [];
     this.refreshingUsage = false;
     this.cancellingAgents = new Set();
+    this.jobPendingActions = new Map();
 
     // Card 7 (`Files`) state
     this.filesRoot = null;
@@ -3349,14 +3432,19 @@ export default class ThiscloudGentlePanel extends View {
       innerCx.notify();
     });
     if (!skipUpdateCheck) {
-      this.checkStackUpdates(cx, { force: !isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes });
+      this.checkStackUpdates(cx, {
+        force:
+          !isStackUpdatesCacheFresh(sm.stackUpdatesState)
+          || !sm.stackUpdatesState?.releaseNotes
+          || !Array.isArray(sm.stackUpdatesState?.extensionUpdates),
+      });
     }
   }
 
   checkStackUpdates(cx, { force = false } = {}) {
     if (checking() || this.stackUpdatesCheckInFlight) return;
     const cached = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
-    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes) {
+    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes && Array.isArray(cached?.extensionUpdates)) {
       if (this.settingsModal) {
         this.settingsModal.stackUpdatesState = cached;
         this.settingsModal.stackUpdatesChecking = false;
@@ -3431,6 +3519,7 @@ export default class ThiscloudGentlePanel extends View {
           }
           return exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null);
         };
+        const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
         const [
           shellVerRes,
           gentleAiVerRes,
@@ -3438,6 +3527,7 @@ export default class ThiscloudGentlePanel extends View {
           latestShellSha,
           latestGentleAiSha,
           latestEngramSha,
+          extCheckRes,
         ] = await Promise.all([
           exec("gentle-shell", ["--version", "--json"], { timeout: 5000 }).catch(() => null),
           probeGentleAiVersion(),
@@ -3445,11 +3535,13 @@ export default class ThiscloudGentlePanel extends View {
           fetchMainSha(STACK_UPDATE_REPOS.gentleShell, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.gentleAi, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.engram, authStatus),
+          exec("node", [updaterScript, "--check-extensions"], { timeout: 20_000 }).catch(() => null),
         ]);
 
         const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
         const gentleAiInfo = gentleAiVerRes?.code === 0 ? parseCliVersionLine(gentleAiVerRes.stdout, "gentle-ai") : null;
         const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
+        const extInfo = extCheckRes?.code === 0 ? parseExtensionPackageUpdatesJson(extCheckRes.stdout) : null;
 
         const resolvedShellCommit = channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null;
         const resolvedGentleAiCommit = channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null;
@@ -3476,6 +3568,9 @@ export default class ThiscloudGentlePanel extends View {
           latestShellSha: resolvedLatestShell,
           latestGentleAiSha: resolvedLatestAi,
           latestEngramSha: resolvedLatestEngram,
+          extensionUpdates: extInfo ? extInfo.updates : (Array.isArray(cached?.extensionUpdates) ? cached.extensionUpdates : []),
+          extensionCheckedCount: extInfo ? extInfo.checkedCount : (cached?.extensionCheckedCount ?? 0),
+          extensionHomesChecked: extInfo ? extInfo.homesChecked : (Array.isArray(cached?.extensionHomesChecked) ? cached.extensionHomesChecked : []),
           releaseNotes: {
             gentleShell: shellNotes,
             gentleAi: aiNotes,
@@ -3663,6 +3758,7 @@ export default class ThiscloudGentlePanel extends View {
     if (checking()) return;
     const sm = this.settingsModal;
     const isModScope = scope === "thiscloud-mod";
+    const isExtensionsScope = scope === "extensions";
     const currentRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm?.stackUpdateRun ?? null;
     if (currentRun?.status === "running") {
       if (sm) {
@@ -3681,7 +3777,9 @@ export default class ThiscloudGentlePanel extends View {
       sm.stackUpdateLogExpanded = true;
       sm.stackUpgradeLaunched = isModScope
         ? "Iniciando actualización de Thiscloud Mod en segundo plano…"
-        : "Iniciando actualización del stack en segundo plano…";
+        : isExtensionsScope
+          ? "Iniciando actualización de extensiones de Pi en segundo plano…"
+          : "Iniciando actualización del stack en segundo plano…";
       cx.notify();
     }
 
@@ -3903,8 +4001,10 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleComposerOpenProvidersModal(snapshot, { autoStartLogin = null } = {}) {
-    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const focusedCtx = readFocusedContext();
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(focusedCtx, null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const cwd = activeSnap?.project?.cwd ?? activeSnap?.identity?.realCwd ?? activeSnap?.identity?.cwd ?? focusedCtx?.cwd ?? null;
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "window",
@@ -3914,6 +4014,7 @@ export default class ThiscloudGentlePanel extends View {
         providersModal: {
           snapshot: activeSnap ?? null,
           agentDir,
+          cwd,
           originId: this.composerOriginId,
           autoStartLogin,
         },
@@ -3922,11 +4023,21 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleIntegrationQuickAction(snapshot, action) {
-    if (!action || action.id !== "agy-login") return;
+    if (!action || typeof action !== "object") return;
+    const isSupportedAction = action.authType === "cli_bridge"
+      || action.id === "bridge-login"
+      || action.id === "agy-login"
+      || action.authType === "oauth"
+      || action.authType === "api_key";
+    if (!isSupportedAction) return;
+    const providerId = typeof action.providerId === "string" && action.providerId.trim()
+      ? action.providerId.trim()
+      : (action.id === "agy-login" ? "agy-cli" : null);
+    if (!providerId) return;
     this.handleComposerOpenProvidersModal(snapshot, {
       autoStartLogin: {
-        id: action.providerId || "agy-cli",
-        name: action.providerName || "Antigravity CLI",
+        id: providerId,
+        name: action.providerName || providerId,
         authType: action.authType || "cli_bridge",
       },
     });
@@ -3934,6 +4045,46 @@ export default class ThiscloudGentlePanel extends View {
 
   resolveProvidersHelperPath() {
     return `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/providers-helper.mjs`;
+  }
+
+  ensureCliBridgesProbed(agentDir, cwd, cx, { force = false } = {}) {
+    if (checking() || !agentDir) return [];
+    const key = `${agentDir}|${cwd || ""}`;
+    const cache = SHARED_FEED_CACHE.cliBridgeProbes;
+    const existing = cache.get(key);
+    const now = Date.now();
+    const fresh = existing && !existing.inFlight && now - existing.fetchedAt < 20_000;
+    if (!force && (fresh || existing?.inFlight)) {
+      return existing?.bridges ?? [];
+    }
+    cache.set(key, {
+      bridges: existing?.bridges ?? [],
+      fetchedAt: existing?.fetchedAt ?? 0,
+      inFlight: true,
+    });
+    const helper = this.resolveProvidersHelperPath();
+    const args = [helper, "bridges", agentDir];
+    if (typeof cwd === "string" && cwd.trim()) args.push("--cwd", cwd.trim());
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec("node", args).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+        const parsed = parseCliBridgesOutput(res?.stdout ?? "");
+        cache.set(key, {
+          bridges: parsed.ok ? parsed.bridges : (existing?.bridges ?? []),
+          fetchedAt: Date.now(),
+          inFlight: false,
+        });
+      } catch {
+        cache.set(key, {
+          bridges: existing?.bridges ?? [],
+          fetchedAt: Date.now(),
+          inFlight: false,
+        });
+      } finally {
+        innerCx.notify();
+      }
+    });
+    return existing?.bridges ?? [];
   }
 
   loadProvidersModalList(cx) {
@@ -3944,9 +4095,11 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     const helper = this.resolveProvidersHelperPath();
     const agentDir = pv.agentDir;
+    const args = [helper, "list", agentDir];
+    if (typeof pv.cwd === "string" && pv.cwd.trim()) args.push("--cwd", pv.cwd.trim());
     cx.spawn(async (innerCx) => {
       try {
-        const res = await exec("node", [helper, "list", agentDir]).catch((err) => ({
+        const res = await exec("node", args).catch((err) => ({
           code: 1,
           stdout: "",
           stderr: String(err?.message ?? err),
@@ -4023,6 +4176,7 @@ export default class ThiscloudGentlePanel extends View {
       cancelPath: `${runDir}/cancel.flag`,
       provider: provider.id,
       providerName: provider.name || provider.id,
+      cliLoginCommand: provider.cliBridge?.loginCommand || null,
       authType,
       status: "starting",
       log: [],
@@ -4037,16 +4191,14 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (innerCx) => {
       try {
-        await exec("sh", [
-          "-c",
-          'nohup node "$1" login "$2" "$3" "$4" "$5" >/dev/null 2>&1 &',
-          "--",
-          helper,
-          pv.agentDir,
-          runId,
-          provider.id,
-          authType,
-        ]);
+        const cwdArg = typeof pv.cwd === "string" && pv.cwd.trim() ? pv.cwd.trim() : "";
+        const shCmd = cwdArg
+          ? 'nohup node "$1" login "$2" "$3" "$4" "$5" --cwd "$6" >/dev/null 2>&1 &'
+          : 'nohup node "$1" login "$2" "$3" "$4" "$5" >/dev/null 2>&1 &';
+        const shArgs = cwdArg
+          ? ["-c", shCmd, "--", helper, pv.agentDir, runId, provider.id, authType, cwdArg]
+          : ["-c", shCmd, "--", helper, pv.agentDir, runId, provider.id, authType];
+        await exec("sh", shArgs);
       } catch (err) {
         if (this.providersModal?.flow?.runId === runId) {
           this.providersModal.flow.finished = true;
@@ -4084,6 +4236,8 @@ export default class ThiscloudGentlePanel extends View {
       }
       const cur = this.providersModal.flow;
       cur.status = next.status ?? cur.status;
+      if (typeof next.providerName === "string" && next.providerName.trim()) cur.providerName = next.providerName;
+      if (typeof next.cliLoginCommand === "string" && next.cliLoginCommand.trim()) cur.cliLoginCommand = next.cliLoginCommand;
       cur.log = Array.isArray(next.log) ? next.log : cur.log;
       cur.authUrl = next.authUrl ?? null;
       cur.device = next.device ?? null;
@@ -4113,10 +4267,10 @@ export default class ThiscloudGentlePanel extends View {
         this.cleanupProvidersRunDir(cur.runDir, innerCx);
         if (cur.ok) {
           if (cur.authType === "cli_bridge") {
+            SHARED_FEED_CACHE.cliBridgeProbes.clear();
             setShared("thiscloud.bridgeAuth.updated.v1", { provider: cur.provider, t: Date.now() });
-          } else {
-            this.reloadSessionCredentialsAfterAuthChange(innerCx);
           }
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
           this.loadProvidersModalList(innerCx);
         }
       }
@@ -4181,9 +4335,11 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     const helper = this.resolveProvidersHelperPath();
     const agentDir = pv.agentDir;
+    const logoutArgs = [helper, "logout", agentDir, provider.id];
+    if (typeof pv.cwd === "string" && pv.cwd.trim()) logoutArgs.push("--cwd", pv.cwd.trim());
     cx.spawn(async (innerCx) => {
       try {
-        const res = await exec("node", [helper, "logout", agentDir, provider.id]).catch((err) => ({
+        const res = await exec("node", logoutArgs).catch((err) => ({
           code: 1,
           stdout: "",
           stderr: String(err?.message ?? err),
@@ -4194,10 +4350,10 @@ export default class ThiscloudGentlePanel extends View {
           this.providersModal.statusMessage = `Sesión cerrada en ${provider.name}.`;
           this.providersModal.statusTone = "success";
           if (provider.kind === "cli_bridge") {
+            SHARED_FEED_CACHE.cliBridgeProbes.clear();
             setShared("thiscloud.bridgeAuth.updated.v1", { provider: provider.id, t: Date.now() });
-          } else {
-            this.reloadSessionCredentialsAfterAuthChange(innerCx);
           }
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
           this.loadProvidersModalList(innerCx);
         } else {
           this.providersModal.statusMessage = parsed.error || "No se pudo cerrar la sesión.";
@@ -5773,18 +5929,19 @@ export default class ThiscloudGentlePanel extends View {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const rawText = this.composerInput.value() || this.composerText || "";
     const prompt = normalizeComposerPrompt(rawText);
+    const promptText = prompt ?? "";
     const pendingAttachments = Array.isArray(this.composerAttachments) ? this.composerAttachments.slice() : [];
     if (!prompt && pendingAttachments.length === 0) return;
 
-    if (prompt.startsWith("!")) {
-      const cmd = prompt.slice(1).trim();
+    if (promptText.startsWith("!")) {
+      const cmd = promptText.slice(1).trim();
       if (cmd) {
         this.composerShellHistory = [cmd, ...this.composerShellHistory.filter((c) => c !== cmd)].slice(0, 20);
       }
     }
 
-    const payload = buildPromptWithAttachments(prompt, pendingAttachments);
-    const finalPrompt = payload.text || prompt;
+    const payload = buildPromptWithAttachments(promptText, pendingAttachments);
+    const finalPrompt = payload.text || promptText;
     if (!finalPrompt && payload.images.length === 0) return;
 
     const ctx = readFocusedContext();
@@ -5797,7 +5954,7 @@ export default class ThiscloudGentlePanel extends View {
       this.persistComposerPromptHistory(snapshot, hist, cx);
     }
     const terminal = this.resolveComposerTerminal(ctx, snapshot);
-    const isSlashOrBang = !payload.hasAttachments && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
+    const isSlashOrBang = !payload.hasAttachments && Boolean(finalPrompt) && (finalPrompt.startsWith("/") || finalPrompt.startsWith("!"));
     const initialHasPendingQuestion = isBlockingPendingQuestion(snapshot?.pendingQuestion);
     const initialCommandRoute = isSlashOrBang && !initialHasPendingQuestion
       ? classifySlashCommandRoute(finalPrompt, extractSnapshotCommands(snapshot))
@@ -5953,8 +6110,8 @@ export default class ThiscloudGentlePanel extends View {
           run("terminal.scroll", { to: "bottom", terminal });
         }
         if (!delivered && this.composerInput) {
-          this.composerText = prompt;
-          this.composerInput.set_value(prompt);
+          this.composerText = promptText;
+          this.composerInput.set_value(promptText);
           this.composerAttachments = pendingAttachments;
           this.focusComposerInputAtEnd(innerCx);
         }
@@ -7741,6 +7898,257 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  handleJobAction(snapshot, job, kind, cx) {
+    const agentDir = snapshot?.identity?.agentDir;
+    const sessionId = snapshot?.identity?.sessionId;
+    if (!agentDir || !sessionId || !job?.id) return;
+    const key = `${job.source || "gentle-pi"}:${job.id}`;
+    if (this.jobPendingActions.has(key)) return;
+    this.jobPendingActions.set(key, kind);
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        await dispatchJobsAction(
+          agentDir,
+          sessionId,
+          kind,
+          { jobId: job.id, source: job.source || "gentle-pi" },
+          { writeTextFile, readTextFile, timeoutMs: 3000, intervalMs: 60, cx: innerCx },
+        );
+      } finally {
+        innerCx.timer.after(350, (refreshCx) => {
+          this.jobPendingActions.delete(key);
+          this.scheduleRefresh(refreshCx, true);
+          refreshCx.notify();
+        });
+      }
+    });
+  }
+
+  handleInspectJob(snapshot, job) {
+    if (!job?.id) return;
+    openOverlay({
+      mod: "thiscloud-gentle-panel",
+      kind: "window",
+      frame: "none",
+      key: "thiscloud-job-inspector",
+      props: {
+        inspectJob: {
+          agentDir: snapshot?.identity?.agentDir ?? null,
+          sessionId: snapshot?.identity?.sessionId ?? null,
+          job: {
+            id: job.id,
+            source: job.source || "gentle-pi",
+            sourceLabel: job.sourceLabel || job.source || "bash",
+            kind: job.kind || "command",
+            label: job.label || job.id,
+            status: job.status || "running",
+            paused: Boolean(job.paused),
+            exitCode: job.exitCode ?? null,
+            outputPath: job.outputPath ?? null,
+            networkWarning: Boolean(job.networkWarning),
+            timeoutWarning: Boolean(job.timeoutWarning),
+            capabilities: job.capabilities || {
+              inspectOutput: true,
+              pause: false,
+              resume: false,
+              cancel: Boolean(job.isActive),
+              rerun: true,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  loadJobInspectorOutput(cx, { silent = false } = {}) {
+    const ji = this.jobInspector;
+    if (!ji || !ji.agentDir || !ji.sessionId || !ji.job?.id) {
+      if (ji) {
+        ji.loading = false;
+        cx.notify();
+      }
+      return;
+    }
+    if (!silent) {
+      ji.loading = true;
+      cx.notify();
+    }
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await dispatchJobsAction(
+          ji.agentDir,
+          ji.sessionId,
+          "inspect_output",
+          { jobId: ji.job.id, source: ji.job.source || "gentle-pi" },
+          { writeTextFile, readTextFile, timeoutMs: 2200, intervalMs: 60, cx: innerCx },
+        );
+        if (this._closed || !this.jobInspector) return;
+        if (res.ok && res.result) {
+          this.jobInspector.outputText = typeof res.result.outputText === "string" ? res.result.outputText : "";
+          if (res.result.outputPath) this.jobInspector.outputPath = res.result.outputPath;
+          this.jobInspector.truncated = Boolean(res.result.truncated);
+          if (res.result.status) {
+            this.jobInspector.job = {
+              ...this.jobInspector.job,
+              status: res.result.status,
+              paused: res.result.status === "paused",
+            };
+          }
+        } else if (this.jobInspector.outputPath) {
+          const fallbackRaw = await readTextFile(this.jobInspector.outputPath).catch(() => null);
+          if (typeof fallbackRaw === "string") this.jobInspector.outputText = fallbackRaw;
+        }
+        // Also refresh live job capabilities from thiscloud-jobs/<slug>.json or transcribe status JSON.
+        if ((ji.job.source || "gentle-pi") === "transcribe") {
+          const safeTrSlug = String(ji.sessionId).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "global";
+          const safeJobId = String(ji.job.id).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+          const trRaw = await readTextFile(`${ji.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-transcribe/${safeTrSlug}/${safeJobId}.json`).catch(() => null);
+          const parsedTr = parseTranscribeJobState(trRaw);
+          if (parsedTr && this.jobInspector) {
+            const [normalizedTr] = normalizeTranscribeJobs([parsedTr]);
+            if (normalizedTr) {
+              this.jobInspector.job = { ...this.jobInspector.job, ...normalizedTr };
+            }
+          }
+        } else {
+          const slug = desktopSessionSlug(ji.sessionId);
+          const stateRaw = slug ? await readTextFile(`${ji.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-jobs/${slug}.json`).catch(() => null) : null;
+          const parsedState = parseJobsStateSnapshot(stateRaw);
+          const liveMatch = parsedState?.jobs?.find((entry) => entry.id === ji.job.id && entry.source === (ji.job.source || "gentle-pi"));
+          if (liveMatch && this.jobInspector) {
+            this.jobInspector.job = { ...this.jobInspector.job, ...liveMatch };
+          }
+        }
+      } finally {
+        if (!this._closed && this.jobInspector) {
+          this.jobInspector.loading = false;
+          innerCx.notify();
+        }
+      }
+    });
+  }
+
+  handleJobInspectorAction(kind, cx) {
+    const ji = this.jobInspector;
+    if (!ji || ji.actionPending || !ji.agentDir || !ji.sessionId || !ji.job?.id) return;
+    ji.actionPending = true;
+    ji.actionNotice = null;
+    cx.notify();
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await dispatchJobsAction(
+          ji.agentDir,
+          ji.sessionId,
+          kind,
+          { jobId: ji.job.id, source: ji.job.source || "gentle-pi" },
+          { writeTextFile, readTextFile, timeoutMs: 3000, intervalMs: 60, cx: innerCx },
+        );
+        if (this._closed || !this.jobInspector) return;
+        const labels = {
+          pause_job: "Job pausado (SIGSTOP) y agente notificado.",
+          resume_job: "Job reanudado (SIGCONT) y agente notificado.",
+          cancel_job: "Cancelación enviada y agente notificado.",
+          rerun_job: ji.job.source === "transcribe" ? "Transcripción relanzada y agente notificado." : "Solicitud de relanzado enviada al agente.",
+        };
+        this.jobInspector.actionNotice = res.ok
+          ? (labels[kind] || "Acción aplicada.")
+          : `No se pudo completar (${res.error || "timeout"}).`;
+        this.jobInspector.noticeTimer?.cancel?.();
+        this.jobInspector.noticeTimer = innerCx.timer.after(4000, (tCx) => {
+          if (this.jobInspector) {
+            this.jobInspector.actionNotice = null;
+            this.jobInspector.noticeTimer = null;
+            tCx.notify();
+          }
+        });
+      } finally {
+        if (!this._closed && this.jobInspector) {
+          this.jobInspector.actionPending = false;
+          this.loadJobInspectorOutput(innerCx, { silent: true });
+          innerCx.notify();
+        }
+      }
+    });
+  }
+
+  setJobInspectorCopied(kind, text, cx) {
+    const ji = this.jobInspector;
+    if (!ji || typeof text !== "string" || !text) return;
+    cx.write_to_clipboard(text);
+    ji.copiedKind = kind;
+    ji.copiedTimer?.cancel?.();
+    ji.copiedTimer = cx.timer.after(COPY_FEEDBACK_MS, (innerCx) => {
+      if (ji.copiedKind === kind) {
+        ji.copiedKind = null;
+        ji.copiedTimer = null;
+        innerCx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  handleJobInspectorToggleExpand(cx) {
+    const ji = this.jobInspector;
+    if (!ji) return;
+    if (ji.restoreSize) {
+      ji.width = ji.restoreSize.width;
+      ji.height = ji.restoreSize.height;
+      ji.restoreSize = null;
+    } else {
+      ji.restoreSize = { width: ji.width, height: ji.height };
+      const maxW = Math.max(920, (window()?.bounds?.width ?? 1280) - 48);
+      const maxH = Math.max(660, (window()?.bounds?.height ?? 860) - 48);
+      const next = clampJobInspectorSize(maxW, maxH, maxW + 36, maxH + 36);
+      ji.width = next.width;
+      ji.height = next.height;
+    }
+    saveJobInspectorSize(ji.width, ji.height);
+    cx.notify();
+  }
+
+  handleJobInspectorResizeStart(edge, e, cx) {
+    const ji = this.jobInspector;
+    if (!ji) return;
+    ji.resize = {
+      edge,
+      startX: e?.x ?? e?.position?.x ?? 0,
+      startY: e?.y ?? e?.position?.y ?? 0,
+      startW: ji.width,
+      startH: ji.height,
+    };
+    cx.notify();
+  }
+
+  handleJobInspectorResizeMove(e, cx) {
+    const ji = this.jobInspector;
+    if (!ji?.resize) return;
+    const curX = e?.x ?? e?.position?.x ?? ji.resize.startX;
+    const curY = e?.y ?? e?.position?.y ?? ji.resize.startY;
+    const zoom = readHerdrZoom(settings());
+    const dx = computeZoomAdjustedDelta(curX - ji.resize.startX, zoom);
+    const dy = computeZoomAdjustedDelta(curY - ji.resize.startY, zoom);
+    const next = computeResizedJobInspectorSize({
+      startW: ji.resize.startW,
+      startH: ji.resize.startH,
+      dx,
+      dy,
+      edge: ji.resize.edge,
+    });
+    ji.width = next.width;
+    ji.height = next.height;
+    ji.restoreSize = null;
+    cx.notify();
+  }
+
+  handleJobInspectorResizeEnd(cx) {
+    const ji = this.jobInspector;
+    if (!ji?.resize) return;
+    ji.resize = null;
+    saveJobInspectorSize(ji.width, ji.height);
+    cx.notify();
+  }
+
   handleRefreshUsage(snapshot, provider, cx) {
     if (!snapshot || this.refreshingUsage) return;
     this.refreshingUsage = true;
@@ -7764,6 +8172,8 @@ export default class ThiscloudGentlePanel extends View {
       wanted.add(`${root}/desktop/sessions`);
       wanted.add(`${root}/desktop/bridge`);
       wanted.add(`${root}/desktop/thiscloud-mcp`);
+      wanted.add(`${root}/desktop/thiscloud-jobs`);
+      wanted.add(`${root}/desktop/thiscloud-transcribe`);
       wanted.add(`${root}/desktop/thiscloud-statuses`);
       wanted.add(`${root}/desktop/thiscloud-commands`);
     }
@@ -8038,7 +8448,7 @@ export default class ThiscloudGentlePanel extends View {
           return;
         }
         const receipt = await waitForActionResult(dispatched.outboxPath, readTextFile, {
-          timeoutMs: 3200,
+          timeoutMs: resolveMcpActionTimeoutMs(kind),
           intervalMs: 60,
           cx: innerCx,
         });
@@ -8051,7 +8461,7 @@ export default class ThiscloudGentlePanel extends View {
           if (modal) modal.errorMessage = msg;
           else this.mcpErrorMessage = msg;
         } else {
-          const msg = successText || receipt.result?.message || "Cambio aplicado en esta sesión.";
+          const msg = receipt.result?.message || successText || "Cambio aplicado en esta sesión.";
           if (modal) modal.statusMessage = msg;
           else this.mcpStatusMessage = msg;
         }
@@ -8065,7 +8475,8 @@ export default class ThiscloudGentlePanel extends View {
           this.refreshMcpInspectorState(innerCx);
         } else {
           this.mcpBusyServer = null;
-          this.scheduleRefresh(innerCx, false);
+          SHARED_FEED_CACHE.lastMcpRefreshAt = 0;
+          this.scheduleRefresh(innerCx, true);
         }
         innerCx.notify();
         innerCx.timer.after(2600, (laterCx) => {
@@ -8090,6 +8501,8 @@ export default class ThiscloudGentlePanel extends View {
       this.extensionStatuses = SHARED_FEED_CACHE.extensionStatuses;
       this.commandsCatalogs = SHARED_FEED_CACHE.commandsCatalogs;
       this.mcpStates = SHARED_FEED_CACHE.mcpStates;
+      this.jobsStates = SHARED_FEED_CACHE.jobsStates;
+      this.transcribeBySession = SHARED_FEED_CACHE.transcribeBySession;
       this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
       cx.notify();
       return;
@@ -8152,6 +8565,8 @@ export default class ThiscloudGentlePanel extends View {
         const extensionStatuses = new Map();
         const commandsCatalogs = new Map();
         const mcpStates = this.composerMode ? new Map(SHARED_FEED_CACHE.mcpStates) : new Map();
+        const jobsStates = this.composerMode ? new Map(SHARED_FEED_CACHE.jobsStates) : new Map();
+        const transcribeBySession = this.composerMode ? new Map(SHARED_FEED_CACHE.transcribeBySession) : new Map();
 
         if (liveSessionFiles.size > 0) {
           for (const root of roots) {
@@ -8206,6 +8621,19 @@ export default class ThiscloudGentlePanel extends View {
                 const raw = await readTextFile(`${mcpStateDir}/${name}`).catch(() => null);
                 const parsed = parseMcpStateSnapshot(raw);
                 if (parsed) mcpStates.set(parsed.sessionId, parsed);
+              }
+
+              const jobsStateDir = `${root}/desktop/thiscloud-jobs`;
+              let jobFiles = [];
+              try {
+                jobFiles = (await readdir(jobsStateDir)).filter((name) => liveSessionFiles.has(name));
+              } catch {
+                jobFiles = [];
+              }
+              for (const name of jobFiles) {
+                const raw = await readTextFile(`${jobsStateDir}/${name}`).catch(() => null);
+                const parsed = parseJobsStateSnapshot(raw);
+                if (parsed) jobsStates.set(parsed.sessionId, parsed);
               }
             }
           }
@@ -8303,12 +8731,37 @@ export default class ThiscloudGentlePanel extends View {
         this.extensionStatuses = extensionStatuses;
         this.commandsCatalogs = commandsCatalogs;
         this.mcpStates = mcpStates;
+        this.jobsStates = jobsStates;
+        if (activeSnap && !this.composerMode) {
+          const trSid = activeSnap.identity?.sessionId;
+          const trAgentDir = activeSnap.identity?.agentDir;
+          if (trSid && trAgentDir) {
+            const safeSlug = String(trSid).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "global";
+            const trDir = `${trAgentDir.replace(/\/+$/, "")}/desktop/thiscloud-transcribe/${safeSlug}`;
+            let trEntries = [];
+            try {
+              trEntries = (await readdir(trDir)).filter((name) => name.endsWith(".json"));
+            } catch {
+              trEntries = [];
+            }
+            const trJobs = [];
+            for (const name of trEntries) {
+              const raw = await readTextFile(`${trDir}/${name}`).catch(() => null);
+              const parsed = parseTranscribeJobState(raw);
+              if (parsed) trJobs.push(parsed);
+            }
+            transcribeBySession.set(trSid, trJobs);
+          }
+        }
+        this.transcribeBySession = transcribeBySession;
         SHARED_FEED_CACHE.snapshots = liveSnapshots;
         SHARED_FEED_CACHE.companions = companions;
         SHARED_FEED_CACHE.extensionStatuses = extensionStatuses;
         SHARED_FEED_CACHE.commandsCatalogs = commandsCatalogs;
         if (!this.composerMode) {
           SHARED_FEED_CACHE.mcpStates = mcpStates;
+          SHARED_FEED_CACHE.jobsStates = jobsStates;
+          SHARED_FEED_CACHE.transcribeBySession = transcribeBySession;
           SHARED_FEED_CACHE.lastMcpRefreshAt = Date.now();
         }
         SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
@@ -9028,7 +9481,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.8.0",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.9.0",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
@@ -9088,7 +9541,11 @@ export default class ThiscloudGentlePanel extends View {
               this.pollStackUpdateRun(innerCx);
               this.scrollSettingsUpdateLogToEof(innerCx);
               this.loadVersionInventory(innerCx);
-              if (!isStackUpdatesCacheFresh(sm.stackUpdatesState) || !sm.stackUpdatesState?.releaseNotes) {
+              if (
+                !isStackUpdatesCacheFresh(sm.stackUpdatesState)
+                || !sm.stackUpdatesState?.releaseNotes
+                || !Array.isArray(sm.stackUpdatesState?.extensionUpdates)
+              ) {
                 this.checkStackUpdates(innerCx, { force: true });
               }
             } else if (pageId === "updates.herdr") {
@@ -9599,11 +10056,13 @@ export default class ThiscloudGentlePanel extends View {
       const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx), this.snapshots);
       const companion = snapshot ? (this.companions.get(snapshot.identity.sessionId) ?? null) : null;
       const railMcpState = snapshot ? (this.mcpStates?.get(snapshot.identity.sessionId) ?? null) : null;
+      const railJobsState = snapshot ? (this.jobsStates?.get(snapshot.identity.sessionId) ?? null) : null;
+      const railTranscribeJobs = snapshot ? (this.transcribeBySession?.get(snapshot.identity.sessionId) ?? []) : [];
       const panelNode = findLayoutNode(layout(), "panel");
       const drawerOpen = Boolean(panelNode && !panelNode.hidden);
       const railShared = shared(RAIL_STATE_SHARED_KEY);
       const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
-      const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers, railMcpState);
+      const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers, railMcpState, railJobsState, railTranscribeJobs);
       const currentZoom = readHerdrZoom(settings());
       const stackUpdatesState = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       const stackUpdateRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null;
@@ -9911,6 +10370,46 @@ export default class ThiscloudGentlePanel extends View {
         onResizeStart: (axis, e, cx) => this.handleInspectorResizeStart(axis, e, cx),
         onResizeMove: (e, cx) => this.handleInspectorResizeMove(e, cx),
         onResizeEnd: (cx) => this.handleInspectorResizeEnd(cx),
+        onClose: () => closeOverlay(props().overlay),
+      });
+    }
+
+    if (this.jobInspector) {
+      const ji = this.jobInspector;
+      return renderJobInspector({
+        job: ji.job,
+        outputText: ji.outputText,
+        outputPath: ji.outputPath,
+        truncated: ji.truncated,
+        loading: ji.loading,
+        actionPending: ji.actionPending,
+        actionNotice: ji.actionNotice,
+        copiedPath: ji.copiedKind === "path",
+        copiedOutput: ji.copiedKind === "output",
+        width: ji.width,
+        height: ji.height,
+        isExpanded: Boolean(ji.restoreSize),
+        isResizing: Boolean(ji.resize),
+        focusHandle: ji.focus,
+        scroll: this.scroll,
+        t,
+        fonts: liveFonts,
+        onRefresh: (innerCx) => this.loadJobInspectorOutput(innerCx),
+        onPause: (innerCx) => this.handleJobInspectorAction("pause_job", innerCx),
+        onResume: (innerCx) => this.handleJobInspectorAction("resume_job", innerCx),
+        onCancel: (innerCx) => this.handleJobInspectorAction("cancel_job", innerCx),
+        onRerun: (innerCx) => this.handleJobInspectorAction("rerun_job", innerCx),
+        onCopyPath: (innerCx) => {
+          const p = ji.outputPath || ji.job?.outputPath;
+          if (p) this.setJobInspectorCopied("path", p, innerCx);
+        },
+        onCopyOutput: (innerCx) => {
+          if (ji.outputText) this.setJobInspectorCopied("output", ji.outputText, innerCx);
+        },
+        onToggleExpand: (innerCx) => this.handleJobInspectorToggleExpand(innerCx),
+        onResizeStart: (edge, e, innerCx) => this.handleJobInspectorResizeStart(edge, e, innerCx),
+        onResizeMove: (e, innerCx) => this.handleJobInspectorResizeMove(e, innerCx),
+        onResizeEnd: (innerCx) => this.handleJobInspectorResizeEnd(innerCx),
         onClose: () => closeOverlay(props().overlay),
       });
     }
@@ -10405,17 +10904,46 @@ export default class ThiscloudGentlePanel extends View {
           onCopy: (kind, text, cx) => this.handleCopy(kind, text, cx),
         });
       } else if (activeSection === "agents") {
-        cardEl = renderAgentsCard(snapshot, companion, t, {
-          fonts: liveFonts,
-          collapsed: false,
-          cancellingIds: this.cancellingAgents,
-          liveStepsById: this.agentLiveSteps,
-          historicalTasks: this.historicalTasks,
-          homeDir: home(),
-          onToggle: () => {},
-          onCancelAgent: (agentId, cx) => this.handleCancelAgent(snapshot, agentId, cx),
-          onInspectAgent: (agent) => this.handleInspectAgent(agent),
-        });
+        const sid = snapshot?.identity?.sessionId;
+        const activeJobsState = sid ? (this.jobsStates?.get(sid) ?? null) : null;
+        const activeTranscribeJobs = sid ? (this.transcribeBySession?.get(sid) ?? []) : [];
+        cardEl = v_flex()
+          .w_full()
+          .gap(10)
+          .child(
+            renderAgentsCard(snapshot, companion, t, {
+              fonts: liveFonts,
+              collapsed: Boolean(this.collapsed?.agents),
+              cancellingIds: this.cancellingAgents,
+              liveStepsById: this.agentLiveSteps,
+              historicalTasks: this.historicalTasks,
+              homeDir: home(),
+              onToggle: (_e, innerCx) => {
+                this.collapsed = { ...(this.collapsed || {}), agents: !this.collapsed?.agents };
+                saveCollapsedState(this.collapsed);
+                innerCx.notify();
+              },
+              onCancelAgent: (agentId, innerCx) => this.handleCancelAgent(snapshot, agentId, innerCx),
+              onInspectAgent: (agent) => this.handleInspectAgent(agent),
+            }),
+          )
+          .child(
+            renderJobsCard(snapshot, activeJobsState, activeTranscribeJobs, t, {
+              fonts: liveFonts,
+              collapsed: Boolean(this.collapsed?.jobs),
+              pendingActionsById: this.jobPendingActions,
+              onToggle: (_e, innerCx) => {
+                this.collapsed = { ...(this.collapsed || {}), jobs: !this.collapsed?.jobs };
+                saveCollapsedState(this.collapsed);
+                innerCx.notify();
+              },
+              onInspectJob: (job) => this.handleInspectJob(snapshot, job),
+              onPauseJob: (job, innerCx) => this.handleJobAction(snapshot, job, "pause_job", innerCx),
+              onResumeJob: (job, innerCx) => this.handleJobAction(snapshot, job, "resume_job", innerCx),
+              onCancelJob: (job, innerCx) => this.handleJobAction(snapshot, job, "cancel_job", innerCx),
+              onRerunJob: (job, innerCx) => this.handleJobAction(snapshot, job, "rerun_job", innerCx),
+            }),
+          );
       } else if (activeSection === "changes") {
         cardEl = renderChangesCard(snapshot, t, {
           fonts: liveFonts,
@@ -10441,18 +10969,27 @@ export default class ThiscloudGentlePanel extends View {
         });
       } else if (activeSection === "integrations") {
         const bridgeAuthEvt = shared("thiscloud.bridgeAuth.updated.v1");
+        let forceBridgeProbe = false;
         if (!checking() && bridgeAuthEvt?.t && bridgeAuthEvt.t !== this.lastBridgeAuthRefreshToken) {
           this.lastBridgeAuthRefreshToken = bridgeAuthEvt.t;
+          forceBridgeProbe = true;
+          SHARED_FEED_CACHE.cliBridgeProbes.clear();
           cx.timer.after(20, (innerCx) => this.scheduleRefresh(innerCx, true));
         }
         const extStatuses = snapshot?.identity?.sessionId
           ? this.extensionStatuses?.get(snapshot.identity.sessionId)?.statuses ?? null
+          : null;
+        const probeAgentDir = snapshot?.identity?.agentDir ?? activeAgentDir ?? null;
+        const probeCwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? ctx?.cwd ?? null;
+        const cliBridges = probeAgentDir
+          ? this.ensureCliBridgesProbed(probeAgentDir, probeCwd, cx, { force: forceBridgeProbe })
           : null;
         cardEl = renderIntegrationsCard(snapshot, companion, t, {
           fonts: liveFonts,
           collapsed: false,
           onToggle: () => {},
           extensionStatuses: extStatuses,
+          cliBridges,
           onQuickAction: (action) => this.handleIntegrationQuickAction(snapshot, action),
         });
       } else {
@@ -10515,7 +11052,13 @@ export default class ThiscloudGentlePanel extends View {
           onReconnectServer: (srv, innerCx) => {
             this.handleMcpAction(snapshot, "reconnect", { name: srv.name }, innerCx, {
               serverName: srv.name,
-              successText: `Reconectando ${srv.name}…`,
+              successText: `${srv.name} reconectado sin caché.`,
+            });
+          },
+          onReauthServer: (srv, innerCx) => {
+            this.handleMcpAction(snapshot, "reauth", { name: srv.name }, innerCx, {
+              serverName: srv.name,
+              successText: `Caché OAuth limpiado; iniciando sesión en ${srv.name}…`,
             });
           },
           onLoginServer: (srv, innerCx) => {

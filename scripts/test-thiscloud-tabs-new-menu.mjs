@@ -276,3 +276,10 @@ test("TMH-47 S2: buildWrapperProbeCommand & parseWrapperProbeOutput are cross-sh
   assert.match(tabsSrc, /buildWrapperProbeCommand/);
   assert.match(tabsSrc, /parseWrapperProbeOutput/);
 });
+
+test("TMH-62: thiscloud-tabs warms up NEW_MENU_HOMES_SHARED_KEY on tab bar init (guarded by checking())", () => {
+  const tabsSrc = fs.readFileSync(new URL("../mods/thiscloud-tabs/main.js", import.meta.url), "utf8");
+  assert.match(tabsSrc, /if\s*\(!checking\(\)\)\s*\{\s*this\.warmUpNewMenuHomes\(cx\)/);
+  assert.match(tabsSrc, /warmUpNewMenuHomes\(cx\)/);
+  assert.match(tabsSrc, /discoverLocalAgentHomes\(/);
+});

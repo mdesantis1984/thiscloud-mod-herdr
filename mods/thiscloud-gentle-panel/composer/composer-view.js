@@ -1622,21 +1622,23 @@ export function renderComposerBar(
 
   // Zero-height anchor sitting flush along the top edge of the composer card so
   // `Popup.anchor("bottom_left")` ALWAYS floats directly above the input (never top-left of window).
+  // Mounted ONLY when there is active above-composer content so dictation frames never churn
+  // an empty `PopupAnchorState` along the top edge of the card.
   const composerColumn = v_flex()
     .flex_1()
     .min_w(0)
     .h_full()
-    .child(
-      Popup.new("composer-above-popup", div().w_full().h(0))
-        .anchor("bottom_left")
-        .when(hasAboveContent, (el) =>
-          el.content(
+    .when(hasAboveContent, (col) =>
+      col.child(
+        Popup.new("composer-above-popup", div().w_full().h(0))
+          .anchor("bottom_left")
+          .content(
             v_flex()
               .items_start()
               .pb(8)
               .gap(8)
-              .when(acOpen, (col) =>
-                col.child(
+              .when(acOpen, (inner) =>
+                inner.child(
                   div()
                     .w(560)
                     .child(
@@ -1652,8 +1654,8 @@ export function renderComposerBar(
                     ),
                 ),
               )
-              .when(hasTranscriptionBanner, (col) =>
-                col.child(
+              .when(hasTranscriptionBanner, (inner) =>
+                inner.child(
                   renderTranscriptionProgressStrip(
                     transcriptionBanner,
                     t,
@@ -1664,8 +1666,8 @@ export function renderComposerBar(
                   ),
                 ),
               )
-              .when(hasAttachments, (col) =>
-                col.child(
+              .when(hasAttachments, (inner) =>
+                inner.child(
                   renderAttachmentPreviewStrip(attachmentList, t, warnColor, {
                     fonts,
                     onRemoveAttachment,
@@ -1674,7 +1676,7 @@ export function renderComposerBar(
                 ),
               ),
           ),
-        ),
+      ),
     )
     .child(card);
 

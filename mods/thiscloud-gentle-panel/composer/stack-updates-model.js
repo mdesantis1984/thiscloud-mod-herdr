@@ -194,6 +194,46 @@ function describeComponentStatus(comp, fallbackVersion = null) {
   };
 }
 
+export function parseExtensionPackageUpdatesJson(stdout) {
+  if (typeof stdout !== "string" || !stdout.trim()) return null;
+  const lines = stdout.trim().split(/\r?\n/).reverse();
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.updates)) continue;
+      const updates = parsed.updates
+        .filter((u) => u && typeof u === "object" && typeof u.name === "string" && u.name.trim())
+        .map((u) => ({
+          name: u.name.trim(),
+          source: typeof u.source === "string" && u.source.trim() ? u.source.trim() : u.name.trim(),
+          type: u.type === "git" ? "git" : "npm",
+          installed: typeof u.installed === "string" ? u.installed.trim() : "",
+          latest: typeof u.latest === "string" ? u.latest.trim() : "",
+          homes: Array.isArray(u.homes)
+            ? u.homes.filter((h) => typeof h === "string" && h.trim()).map((h) => h.trim())
+            : [],
+        }));
+      const checkedCount = typeof parsed.checkedCount === "number" && Number.isFinite(parsed.checkedCount)
+        ? Math.max(0, Math.round(parsed.checkedCount))
+        : 0;
+      const homesChecked = Array.isArray(parsed.homesChecked)
+        ? parsed.homesChecked.filter((h) => typeof h === "string" && h.trim())
+        : [];
+      return {
+        checkedAt: typeof parsed.checkedAt === "number" && Number.isFinite(parsed.checkedAt) ? parsed.checkedAt : Date.now(),
+        checkedCount,
+        homesChecked,
+        updates,
+      };
+    } catch {
+      // Keep scanning lines.
+    }
+  }
+  return null;
+}
+
 export function buildStackUpdatesViewModel(state = null, { checking = false, error = null, runState = null } = {}) {
   const s = state && typeof state === "object" ? state : {};
   const shellVersion = s.gentleShellVersion || null;
@@ -210,21 +250,68 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
   const gentleAiDesc = describeComponentStatus(gentleAiComp, gentleAiVersion);
   const engramDesc = describeComponentStatus(engramComp, engramVersion);
 
+  const extensionUpdates = Array.isArray(s.extensionUpdates)
+    ? s.extensionUpdates
+        .filter((u) => u && typeof u === "object" && typeof u.name === "string" && u.name.trim())
+        .map((u) => ({
+          name: u.name.trim(),
+          source: typeof u.source === "string" ? u.source.trim() : u.name.trim(),
+          type: u.type === "git" ? "git" : "npm",
+          installed: typeof u.installed === "string" ? u.installed.trim() : "",
+          latest: typeof u.latest === "string" ? u.latest.trim() : "",
+          homes: Array.isArray(u.homes) ? u.homes.filter((h) => typeof h === "string" && h.trim()) : [],
+        }))
+    : [];
+  const extensionCheckedCount =
+    typeof s.extensionCheckedCount === "number" && Number.isFinite(s.extensionCheckedCount)
+      ? Math.max(0, Math.round(s.extensionCheckedCount))
+      : 0;
+  const hasExtensionsUpdate = extensionUpdates.length > 0;
+  const extensionsChecked = Array.isArray(s.extensionUpdates) && (extensionCheckedCount > 0 || hasExtensionsUpdate);
+
+  const formatExtEntry = (u) => (u.installed && u.latest ? `${u.name} (${u.installed} → ${u.latest})` : u.name);
+  let extensionsRowText = "sin verificar";
+  let extensionsRowBadge = null;
+  if (hasExtensionsUpdate) {
+    const preview = extensionUpdates.slice(0, 2).map(formatExtEntry).join(", ");
+    const extra = extensionUpdates.length > 2 ? ` y ${extensionUpdates.length - 2} más` : "";
+    extensionsRowText = `${preview}${extra}`;
+    extensionsRowBadge = {
+      label: `${extensionUpdates.length} nueva${extensionUpdates.length === 1 ? "" : "s"}`,
+      tone: "accent",
+      mono: true,
+    };
+  } else if (extensionsChecked) {
+    extensionsRowText = `al día (${extensionCheckedCount} paquete${extensionCheckedCount === 1 ? "" : "s"})`;
+    extensionsRowBadge = { label: "Al día", tone: "done", mono: true };
+  }
+
   const outdated = [];
   if (shellComp.hasUpdate) outdated.push({ id: "gentle-shell", label: "Gentle Shell", latestShort: shellComp.latestShort });
   if (gentleAiComp.hasUpdate) outdated.push({ id: "gentle-ai", label: "Gentle AI", latestShort: gentleAiComp.latestShort });
   if (engramComp.hasUpdate) outdated.push({ id: "engram", label: "Engram", latestShort: engramComp.latestShort });
+  for (const ext of extensionUpdates) {
+    outdated.push({
+      id: `extension:${ext.name}`,
+      label: ext.name,
+      latestShort: ext.latest || "nueva",
+      kind: "extension",
+    });
+  }
 
+  const stackOutdatedCount =
+    (shellComp.hasUpdate ? 1 : 0) + (gentleAiComp.hasUpdate ? 1 : 0) + (engramComp.hasUpdate ? 1 : 0);
   const updateCount = outdated.length;
   const hasUpdates = updateCount > 0;
   const hasShellOrAiUpdate = shellComp.hasUpdate || gentleAiComp.hasUpdate;
+  const onlyExtensionsOutdated = hasExtensionsUpdate && stackOutdatedCount === 0;
 
   const versionsParts = [];
   if (shellVersion) versionsParts.push(`gentle-shell ${shellVersion}`);
   if (piVersion) versionsParts.push(`pi ${piVersion}`);
   const versionsLine = versionsParts.length > 0 ? versionsParts.join(" · ") : "Sin leer todavía";
 
-  const primaryCommand = "gentle-shell upgrade --channel main";
+  const primaryCommand = onlyExtensionsOutdated ? "pi update --extensions" : "gentle-shell upgrade --channel main";
 
   const rows = [
     { label: "Versiones", value: versionsLine, mono: true },
@@ -247,22 +334,39 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
       mono: true,
       badge: engramDesc.badge ? { label: engramDesc.badge, tone: engramDesc.tone, mono: true } : null,
     },
+    {
+      label: "Extensiones Pi",
+      value: extensionsRowText,
+      mono: true,
+      badge: extensionsRowBadge,
+    },
     { label: "Comando de actualización", value: primaryCommand, mono: true },
     { label: "Última revisión", value: formatUtcTimestamp(s.checkedAt), mono: true },
   ];
 
   let headline = "Todo el stack está al día en main";
-  if (shellComp.hasUpdate && updateCount === 1) {
+  if (onlyExtensionsOutdated) {
+    if (extensionUpdates.length === 1) {
+      const u = extensionUpdates[0];
+      headline = `1 extensión de Pi tiene actualización (${formatExtEntry(u)})`;
+    } else {
+      const names = extensionUpdates.slice(0, 3).map((u) => u.name).join(", ");
+      const extra = extensionUpdates.length > 3 ? ` y ${extensionUpdates.length - 3} más` : "";
+      headline = `${extensionUpdates.length} extensiones de Pi tienen actualizaciones (${names}${extra})`;
+    }
+  } else if (shellComp.hasUpdate && updateCount === 1) {
     headline = `Gentle Shell main tiene un commit más nuevo ${shellComp.latestShort}`;
   } else if (shellComp.hasUpdate && updateCount > 1) {
     headline = `Gentle Shell main (${shellComp.latestShort}) y ${updateCount - 1} componente${updateCount - 1 === 1 ? "" : "s"} más tienen actualizaciones`;
   } else if (updateCount === 1) {
     headline = `${outdated[0].label} main tiene un commit más nuevo ${outdated[0].latestShort}`;
   } else if (updateCount > 1) {
-    headline = `${updateCount} componentes tienen commits más nuevos en main (${outdated.map((o) => o.label).join(", ")})`;
+    headline = `${updateCount} componentes tienen actualizaciones disponibles (${outdated.map((o) => o.label).join(", ")})`;
   }
 
-  const description = "Corre gentle-shell upgrade --channel main (Gentle Shell + Gentle AI en main), actualiza Pi, extensiones en todos tus homes y compila Engram en main con backup verificado de SQLite. Las sesiones activas no se interrumpen.";
+  const description = onlyExtensionsOutdated
+    ? "Ejecuta update --extensions en todos tus homes de Gentle Shell / Pi y limpia la caché jiti sin tocar Engram ni interrumpir sesiones activas."
+    : "Corre gentle-shell upgrade --channel main (Gentle Shell + Gentle AI en main), actualiza Pi, extensiones en todos tus homes y compila Engram en main con backup verificado de SQLite. Las sesiones activas no se interrumpen.";
 
   const isRunning = runState?.status === "running";
   const railBadge = {
@@ -271,11 +375,13 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
     percent: isRunning ? (typeof runState.percent === "number" ? runState.percent : 0) : null,
     count: updateCount,
     tooltip: isRunning
-      ? `Actualizando stack en main (${runState.percent ?? 0}%): ${runState.currentStepLabel || "en curso"} — Clic para ver progreso`
+      ? `Actualizando (${runState.percent ?? 0}%): ${runState.currentStepLabel || "en curso"} — Clic para ver progreso`
       : hasUpdates
-        ? `Actualizaciones disponibles en main (${updateCount}): ${outdated.map((o) => `${o.label} ${o.latestShort}`).join(" · ")} — Clic para abrir Configuración → Actualizaciones`
-        : "Stack al día en main",
+        ? `Actualizaciones disponibles (${updateCount}): ${outdated.map((o) => `${o.label} ${o.latestShort}`).join(" · ")} — Clic para abrir Configuración → Actualizaciones`
+        : "Stack y extensiones al día",
   };
+
+  const hasRemoteData = Boolean(s.latestShellSha || s.latestGentleAiSha || s.latestEngramSha);
 
   return {
     rows,
@@ -283,10 +389,14 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
     checking: Boolean(checking),
     error: error ? String(error) : null,
     checkedAt: s.checkedAt ?? null,
+    hasRemoteData,
     updateCount,
     hasUpdates,
     hasShellOrAiUpdate,
     hasEngramUpdate: engramComp.hasUpdate,
+    hasExtensionsUpdate,
+    extensionUpdates,
+    extensionCheckedCount,
     outdated,
     headline,
     description,
@@ -399,7 +509,7 @@ export function parseStackUpdateRunState(rawJson) {
     runId: typeof parsed.runId === "string" ? parsed.runId : null,
     pid: typeof parsed.pid === "number" && Number.isInteger(parsed.pid) ? parsed.pid : null,
     scope:
-      parsed.scope === "gentle-shell" || parsed.scope === "engram" || parsed.scope === "thiscloud-mod"
+      parsed.scope === "gentle-shell" || parsed.scope === "engram" || parsed.scope === "thiscloud-mod" || parsed.scope === "extensions"
         ? parsed.scope
         : "all",
     status: validStatus,
@@ -444,28 +554,47 @@ export function buildStackUpdateRunViewModel(runState, { now = Date.now() } = {}
   const failedCount = runState.failedSteps.length;
 
   const isModScope = runState.scope === "thiscloud-mod";
-  let title = isModScope ? "Actualizando Thiscloud Mod" : "Actualización en curso";
+  const isExtensionsScope = runState.scope === "extensions";
+  let title = isModScope
+    ? "Actualizando Thiscloud Mod"
+    : isExtensionsScope
+      ? "Actualizando extensiones de Pi"
+      : "Actualización en curso";
   let tone = "accent";
   let subtitle = runState.currentStepLabel
     ? `Etapa ${Math.min(completedSteps + 1, Math.max(1, totalSteps))}/${totalSteps} · ${runState.currentStepLabel}`
     : isModScope
       ? "Ejecutando etapas de actualización de Thiscloud Mod…"
-      : "Ejecutando etapas de actualización…";
+      : isExtensionsScope
+        ? "Ejecutando update --extensions en tus homes…"
+        : "Ejecutando etapas de actualización…";
 
   if (isCompleted) {
-    title = isModScope ? "Thiscloud Mod actualizado" : "Actualización completada";
+    title = isModScope
+      ? "Thiscloud Mod actualizado"
+      : isExtensionsScope
+        ? "Extensiones de Pi actualizadas"
+        : "Actualización completada";
     tone = "done";
     subtitle = isModScope
       ? `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · mod verificado y refrescado automáticamente`
-      : `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · versiones y panel refrescados automáticamente`;
+      : isExtensionsScope
+        ? `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · paquetes actualizados y caché jiti limpia`
+        : `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · versiones y panel refrescados automáticamente`;
   } else if (isPartial) {
     title = isModScope
       ? `Thiscloud Mod actualizado con ${failedCount} error${failedCount === 1 ? "" : "es"}`
-      : `Actualización completada con ${failedCount} error${failedCount === 1 ? "" : "es"}`;
+      : isExtensionsScope
+        ? `Extensiones de Pi actualizadas con ${failedCount} error${failedCount === 1 ? "" : "es"}`
+        : `Actualización completada con ${failedCount} error${failedCount === 1 ? "" : "es"}`;
     tone = "warning";
     subtitle = `${okSteps} etapa${okSteps === 1 ? "" : "s"} OK · ${failedCount} con error — revisá el detalle abajo o reintentá`;
   } else if (isFailed) {
-    title = isModScope ? "Falló la actualización de Thiscloud Mod" : "La actualización falló";
+    title = isModScope
+      ? "Falló la actualización de Thiscloud Mod"
+      : isExtensionsScope
+        ? "Falló la actualización de extensiones de Pi"
+        : "La actualización falló";
     tone = "danger";
     subtitle = `${failedCount} etapa${failedCount === 1 ? "" : "s"} fallida${failedCount === 1 ? "" : "s"} — podés reintentar o abrir el log completo`;
   }

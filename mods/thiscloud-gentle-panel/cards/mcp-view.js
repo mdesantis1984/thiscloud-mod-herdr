@@ -1,4 +1,4 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import {
@@ -49,6 +49,7 @@ export function renderMcpServersCard(
     onToggleServerGlobal = () => {},
     onSetServerExposure = () => {},
     onReconnectServer = () => {},
+    onReauthServer = () => {},
     onLoginServer = () => {},
     onLogoutServer = () => {},
     onResetServer = () => {},
@@ -156,7 +157,7 @@ export function renderMcpServersCard(
           .text_size(sz(11))
           .text_color(t.muted)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip("Refrescar catálogo y estado MCP de esta sesión")
+          .tooltip("Refrescar catálogo, recargar API keys y reconectar servidores con error")
           .on_mouse_down("left", stop)
           .on_click((e, cx) => {
             cx.stop_propagation();
@@ -500,6 +501,61 @@ export function renderMcpServersCard(
                 ),
             ),
           )
+          .when(canEdit && srv.enabled && !isGlobalMode, (el) => {
+            const isErrored = srv.state === "error" || srv.state === "failed" || srv.state === "disconnected";
+            const isNeedsAuth = srv.state === "needs-auth";
+            const btnColor = isErrored ? failColor : isNeedsAuth ? activeColor : t.muted;
+            return el
+              .when(Boolean(srv.usesOAuth && isNeedsAuth), (row) =>
+                row.child(
+                  div()
+                    .id(`mcp-quick-login-${safeId}`)
+                    .size(22)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(6)
+                    .border(1)
+                    .border_color(withAlpha(activeColor, "88"))
+                    .bg(withAlpha(activeColor, "18"))
+                    .cursor_pointer()
+                    .text_color(activeColor)
+                    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                    .tooltip(`Iniciar sesión OAuth en ${srv.name}`)
+                    .on_mouse_down("left", stop)
+                    .on_click((e, cx) => {
+                      cx.stop_propagation();
+                      if (!isBusy) onLoginServer(srv, cx);
+                    })
+                    .child(svg("mods/thiscloud-gentle-panel/icons/log-in.svg").size(12)),
+                ),
+              )
+              .child(
+                div()
+                  .id(`mcp-quick-reconnect-${safeId}`)
+                  .size(22)
+                  .flex_none()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(6)
+                  .border(1)
+                  .border_color(isErrored || isNeedsAuth ? withAlpha(btnColor, "88") : t.border)
+                  .bg(isErrored || isNeedsAuth ? withAlpha(btnColor, "18") : (t.chrome ?? t.background))
+                  .cursor_pointer()
+                  .text_color(btnColor)
+                  .when(isBusy, (b) => b.opacity(0.45))
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip(`Forzar reconexión sin caché de ${srv.name} (recarga mcp.json, API keys y credenciales)`)
+                  .on_mouse_down("left", stop)
+                  .on_click((e, cx) => {
+                    cx.stop_propagation();
+                    if (!isBusy) onReconnectServer(srv, cx);
+                  })
+                  .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(11.5)),
+              );
+          })
           .when(canEdit, (el) =>
             el.child(
               isGlobalMode
@@ -638,9 +694,12 @@ export function renderMcpServersCard(
                   row.child(
                     renderSmallActionBtn(
                       `mcp-reconnect-${safeId}`,
-                      "Reconectar",
+                      "Reconectar sin caché",
                       (_e, cx) => onReconnectServer(srv, cx),
-                      { tooltip: "Reconectar este servidor MCP en la sesión actual" },
+                      {
+                        tone: srv.state === "error" || srv.state === "failed" ? "danger" : "muted",
+                        tooltip: "Relee mcp.json, recarga API keys/credenciales y reinicia la conexión de este servidor sin cerrar la sesión",
+                      },
                     ),
                   ),
                 )
@@ -653,6 +712,19 @@ export function renderMcpServersCard(
                       {
                         tone: srv.state === "needs-auth" ? "warning" : "muted",
                         tooltip: "Abrir autorización OAuth de Pi para este servidor",
+                      },
+                    ),
+                  ),
+                )
+                .when(canEdit && srv.enabled && srv.usesOAuth, (row) =>
+                  row.child(
+                    renderSmallActionBtn(
+                      `mcp-reauth-${safeId}`,
+                      "Limpiar OAuth y reconectar",
+                      (_e, cx) => onReauthServer(srv, cx),
+                      {
+                        tone: srv.state === "error" || srv.state === "failed" ? "warning" : "muted",
+                        tooltip: "Borra el token OAuth cacheado en mcp-auth.json e inicia un nuevo login limpio",
                       },
                     ),
                   ),

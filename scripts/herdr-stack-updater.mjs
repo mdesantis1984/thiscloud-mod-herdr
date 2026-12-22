@@ -55,8 +55,8 @@ export function parseUpdatedPackagesFromOutput(output, homeLabel = "personal") {
   for (const rawLine of output.split(/\r?\n/)) {
     const line = scrubLogLine(rawLine).trim();
     if (!line) continue;
-    // Matches e.g. `npm:pi-btw 0.8.1 -> 0.10.1` or `pi-btw 0.8.1 -> 0.10.1`
-    const verMatch = /^((?:npm:|git:)?[A-Za-z0-9@._/:-]+)\s+v?([0-9][^\s]*)\s*(?:->|→)\s*v?([0-9][^\s]*)$/.exec(line);
+    // Matches e.g. `npm:pi-btw 0.8.1 -> 0.10.1` or `npm:pi-btw (project) 0.8.1 -> 0.10.1`
+    const verMatch = /^((?:npm:|git:)?[A-Za-z0-9@._/:-]+)(?:\s+\(project\))?\s+v?([0-9a-f][^\s]*)\s*(?:->|→)\s*v?([0-9a-f][^\s]*)$/i.exec(line);
     if (verMatch) {
       const key = `${verMatch[1]}|${verMatch[2]}|${verMatch[3]}|${homeLabel}`;
       if (!seen.has(key)) {
@@ -129,8 +129,120 @@ export function checkActiveRunLock(stateFile, now = Date.now(), pidAliveFn = isP
   }
 }
 
-export function buildPlannedSteps({ scope = "all", extraHomes = [] } = {}) {
-  const mode = scope === "gentle-shell" || scope === "engram" || scope === "thiscloud-mod" ? scope : "all";
+export function parsePiPackageSource(entry) {
+  const raw = typeof entry === "string"
+    ? entry.trim()
+    : (entry && typeof entry === "object" && typeof entry.source === "string" ? entry.source.trim() : "");
+  if (!raw) return { type: "local", source: "", name: "", pinned: false };
+
+  if (raw.startsWith("npm:")) {
+    const rest = raw.slice(4).trim();
+    if (!rest) return { type: "local", source: raw, name: raw, pinned: false };
+    if (rest.startsWith("@")) {
+      const slashIdx = rest.indexOf("/");
+      if (slashIdx < 0) return { type: "npm", source: raw, name: rest, pinned: false };
+      const afterSlash = rest.slice(slashIdx + 1);
+      const atIdx = afterSlash.indexOf("@");
+      if (atIdx > 0) {
+        const name = rest.slice(0, slashIdx + 1 + atIdx);
+        return { type: "npm", source: raw, name, pinned: true };
+      }
+      return { type: "npm", source: raw, name: rest, pinned: false };
+    }
+    const atIdx = rest.indexOf("@");
+    if (atIdx > 0) {
+      return { type: "npm", source: raw, name: rest.slice(0, atIdx), pinned: true };
+    }
+    return { type: "npm", source: raw, name: rest, pinned: false };
+  }
+
+  if (raw.startsWith("git:")) {
+    let rest = raw.slice(4).trim();
+    rest = rest.replace(/^(?:https?:\/\/|ssh:\/\/git@|git@)/i, "");
+    let pinned = false;
+    const hashIdx = rest.indexOf("#");
+    if (hashIdx > 0) {
+      pinned = true;
+      rest = rest.slice(0, hashIdx);
+    }
+    const atIdx = rest.indexOf("@");
+    if (atIdx > 0) {
+      pinned = true;
+      rest = rest.slice(0, atIdx);
+    }
+    rest = rest.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+    const parts = rest.split("/").filter(Boolean);
+    if (parts.length < 2) {
+      return { type: "local", source: raw, name: raw, pinned: false };
+    }
+    const host = parts[0];
+    const repoPath = parts.slice(1).join("/");
+    return {
+      type: "git",
+      source: raw,
+      name: `${host}/${repoPath}`,
+      host,
+      repoPath,
+      pinned,
+    };
+  }
+
+  return { type: "local", source: raw, name: raw, pinned: false };
+}
+
+function parseSemverParts(raw) {
+  const clean = String(raw || "").trim().replace(/^v/i, "").split("+")[0];
+  const dashIdx = clean.indexOf("-");
+  const core = dashIdx >= 0 ? clean.slice(0, dashIdx) : clean;
+  const pre = dashIdx >= 0 ? clean.slice(dashIdx + 1) : "";
+  const nums = core.split(".").map((n) => Number.parseInt(n, 10));
+  if (nums.length === 0 || nums.some((n) => !Number.isFinite(n))) return null;
+  return {
+    major: nums[0] ?? 0,
+    minor: nums[1] ?? 0,
+    patch: nums[2] ?? 0,
+    pre: pre ? pre.split(".") : [],
+  };
+}
+
+export function compareSemver(a, b) {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  if (!pa || !pb) {
+    return String(a || "").localeCompare(String(b || ""));
+  }
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x) ? Number(x) : null;
+    const ny = /^\d+$/.test(y) ? Number(y) : null;
+    if (nx !== null && ny !== null) {
+      if (nx !== ny) return nx - ny;
+    } else if (nx !== null) {
+      return -1;
+    } else if (ny !== null) {
+      return 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+export function buildPlannedSteps({ scope = "all", extraHomes = [], vanillaPiHome = null } = {}) {
+  const mode =
+    scope === "gentle-shell" || scope === "engram" || scope === "thiscloud-mod" || scope === "extensions"
+      ? scope
+      : "all";
   if (mode === "thiscloud-mod") {
     return [
       { id: "mod-git-sync", label: "Thiscloud Mod: verificar y sincronizar repositorio", component: "thiscloud-mod" },
@@ -138,6 +250,48 @@ export function buildPlannedSteps({ scope = "all", extraHomes = [] } = {}) {
       { id: "mod-herdr-check", label: "Herdr: verificar carga limpia de mods", component: "herdr" },
       { id: "finalize-versions", label: "Limpiar caché jiti y verificar versión del mod", component: "thiscloud-mod" },
     ].map((s) => ({
+      ...s,
+      status: "pending",
+      startedAt: null,
+      endedAt: null,
+      durationMs: null,
+      exitCode: null,
+      summary: null,
+      errorSnippet: null,
+    }));
+  }
+  if (mode === "extensions") {
+    const steps = [
+      { id: "home-default-extensions", label: "Home principal: actualizar extensiones Pi", component: "extensions" },
+    ];
+    const safeHomes = Array.isArray(extraHomes)
+      ? extraHomes.filter((h) => typeof h === "string" && h.trim().startsWith("/"))
+      : [];
+    safeHomes.forEach((homePath, idx) => {
+      const label = friendlyHomeLabel(homePath);
+      steps.push({
+        id: `home-extra-${idx}`,
+        label: `Home ${label}: actualizar extensiones Pi`,
+        component: "extensions",
+        homePath,
+        homeLabel: label,
+      });
+    });
+    if (typeof vanillaPiHome === "string" && vanillaPiHome.trim().startsWith("/")) {
+      steps.push({
+        id: "home-pi-extensions",
+        label: "Home pi: actualizar extensiones Pi",
+        component: "extensions",
+        homePath: vanillaPiHome.trim(),
+        homeLabel: "pi",
+      });
+    }
+    steps.push({
+      id: "finalize-versions",
+      label: "Limpiar caché jiti y verificar extensiones",
+      component: "extensions",
+    });
+    return steps.map((s) => ({
       ...s,
       status: "pending",
       startedAt: null,
@@ -221,11 +375,22 @@ function writeAtomicJson(filePath, payload) {
   fs.renameSync(tmp, filePath);
 }
 
-function defaultSpawnCommand(cmd, args, { cwd, env, onOutput } = {}) {
+function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = {}) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    let timer = null;
     let child;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(res);
+    };
     try {
       child = spawn(cmd, args, {
         cwd: cwd || undefined,
@@ -234,8 +399,20 @@ function defaultSpawnCommand(cmd, args, { cwd, env, onOutput } = {}) {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      resolve({ code: 127, stdout: "", stderr: msg });
+      finish({ code: 127, stdout: "", stderr: msg });
       return;
+    }
+
+    if (typeof timeoutMs === "number" && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+        finish({ code: 124, stdout, stderr: stderr || `timeout after ${timeoutMs}ms` });
+      }, timeoutMs);
+      timer.unref?.();
     }
 
     child.stdout?.on("data", (chunk) => {
@@ -252,10 +429,10 @@ function defaultSpawnCommand(cmd, args, { cwd, env, onOutput } = {}) {
       const msg = err instanceof Error ? err.message : String(err);
       stderr += (stderr ? "\n" : "") + msg;
       onOutput?.(msg + "\n");
-      resolve({ code: 127, stdout, stderr });
+      finish({ code: 127, stdout, stderr });
     });
     child.on("close", (code) => {
-      resolve({ code: typeof code === "number" ? code : 1, stdout, stderr });
+      finish({ code: typeof code === "number" ? code : 1, stdout, stderr });
     });
   });
 }
@@ -438,6 +615,214 @@ export function discoverExtraHomes(homeDir = os.homedir()) {
   return extra;
 }
 
+export function discoverExtensionHomes(homeDir = os.homedir()) {
+  const homes = [];
+  const seen = new Set();
+  const pushHome = (dir, label, runner) => {
+    if (typeof dir !== "string" || !dir.trim()) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved) || !fs.existsSync(resolved)) return;
+    seen.add(resolved);
+    homes.push({ dir: resolved, label, runner });
+  };
+
+  pushHome(path.join(homeDir, ".gentle-shell", "agent"), "principal", "gentle-shell-isolated");
+  for (const extra of discoverExtraHomes(homeDir)) {
+    pushHome(extra, friendlyHomeLabel(extra), "gentle-shell-home");
+  }
+  pushHome(path.join(homeDir, ".pi", "agent"), "pi", "pi-vanilla");
+  return homes;
+}
+
+function readHomePackages(agentDir) {
+  try {
+    const settingsPath = path.join(agentDir, "settings.json");
+    if (!fs.existsSync(settingsPath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    return Array.isArray(parsed?.packages) ? parsed.packages : [];
+  } catch {
+    return [];
+  }
+}
+
+function readInstalledNpmVersion(agentDir, pkgName) {
+  try {
+    const pkgJson = path.join(agentDir, "npm", "node_modules", pkgName, "package.json");
+    if (!fs.existsSync(pkgJson)) return null;
+    const parsed = JSON.parse(fs.readFileSync(pkgJson, "utf8"));
+    return typeof parsed?.version === "string" && parsed.version.trim() ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseNpmViewVersionJson(stdout) {
+  const raw = String(stdout || "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === "string" && parsed.trim()) return parsed.trim();
+    if (Array.isArray(parsed)) {
+      const versions = parsed.filter((v) => typeof v === "string" && v.trim());
+      if (versions.length > 0) {
+        versions.sort((a, b) => compareSemver(b, a));
+        return versions[0];
+      }
+    }
+  } catch {
+    const clean = raw.replace(/^["']|["']$/g, "").trim();
+    if (/^\d+\.\d+\.\d+/.test(clean)) return clean;
+  }
+  return null;
+}
+
+async function runWithConcurrency(tasks, limit = 4) {
+  const results = new Array(tasks.length);
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(limit, tasks.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < tasks.length) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        results[idx] = await tasks[idx]();
+      }
+    }),
+  );
+  return results;
+}
+
+/**
+ * Checks unpinned npm and git Pi packages across all discovered homes
+ * (mirroring `@earendil-works/pi-coding-agent` `DefaultPackageManager.checkForAvailableUpdates`).
+ */
+export async function checkExtensionPackageUpdates(
+  { homeDir = os.homedir(), homes = null } = {},
+  deps = {},
+) {
+  const rawExecCmd = deps.execCmd ?? defaultSpawnCommand;
+  const updaterEnv = buildUpdaterEnv(deps.baseEnv ?? process.env, homeDir);
+  const execCmd = (cmd, args = [], opts = {}) =>
+    rawExecCmd(cmd, args, {
+      timeoutMs: 12_000,
+      ...opts,
+      env: { ...updaterEnv, ...(opts.env || {}) },
+    });
+
+  const targetHomes = Array.isArray(homes) ? homes : discoverExtensionHomes(homeDir);
+  const npmLatestCache = new Map();
+  const getLatestNpm = (pkgName) => {
+    if (!npmLatestCache.has(pkgName)) {
+      npmLatestCache.set(
+        pkgName,
+        execCmd("npm", ["view", pkgName, "version", "--json"])
+          .then((res) => (res && res.code === 0 ? parseNpmViewVersionJson(res.stdout) : null))
+          .catch(() => null),
+      );
+    }
+    return npmLatestCache.get(pkgName);
+  };
+
+  const checkEntries = [];
+  const checkedPackageKeys = new Set();
+  const homesWithChecks = new Set();
+
+  for (const h of targetHomes) {
+    const rawPackages = readHomePackages(h.dir);
+    const seenInHome = new Set();
+    for (const rawEntry of rawPackages) {
+      const parsed = parsePiPackageSource(rawEntry);
+      if (parsed.type === "local" || parsed.pinned || !parsed.name) continue;
+      const homeKey = `${parsed.type}:${parsed.name}`;
+      if (seenInHome.has(homeKey)) continue;
+      seenInHome.add(homeKey);
+
+      if (parsed.type === "npm") {
+        const installed = readInstalledNpmVersion(h.dir, parsed.name);
+        if (!installed) continue;
+        checkedPackageKeys.add(homeKey);
+        homesWithChecks.add(h.label);
+        checkEntries.push({ home: h, parsed, installed });
+      } else if (parsed.type === "git") {
+        const installedPath = path.join(h.dir, "git", parsed.host, parsed.repoPath);
+        if (!fs.existsSync(installedPath)) continue;
+        checkedPackageKeys.add(homeKey);
+        homesWithChecks.add(h.label);
+        checkEntries.push({ home: h, parsed, installedPath });
+      }
+    }
+  }
+
+  const updatesByKey = new Map();
+  const tasks = checkEntries.map((item) => async () => {
+    const { home: h, parsed } = item;
+    if (parsed.type === "npm") {
+      const latest = await getLatestNpm(parsed.name);
+      if (!latest || compareSemver(latest, item.installed) <= 0) return;
+      const key = `npm:${parsed.name}`;
+      const existing = updatesByKey.get(key);
+      if (existing) {
+        if (!existing.homes.includes(h.label)) existing.homes.push(h.label);
+      } else {
+        updatesByKey.set(key, {
+          name: parsed.name,
+          source: parsed.source,
+          type: "npm",
+          installed: item.installed,
+          latest,
+          homes: [h.label],
+        });
+      }
+      return;
+    }
+
+    if (parsed.type === "git") {
+      const headRes = await execCmd("git", ["rev-parse", "HEAD"], { cwd: item.installedPath }).catch(() => null);
+      const localSha = headRes?.code === 0 ? headRes.stdout.trim() : "";
+      if (!/^[0-9a-f]{7,40}$/i.test(localSha)) return;
+
+      let remoteRef = "HEAD";
+      const upRes = await execCmd("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd: item.installedPath }).catch(() => null);
+      const upstream = upRes?.code === 0 ? upRes.stdout.trim() : "";
+      if (upstream.startsWith("origin/") && upstream.length > "origin/".length) {
+        remoteRef = `refs/heads/${upstream.slice("origin/".length)}`;
+      }
+      let remoteRes = await execCmd("git", ["ls-remote", "origin", remoteRef], { cwd: item.installedPath }).catch(() => null);
+      let match = remoteRes?.code === 0 ? /^([0-9a-f]{40})\s+/m.exec(remoteRes.stdout) : null;
+      if (!match && remoteRef !== "HEAD") {
+        remoteRes = await execCmd("git", ["ls-remote", "origin", "HEAD"], { cwd: item.installedPath }).catch(() => null);
+        match = remoteRes?.code === 0 ? /^([0-9a-f]{40})\s+/m.exec(remoteRes.stdout) : null;
+      }
+      const remoteSha = match?.[1] ?? "";
+      if (!remoteSha || remoteSha.toLowerCase() === localSha.toLowerCase()) return;
+
+      const key = `git:${parsed.name}`;
+      const existing = updatesByKey.get(key);
+      if (existing) {
+        if (!existing.homes.includes(h.label)) existing.homes.push(h.label);
+      } else {
+        updatesByKey.set(key, {
+          name: parsed.name,
+          source: parsed.source,
+          type: "git",
+          installed: localSha.slice(0, 7),
+          latest: remoteSha.slice(0, 7),
+          homes: [h.label],
+        });
+      }
+    }
+  });
+
+  await runWithConcurrency(tasks, 4);
+
+  return {
+    checkedAt: Date.now(),
+    checkedCount: checkedPackageKeys.size,
+    homesChecked: Array.from(homesWithChecks),
+    updates: Array.from(updatesByKey.values()),
+  };
+}
+
 function expandHomePrefix(rawPath, homeDir) {
   if (typeof rawPath !== "string") return "";
   const trimmed = rawPath.trim().replace(/^["']|["']$/g, "");
@@ -594,7 +979,9 @@ export async function runStackUpdate(
   const resolvedStateFile = stateFile || path.join(resolvedLogDir, "current-run.json");
   const resolvedTargetDir = targetDir || updaterEnv.HERDR_APP_HOME || path.join(homeDir, ".config", "herdr-app");
   const normalizedScope =
-    scope === "gentle-shell" || scope === "engram" || scope === "thiscloud-mod" ? scope : "all";
+    scope === "gentle-shell" || scope === "engram" || scope === "thiscloud-mod" || scope === "extensions"
+      ? scope
+      : "all";
   fs.mkdirSync(resolvedLogDir, { recursive: true, mode: 0o700 });
 
   const lock = checkActiveRunLock(resolvedStateFile, Date.now(), pidAliveFn);
@@ -612,7 +999,17 @@ export async function runStackUpdate(
   const logPath = path.join(resolvedLogDir, `stack-update-${stamp}.log`);
   const runId = `upd_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
   const homes = Array.isArray(extraHomes) ? extraHomes : discoverExtraHomes(homeDir);
-  const steps = buildPlannedSteps({ scope: normalizedScope, extraHomes: homes });
+  const vanillaPiDir = path.join(homeDir, ".pi", "agent");
+  const vanillaPiHome =
+    normalizedScope === "extensions"
+    && !homes.some((h) => path.resolve(h) === path.resolve(vanillaPiDir))
+    && readHomePackages(vanillaPiDir).some((entry) => {
+      const p = parsePiPackageSource(entry);
+      return p.type !== "local" && !p.pinned;
+    })
+      ? vanillaPiDir
+      : null;
+  const steps = buildPlannedSteps({ scope: normalizedScope, extraHomes: homes, vanillaPiHome });
 
   const state = {
     schema: STACK_UPDATE_RUN_SCHEMA,
@@ -1043,6 +1440,68 @@ export async function runStackUpdate(
     }
   }
 
+  // --- EXTENSIONS-ONLY STEPS (`pi update --extensions` / `gentle-shell update --extensions`) ---
+  if (findStep("home-default-extensions")) {
+    await runStep("home-default-extensions", async () => {
+      const extRes = await execCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
+      const updated = parseUpdatedPackagesFromOutput(extRes.stdout, "principal");
+      state.packagesUpdated.push(...updated);
+      if (extRes.code !== 0) {
+        return { ok: false, exitCode: extRes.code, errorSnippet: extractErrorSnippet(extRes.stderr, extRes.stdout) };
+      }
+      return {
+        ok: true,
+        summary: updated.length > 0
+          ? `${updated.length} paquete${updated.length === 1 ? "" : "s"} actualizado${updated.length === 1 ? "" : "s"}`
+          : "Extensiones al día",
+      };
+    });
+
+    for (const step of state.steps.filter((s) => s.id.startsWith("home-extra-"))) {
+      await runStep(step.id, async () => {
+        if (!step.homePath || !fs.existsSync(step.homePath)) {
+          return { ok: true, skipped: true, summary: "Directorio del home no existe" };
+        }
+        const extRes = await execCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
+        const updated = parseUpdatedPackagesFromOutput(extRes.stdout, step.homeLabel || "extra");
+        state.packagesUpdated.push(...updated);
+        if (extRes.code !== 0) {
+          return { ok: false, exitCode: extRes.code, errorSnippet: extractErrorSnippet(extRes.stderr, extRes.stdout) };
+        }
+        return {
+          ok: true,
+          summary: updated.length > 0
+            ? `${updated.length} paquete${updated.length === 1 ? "" : "s"} actualizado${updated.length === 1 ? "" : "s"}`
+            : "Extensiones al día",
+        };
+      });
+    }
+
+    const piStep = findStep("home-pi-extensions");
+    if (piStep) {
+      await runStep("home-pi-extensions", async () => {
+        if (!piStep.homePath || !fs.existsSync(piStep.homePath)) {
+          return { ok: true, skipped: true, summary: "Home Pi no existe" };
+        }
+        const extRes = await execCmd("pi", ["update", "--extensions"], {
+          env: { PI_CODING_AGENT_DIR: piStep.homePath },
+          onOutput: appendLog,
+        });
+        const updated = parseUpdatedPackagesFromOutput(extRes.stdout, "pi");
+        state.packagesUpdated.push(...updated);
+        if (extRes.code !== 0) {
+          return { ok: false, exitCode: extRes.code, errorSnippet: extractErrorSnippet(extRes.stderr, extRes.stdout) };
+        }
+        return {
+          ok: true,
+          summary: updated.length > 0
+            ? `${updated.length} paquete${updated.length === 1 ? "" : "s"} actualizado${updated.length === 1 ? "" : "s"}`
+            : "Extensiones al día",
+        };
+      });
+    }
+  }
+
   // --- GENTLE SHELL / PI / EXTENSIONS STEPS ---
   if (findStep("gentle-shell-upgrade")) {
     await runStep("gentle-shell-upgrade", async () => {
@@ -1126,6 +1585,14 @@ export async function runStackUpdate(
       appendLog(`Versión final instalada: ${label}\n`);
       return { ok: true, summary: label };
     }
+    if (normalizedScope === "extensions") {
+      const count = state.packagesUpdated.length;
+      const summary = count > 0
+        ? `${count} paquete${count === 1 ? "" : "s"} actualizado${count === 1 ? "" : "s"} · caché jiti limpia`
+        : "Extensiones verificadas · caché jiti limpia";
+      appendLog(`${summary}\n`);
+      return { ok: true, summary };
+    }
     state.afterVersions = await probeInstalledVersions(execCmd, homeDir);
 
     // Fetch exact release notes for any component whose commit changed (keeping pre-fetched notes as fallback)
@@ -1179,6 +1646,7 @@ export async function runStackUpdate(
 function parseCliArgs(argv) {
   const opts = {
     scope: "all",
+    checkExtensions: false,
     stateFile: null,
     logDir: null,
     notesFile: null,
@@ -1189,7 +1657,8 @@ function parseCliArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--scope") opts.scope = argv[++i] || "all";
+    if (arg === "--check-extensions") opts.checkExtensions = true;
+    else if (arg === "--scope") opts.scope = argv[++i] || "all";
     else if (arg === "--state-file") opts.stateFile = argv[++i] || null;
     else if (arg === "--log-dir") opts.logDir = argv[++i] || null;
     else if (arg === "--notes-file") opts.notesFile = argv[++i] || null;
@@ -1208,6 +1677,11 @@ function parseCliArgs(argv) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   const cli = parseCliArgs(process.argv.slice(2));
+  if (cli.checkExtensions) {
+    const extResult = await checkExtensionPackageUpdates();
+    process.stdout.write(`${JSON.stringify(extResult)}\n`);
+    process.exit(0);
+  }
   let prefetchedNotes = null;
   if (cli.notesFile && fs.existsSync(cli.notesFile)) {
     try {
