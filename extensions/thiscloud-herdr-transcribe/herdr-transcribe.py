@@ -50,14 +50,58 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def read_own_start_time_jiffies() -> str | None:
+    try:
+        raw = Path(f"/proc/{os.getpid()}/stat").read_text(encoding="utf-8")
+        close_idx = raw.rfind(")")
+        if close_idx <= 0:
+            return None
+        rest = raw[close_idx + 1 :].strip().split()
+        if len(rest) >= 20 and rest[19].isdigit():
+            return rest[19]
+    except Exception:
+        pass
+    return None
+
+
+PRESERVED_CONTROL_KEYS = (
+    "pid",
+    "pgid",
+    "startTimeJiffies",
+    "unitName",
+    "slice",
+    "language",
+    "paused",
+    "pausedAt",
+)
+
+
 def atomic_write_json(path_str: str | None, payload: dict) -> None:
     if not path_str:
         return
     try:
         target = Path(path_str)
         target.parent.mkdir(parents=True, exist_ok=True)
+        existing: dict = {}
+        if target.exists():
+            try:
+                loaded = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except Exception:
+                existing = {}
         tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
         data = dict(payload)
+        for key in PRESERVED_CONTROL_KEYS:
+            if key in existing and key not in data:
+                data[key] = existing[key]
+        if "pid" not in data:
+            data["pid"] = os.getpid()
+        data["workerPid"] = os.getpid()
+        data["workerPgid"] = os.getpgrp()
+        start_jiffies = read_own_start_time_jiffies()
+        if start_jiffies:
+            data["workerStartTimeJiffies"] = start_jiffies
         data["schema"] = SCHEMA
         data["updatedAt"] = utc_now_iso()
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -275,7 +319,6 @@ def main() -> int:
     base_state = {
         "jobId": job_id,
         "sessionId": args.session_id,
-        "pid": os.getpid(),
         "label": args.label,
         "fileName": Path(media_path).name,
         "mediaKind": args.media_kind,
