@@ -1,4 +1,4 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { resolveDoneColor } from "./todos-model.js";
 import { buildIntegrationsCardModel } from "./integrations-model.js";
@@ -18,10 +18,10 @@ export function renderIntegrationsCard(
   snapshot,
   companion,
   t,
-  { fonts = null, collapsed, onToggle, extensionStatuses = null, onQuickAction = null },
+  { fonts = null, collapsed, onToggle, extensionStatuses = null, cliBridges = null, onQuickAction = null },
 ) {
   const sz = resolveUiFontScaler(fonts);
-  const model = buildIntegrationsCardModel(snapshot, companion, extensionStatuses);
+  const model = buildIntegrationsCardModel(snapshot, companion, extensionStatuses, cliBridges);
   const doneColor = resolveDoneColor(t);
   const activeColor = t.working ?? t.accent ?? "#f59e0b";
   const blockedColor = t.blocked ?? t.ansi1 ?? "#f87171";
@@ -88,8 +88,14 @@ export function renderIntegrationsCard(
         );
     }
 
-    const brand = resolveBrandIcon(item.id) ?? resolveBrandIcon(item.kind) ?? resolveBrandIcon(item.label);
+    const brand = resolveBrandIcon(item.id) ?? resolveBrandIcon(item.providerId) ?? resolveBrandIcon(item.kind) ?? resolveBrandIcon(item.label);
     const action = item.quickAction ?? null;
+    const actionColor = item.tone === "blocked" ? blockedColor : (t.accent ?? activeColor);
+    const detailColor = item.kind === "engram"
+      ? doneColor
+      : item.tone === "blocked"
+        ? blockedColor
+        : (action ? activeColor : t.muted);
     return h_flex()
       .id(`integration-row-${idx}`)
       .w_full()
@@ -119,31 +125,32 @@ export function renderIntegrationsCard(
             .min_w(0)
             .truncate()
             .text_size(sz(11))
-            .text_color(item.kind === "engram" ? doneColor : (action ? activeColor : t.muted))
+            .text_color(detailColor)
             .tooltip(item.detail)
             .child(item.detail),
         ),
       )
+      .when(!item.detail && Boolean(action), (el) => el.child(div().flex_1()))
       .when(Boolean(action && typeof onQuickAction === "function"), (el) =>
         el.child(
           div()
             .id(`integration-action-${item.id}`)
+            .size(22)
             .flex_none()
-            .px(7)
-            .py(2)
+            .flex()
+            .items_center()
+            .justify_center()
             .rounded(6)
             .border(1)
-            .border_color(t.accent ?? activeColor)
+            .border_color(actionColor)
             .bg(t.raised ?? t.chrome)
             .cursor_pointer()
-            .text_size(sz(10.5))
-            .font_semibold()
-            .text_color(t.accent ?? t.foreground)
+            .text_color(actionColor)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip(`Ejecutar inicio de sesión oficial para ${item.label}`)
+            .tooltip(`Iniciar sesión en ${action.providerName || item.label}`)
             .on_mouse_down("left", stopMouseDown)
             .on_click((_e, cx) => onQuickAction(action, cx))
-            .child(action.label),
+            .child(svg("mods/thiscloud-gentle-panel/icons/log-in.svg").size(12.5)),
         ),
       );
   };

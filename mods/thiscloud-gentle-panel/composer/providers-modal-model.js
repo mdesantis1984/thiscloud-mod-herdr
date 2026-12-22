@@ -79,6 +79,7 @@ export function buildProviderGroups(providers, query = "") {
   for (const p of matching) {
     const isCliBridge = p.kind === "cli_bridge" || Boolean(p.cliBridge);
     if (isCliBridge) {
+      const isBlocked = !p.configured && Boolean(p.blockedReason);
       cliBridges.push({
         ...p,
         kind: "cli_bridge",
@@ -86,10 +87,10 @@ export function buildProviderGroups(providers, query = "") {
         detail: formatCliBridgeDetail(p),
         statusKind: p.configured
           ? "signed_in"
-          : (p.missingBinary ? "error" : "degraded"),
+          : (p.missingBinary || isBlocked ? "error" : "degraded"),
         statusLabel: p.configured
           ? "conectado"
-          : (p.missingBinary ? "sin binario" : "sin sesión"),
+          : (p.missingBinary ? "sin binario" : (isBlocked ? "bloqueado" : "sin sesión")),
         canLogin: Boolean(p.cliBridge?.canLogin),
         canLogout: Boolean(p.cliBridge?.canLogout && p.configured),
       });
@@ -168,4 +169,26 @@ export function parseProvidersListOutput(stdout) {
     }
   }
   return { ok: false, providers: [], error: "No se pudo interpretar la lista de proveedores" };
+}
+
+export function parseCliBridgesOutput(stdout) {
+  if (typeof stdout !== "string" || !stdout.trim()) return { ok: false, bridges: [], error: "Respuesta vacía" };
+  const lines = stdout.trim().split("\n").reverse();
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && typeof parsed.ok === "boolean") {
+        return {
+          ok: parsed.ok,
+          bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],
+          error: typeof parsed.error === "string" ? parsed.error : null,
+        };
+      }
+    } catch {
+      // Keep scanning previous lines.
+    }
+  }
+  return { ok: false, bridges: [], error: "No se pudo interpretar el estado de bridges CLI" };
 }

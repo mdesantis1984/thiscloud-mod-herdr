@@ -175,6 +175,11 @@ export const BRAND_ICONS = Object.freeze({
     kind: "svg",
     label: "Z.AI",
   }),
+  opencode: Object.freeze({
+    path: `${BRAND_BASE}/opencode.svg`,
+    kind: "svg",
+    label: "OpenCode",
+  }),
 });
 
 /**
@@ -209,6 +214,9 @@ export function resolveBrandIcon(keyOrName) {
   if (raw === "herdr" || raw === "herdr-app" || raw.startsWith("herdr ")) return BRAND_ICONS.herdr;
   if (raw === "agy-cli" || raw === "agy-account" || raw.includes("antigravity")) {
     return BRAND_ICONS.antigravity;
+  }
+  if (raw === "opencode" || raw.includes("opencode")) {
+    return BRAND_ICONS.opencode;
   }
 
   // GitHub & Copilot (check Copilot before generic GitHub)

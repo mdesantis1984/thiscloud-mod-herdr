@@ -15,9 +15,10 @@
  *   prompt is active) and swept on startup/exit.
  *
  * Commands:
- *   node providers-helper.mjs list   <agentDir>
- *   node providers-helper.mjs logout <agentDir> <provider>
- *   node providers-helper.mjs login  <agentDir> <runId> <provider> <oauth|api_key>
+ *   node providers-helper.mjs list    <agentDir> [--cwd <dir>]
+ *   node providers-helper.mjs bridges <agentDir> [--cwd <dir>]
+ *   node providers-helper.mjs logout  <agentDir> <provider> [--cwd <dir>]
+ *   node providers-helper.mjs login   <agentDir> <runId> <provider> <oauth|api_key|cli_bridge> [--cwd <dir>]
  */
 
 import { execFileSync, spawn } from "node:child_process";
@@ -28,6 +29,15 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const CLI_BRIDGE_AGY_ID = "agy-cli";
+export const CLI_BRIDGE_CLAUDE_ID = "claude-bridge";
+export const CLI_BRIDGE_OPENCODE_ID = "opencode";
+export const CLI_BRIDGE_CODEX_ID = "codex";
+export const CLI_BRIDGE_IDS = new Set([
+  CLI_BRIDGE_AGY_ID,
+  CLI_BRIDGE_CLAUDE_ID,
+  CLI_BRIDGE_OPENCODE_ID,
+  CLI_BRIDGE_CODEX_ID,
+]);
 export const CLI_BRIDGE_AUTH_TYPE = "cli_bridge";
 
 const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -140,10 +150,10 @@ export function validateLoginFlowArgs(agentDir, runId, provider, authType) {
   if (authType !== "oauth" && authType !== "api_key" && authType !== CLI_BRIDGE_AUTH_TYPE) {
     return { ok: false, error: "Invalid authType" };
   }
-  if (authType === CLI_BRIDGE_AUTH_TYPE && provider !== CLI_BRIDGE_AGY_ID) {
+  if (authType === CLI_BRIDGE_AUTH_TYPE && !CLI_BRIDGE_IDS.has(provider)) {
     return { ok: false, error: "Unsupported CLI bridge provider" };
   }
-  if (provider === CLI_BRIDGE_AGY_ID && authType !== CLI_BRIDGE_AUTH_TYPE) {
+  if (CLI_BRIDGE_IDS.has(provider) && authType !== CLI_BRIDGE_AUTH_TYPE) {
     return { ok: false, error: "CLI bridge providers must authenticate via official CLI (cli_bridge)" };
   }
   const providersRoot = path.resolve(agentDir.trim(), "desktop", "thiscloud-providers");
@@ -498,17 +508,39 @@ function scrubCliLine(raw) {
     .trim();
 }
 
-export function resolveAgyBinary(env = process.env, homeDir = os.homedir(), deps = {}) {
+function normalizeOptionalCwd(rawCwd, fsImpl = fs) {
+  if (typeof rawCwd !== "string" || !rawCwd.trim()) return undefined;
+  const resolved = path.resolve(rawCwd.trim());
+  try {
+    if (fsImpl.existsSync(resolved) && fsImpl.statSync(resolved).isDirectory()) {
+      return resolved;
+    }
+  } catch {
+    // Ignore inaccessible cwd.
+  }
+  return undefined;
+}
+
+export function resolveCliBinary(binName, env = process.env, homeDir = os.homedir(), deps = {}, extraCandidates = []) {
   const fsImpl = deps.fs ?? fs;
   const whichFn = deps.whichFn ?? ((bin, execEnv) =>
     execFileSync("which", [bin], { encoding: "utf8", env: execEnv, stdio: ["ignore", "pipe", "ignore"] }).trim());
+  for (const rawCandidate of extraCandidates) {
+    if (typeof rawCandidate !== "string" || !rawCandidate.trim()) continue;
+    const candidate = rawCandidate.trim();
+    try {
+      if (fsImpl.existsSync(candidate)) return candidate;
+    } catch {
+      // Ignore unreadable candidate.
+    }
+  }
   const localBin = path.join(homeDir, ".local", "bin");
   const currentPath = String(env?.PATH || "");
   const enrichedPath = currentPath.split(path.delimiter).includes(localBin)
     ? currentPath
     : [localBin, currentPath].filter(Boolean).join(path.delimiter);
   try {
-    const found = whichFn("agy", { ...(env || {}), PATH: enrichedPath });
+    const found = whichFn(binName, { ...(env || {}), PATH: enrichedPath });
     if (typeof found === "string" && found.trim() && fsImpl.existsSync(found.trim())) {
       return found.trim();
     }
@@ -516,9 +548,9 @@ export function resolveAgyBinary(env = process.env, homeDir = os.homedir(), deps
     // Fall back to standard locations below.
   }
   const fallbacks = [
-    path.join(homeDir, ".local", "bin", "agy"),
-    "/usr/local/bin/agy",
-    "/usr/bin/agy",
+    path.join(homeDir, ".local", "bin", binName),
+    `/usr/local/bin/${binName}`,
+    `/usr/bin/${binName}`,
   ];
   for (const candidate of fallbacks) {
     try {
@@ -530,18 +562,71 @@ export function resolveAgyBinary(env = process.env, homeDir = os.homedir(), deps
   return null;
 }
 
-export function isAgyBridgeConfiguredInAgentDir(agentDir, fsImpl = fs) {
+export function resolveAgyBinary(env = process.env, homeDir = os.homedir(), deps = {}) {
+  return resolveCliBinary("agy", env, homeDir, deps, [env?.AGY_CLI_BIN]);
+}
+
+export function resolveClaudeBridgeBinary(agentDir, env = process.env, homeDir = os.homedir(), deps = {}) {
+  const fsImpl = deps.fs ?? fs;
+  const extras = [];
+  if (typeof agentDir === "string" && agentDir.trim()) {
+    try {
+      const cfgPath = path.join(agentDir.trim(), "claude-bridge.json");
+      if (fsImpl.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fsImpl.readFileSync(cfgPath, "utf8"));
+        const configuredPath = parsed?.provider?.pathToClaudeCodeExecutable;
+        if (typeof configuredPath === "string" && configuredPath.trim()) {
+          extras.push(configuredPath.trim());
+        }
+      }
+    } catch {
+      // Ignore malformed claude-bridge.json.
+    }
+  }
+  if (typeof env?.CLAUDE_CODE_BIN === "string" && env.CLAUDE_CODE_BIN.trim()) {
+    extras.push(env.CLAUDE_CODE_BIN.trim());
+  }
+  if (typeof env?.PI_CLAUDE_BIN === "string" && env.PI_CLAUDE_BIN.trim()) {
+    extras.push(env.PI_CLAUDE_BIN.trim());
+  }
+  return resolveCliBinary("claude", env, homeDir, deps, extras);
+}
+
+export function resolveOpencodeBinary(env = process.env, homeDir = os.homedir(), deps = {}) {
+  return resolveCliBinary("opencode", env, homeDir, deps, [env?.OPENCODE_PI_BIN]);
+}
+
+export function resolveCodexBinary(env = process.env, homeDir = os.homedir(), deps = {}) {
+  return resolveCliBinary("codex", env, homeDir, deps, [env?.CODEX_CLI_BIN]);
+}
+
+export function isCliBridgeConfiguredInAgentDir(agentDir, bridgeId, fsImpl = fs) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return false;
+  const pkgPatterns = {
+    [CLI_BRIDGE_AGY_ID]: /pi-bridge-cli-agy\b/i,
+    [CLI_BRIDGE_CLAUDE_ID]: /pi-claude-bridge\b/i,
+    [CLI_BRIDGE_OPENCODE_ID]: /pi-opencode-cli-bridge\b/i,
+    [CLI_BRIDGE_CODEX_ID]: /pi-codex(?:-cli)?-bridge\b/i,
+  };
+  const pkgRe = pkgPatterns[bridgeId];
+  if (!pkgRe) return false;
+  if (bridgeId === CLI_BRIDGE_CLAUDE_ID) {
+    try {
+      if (fsImpl.existsSync(path.join(agentDir, "claude-bridge.json"))) return true;
+    } catch {
+      // Ignore unreadable path.
+    }
+  }
   try {
     const settingsPath = path.join(agentDir, "settings.json");
     if (fsImpl.existsSync(settingsPath)) {
       const parsed = JSON.parse(fsImpl.readFileSync(settingsPath, "utf8"));
-      if (parsed?.defaultProvider === CLI_BRIDGE_AGY_ID) return true;
-      if (Array.isArray(parsed?.packages) && parsed.packages.some((p) => typeof p === "string" && /pi-bridge-cli-agy\b/i.test(p))) {
+      if (parsed?.defaultProvider === bridgeId) return true;
+      if (Array.isArray(parsed?.packages) && parsed.packages.some((p) => typeof p === "string" && pkgRe.test(p))) {
         return true;
       }
       if (parsed?.extensionChangelogVersions && typeof parsed.extensionChangelogVersions === "object") {
-        if (Object.keys(parsed.extensionChangelogVersions).some((k) => /pi-bridge-cli-agy\b/i.test(k))) {
+        if (Object.keys(parsed.extensionChangelogVersions).some((k) => pkgRe.test(k))) {
           return true;
         }
       }
@@ -553,7 +638,7 @@ export function isAgyBridgeConfiguredInAgentDir(agentDir, fsImpl = fs) {
     const modelsPath = path.join(agentDir, "models.json");
     if (fsImpl.existsSync(modelsPath)) {
       const parsed = JSON.parse(fsImpl.readFileSync(modelsPath, "utf8"));
-      if (parsed?.providers && typeof parsed.providers === "object" && Object.prototype.hasOwnProperty.call(parsed.providers, CLI_BRIDGE_AGY_ID)) {
+      if (parsed?.providers && typeof parsed.providers === "object" && Object.prototype.hasOwnProperty.call(parsed.providers, bridgeId)) {
         return true;
       }
     }
@@ -561,6 +646,10 @@ export function isAgyBridgeConfiguredInAgentDir(agentDir, fsImpl = fs) {
     // Ignore malformed models.json.
   }
   return false;
+}
+
+export function isAgyBridgeConfiguredInAgentDir(agentDir, fsImpl = fs) {
+  return isCliBridgeConfiguredInAgentDir(agentDir, CLI_BRIDGE_AGY_ID, fsImpl);
 }
 
 export function readAgyTierFromBridgeFeeds(agentDir, fsImpl = fs) {
@@ -647,103 +736,337 @@ export function parseAgyLoginStatusOutput(stdout, stderr, exitCode) {
   };
 }
 
-export function buildAgyCliBridgeProvider(agentDir, deps = {}) {
+export function parseClaudeAuthStatusOutput(stdout, stderr, exitCode) {
+  const rawOut = typeof stdout === "string" ? stdout.trim() : "";
+  let parsed = null;
+  if (rawOut) {
+    const jsonStart = rawOut.indexOf("{");
+    const jsonEnd = rawOut.lastIndexOf("}");
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      try {
+        parsed = JSON.parse(rawOut.slice(jsonStart, jsonEnd + 1));
+      } catch {
+        parsed = null;
+      }
+    }
+  }
+  if (parsed && typeof parsed === "object") {
+    if (parsed.loggedIn === true && exitCode === 0) {
+      const parts = [];
+      if (typeof parsed.email === "string" && parsed.email.trim()) parts.push(parsed.email.trim());
+      if (typeof parsed.orgName === "string" && parsed.orgName.trim()) {
+        parts.push(parsed.orgName.trim());
+      } else if (typeof parsed.subscriptionType === "string" && parsed.subscriptionType.trim()) {
+        parts.push(parsed.subscriptionType.trim());
+      }
+      const tier = parts.join(" · ") || "Sesión activa vía Claude Code CLI";
+      return {
+        signedIn: true,
+        tier,
+        blockedReason: null,
+        statusDetail: tier,
+      };
+    }
+    if (parsed.loggedIn === false) {
+      return {
+        signedIn: false,
+        tier: null,
+        blockedReason: null,
+        statusDetail: "Requiere inicio de sesión (claude auth login)",
+      };
+    }
+  }
+  const errLine = [stderr, stdout]
+    .filter((s) => typeof s === "string" && s.trim())
+    .join("\n")
+    .split(/\r?\n/)
+    .map(scrubCliLine)
+    .find(Boolean) || null;
+  return {
+    signedIn: false,
+    tier: null,
+    blockedReason: exitCode !== 0 ? errLine : null,
+    statusDetail: errLine || "Requiere inicio de sesión (claude auth login)",
+  };
+}
+
+export function parseOpencodeAuthListOutput(stdout, stderr, exitCode) {
+  if (exitCode !== 0) {
+    const errLine = scrubCliLine(stderr || stdout) || "Requiere inicio de sesión (opencode auth login)";
+    return {
+      signedIn: false,
+      optionalAuth: false,
+      tier: null,
+      blockedReason: errLine,
+      statusDetail: errLine,
+    };
+  }
+  const lines = String(stdout || "")
+    .split(/\r?\n/)
+    .map(scrubCliLine)
+    .filter((line) => line && !/^(?:no\s+(?:saved\s+)?credentials|provider\s+key|─+|-+)/i.test(line));
+  if (lines.length > 0) {
+    const label = lines.length === 1
+      ? lines[0].slice(0, 72)
+      : `${lines.length} credenciales activas`;
+    return {
+      signedIn: true,
+      optionalAuth: false,
+      tier: label,
+      blockedReason: null,
+      statusDetail: label,
+    };
+  }
+  return {
+    signedIn: false,
+    optionalAuth: true,
+    tier: null,
+    blockedReason: null,
+    statusDetail: "Modelos gratuitos activos · iniciá sesión para integraciones pagas",
+  };
+}
+
+export function parseCodexLoginStatusOutput(stdout, stderr, exitCode) {
+  const combined = [stdout, stderr]
+    .filter((s) => typeof s === "string" && s.trim())
+    .join("\n")
+    .split(/\r?\n/)
+    .map(scrubCliLine)
+    .filter(Boolean);
+  const firstLine = combined[0] || "";
+  if (exitCode === 0 && !/not\s+logged\s+in/i.test(firstLine)) {
+    return {
+      signedIn: true,
+      tier: firstLine || "Sesión activa vía Codex CLI",
+      blockedReason: null,
+      statusDetail: firstLine || "Sesión activa vía Codex CLI",
+    };
+  }
+  return {
+    signedIn: false,
+    tier: null,
+    blockedReason: null,
+    statusDetail: "Requiere inicio de sesión (codex login)",
+  };
+}
+
+function defaultRunCliCommand(bin, args, { cwd = undefined, env = process.env, timeout = AGY_STATUS_TIMEOUT_MS } = {}) {
+  try {
+    const stdout = execFileSync(bin, args, {
+      encoding: "utf8",
+      timeout,
+      cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { code: 0, stdout, stderr: "" };
+  } catch (err) {
+    return {
+      code: typeof err?.status === "number" ? err.status : 1,
+      stdout: typeof err?.stdout === "string" ? err.stdout : "",
+      stderr: typeof err?.stderr === "string" ? err.stderr : String(err?.message ?? ""),
+    };
+  }
+}
+
+export function getCliBridgeDescriptor(providerId) {
+  switch (providerId) {
+    case CLI_BRIDGE_AGY_ID:
+      return {
+        id: CLI_BRIDGE_AGY_ID,
+        name: "Antigravity CLI",
+        command: "agy",
+        statusArgs: ["login", "--status"],
+        loginArgs: ["login"],
+        logoutArgs: ["logout"],
+        loginCommand: "agy login",
+        logoutCommand: "agy logout",
+        searchTerms: ["agy", "agy-cli", "antigravity", "google", "pi-bridge-cli-agy", "cli"],
+        resolveBinary: (agentDir, env, homeDir, deps) =>
+          deps.agyBin !== undefined ? deps.agyBin : resolveAgyBinary(env, homeDir, deps),
+        parseStatus: parseAgyLoginStatusOutput,
+      };
+    case CLI_BRIDGE_CLAUDE_ID:
+      return {
+        id: CLI_BRIDGE_CLAUDE_ID,
+        name: "Claude Code CLI",
+        command: "claude",
+        statusArgs: ["auth", "status", "--json"],
+        loginArgs: ["auth", "login"],
+        logoutArgs: ["auth", "logout"],
+        loginCommand: "claude auth login",
+        logoutCommand: "claude auth logout",
+        searchTerms: ["claude", "claude-bridge", "anthropic", "claude-code", "pi-claude-bridge", "cli"],
+        resolveBinary: (agentDir, env, homeDir, deps) =>
+          deps.claudeBin !== undefined ? deps.claudeBin : resolveClaudeBridgeBinary(agentDir, env, homeDir, deps),
+        parseStatus: parseClaudeAuthStatusOutput,
+      };
+    case CLI_BRIDGE_OPENCODE_ID:
+      return {
+        id: CLI_BRIDGE_OPENCODE_ID,
+        name: "OpenCode CLI",
+        command: "opencode",
+        statusArgs: ["auth", "list"],
+        loginArgs: ["auth", "login"],
+        logoutArgs: ["auth", "logout"],
+        loginCommand: "opencode auth login",
+        logoutCommand: "opencode auth logout",
+        searchTerms: ["opencode", "opencode-cli", "pi-opencode-cli-bridge", "cli"],
+        resolveBinary: (agentDir, env, homeDir, deps) =>
+          deps.opencodeBin !== undefined ? deps.opencodeBin : resolveOpencodeBinary(env, homeDir, deps),
+        parseStatus: parseOpencodeAuthListOutput,
+      };
+    case CLI_BRIDGE_CODEX_ID:
+      return {
+        id: CLI_BRIDGE_CODEX_ID,
+        name: "Codex CLI",
+        command: "codex",
+        statusArgs: ["login", "status"],
+        loginArgs: ["login"],
+        logoutArgs: ["logout"],
+        loginCommand: "codex login",
+        logoutCommand: "codex logout",
+        searchTerms: ["codex", "codex-cli", "openai", "cli"],
+        resolveBinary: (agentDir, env, homeDir, deps) =>
+          deps.codexBin !== undefined ? deps.codexBin : resolveCodexBinary(env, homeDir, deps),
+        parseStatus: parseCodexLoginStatusOutput,
+      };
+    default:
+      return null;
+  }
+}
+
+export function buildCliBridgeProvider(agentDir, providerId, deps = {}) {
+  const desc = getCliBridgeDescriptor(providerId);
+  if (!desc) return null;
   const fsImpl = deps.fs ?? fs;
   const env = deps.env ?? process.env;
   const homeDir = deps.homeDir ?? os.homedir();
-  const agyBin = deps.agyBin !== undefined ? deps.agyBin : resolveAgyBinary(env, homeDir, deps);
-  const configuredInSettings = isAgyBridgeConfiguredInAgentDir(agentDir, fsImpl);
-  if (!agyBin && !configuredInSettings) {
+  const cwd = normalizeOptionalCwd(deps.cwd, fsImpl);
+  const configuredInSettings = isCliBridgeConfiguredInAgentDir(agentDir, providerId, fsImpl);
+  const bin = desc.resolveBinary(agentDir, env, homeDir, deps);
+
+  // Only surface codex/claude/opencode when configured in this agentDir (or explicitly injected via deps for testing);
+  // keep agy-cli visible when either the binary or pi-bridge-cli-agy is present (legacy behavior).
+  const requireConfigured = providerId !== CLI_BRIDGE_AGY_ID;
+  const hasExplicitBin = (providerId === CLI_BRIDGE_CLAUDE_ID && deps.claudeBin !== undefined)
+    || (providerId === CLI_BRIDGE_OPENCODE_ID && deps.opencodeBin !== undefined)
+    || (providerId === CLI_BRIDGE_CODEX_ID && deps.codexBin !== undefined);
+  if (requireConfigured && !configuredInSettings && !hasExplicitBin) {
+    return null;
+  }
+  if (!bin && !configuredInSettings) {
     return null;
   }
 
   let status;
-  if (!agyBin) {
+  if (!bin) {
     status = {
       signedIn: false,
       missingBinary: true,
+      optionalAuth: false,
       tier: null,
-      statusDetail: "Binario oficial 'agy' no encontrado en PATH",
+      blockedReason: null,
+      statusDetail: `Binario oficial '${desc.command}' no encontrado en PATH`,
     };
   } else {
-    const runStatus = deps.runStatus ?? ((bin) => {
-      try {
-        const stdout = execFileSync(bin, ["login", "--status"], {
-          encoding: "utf8",
-          timeout: AGY_STATUS_TIMEOUT_MS,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        return { code: 0, stdout, stderr: "" };
-      } catch (err) {
-        return {
-          code: typeof err?.status === "number" ? err.status : 1,
-          stdout: typeof err?.stdout === "string" ? err.stdout : "",
-          stderr: typeof err?.stderr === "string" ? err.stderr : String(err?.message ?? ""),
-        };
-      }
-    });
-    const probe = runStatus(agyBin);
+    const runStatus = deps.runStatus ?? ((b, args, opts) =>
+      defaultRunCliCommand(b, args, { cwd: opts?.cwd, env, timeout: AGY_STATUS_TIMEOUT_MS }));
+    const probe = runStatus(bin, desc.statusArgs, { cwd, env });
     status = {
-      ...parseAgyLoginStatusOutput(probe.stdout, probe.stderr, probe.code),
+      optionalAuth: false,
+      blockedReason: null,
+      ...desc.parseStatus(probe.stdout, probe.stderr, probe.code),
       missingBinary: false,
     };
   }
 
-  const feedTier = status.signedIn ? readAgyTierFromBridgeFeeds(agentDir, fsImpl) : null;
+  const feedTier = providerId === CLI_BRIDGE_AGY_ID && status.signedIn
+    ? readAgyTierFromBridgeFeeds(agentDir, fsImpl)
+    : null;
   const tier = status.tier || feedTier || null;
 
   return {
-    id: CLI_BRIDGE_AGY_ID,
-    name: "Antigravity CLI",
+    id: desc.id,
+    name: desc.name,
     kind: "cli_bridge",
     baseUrl: null,
     configured: Boolean(status.signedIn),
     source: "cli_bridge",
     missingBinary: Boolean(status.missingBinary),
+    optionalAuth: Boolean(status.optionalAuth),
+    blockedReason: status.blockedReason || null,
     tier,
     statusDetail: tier || status.statusDetail,
-    searchTerms: ["agy", "agy-cli", "antigravity", "google", "pi-bridge-cli-agy", "cli"],
+    searchTerms: [...desc.searchTerms],
     oauth: null,
     apiKey: null,
     cliBridge: {
-      command: "agy",
-      loginCommand: "agy login",
-      logoutCommand: "agy logout",
-      canLogin: Boolean(agyBin),
-      canLogout: Boolean(agyBin && status.signedIn),
+      command: desc.command,
+      loginCommand: desc.loginCommand,
+      logoutCommand: desc.logoutCommand,
+      canLogin: Boolean(bin),
+      canLogout: Boolean(bin && status.signedIn),
     },
   };
 }
 
-export function logoutAgyCliBridge(deps = {}) {
+export function buildAgyCliBridgeProvider(agentDir, deps = {}) {
+  const adapted = deps.runStatus
+    ? { ...deps, runStatus: (bin) => deps.runStatus(bin) }
+    : deps;
+  return buildCliBridgeProvider(agentDir, CLI_BRIDGE_AGY_ID, adapted);
+}
+
+export function buildClaudeCliBridgeProvider(agentDir, deps = {}) {
+  return buildCliBridgeProvider(agentDir, CLI_BRIDGE_CLAUDE_ID, deps);
+}
+
+export function buildOpencodeCliBridgeProvider(agentDir, deps = {}) {
+  return buildCliBridgeProvider(agentDir, CLI_BRIDGE_OPENCODE_ID, deps);
+}
+
+export function buildCodexCliBridgeProvider(agentDir, deps = {}) {
+  return buildCliBridgeProvider(agentDir, CLI_BRIDGE_CODEX_ID, deps);
+}
+
+export function buildAllCliBridgeProviders(agentDir, deps = {}) {
+  const bridges = [];
+  for (const id of CLI_BRIDGE_IDS) {
+    const prov = buildCliBridgeProvider(agentDir, id, deps);
+    if (prov) bridges.push(prov);
+  }
+  return bridges;
+}
+
+export function logoutCliBridge(agentDir, providerId, deps = {}) {
+  const desc = getCliBridgeDescriptor(providerId);
+  if (!desc) {
+    return { ok: false, error: `CLI bridge no soportado: ${providerId}` };
+  }
+  const fsImpl = deps.fs ?? fs;
   const env = deps.env ?? process.env;
   const homeDir = deps.homeDir ?? os.homedir();
-  const agyBin = deps.agyBin !== undefined ? deps.agyBin : resolveAgyBinary(env, homeDir, deps);
-  if (!agyBin) {
-    return { ok: false, error: "No se encontró el binario oficial 'agy' en PATH." };
+  const cwd = normalizeOptionalCwd(deps.cwd, fsImpl);
+  const bin = desc.resolveBinary(agentDir, env, homeDir, deps);
+  if (!bin) {
+    return { ok: false, error: `No se encontró el binario oficial '${desc.command}' en PATH.` };
   }
-  const runLogout = deps.runLogout ?? ((bin) => {
-    try {
-      const stdout = execFileSync(bin, ["logout"], {
-        encoding: "utf8",
-        timeout: AGY_LOGOUT_TIMEOUT_MS,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      return { code: 0, stdout, stderr: "" };
-    } catch (err) {
-      return {
-        code: typeof err?.status === "number" ? err.status : 1,
-        stdout: typeof err?.stdout === "string" ? err.stdout : "",
-        stderr: typeof err?.stderr === "string" ? err.stderr : String(err?.message ?? ""),
-      };
-    }
-  });
-  const res = runLogout(agyBin);
+  const runLogout = deps.runLogout ?? ((b, args, opts) =>
+    defaultRunCliCommand(b, args, { cwd: opts?.cwd, env, timeout: AGY_LOGOUT_TIMEOUT_MS }));
+  const res = runLogout(bin, desc.logoutArgs, { cwd, env });
   if (res.code !== 0) {
-    const detail = scrubCliLine(res.stderr || res.stdout) || `agy logout falló (exit ${res.code})`;
+    const detail = scrubCliLine(res.stderr || res.stdout) || `${desc.logoutCommand} falló (exit ${res.code})`;
     return { ok: false, error: detail };
   }
-  return { ok: true, provider: CLI_BRIDGE_AGY_ID, cliBridge: true };
+  return { ok: true, provider: desc.id, cliBridge: true };
+}
+
+export function logoutAgyCliBridge(deps = {}) {
+  const adapted = deps.runLogout
+    ? { ...deps, runLogout: (bin) => deps.runLogout(bin) }
+    : deps;
+  return logoutCliBridge("", CLI_BRIDGE_AGY_ID, adapted);
 }
 
 function terminateChildGroup(child) {
@@ -768,8 +1091,10 @@ function terminateChildGroup(child) {
   forceKill.unref?.();
 }
 
-export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
-  const checked = validateLoginFlowArgs(agentDir, runId, CLI_BRIDGE_AGY_ID, CLI_BRIDGE_AUTH_TYPE);
+export async function runCliBridgeLoginFlow(agentDir, runId, providerId, deps = {}) {
+  const desc = getCliBridgeDescriptor(providerId);
+  if (!desc) throw new Error(`Unsupported CLI bridge provider: ${providerId}`);
+  const checked = validateLoginFlowArgs(agentDir, runId, providerId, CLI_BRIDGE_AUTH_TYPE);
   if (!checked.ok) throw new Error(checked.error);
   const { providersRoot, runDir } = checked;
 
@@ -783,10 +1108,12 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
   const cancelPath = path.join(runDir, "cancel.flag");
   const state = {
     runId,
-    provider: CLI_BRIDGE_AGY_ID,
+    provider: desc.id,
+    providerName: desc.name,
+    cliLoginCommand: desc.loginCommand,
     authType: CLI_BRIDGE_AUTH_TYPE,
     status: "starting",
-    log: ["Iniciando flujo oficial de autenticación (agy login)…"],
+    log: [`Iniciando flujo oficial de autenticación (${desc.loginCommand})…`],
     authUrl: null,
     device: null,
     prompt: null,
@@ -806,14 +1133,16 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
   };
   flush();
 
+  const fsImpl = deps.fs ?? fs;
   const env = deps.env ?? process.env;
   const homeDir = deps.homeDir ?? os.homedir();
-  const agyBin = deps.agyBin !== undefined ? deps.agyBin : resolveAgyBinary(env, homeDir, deps);
-  if (!agyBin) {
+  const cwd = normalizeOptionalCwd(deps.cwd, fsImpl);
+  const cliBin = desc.resolveBinary(agentDir, env, homeDir, deps);
+  if (!cliBin) {
     state.status = "error";
     state.finished = true;
     state.ok = false;
-    state.error = "No se encontró el binario oficial 'agy' en PATH.";
+    state.error = `No se encontró el binario oficial '${desc.command}' en PATH.`;
     flush();
     return state;
   }
@@ -844,8 +1173,9 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
     const exitResult = await new Promise((resolve) => {
       let lastErrorLine = "";
       try {
-        child = spawnFn(agyBin, ["login"], {
+        child = spawnFn(cliBin, desc.loginArgs, {
           env,
+          cwd,
           detached: true,
           stdio: ["ignore", "pipe", "pipe"],
         });
@@ -862,7 +1192,7 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
           if (urlMatch && !state.authUrl) {
             state.authUrl = {
               url: urlMatch[1],
-              instructions: "Completá el inicio de sesión oficial de Antigravity CLI en el navegador. Si no se abrió automáticamente, podés abrir el enlace desde acá.",
+              instructions: `Completá el inicio de sesión oficial de ${desc.name} en el navegador. Si no se abrió automáticamente, podés abrir el enlace desde acá.`,
               autoOpenedByCli: true,
             };
           }
@@ -904,30 +1234,21 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
       state.status = "error";
       state.finished = true;
       state.ok = false;
-      state.error = exitResult.errorLine || `agy login finalizó con error (exit ${exitResult.code})`;
+      state.error = exitResult.errorLine || `${desc.loginCommand} finalizó con error (exit ${exitResult.code})`;
       flush();
       return state;
     }
 
-    // Confirm real active session via official `agy login --status` (never touching auth.json).
-    const verifyStatus = deps.runStatus ?? ((bin) => {
-      try {
-        execFileSync(bin, ["login", "--status"], {
-          encoding: "utf8",
-          timeout: AGY_STATUS_TIMEOUT_MS,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        return { code: 0 };
-      } catch (err) {
-        return { code: typeof err?.status === "number" ? err.status : 1 };
-      }
-    });
-    const verified = verifyStatus(agyBin);
-    if (verified.code !== 0) {
+    // Confirm real active session via official status command (never touching auth.json).
+    const verifyStatus = deps.runStatus ?? ((b, args, opts) =>
+      defaultRunCliCommand(b, args, { cwd: opts?.cwd, env, timeout: AGY_STATUS_TIMEOUT_MS }));
+    const verified = verifyStatus(cliBin, desc.statusArgs, { cwd, env });
+    const parsedVerify = desc.parseStatus(verified.stdout ?? "", verified.stderr ?? "", verified.code);
+    if (verified.code !== 0 || (desc.id !== CLI_BRIDGE_OPENCODE_ID && !parsedVerify.signedIn)) {
       state.status = "error";
       state.finished = true;
       state.ok = false;
-      state.error = "agy login terminó pero agy login --status no reportó una sesión activa.";
+      state.error = parsedVerify.blockedReason || `${desc.loginCommand} terminó pero la verificación de sesión no reportó una cuenta activa.`;
       flush();
       return state;
     }
@@ -945,22 +1266,49 @@ export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
   }
 }
 
+export async function runAgyCliLoginFlow(agentDir, runId, deps = {}) {
+  const adapted = deps.runStatus
+    ? { ...deps, runStatus: (bin) => deps.runStatus(bin) }
+    : deps;
+  return runCliBridgeLoginFlow(agentDir, runId, CLI_BRIDGE_AGY_ID, adapted);
+}
+
+function parseCliArgsWithOptionalCwd(argv) {
+  const positional = [];
+  let cwd = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--cwd" && i + 1 < argv.length) {
+      cwd = argv[i + 1];
+      i += 1;
+      continue;
+    }
+    positional.push(argv[i]);
+  }
+  return { positional, cwd };
+}
+
 async function main() {
-  const [cmd, arg1, arg2, arg3, arg4] = process.argv.slice(2);
+  const { positional, cwd } = parseCliArgsWithOptionalCwd(process.argv.slice(2));
+  const [cmd, arg1, arg2, arg3, arg4] = positional;
   const agentDir = path.resolve(
     typeof arg1 === "string" && arg1.trim()
       ? arg1.trim()
       : (process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".gentle-shell", "agent")),
   );
 
+  if (cmd === "bridges") {
+    const bridges = buildAllCliBridgeProviders(agentDir, { cwd });
+    process.stdout.write(`${JSON.stringify({ ok: true, bridges })}\n`);
+    return;
+  }
+
   if (cmd === "list") {
     sweepStaleProviderRuns(agentDir);
     const { runtime } = await createRuntime(agentDir);
     // Keep CLI bridge providers strictly isolated from auth.json / models.json entries
-    const providers = listProvidersFromRuntime(runtime).filter((p) => p.id !== CLI_BRIDGE_AGY_ID);
-    const agyBridge = buildAgyCliBridgeProvider(agentDir);
-    if (agyBridge) {
-      providers.push(agyBridge);
+    const providers = listProvidersFromRuntime(runtime).filter((p) => !CLI_BRIDGE_IDS.has(p.id));
+    for (const bridge of buildAllCliBridgeProviders(agentDir, { cwd })) {
+      providers.push(bridge);
     }
     process.stdout.write(`${JSON.stringify({ ok: true, providers })}\n`);
     return;
@@ -974,8 +1322,8 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    if (provider === CLI_BRIDGE_AGY_ID) {
-      const result = logoutAgyCliBridge();
+    if (CLI_BRIDGE_IDS.has(provider)) {
+      const result = logoutCliBridge(agentDir, provider, { cwd });
       process.stdout.write(`${JSON.stringify(result)}\n`);
       if (!result.ok) process.exitCode = 1;
       return;
@@ -990,8 +1338,8 @@ async function main() {
     const runId = String(arg2 || "");
     const provider = String(arg3 || "");
     const authType = String(arg4 || "oauth");
-    if (provider === CLI_BRIDGE_AGY_ID && authType === CLI_BRIDGE_AUTH_TYPE) {
-      await runAgyCliLoginFlow(agentDir, runId);
+    if (CLI_BRIDGE_IDS.has(provider) && authType === CLI_BRIDGE_AUTH_TYPE) {
+      await runCliBridgeLoginFlow(agentDir, runId, provider, { cwd });
       return;
     }
     await runLoginFlow(agentDir, runId, provider, authType);

@@ -230,7 +230,7 @@ import {
   updateProfileRoleInDoc,
 } from "./composer/profiles-modal-model.js";
 import { renderProfilesModal } from "./composer/profiles-modal-view.js";
-import { parseProvidersListOutput } from "./composer/providers-modal-model.js";
+import { parseCliBridgesOutput, parseProvidersListOutput } from "./composer/providers-modal-model.js";
 import { renderProvidersModal } from "./composer/providers-modal-view.js";
 import {
   RAIL_SECTION_STORAGE_KEY,
@@ -680,6 +680,7 @@ const SHARED_FEED_CACHE = {
   snapshots: [],
   companions: new Map(),
   extensionStatuses: new Map(),
+  cliBridgeProbes: new Map(),
   commandsCatalogs: new Map(),
   mcpStates: new Map(),
   terminalMeta: new Map(),
@@ -1065,11 +1066,13 @@ export default class ThiscloudGentlePanel extends View {
     if (providersModal) {
       const snap = providersModal.snapshot ?? null;
       const agentDir = providersModal.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+      const cwd = providersModal.cwd ?? snap?.project?.cwd ?? snap?.identity?.realCwd ?? snap?.identity?.cwd ?? null;
       const searchInput = InputState.new({ placeholder: "Buscar proveedores" });
       const answerInput = InputState.new({ placeholder: "" });
       this.providersModal = {
         snapshot: snap,
         agentDir,
+        cwd,
         originId: providersModal.originId ?? null,
         providers: [],
         query: "",
@@ -3919,8 +3922,10 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleComposerOpenProvidersModal(snapshot, { autoStartLogin = null } = {}) {
-    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
+    const focusedCtx = readFocusedContext();
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(focusedCtx, null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const cwd = activeSnap?.project?.cwd ?? activeSnap?.identity?.realCwd ?? activeSnap?.identity?.cwd ?? focusedCtx?.cwd ?? null;
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "window",
@@ -3930,6 +3935,7 @@ export default class ThiscloudGentlePanel extends View {
         providersModal: {
           snapshot: activeSnap ?? null,
           agentDir,
+          cwd,
           originId: this.composerOriginId,
           autoStartLogin,
         },
@@ -3938,11 +3944,21 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleIntegrationQuickAction(snapshot, action) {
-    if (!action || action.id !== "agy-login") return;
+    if (!action || typeof action !== "object") return;
+    const isSupportedAction = action.authType === "cli_bridge"
+      || action.id === "bridge-login"
+      || action.id === "agy-login"
+      || action.authType === "oauth"
+      || action.authType === "api_key";
+    if (!isSupportedAction) return;
+    const providerId = typeof action.providerId === "string" && action.providerId.trim()
+      ? action.providerId.trim()
+      : (action.id === "agy-login" ? "agy-cli" : null);
+    if (!providerId) return;
     this.handleComposerOpenProvidersModal(snapshot, {
       autoStartLogin: {
-        id: action.providerId || "agy-cli",
-        name: action.providerName || "Antigravity CLI",
+        id: providerId,
+        name: action.providerName || providerId,
         authType: action.authType || "cli_bridge",
       },
     });
@@ -3950,6 +3966,46 @@ export default class ThiscloudGentlePanel extends View {
 
   resolveProvidersHelperPath() {
     return `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/providers-helper.mjs`;
+  }
+
+  ensureCliBridgesProbed(agentDir, cwd, cx, { force = false } = {}) {
+    if (checking() || !agentDir) return [];
+    const key = `${agentDir}|${cwd || ""}`;
+    const cache = SHARED_FEED_CACHE.cliBridgeProbes;
+    const existing = cache.get(key);
+    const now = Date.now();
+    const fresh = existing && !existing.inFlight && now - existing.fetchedAt < 20_000;
+    if (!force && (fresh || existing?.inFlight)) {
+      return existing?.bridges ?? [];
+    }
+    cache.set(key, {
+      bridges: existing?.bridges ?? [],
+      fetchedAt: existing?.fetchedAt ?? 0,
+      inFlight: true,
+    });
+    const helper = this.resolveProvidersHelperPath();
+    const args = [helper, "bridges", agentDir];
+    if (typeof cwd === "string" && cwd.trim()) args.push("--cwd", cwd.trim());
+    cx.spawn(async (innerCx) => {
+      try {
+        const res = await exec("node", args).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+        const parsed = parseCliBridgesOutput(res?.stdout ?? "");
+        cache.set(key, {
+          bridges: parsed.ok ? parsed.bridges : (existing?.bridges ?? []),
+          fetchedAt: Date.now(),
+          inFlight: false,
+        });
+      } catch {
+        cache.set(key, {
+          bridges: existing?.bridges ?? [],
+          fetchedAt: Date.now(),
+          inFlight: false,
+        });
+      } finally {
+        innerCx.notify();
+      }
+    });
+    return existing?.bridges ?? [];
   }
 
   loadProvidersModalList(cx) {
@@ -3960,9 +4016,11 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     const helper = this.resolveProvidersHelperPath();
     const agentDir = pv.agentDir;
+    const args = [helper, "list", agentDir];
+    if (typeof pv.cwd === "string" && pv.cwd.trim()) args.push("--cwd", pv.cwd.trim());
     cx.spawn(async (innerCx) => {
       try {
-        const res = await exec("node", [helper, "list", agentDir]).catch((err) => ({
+        const res = await exec("node", args).catch((err) => ({
           code: 1,
           stdout: "",
           stderr: String(err?.message ?? err),
@@ -4039,6 +4097,7 @@ export default class ThiscloudGentlePanel extends View {
       cancelPath: `${runDir}/cancel.flag`,
       provider: provider.id,
       providerName: provider.name || provider.id,
+      cliLoginCommand: provider.cliBridge?.loginCommand || null,
       authType,
       status: "starting",
       log: [],
@@ -4053,16 +4112,14 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (innerCx) => {
       try {
-        await exec("sh", [
-          "-c",
-          'nohup node "$1" login "$2" "$3" "$4" "$5" >/dev/null 2>&1 &',
-          "--",
-          helper,
-          pv.agentDir,
-          runId,
-          provider.id,
-          authType,
-        ]);
+        const cwdArg = typeof pv.cwd === "string" && pv.cwd.trim() ? pv.cwd.trim() : "";
+        const shCmd = cwdArg
+          ? 'nohup node "$1" login "$2" "$3" "$4" "$5" --cwd "$6" >/dev/null 2>&1 &'
+          : 'nohup node "$1" login "$2" "$3" "$4" "$5" >/dev/null 2>&1 &';
+        const shArgs = cwdArg
+          ? ["-c", shCmd, "--", helper, pv.agentDir, runId, provider.id, authType, cwdArg]
+          : ["-c", shCmd, "--", helper, pv.agentDir, runId, provider.id, authType];
+        await exec("sh", shArgs);
       } catch (err) {
         if (this.providersModal?.flow?.runId === runId) {
           this.providersModal.flow.finished = true;
@@ -4100,6 +4157,8 @@ export default class ThiscloudGentlePanel extends View {
       }
       const cur = this.providersModal.flow;
       cur.status = next.status ?? cur.status;
+      if (typeof next.providerName === "string" && next.providerName.trim()) cur.providerName = next.providerName;
+      if (typeof next.cliLoginCommand === "string" && next.cliLoginCommand.trim()) cur.cliLoginCommand = next.cliLoginCommand;
       cur.log = Array.isArray(next.log) ? next.log : cur.log;
       cur.authUrl = next.authUrl ?? null;
       cur.device = next.device ?? null;
@@ -4129,10 +4188,10 @@ export default class ThiscloudGentlePanel extends View {
         this.cleanupProvidersRunDir(cur.runDir, innerCx);
         if (cur.ok) {
           if (cur.authType === "cli_bridge") {
+            SHARED_FEED_CACHE.cliBridgeProbes.clear();
             setShared("thiscloud.bridgeAuth.updated.v1", { provider: cur.provider, t: Date.now() });
-          } else {
-            this.reloadSessionCredentialsAfterAuthChange(innerCx);
           }
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
           this.loadProvidersModalList(innerCx);
         }
       }
@@ -4197,9 +4256,11 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     const helper = this.resolveProvidersHelperPath();
     const agentDir = pv.agentDir;
+    const logoutArgs = [helper, "logout", agentDir, provider.id];
+    if (typeof pv.cwd === "string" && pv.cwd.trim()) logoutArgs.push("--cwd", pv.cwd.trim());
     cx.spawn(async (innerCx) => {
       try {
-        const res = await exec("node", [helper, "logout", agentDir, provider.id]).catch((err) => ({
+        const res = await exec("node", logoutArgs).catch((err) => ({
           code: 1,
           stdout: "",
           stderr: String(err?.message ?? err),
@@ -4210,10 +4271,10 @@ export default class ThiscloudGentlePanel extends View {
           this.providersModal.statusMessage = `Sesión cerrada en ${provider.name}.`;
           this.providersModal.statusTone = "success";
           if (provider.kind === "cli_bridge") {
+            SHARED_FEED_CACHE.cliBridgeProbes.clear();
             setShared("thiscloud.bridgeAuth.updated.v1", { provider: provider.id, t: Date.now() });
-          } else {
-            this.reloadSessionCredentialsAfterAuthChange(innerCx);
           }
+          this.reloadSessionCredentialsAfterAuthChange(innerCx);
           this.loadProvidersModalList(innerCx);
         } else {
           this.providersModal.statusMessage = parsed.error || "No se pudo cerrar la sesión.";
@@ -10462,18 +10523,27 @@ export default class ThiscloudGentlePanel extends View {
         });
       } else if (activeSection === "integrations") {
         const bridgeAuthEvt = shared("thiscloud.bridgeAuth.updated.v1");
+        let forceBridgeProbe = false;
         if (!checking() && bridgeAuthEvt?.t && bridgeAuthEvt.t !== this.lastBridgeAuthRefreshToken) {
           this.lastBridgeAuthRefreshToken = bridgeAuthEvt.t;
+          forceBridgeProbe = true;
+          SHARED_FEED_CACHE.cliBridgeProbes.clear();
           cx.timer.after(20, (innerCx) => this.scheduleRefresh(innerCx, true));
         }
         const extStatuses = snapshot?.identity?.sessionId
           ? this.extensionStatuses?.get(snapshot.identity.sessionId)?.statuses ?? null
+          : null;
+        const probeAgentDir = snapshot?.identity?.agentDir ?? activeAgentDir ?? null;
+        const probeCwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? ctx?.cwd ?? null;
+        const cliBridges = probeAgentDir
+          ? this.ensureCliBridgesProbed(probeAgentDir, probeCwd, cx, { force: forceBridgeProbe })
           : null;
         cardEl = renderIntegrationsCard(snapshot, companion, t, {
           fonts: liveFonts,
           collapsed: false,
           onToggle: () => {},
           extensionStatuses: extStatuses,
+          cliBridges,
           onQuickAction: (action) => this.handleIntegrationQuickAction(snapshot, action),
         });
       } else {

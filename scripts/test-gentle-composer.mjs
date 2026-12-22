@@ -4131,3 +4131,145 @@ test("TMH-59: handleComposerSubmit safely submits attachments with empty text wi
   );
   assert.match(submitBody, /this\.composerInput\.set_value\(promptText\)/);
 });
+
+test("TMH-61: unified multi-home CLI bridge registry supports claude-bridge, opencode, codex, and agy-cli homogeneously", async () => {
+  const helper = await import("../mods/thiscloud-gentle-panel/composer/providers-helper.mjs");
+  const { resolveBrandIcon } = await import("../mods/thiscloud-gentle-panel/ui/brand-icons-model.js");
+
+  // 1. Validation accepts every supported CLI bridge ONLY with cli_bridge authType
+  assert.equal(helper.CLI_BRIDGE_CLAUDE_ID, "claude-bridge");
+  assert.equal(helper.CLI_BRIDGE_OPENCODE_ID, "opencode");
+  assert.equal(helper.CLI_BRIDGE_CODEX_ID, "codex");
+  for (const id of [helper.CLI_BRIDGE_AGY_ID, helper.CLI_BRIDGE_CLAUDE_ID, helper.CLI_BRIDGE_OPENCODE_ID, helper.CLI_BRIDGE_CODEX_ID]) {
+    assert.equal(helper.validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_6100", id, CLI_BRIDGE_AUTH_TYPE).ok, true, `${id} must allow cli_bridge`);
+    assert.equal(helper.validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_6100", id, "oauth").ok, false, `${id} must block auth.json oauth`);
+    assert.equal(helper.validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_6100", id, "api_key").ok, false, `${id} must block auth.json api_key`);
+  }
+  assert.equal(helper.validateLoginFlowArgs("/home/tester/.gentle-shell/agent", "prov_6100", "other-cli", CLI_BRIDGE_AUTH_TYPE).ok, false);
+
+  // 2. parseClaudeAuthStatusOutput parses loggedIn:true, loggedIn:false, and wrapper guard errors
+  const claudeIn = helper.parseClaudeAuthStatusOutput(
+    JSON.stringify({ loggedIn: true, email: "dev@company.com", orgName: "Acme", subscriptionType: "team" }),
+    "",
+    0,
+  );
+  assert.equal(claudeIn.signedIn, true);
+  assert.match(claudeIn.tier, /dev@company\.com/);
+  assert.match(claudeIn.tier, /Acme|team/i);
+
+  const claudeOut = helper.parseClaudeAuthStatusOutput(
+    JSON.stringify({ loggedIn: false, authMethod: "none" }),
+    "",
+    1,
+  );
+  assert.equal(claudeOut.signedIn, false);
+  assert.match(claudeOut.statusDetail, /claude auth login/);
+
+  const claudeWiringErr = helper.parseClaudeAuthStatusOutput("", "BLOCKED: CLAUDE_CONFIG_DIR mismatch for profile", 4);
+  assert.equal(claudeWiringErr.signedIn, false);
+  assert.match(claudeWiringErr.blockedReason, /CLAUDE_CONFIG_DIR/);
+
+  // 3. Multi-home binary resolution reads <agentDir>/claude-bridge.json pathToClaudeCodeExecutable without hardcoding
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-multi-bridge-"));
+  try {
+    const workAgent = path.join(tmpDir, "work-agent");
+    const mockBin = path.join(tmpDir, "mock-claude-work");
+    fs.mkdirSync(workAgent, { recursive: true });
+    fs.writeFileSync(mockBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(workAgent, "settings.json"),
+      JSON.stringify({ packages: ["npm:pi-claude-bridge@0.13.3", "npm:pi-opencode-cli-bridge@1.0.0"] }),
+    );
+    fs.writeFileSync(
+      path.join(workAgent, "claude-bridge.json"),
+      JSON.stringify({ provider: { pathToClaudeCodeExecutable: mockBin } }),
+    );
+
+    const resolvedBin = helper.resolveClaudeBridgeBinary(workAgent, {}, tmpDir);
+    assert.equal(resolvedBin, mockBin);
+
+    let probedArgs = null;
+    const claudeProv = helper.buildClaudeCliBridgeProvider(workAgent, {
+      cwd: tmpDir,
+      runStatus: (bin, args, opts) => {
+        probedArgs = { bin, args, cwd: opts?.cwd };
+        return { code: 1, stdout: JSON.stringify({ loggedIn: false, authMethod: "none" }), stderr: "" };
+      },
+    });
+    assert.ok(claudeProv);
+    assert.equal(claudeProv.id, "claude-bridge");
+    assert.equal(claudeProv.configured, false);
+    assert.equal(claudeProv.cliBridge.canLogin, true);
+    assert.equal(claudeProv.cliBridge.loginCommand, "claude auth login");
+    assert.equal(claudeProv.cliBridge.logoutCommand, "claude auth logout");
+    assert.deepEqual(probedArgs, { bin: mockBin, args: ["auth", "status", "--json"], cwd: tmpDir });
+    assert.equal(fs.existsSync(path.join(workAgent, "auth.json")), false);
+
+    // 4. OpenCode CLI bridge detection & auth list parsing
+    const ocSignedIn = helper.parseOpencodeAuthListOutput("Cloudflare AI Gateway  CLOUDFLARE_API_TOKEN  environment\n", "", 0);
+    assert.equal(ocSignedIn.signedIn, true);
+    const ocEmpty = helper.parseOpencodeAuthListOutput("", "", 0);
+    assert.equal(ocEmpty.signedIn, false);
+    assert.equal(ocEmpty.optionalAuth, true);
+
+    const ocProv = helper.buildOpencodeCliBridgeProvider(workAgent, {
+      opencodeBin: "/mock/bin/opencode",
+      runStatus: () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+    assert.ok(ocProv);
+    assert.equal(ocProv.id, "opencode");
+    assert.equal(ocProv.optionalAuth, true);
+    assert.equal(ocProv.cliBridge.loginCommand, "opencode auth login");
+
+    // 5. buildProviderGroups renders blocked CLI bridge with statusLabel "bloqueado" and statusKind "error"
+    const grouped = buildProviderGroups([
+      {
+        ...claudeProv,
+        blockedReason: "CLAUDE_CONFIG_DIR mismatch",
+      },
+    ]);
+    const item = grouped.groups[0].items[0];
+    assert.equal(item.statusKind, "error");
+    assert.equal(item.statusLabel, "bloqueado");
+    assert.equal(item.canLogin, true);
+
+    // 6. logoutCliBridge dispatches claude-bridge using resolved binary + cwd
+    let logoutCall = null;
+    const logoutRes = helper.logoutCliBridge(workAgent, "claude-bridge", {
+      cwd: tmpDir,
+      runLogout: (bin, args, opts) => {
+        logoutCall = { bin, args, cwd: opts?.cwd };
+        return { code: 0, stdout: "Logged out\n", stderr: "" };
+      },
+    });
+    assert.equal(logoutRes.ok, true);
+    assert.deepEqual(logoutCall, { bin: mockBin, args: ["auth", "logout"], cwd: tmpDir });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 7. Official OpenCode brand icon exists, resolves, and is documented in ATTRIBUTION.md
+  const ocIcon = resolveBrandIcon("opencode");
+  assert.ok(ocIcon, "resolveBrandIcon('opencode') must resolve official brand icon");
+  assert.equal(ocIcon.path.endsWith("/opencode.svg"), true);
+  assert.equal(resolveBrandIcon("OpenCode CLI")?.path, ocIcon.path);
+  assert.equal(
+    fs.existsSync(new URL("../mods/thiscloud-gentle-panel/icons/brands/opencode.svg", import.meta.url)),
+    true,
+  );
+  const attributionSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/icons/brands/ATTRIBUTION.md", import.meta.url),
+    "utf8",
+  );
+  assert.match(attributionSrc, /opencode\.svg/);
+
+  // 8. providers-modal-view has zero hardcoded "agy login" / "agy logout" strings
+  const pvViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/providers-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(pvViewSrc, /Ejecutar agy login/);
+  assert.doesNotMatch(pvViewSrc, /Ejecutar agy logout/);
+  assert.doesNotMatch(pvViewSrc, /Sesión oficial vía CLI \(agy login\)/);
+  assert.doesNotMatch(pvViewSrc, /inicio de sesión oficial de Antigravity CLI/);
+});
