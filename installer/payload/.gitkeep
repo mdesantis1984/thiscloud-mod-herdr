@@ -1,1 +1,1 @@
-staged by scripts/build-release.mjs before cross-compiling release binaries
+staged by tools/build-release.mjs before cross-compiling release binaries

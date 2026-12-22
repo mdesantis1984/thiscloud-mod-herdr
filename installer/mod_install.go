@@ -393,7 +393,7 @@ func installModFromFS(srcFS fs.FS, root string, opts modInstallOptions) (modInst
 	targetDir = filepath.Clean(targetDir)
 
 	// Verify embedded payload has real files (not just .gitkeep).
-	if _, err := fs.Stat(srcFS, path.Join(root, "layouts", "thiscloud-herdr.json")); err != nil {
+	if _, err := fs.Stat(srcFS, path.Join(root, "presets", "layouts", "thiscloud-herdr.json")); err != nil {
 		return modInstallResult{}, errors.New("embedded mod payload missing; build with `npm run build:release`")
 	}
 
@@ -409,23 +409,23 @@ func installModFromFS(srcFS fs.FS, root string, opts modInstallOptions) (modInst
 	}
 
 	// 1. Install layouts
-	layouts, err := listJSONFiles(srcFS, path.Join(root, "layouts"))
+	layouts, err := listJSONFiles(srcFS, path.Join(root, "presets", "layouts"))
 	if err != nil {
 		return modInstallResult{}, err
 	}
 	for _, name := range layouts {
-		if err := copyEmbeddedFile(srcFS, path.Join(root, "layouts", name), filepath.Join(targetDir, "layouts", name), opts.DryRun); err != nil {
+		if err := copyEmbeddedFile(srcFS, path.Join(root, "presets", "layouts", name), filepath.Join(targetDir, "layouts", name), opts.DryRun); err != nil {
 			return modInstallResult{}, err
 		}
 	}
 
 	// 2. Install themes
-	themes, err := listJSONFiles(srcFS, path.Join(root, "themes"))
+	themes, err := listJSONFiles(srcFS, path.Join(root, "presets", "themes"))
 	if err != nil {
 		return modInstallResult{}, err
 	}
 	for _, name := range themes {
-		if err := copyEmbeddedFile(srcFS, path.Join(root, "themes", name), filepath.Join(targetDir, "themes", name), opts.DryRun); err != nil {
+		if err := copyEmbeddedFile(srcFS, path.Join(root, "presets", "themes", name), filepath.Join(targetDir, "themes", name), opts.DryRun); err != nil {
 			return modInstallResult{}, err
 		}
 	}
@@ -437,14 +437,14 @@ func installModFromFS(srcFS fs.FS, root string, opts modInstallOptions) (modInst
 		}
 	}
 
-	// 4. Copy helper scripts into thiscloud-gentle-panel (exact parity with scripts/install.mjs)
+	// 4. Copy helper scripts into thiscloud-gentle-panel (exact parity with tools/install.mjs)
 	helperScripts := []struct {
 		src  string
 		dest string
 	}{
-		{"scripts/herdr-voice-bridge.mjs", "herdr-voice-bridge.mjs"},
-		{"scripts/herdr-stack-updater.mjs", "herdr-stack-updater.mjs"},
-		{"scripts/bootstrap.mjs", "herdr-bootstrap.mjs"},
+		{"runtime/herdr-voice-bridge.mjs", "herdr-voice-bridge.mjs"},
+		{"runtime/herdr-stack-updater.mjs", "herdr-stack-updater.mjs"},
+		{"runtime/bootstrap.mjs", "herdr-bootstrap.mjs"},
 	}
 	for _, h := range helperScripts {
 		p := path.Join(root, h.src)

@@ -50,7 +50,7 @@ import {
   dispatchAbortTurn,
   resolveMcpActionTimeoutMs,
   waitForActionResult,
-} from "./actions.js";
+} from "./core/actions.js";
 import {
   appendComposerAttachments,
   basenameOfPath,
@@ -60,11 +60,11 @@ import {
   isSupportedAttachmentForKind,
   removeComposerAttachment,
   shouldRestoreClearedComposerText,
-} from "./composer/attachments-model.js";
+} from "./features/composer/attachments-model.js";
 import {
   buildTranscriptionBannerModel,
   parseTranscribeJobState,
-} from "./composer/transcription-model.js";
+} from "./features/voice/transcription-model.js";
 import {
   buildPermissionsPopoverModel,
   getPermissionModeMeta,
@@ -72,7 +72,7 @@ import {
   normalizePermissionMode,
   resolvePermissionPolicyPath,
   serializePermissionModePolicy,
-} from "./composer/permissions-model.js";
+} from "./features/composer/permissions-model.js";
 import {
   VOICE_EXEC_TIMEOUT_MS,
   VOICE_STATE_POLL_INTERVAL_MS,
@@ -82,7 +82,7 @@ import {
   parseVoiceBridgeResult,
   shouldConsumeEnterForVoice,
   shouldIgnoreDuplicateVoiceToggle,
-} from "./composer/voice-isolation.js";
+} from "./features/voice/voice-isolation.js";
 import {
   CONTEXT_POPOVER_DIMENSIONS,
   USAGE_POPOVER_WIDTH,
@@ -99,15 +99,15 @@ import {
   resolveContextPopoverHeight,
   saveComposerDraft,
   toggleAutoCompactInSettings,
-} from "./composer/composer-model.js";
+} from "./features/composer/composer-model.js";
 import {
   renderAttachMenuPopup,
   renderQuickMenuPopup,
   renderComposerBar,
   renderPermissionsPopover,
-} from "./composer/composer-view.js";
-import { resolveComposerQuickMenuItem } from "./composer/quick-menu-model.js";
-import { MASCOT_ACTIVE_FRAME_INTERVAL_MS, resolveMascotState } from "./composer/mascot-model.js";
+} from "./features/composer/composer-view.js";
+import { resolveComposerQuickMenuItem } from "./shell/quick-menu-model.js";
+import { MASCOT_ACTIVE_FRAME_INTERVAL_MS, resolveMascotState } from "./features/composer/mascot-model.js";
 import {
   DEFAULT_VOICE_WAVEFORM_STYLE,
   loadVoiceWaveformStyle,
@@ -116,7 +116,7 @@ import {
   saveVoiceWaveformStyle,
   smoothAudioBands,
   updateVoiceAgcPeak,
-} from "./composer/voice-waveform-model.js";
+} from "./features/voice/voice-waveform-model.js";
 import {
   VOICE_REPLACEMENTS_SHARED_KEY,
   mergeSuggestedVoiceReplacements,
@@ -125,26 +125,26 @@ import {
   resolveVoiceReplacementsPath,
   serializeVoiceReplacementsTsv,
   upsertVoiceReplacementRule,
-} from "./composer/voice-replacements-model.js";
+} from "./features/voice/voice-replacements-model.js";
 import {
   GENTLE_WINDOW_SIZES,
   resolveGentleFontStack,
-} from "./ui/gentle-window-kit.js";
+} from "./shared/ui/gentle-window-kit.js";
 import {
   REVIEW_MODE_SHARED_KEY,
   buildReviewModeCliArgs,
   buildReviewModeViewModel,
   computeReviewPopoverSize,
   parseReviewModeCliOutput,
-} from "./composer/review-mode-model.js";
-import { renderReviewModePopover } from "./composer/review-mode-view.js";
+} from "./features/composer/review-mode-model.js";
+import { renderReviewModePopover } from "./features/composer/review-mode-view.js";
 import {
   CLEAN_SESSION_SCREEN_SHARED_KEY,
   DEFAULT_SETTINGS_PAGE,
   VOICE_WAVEFORM_SHARED_KEY,
   buildGentleShellInfoRows,
   evaluateGentleShellHealth,
-} from "./composer/settings-modal-model.js";
+} from "./features/settings/settings-modal-model.js";
 import {
   DISMISSED_STACK_RUN_SHARED_KEY,
   STACK_UPDATES_SHARED_KEY,
@@ -163,12 +163,12 @@ import {
   parseGentleShellVersionJson,
   parseGitHubCompareNotes,
   parseStackUpdateRunState,
-} from "./composer/stack-updates-model.js";
-import { renderSettingsModal } from "./composer/settings-modal-view.js";
+} from "./features/settings/stack-updates-model.js";
+import { renderSettingsModal } from "./features/settings/settings-modal-view.js";
 import {
   CHANGELOG_PRODUCTS,
   parseGitHubReleasesToChangelog,
-} from "./composer/changelog-model.js";
+} from "./features/settings/changelog-model.js";
 import {
   GITHUB_API_CACHE_STORAGE_KEY,
   GITHUB_AUTH_TTL_MS,
@@ -178,7 +178,7 @@ import {
   parseGhAuthStatus,
   parseHttpResponseWithHeaders,
   upsertGithubCacheEntry,
-} from "./composer/github-client-model.js";
+} from "./features/settings/github-client-model.js";
 import {
   ACTIVE_THEME_SHARED_KEY,
   CUSTOM_THEME_ID,
@@ -186,7 +186,7 @@ import {
   isValidHexColor,
   parseImportedThemeJson,
   serializeThemeForExport,
-} from "./composer/themes-model.js";
+} from "./features/settings/themes-model.js";
 import {
   MONO_FONT_SIZE_LIMITS,
   TYPOGRAPHY_PREFS_SHARED_KEY,
@@ -195,31 +195,31 @@ import {
   clampMonoFontSize,
   clampUiFontSize,
   normalizeTypographyPrefs,
-} from "./composer/typography-model.js";
-import { renderContextPopover } from "./composer/context-popover-view.js";
-import { renderUsagePopover } from "./composer/usage-popover-view.js";
-import { buildPlanLimitsPopoverModel } from "./composer/plan-limits-model.js";
-import { renderPlanLimitsPopover } from "./composer/plan-limits-view.js";
+} from "./features/settings/typography-model.js";
+import { renderContextPopover } from "./features/composer/context-popover-view.js";
+import { renderUsagePopover } from "./features/stats/usage-popover-view.js";
+import { buildPlanLimitsPopoverModel } from "./features/stats/plan-limits-model.js";
+import { renderPlanLimitsPopover } from "./features/stats/plan-limits-view.js";
 import {
   buildEffortPopoverModel,
   effortStep,
   normalizeEffortLevel,
   readHideThinkingBlock,
   toggleHideThinkingBlockInSettings,
-} from "./composer/effort-model.js";
-import { renderEffortPopover } from "./composer/effort-view.js";
+} from "./features/composer/effort-model.js";
+import { renderEffortPopover } from "./features/composer/effort-view.js";
 import {
   buildLocalStatsSummary,
   buildUsageSubscriptionCards,
   parseLocalSessionStats,
-} from "./composer/usage-modal-model.js";
-import { renderUsageModal } from "./composer/usage-modal-view.js";
+} from "./features/stats/usage-modal-model.js";
+import { renderUsageModal } from "./features/stats/usage-modal-view.js";
 import {
   buildFallbackModelsCatalog,
   buildModelPickerSections,
   parseModelsCatalog,
-} from "./composer/model-picker-model.js";
-import { renderModelPickerPopover } from "./composer/model-picker-view.js";
+} from "./features/providers/model-picker-model.js";
+import { renderModelPickerPopover } from "./features/providers/model-picker-view.js";
 import {
   applyRouteToAllSubagentsInDoc,
   createProfileInDoc,
@@ -234,10 +234,10 @@ import {
   setDefaultProfileInDoc,
   suggestDuplicateName,
   updateProfileRoleInDoc,
-} from "./composer/profiles-modal-model.js";
-import { renderProfilesModal } from "./composer/profiles-modal-view.js";
-import { parseCliBridgesOutput, parseProvidersListOutput } from "./composer/providers-modal-model.js";
-import { renderProvidersModal } from "./composer/providers-modal-view.js";
+} from "./features/providers/profiles-modal-model.js";
+import { renderProfilesModal } from "./features/providers/profiles-modal-view.js";
+import { parseCliBridgesOutput, parseProvidersListOutput } from "./features/providers/providers-modal-model.js";
+import { renderProvidersModal } from "./features/providers/providers-modal-view.js";
 import {
   RAIL_SECTION_STORAGE_KEY,
   RAIL_STATE_SHARED_KEY,
@@ -245,8 +245,8 @@ import {
   getRailSectionMeta,
   normalizeRailSection,
   resolveRailSectionClick,
-} from "./rail/rail-model.js";
-import { renderActivityRail } from "./rail/rail-view.js";
+} from "./shell/rail-model.js";
+import { renderActivityRail } from "./shell/rail-view.js";
 import {
   applyAutocompleteSuggestion,
   buildAutocompleteSuggestions,
@@ -254,7 +254,7 @@ import {
   detectAutocompleteTrigger,
   extractSnapshotCommands,
   shouldSubmitSlashOnEnter,
-} from "./composer/autocomplete-model.js";
+} from "./features/composer/autocomplete-model.js";
 import {
   createPromptHistory,
   extractUserPromptsFromSessionJsonl,
@@ -269,7 +269,7 @@ import {
   seedPromptHistoryOnce,
   serializeSessionPromptHistoryPayload,
   shouldTriggerHistoryNavigation,
-} from "./composer/prompt-history-model.js";
+} from "./features/composer/prompt-history-model.js";
 import {
   parseBridgeCompanion,
   parseCommandsCatalogSnapshot,
@@ -278,41 +278,41 @@ import {
   parseJobsStateSnapshot,
   parseMcpStateSnapshot,
   resolveRoots,
-} from "./feed.js";
-import { matchSessionSnapshot, normalizePath } from "./matcher.js";
-import { matchOddTaskFile } from "./cards/todos-model.js";
-import { renderTodosCard } from "./cards/todos-view.js";
-import { matchesSessionHistoricalTask } from "./cards/agents-model.js";
-import { renderAgentsCard } from "./cards/agents-view.js";
+} from "./core/feed.js";
+import { matchSessionSnapshot, normalizePath } from "./core/matcher.js";
+import { matchOddTaskFile } from "./features/todos/todos-model.js";
+import { renderTodosCard } from "./features/todos/todos-view.js";
+import { matchesSessionHistoricalTask } from "./features/agents/agents-model.js";
+import { renderAgentsCard } from "./features/agents/agents-view.js";
 import {
   JOB_INSPECTOR_SIZE_LIMITS,
   clampJobInspectorSize,
   computeResizedJobInspectorSize,
   normalizeTranscribeJobs,
-} from "./cards/jobs-model.js";
-import { renderJobsCard } from "./cards/jobs-view.js";
-import { renderJobInspector } from "./cards/job-inspector-view.js";
-import { renderChangesCard } from "./cards/changes-view.js";
-import { renderStatsCard } from "./cards/stats-view.js";
-import { renderIntegrationsCard } from "./cards/integrations-view.js";
+} from "./features/jobs/jobs-model.js";
+import { renderJobsCard } from "./features/jobs/jobs-view.js";
+import { renderJobInspector } from "./features/jobs/job-inspector-view.js";
+import { renderChangesCard } from "./features/changes/changes-view.js";
+import { renderStatsCard } from "./features/stats/stats-view.js";
+import { renderIntegrationsCard } from "./features/integrations/integrations-view.js";
 import {
   buildMcpServersCardModel,
   parseMcpConfigFallback,
   validateTimeoutInput,
   validateToolExposurePattern,
-} from "./cards/mcp-model.js";
-import { renderMcpServersCard } from "./cards/mcp-view.js";
-import { renderMcpInspectorWindow } from "./cards/mcp-inspector-view.js";
-import { resolveEditorLanguage } from "./cards/file-icons.js";
+} from "./features/mcp/mcp-model.js";
+import { renderMcpServersCard } from "./features/mcp/mcp-view.js";
+import { renderMcpInspectorWindow } from "./features/mcp/mcp-inspector-view.js";
+import { resolveEditorLanguage } from "./features/files/file-icons.js";
 import {
   FILE_VIEWER_SIZE_LIMITS,
   clampFileViewerSize,
   computeDuplicateName,
   computeResizedFileViewerSize,
   validateEntryName,
-} from "./cards/files-model.js";
-import { renderFilesCard, renderFilesPopupMenu } from "./cards/files-view.js";
-import { renderFileViewer } from "./cards/file-viewer-view.js";
+} from "./features/files/files-model.js";
+import { renderFilesCard, renderFilesPopupMenu } from "./features/files/files-view.js";
+import { renderFileViewer } from "./features/files/file-viewer-view.js";
 import {
   SESSIONS_MODAL_SIZE_LIMITS,
   buildNewSessionArgv,
@@ -324,8 +324,8 @@ import {
   encodeSessionDirSlug,
   filterAndSortSessions,
   parseSessionSummary,
-} from "./cards/sessions-model.js";
-import { renderSessionsCard, renderSessionsModal } from "./cards/sessions-view.js";
+} from "./features/sessions/sessions-model.js";
+import { renderSessionsCard, renderSessionsModal } from "./features/sessions/sessions-view.js";
 import {
   copyEntry,
   createFileOrFolder,
@@ -336,7 +336,7 @@ import {
   listDirectory,
   moveEntryToTrash,
   renameEntry,
-} from "./cards/files-ops.js";
+} from "./features/files/files-ops.js";
 import {
   INSPECTOR_SIZE_LIMITS,
   clampInspectorSize,
@@ -345,8 +345,8 @@ import {
   parseAgyTranscript,
   parseGentleAgentTask,
   resolveAgentThreadPath,
-} from "./cards/agent-thread.js";
-import { renderAgentInspector } from "./cards/agent-inspector-view.js";
+} from "./features/agents/agent-thread.js";
+import { renderAgentInspector } from "./features/agents/agent-inspector-view.js";
 import {
   DIFF_INSPECTOR_SIZE_LIMITS,
   buildUntrackedDiffModel,
@@ -356,15 +356,15 @@ import {
   parseGitHubRemote,
   parsePorcelainStageState,
   parseUnifiedDiff,
-} from "./cards/diff-parser.js";
-import { renderDiffInspector } from "./cards/diff-inspector-view.js";
+} from "./features/changes/diff-parser.js";
+import { renderDiffInspector } from "./features/changes/diff-inspector-view.js";
 import {
   FILE_VIEWER_SOFT_WRAP_STORAGE_KEY,
   MAX_VIEWER_IMAGE_BYTES,
   classifyViewerFile,
   formatSourceText,
   nextImageZoomFactor,
-} from "./cards/file-viewer-model.js";
+} from "./features/files/file-viewer-model.js";
 import {
   FLOATING_WINDOW_PRESETS,
   clampFloatingWindowSize,
@@ -375,7 +375,7 @@ import {
   computeZoomAdjustedDelta,
   isFloatingWindowExpanded,
   readHerdrZoom,
-} from "./overlay-geometry.js";
+} from "./core/overlay-geometry.js";
 
 const PID_CACHE_TTL_MS = 5000;
 const FALLBACK_POLL_MS = 2500;
@@ -2584,7 +2584,7 @@ export default class ThiscloudGentlePanel extends View {
     um.statsLoading = true;
     cx.notify();
 
-    const collectorScript = `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/local-stats-collector.mjs`;
+    const collectorScript = `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/features/stats/local-stats-collector.mjs`;
     const primarySessions = `${um.agentDir.replace(/\/+$/, "")}/sessions`;
     const legacySessions = `${home().replace(/\/+$/, "")}/.pi/agent/sessions`;
     const dirs = primarySessions === legacySessions ? [primarySessions] : [primarySessions, legacySessions];
@@ -3039,7 +3039,7 @@ export default class ThiscloudGentlePanel extends View {
     if (!sm || (profile !== "pi" && profile !== "gentle")) return;
     const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
     const scriptPath = repoRoot
-      ? `${repoRoot}/scripts/bootstrap.mjs`
+      ? `${repoRoot}/runtime/bootstrap.mjs`
       : `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
     const argv = ["node", scriptPath, "--profile", profile, "--update-mod", "--target", appHome()];
     if (repoRoot) argv.push("--repo-root", repoRoot);
@@ -3069,7 +3069,7 @@ export default class ThiscloudGentlePanel extends View {
     if (!sm || checking()) return;
     const repoRoot = sm.versionInventory?.thiscloudMod?.repoRoot;
     const voiceScript = repoRoot
-      ? `${repoRoot}/scripts/setup-voice.mjs`
+      ? `${repoRoot}/runtime/setup-voice.mjs`
       : `${appHome()}/mods/thiscloud-gentle-panel/setup-voice.mjs`;
     run("tab.new", {
       name: "Configurar voz offline",
@@ -4130,7 +4130,7 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   resolveProvidersHelperPath() {
-    return `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/composer/providers-helper.mjs`;
+    return `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/features/providers/providers-helper.mjs`;
   }
 
   ensureCliBridgesProbed(agentDir, cwd, cx, { force = false } = {}) {

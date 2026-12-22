@@ -13,12 +13,12 @@
     "node": ">=22"
   },
   "scripts": {
-    "bootstrap": "node scripts/bootstrap.mjs",
-    "build:release": "node scripts/build-release.mjs",
-    "docs:check": "node scripts/check-docs.mjs",
-    "install:herdr": "node scripts/install.mjs",
-    "setup:voice": "node scripts/setup-voice.mjs",
-    "test": "node --test scripts/test-pr-policy.mjs scripts/test-docs.mjs scripts/test-gentle-panel.mjs scripts/test-gentle-composer.mjs scripts/test-thiscloud-tabs-new-menu.mjs scripts/test-thiscloud-sidebar.mjs scripts/test-herdr-tui-sync.mjs scripts/test-herdr-mcp.mjs scripts/test-herdr-jobs.mjs scripts/test-herdr-voice.mjs scripts/test-stack-updater.mjs scripts/test-install.mjs",
+    "bootstrap": "node runtime/bootstrap.mjs",
+    "build:release": "node tools/build-release.mjs",
+    "docs:check": "node tools/check-docs.mjs",
+    "install:herdr": "node tools/install.mjs",
+    "setup:voice": "node runtime/setup-voice.mjs",
+    "test": "node --test tests/repo/architecture.test.mjs tests/repo/pr-policy.test.mjs tests/repo/docs.test.mjs tests/mods/gentle-panel/panel.test.mjs tests/mods/gentle-panel/composer.test.mjs tests/mods/tabs/tabs-new-menu.test.mjs tests/mods/sidebar/sidebar.test.mjs tests/extensions/tui-sync.test.mjs tests/extensions/mcp.test.mjs tests/extensions/jobs.test.mjs tests/extensions/voice.test.mjs tests/runtime/stack-updater.test.mjs tests/runtime/install.test.mjs",
     "check": "npm run test && npm run docs:check"
   }
 }
