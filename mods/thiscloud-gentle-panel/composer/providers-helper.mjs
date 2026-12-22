@@ -946,13 +946,15 @@ export function buildCliBridgeProvider(agentDir, providerId, deps = {}) {
   const configuredInSettings = isCliBridgeConfiguredInAgentDir(agentDir, providerId, fsImpl);
   const bin = desc.resolveBinary(agentDir, env, homeDir, deps);
 
-  // Only surface codex/claude/opencode when configured in this agentDir (or explicitly injected via deps for testing);
-  // keep agy-cli visible when either the binary or pi-bridge-cli-agy is present (legacy behavior).
-  const requireConfigured = providerId !== CLI_BRIDGE_AGY_ID;
-  const hasExplicitBin = (providerId === CLI_BRIDGE_CLAUDE_ID && deps.claudeBin !== undefined)
+  // Symmetrical visibility across all official CLI bridges:
+  // - `list` mode (`includeInstalledUnconfigured: true`): surface any bridge whose CLI binary is installed OR configured in agentDir.
+  // - `bridges` alert mode (default): only probe bridges configured in this agentDir (or explicitly injected via deps for testing).
+  const includeInstalledUnconfigured = Boolean(deps.includeInstalledUnconfigured);
+  const hasExplicitBin = (providerId === CLI_BRIDGE_AGY_ID && deps.agyBin !== undefined)
+    || (providerId === CLI_BRIDGE_CLAUDE_ID && deps.claudeBin !== undefined)
     || (providerId === CLI_BRIDGE_OPENCODE_ID && deps.opencodeBin !== undefined)
     || (providerId === CLI_BRIDGE_CODEX_ID && deps.codexBin !== undefined);
-  if (requireConfigured && !configuredInSettings && !hasExplicitBin) {
+  if (!includeInstalledUnconfigured && !configuredInSettings && !hasExplicitBin) {
     return null;
   }
   if (!bin && !configuredInSettings) {
@@ -1307,7 +1309,7 @@ async function main() {
     const { runtime } = await createRuntime(agentDir);
     // Keep CLI bridge providers strictly isolated from auth.json / models.json entries
     const providers = listProvidersFromRuntime(runtime).filter((p) => !CLI_BRIDGE_IDS.has(p.id));
-    for (const bridge of buildAllCliBridgeProviders(agentDir, { cwd })) {
+    for (const bridge of buildAllCliBridgeProviders(agentDir, { cwd, includeInstalledUnconfigured: true })) {
       providers.push(bridge);
     }
     process.stdout.write(`${JSON.stringify({ ok: true, providers })}\n`);

@@ -42,7 +42,7 @@ export const RAIL_SECTIONS = [
     id: "integrations",
     label: "Integraciones",
     icon: "mods/thiscloud-gentle-panel/icons/plug.svg",
-    tooltip: "Permisos, Antigravity CLI y Engram",
+    tooltip: "Permisos, bridges y extensiones",
   },
   {
     id: "mcp",

@@ -653,3 +653,126 @@ mod.atomic_write_json(sys.argv[2], {"jobId": "tr_guard", "status": "transcribing
     }
   });
 });
+
+test("TMH-66 T1: jobs extension sets PYTHONUNBUFFERED=1 without overriding explicit env, retries delayed PGID capture, and emits live lastOutputLine", async () => {
+  await withTempDir(async (tmp) => {
+    const agentDir = path.join(tmp, "agent");
+    const sessionId = "sess-live-1";
+    const logPath = path.join(tmp, "job-live.log");
+    fs.writeFileSync(logPath, "Starting batch...\n\x1b[32m[3/9] Person API ok (200)\x1b[0m\n\n", "utf8");
+
+    const envDefault = {};
+    const envExplicit = { PYTHONUNBUFFERED: "0" };
+
+    const handlers = new Map();
+    let liveJobs = [
+      { id: "job-live", kind: "command", label: "Live Python batch", status: "running", startedAt: Date.now() - 1000 },
+    ];
+    const mockService = {
+      read: () => ({ jobs: liveJobs }),
+      output: () => ({ kind: "ok", view: { job: liveJobs[0], output: ["fallback line"], truncated: false } }),
+      cancel: async () => ({ kind: "ok" }),
+      observe: () => () => {},
+      dispose: () => {},
+    };
+    const pi = {
+      events: {
+        emit: (_ch, payload) => payload?.respond?.(mockService),
+      },
+      on: (event, fn) => handlers.set(event, fn),
+      sendMessage: () => {},
+    };
+
+    const extExplicit = createThiscloudJobsExtension(pi, { agentDir, env: envExplicit, pollIntervalMs: 40 });
+    assert.equal(envExplicit.PYTHONUNBUFFERED, "0", "must preserve explicit PYTHONUNBUFFERED value");
+    extExplicit.dispose();
+
+    const ext = createThiscloudJobsExtension(pi, { agentDir, env: envDefault, pollIntervalMs: 40 });
+    assert.equal(envDefault.PYTHONUNBUFFERED, "1", "must default PYTHONUNBUFFERED=1 so piped Python flushes live");
+
+    let child = null;
+    try {
+      const ctx = { cwd: tmp, sessionManager: { getSessionId: () => sessionId } };
+      await handlers.get("session_start")({}, ctx);
+      await handlers.get("tool_call")(
+        { toolName: "bash_background", toolCallId: "tc-live", input: { command: "python3 batch.py", label: "Live Python batch" } },
+        ctx,
+      );
+      // tool_result fires BEFORE child is spawned (mirrors Pi bash.js awaiting fsAccess before spawn)
+      await handlers.get("tool_result")(
+        { toolName: "bash_background", toolCallId: "tc-live", isError: false, details: { gentleJobs: { jobId: "job-live", kind: "command", label: "Live Python batch", outputPath: logPath } } },
+        ctx,
+      );
+
+      // Spawn detached child ~35ms AFTER tool_result
+      await new Promise((r) => setTimeout(r, 35));
+      child = spawnDetachedSleeper();
+
+      const stateFile = path.join(agentDir, "desktop", "thiscloud-jobs", `${sessionId}.json`);
+      let captured = null;
+      const deadline = Date.now() + 900;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(stateFile)) {
+          const snap = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+          const match = snap.jobs?.find((j) => j.id === "job-live");
+          if (match && match.pgid === child.pid && match.capabilities?.pause === true) {
+            captured = match;
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      assert.ok(captured, "delayed PGID capture retry must bind child PGID and enable pause capability");
+      assert.equal(captured.pgid, child.pid);
+      assert.equal(captured.lastOutputLine, "[3/9] Person API ok (200)");
+
+      // jobs-model propagates live lastOutputLine (and transcribe previewText fallback)
+      const cardModel = buildJobsCardModel(
+        null,
+        { jobs: [captured] },
+        [{ jobId: "tr-live", label: "Audio live", status: "transcribing", previewText: "Transcribiendo minuto 2..." }],
+      );
+      const bashRow = cardModel.jobs.find((j) => j.id === "job-live");
+      const trRow = cardModel.jobs.find((j) => j.id === "tr-live");
+      assert.equal(bashRow?.lastOutputLine, "[3/9] Person API ok (200)");
+      assert.equal(trRow?.lastOutputLine, "Transcribiendo minuto 2...");
+    } finally {
+      ext.dispose();
+      killChildHard(child);
+    }
+  });
+});
+
+test("TMH-66 T1: JobInspector streams live even when unfocused, supports followTail auto-scroll, and Jobs card renders live lastOutputLine", () => {
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  const inspectStart = mainSrc.indexOf("const inspectJob = props()?.inspectJob");
+  const inspectEnd = mainSrc.indexOf("const inspectChange = props()?.inspectChange", inspectStart);
+  assert.ok(inspectStart > 0 && inspectEnd > inspectStart);
+  const inspectBlock = mainSrc.slice(inspectStart, inspectEnd);
+  assert.doesNotMatch(
+    inspectBlock,
+    /window\(\)\?\.active\s*===\s*false/,
+    "JobInspector live stream timer must keep updating even when unfocused",
+  );
+  assert.match(inspectBlock, /followTail:\s*true/);
+
+  const loadStart = mainSrc.indexOf("  loadJobInspectorOutput(");
+  const loadEnd = mainSrc.indexOf("  handleJobInspectorAction(", loadStart);
+  assert.ok(loadStart > 0 && loadEnd > loadStart);
+  const loadBlock = mainSrc.slice(loadStart, loadEnd);
+  assert.match(loadBlock, /scrollJobInspectorToEof|scroll_to_bottom/);
+
+  const inspectorViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/job-inspector-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(inspectorViewSrc, /followTail/);
+  assert.match(inspectorViewSrc, /onToggleFollowTail/);
+
+  const jobsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/jobs-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(jobsViewSrc, /job\.lastOutputLine/);
+});

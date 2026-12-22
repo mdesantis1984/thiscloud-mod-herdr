@@ -19,6 +19,7 @@ export function renderJobInspector({
   outputPath = null,
   truncated = false,
   loading = false,
+  followTail = true,
   actionPending = false,
   actionNotice = null,
   copiedPath = false,
@@ -32,6 +33,7 @@ export function renderJobInspector({
   t,
   fonts = null,
   onRefresh,
+  onToggleFollowTail,
   onPause,
   onResume,
   onCancel,
@@ -328,6 +330,26 @@ export function renderJobInspector({
         .text_size(sz(10.5))
         .text_color(t.dim)
         .child(resolvedPath || `Origen: ${job.source} · ID: ${job.id}`),
+    )
+    .child(
+      div()
+        .id("job-inspector-follow-tail")
+        .px(7)
+        .py(2)
+        .rounded(4)
+        .cursor_pointer()
+        .text_size(sz(10.5))
+        .font_medium()
+        .bg(followTail ? t.selected : t.chrome)
+        .text_color(followTail ? (isRunning ? doneColor : t.accent) : t.muted)
+        .tooltip(followTail ? "Siguiendo salida en vivo (clic para pausar auto-scroll)" : "Auto-scroll pausado (clic para seguir la salida en vivo)")
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", stopMouseDown)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          onToggleFollowTail?.(cx);
+        })
+        .child(followTail ? "● En vivo" : "Auto-scroll"),
     )
     .child(
       div()

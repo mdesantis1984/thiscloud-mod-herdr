@@ -158,6 +158,102 @@ export function findSettingsPageMeta(pageId = DEFAULT_SETTINGS_PAGE) {
   };
 }
 
+function parseJsonObjectLenient(raw) {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { present: false, valid: false, value: null };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { present: true, valid: true, value: parsed };
+    }
+    return { present: true, valid: false, value: null };
+  } catch {
+    return { present: true, valid: false, value: null };
+  }
+}
+
+function formatModelPair(provider, modelId) {
+  const cleanProvider = typeof provider === "string" ? provider.trim() : "";
+  const cleanModel = typeof modelId === "string" ? modelId.trim() : "";
+  if (cleanProvider && cleanModel) return `${cleanProvider} / ${cleanModel}`;
+  return cleanModel || cleanProvider || "";
+}
+
+/**
+ * Evaluates real Gentle Shell / Pi agent-home health without treating optional
+ * `models.json` (custom provider overrides) as mandatory.
+ */
+export function evaluateGentleShellHealth({
+  settingsRaw = null,
+  modelsRaw = null,
+  modelsStoreRaw = null,
+  activeModel = null,
+} = {}) {
+  const settings = parseJsonObjectLenient(settingsRaw);
+  const modelsJson = parseJsonObjectLenient(modelsRaw);
+  const modelsStore = parseJsonObjectLenient(modelsStoreRaw);
+
+  const settingsInvalid = settings.present && !settings.valid;
+  const modelsJsonInvalid = modelsJson.present && !modelsJson.valid;
+
+  const activeLabel = formatModelPair(activeModel?.provider, activeModel?.id);
+  const defaultLabel = settings.valid
+    ? formatModelPair(settings.value?.defaultProvider, settings.value?.defaultModel)
+    : "";
+  const configuredModelLabel = activeLabel || defaultLabel;
+
+  const customProvidersCount = modelsJson.valid && modelsJson.value?.providers && typeof modelsJson.value.providers === "object"
+    ? Object.keys(modelsJson.value.providers).length
+    : 0;
+
+  let healthOk = false;
+  if (!settingsInvalid && !modelsJsonInvalid) {
+    healthOk = Boolean(
+      configuredModelLabel
+      || settings.valid
+      || modelsJson.valid
+      || (modelsStore.valid && Object.keys(modelsStore.value).length > 0),
+    );
+  }
+
+  let modelsSummary;
+  if (settingsInvalid) {
+    modelsSummary = "settings.json inválido (revisar JSON)";
+  } else if (modelsJsonInvalid) {
+    modelsSummary = "models.json inválido (revisar JSON)";
+  } else if (configuredModelLabel) {
+    if (customProvidersCount > 0) {
+      const noun = customProvidersCount === 1 ? "proveedor custom" : "proveedores custom";
+      modelsSummary = `${configuredModelLabel} · ${customProvidersCount} ${noun} en models.json`;
+    } else if (modelsJson.valid) {
+      modelsSummary = `${configuredModelLabel} · models.json presente`;
+    } else {
+      modelsSummary = `${configuredModelLabel} · models.json opcional`;
+    }
+  } else if (modelsJson.valid) {
+    if (customProvidersCount > 0) {
+      const noun = customProvidersCount === 1 ? "proveedor custom" : "proveedores custom";
+      modelsSummary = `models.json presente · ${customProvidersCount} ${noun}`;
+    } else {
+      modelsSummary = "models.json presente · routing válido";
+    }
+  } else if (settings.valid) {
+    modelsSummary = "Catálogo nativo / bridges activo (models.json opcional)";
+  } else {
+    modelsSummary = "Sin configuración de modelos detectada";
+  }
+
+  return {
+    healthOk,
+    modelsPresent: modelsJson.valid,
+    settingsValid: settings.valid,
+    customProvidersCount,
+    configuredModelLabel,
+    modelsSummary,
+  };
+}
+
 /**
  * Builds the `General / Gentle Shell` key-value rows from real host paths & snapshot state.
  */
@@ -167,9 +263,14 @@ export function buildGentleShellInfoRows({
   launcherPath = "",
   persona = "gentleman",
   modelsPresent = false,
+  modelsSummary = "",
   reviewSummary = "",
   repoCwd = "",
 } = {}) {
+  const resolvedModelsValue = typeof modelsSummary === "string" && modelsSummary.trim()
+    ? modelsSummary.trim()
+    : (modelsPresent ? "models.json presente · routing válido" : "Sin configuración de modelos detectada");
+
   return [
     { label: "Inicio", value: agentDir ? `isolated ${agentDir}` : "—", mono: true },
     { label: "Carpeta del agente", value: agentDir || "—", mono: true },
@@ -179,7 +280,7 @@ export function buildGentleShellInfoRows({
     { label: "Persona", value: persona || "gentleman", mono: true },
     {
       label: "Modelos",
-      value: modelsPresent ? "models.json presente · routing válido" : "Sin models.json detectado",
+      value: resolvedModelsValue,
       mono: true,
     },
     ...(reviewSummary ? [{ label: "Modo de revisión", value: reviewSummary, mono: false }] : []),

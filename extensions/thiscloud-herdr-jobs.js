@@ -273,6 +273,23 @@ export function buildJobControlNotice({
   return `${sourceNoun} ${jobId}${safeLabel} received user action "${action}" from the Jobs panel.`;
 }
 
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const PGID_CAPTURE_RETRY_DELAYS_MS = [20, 60, 150, 300];
+const MAX_LAST_OUTPUT_LINE_CHARS = 140;
+
+export function extractLastOutputLine(rawText, maxChars = MAX_LAST_OUTPUT_LINE_CHARS) {
+  if (typeof rawText !== "string" || !rawText) return null;
+  const cleaned = rawText.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
+  const lines = cleaned.split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line.length <= maxChars) return line;
+    return `${line.slice(0, maxChars - 1).trimEnd()}…`;
+  }
+  return null;
+}
+
 function readTailFile(filePath, maxBytes = MAX_OUTPUT_BYTES, maxLines = MAX_OUTPUT_LINES) {
   if (typeof filePath !== "string" || !filePath.trim()) return null;
   try {
@@ -361,9 +378,15 @@ export function createThiscloudJobsExtension(
     agentDir: explicitAgentDir = null,
     pollIntervalMs = 250,
     fsImpl = fs,
+    env = process.env,
   } = {},
 ) {
-  const agentDir = explicitAgentDir ? path.resolve(explicitAgentDir) : resolveDefaultAgentDir();
+  // Ensure piped Python background jobs flush stdout line-by-line unless user explicitly configured it.
+  if (env && (env.PYTHONUNBUFFERED === undefined || env.PYTHONUNBUFFERED === "")) {
+    env.PYTHONUNBUFFERED = "1";
+  }
+
+  const agentDir = explicitAgentDir ? path.resolve(explicitAgentDir) : resolveDefaultAgentDir(env);
   let activeContext = null;
   let activeSessionId = "";
   let jobsService = null;
@@ -374,8 +397,51 @@ export function createThiscloudJobsExtension(
 
   const pendingToolCalls = new Map();
   const trackedGentleJobs = new Map();
+  const pgidRetryTimers = new Set();
   const inFlightActions = new Set();
   let actionQueue = Promise.resolve();
+
+  function clearPgidRetryTimers() {
+    for (const t of pgidRetryTimers) {
+      clearTimeout(t);
+    }
+    pgidRetryTimers.clear();
+  }
+
+  function scheduleDelayedPgidCapture(jobId, beforeChildPids, sessionId) {
+    if (process.platform !== "linux" || disposed) return;
+    let step = 0;
+    const attempt = () => {
+      if (disposed) return;
+      const meta = trackedGentleJobs.get(jobId);
+      if (!meta || Number.isInteger(meta.pgid)) return;
+      const childStat = resolveNewJobPgid(beforeChildPids);
+      if (childStat) {
+        meta.pid = childStat.pid;
+        meta.pgid = childStat.pgrp;
+        meta.startTimeJiffies = childStat.startTimeJiffies;
+        writeStateSnapshot(sessionId || getSessionId());
+        return;
+      }
+      if (step >= PGID_CAPTURE_RETRY_DELAYS_MS.length) return;
+      const delay = PGID_CAPTURE_RETRY_DELAYS_MS[step];
+      step += 1;
+      const timer = setTimeout(() => {
+        pgidRetryTimers.delete(timer);
+        attempt();
+      }, delay);
+      timer.unref?.();
+      pgidRetryTimers.add(timer);
+    };
+    const firstDelay = PGID_CAPTURE_RETRY_DELAYS_MS[0];
+    step = 1;
+    const timer = setTimeout(() => {
+      pgidRetryTimers.delete(timer);
+      attempt();
+    }, firstDelay);
+    timer.unref?.();
+    pgidRetryTimers.add(timer);
+  }
 
   function getSessionId(ctx = activeContext) {
     const id = ctx?.sessionManager?.getSessionId?.();
@@ -481,6 +547,21 @@ export function createThiscloudJobsExtension(
       const effectiveStatus = isRunning && paused ? "paused" : entry.status;
       const kind = entry.kind || meta?.kind || "command";
       const isMonitor = kind === "monitor";
+      let lastOutputLine = null;
+      if (meta?.outputPath) {
+        const tail = readTailFile(meta.outputPath, 8192, 24);
+        if (tail?.text) lastOutputLine = extractLastOutputLine(tail.text);
+      }
+      if (!lastOutputLine && jobsService && typeof jobsService.output === "function") {
+        try {
+          const outRes = jobsService.output(entry.id);
+          if (outRes?.kind === "ok" && Array.isArray(outRes.view?.output) && outRes.view.output.length > 0) {
+            lastOutputLine = extractLastOutputLine(outRes.view.output.join("\n"));
+          }
+        } catch {
+          // Non-fatal; omit live preview line.
+        }
+      }
 
       out.push({
         id: entry.id,
@@ -499,6 +580,7 @@ export function createThiscloudJobsExtension(
         pid: canSignalPgid ? meta.pid : null,
         pgid: canSignalPgid ? meta.pgid : null,
         outputPath: meta?.outputPath || null,
+        lastOutputLine,
         hasCommand: Boolean(meta?.command),
         networkWarning: Boolean(meta?.networkWarning),
         timeoutWarning: Boolean(isMonitor && meta?.timeoutSeconds),
@@ -932,6 +1014,7 @@ export function createThiscloudJobsExtension(
         // ignore
       }
       jobsService = null;
+      clearPgidRetryTimers();
       pendingToolCalls.clear();
       trackedGentleJobs.clear();
     }
@@ -999,8 +1082,13 @@ export function createThiscloudJobsExtension(
       pausedAt: null,
     });
 
+    const sid = getSessionId(ctx || activeContext);
+    if (!childStat && pending?.beforeChildPids) {
+      scheduleDelayedPgidCapture(jobId, pending.beforeChildPids, sid);
+    }
+
     await ensureJobsService(ctx || activeContext);
-    writeStateSnapshot(getSessionId(ctx || activeContext));
+    writeStateSnapshot(sid);
   });
 
   pi.on("agent_end", async (_event, ctx) => {
@@ -1028,6 +1116,7 @@ export function createThiscloudJobsExtension(
       // ignore
     }
     jobsService = null;
+    clearPgidRetryTimers();
     pendingToolCalls.clear();
   }
 

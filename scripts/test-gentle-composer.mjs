@@ -4277,3 +4277,124 @@ test("TMH-61: unified multi-home CLI bridge registry supports claude-bridge, ope
   assert.doesNotMatch(pvViewSrc, /Sesión oficial vía CLI \(agy login\)/);
   assert.doesNotMatch(pvViewSrc, /inicio de sesión oficial de Antigravity CLI/);
 });
+
+test("TMH-66 T2: evaluateGentleShellHealth treats models.json as optional and detects real health from settings.json, active model, or valid JSON", async () => {
+  const settingsMod = await import("../mods/thiscloud-gentle-panel/composer/settings-modal-model.js");
+  assert.equal(typeof settingsMod.evaluateGentleShellHealth, "function");
+
+  // 1. Isolated work home without models.json but valid settings.json + defaultProvider/defaultModel -> Operativo
+  const workHealth = settingsMod.evaluateGentleShellHealth({
+    settingsRaw: JSON.stringify({
+      defaultProvider: "claude-bridge",
+      defaultModel: "claude-opus-5-5",
+    }),
+    modelsRaw: null,
+    modelsStoreRaw: "{}",
+  });
+  assert.equal(workHealth.healthOk, true);
+  assert.match(workHealth.modelsSummary, /claude-bridge \/ claude-opus-5-5/);
+  assert.match(workHealth.modelsSummary, /opcional/i);
+
+  // 2. Active session model overrides default label and marks healthy even without models.json
+  const activeHealth = settingsMod.evaluateGentleShellHealth({
+    settingsRaw: JSON.stringify({ theme: "Gentleman-Sexy" }),
+    modelsRaw: null,
+    activeModel: { provider: "openai", id: "gpt-5.4" },
+  });
+  assert.equal(activeHealth.healthOk, true);
+  assert.match(activeHealth.modelsSummary, /openai \/ gpt-5\.4/);
+
+  // 3. Valid models.json with custom providers surfaces custom provider count
+  const customModelsHealth = settingsMod.evaluateGentleShellHealth({
+    settingsRaw: JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-5-5" }),
+    modelsRaw: JSON.stringify({ providers: { localOllama: { baseUrl: "http://localhost:11434" } } }),
+  });
+  assert.equal(customModelsHealth.healthOk, true);
+  assert.match(customModelsHealth.modelsSummary, /1 proveedor(?:es)? custom/);
+
+  // 4. Corrupt models.json or corrupt settings.json MUST trigger Necesita atención (healthOk: false)
+  const corruptModels = settingsMod.evaluateGentleShellHealth({
+    settingsRaw: JSON.stringify({ defaultProvider: "openai", defaultModel: "gpt-5" }),
+    modelsRaw: "{ broken json",
+  });
+  assert.equal(corruptModels.healthOk, false);
+  assert.match(corruptModels.modelsSummary, /models\.json inválido/i);
+
+  const corruptSettings = settingsMod.evaluateGentleShellHealth({
+    settingsRaw: "{ bad settings",
+    modelsRaw: null,
+  });
+  assert.equal(corruptSettings.healthOk, false);
+  assert.match(corruptSettings.modelsSummary, /settings\.json inválido/i);
+
+  // 5. Completely empty uninitialized home (no settings, no models.json, no active model) -> healthOk: false
+  const emptyHome = settingsMod.evaluateGentleShellHealth({
+    settingsRaw: null,
+    modelsRaw: null,
+    activeModel: null,
+  });
+  assert.equal(emptyHome.healthOk, false);
+
+  // 6. buildGentleShellInfoRows prefers explicit modelsSummary when provided and main.js uses evaluateGentleShellHealth
+  const rows = buildGentleShellInfoRows({
+    agentDir: "/home/u/.gentle-shell-work/agent",
+    modelsSummary: workHealth.modelsSummary,
+  });
+  assert.ok(rows.some((r) => r.label === "Modelos" && r.value.includes("claude-bridge / claude-opus-5-5")));
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  const loadStart = mainSrc.indexOf("  loadSettingsModalState(");
+  const loadEnd = mainSrc.indexOf("  checkStackUpdates(", loadStart);
+  assert.ok(loadStart > 0 && loadEnd > loadStart);
+  const loadBody = mainSrc.slice(loadStart, loadEnd);
+  assert.match(loadBody, /evaluateGentleShellHealth/);
+  assert.doesNotMatch(loadBody, /sm\.healthOk\s*=\s*modelsPresent\s*;/);
+});
+
+test("TMH-66 T3: providers-helper treats all official CLI bridges symmetrically in list vs bridges mode", async () => {
+  const helper = await import("../mods/thiscloud-gentle-panel/composer/providers-helper.mjs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-sym-bridge-"));
+  try {
+    const cleanAgent = path.join(tmpDir, "clean-agent");
+    fs.mkdirSync(cleanAgent, { recursive: true });
+    fs.writeFileSync(path.join(cleanAgent, "settings.json"), JSON.stringify({ theme: "Gentleman-Sexy" }));
+
+    const stubProbe = () => ({ code: 0, stdout: "Logged in using ChatGPT\n", stderr: "" });
+    const mockBins = {
+      agyBin: "/mock/agy",
+      claudeBin: "/mock/claude",
+      opencodeBin: "/mock/opencode",
+      codexBin: "/mock/codex",
+      runStatus: stubProbe,
+    };
+
+    // In `list` mode (`includeInstalledUnconfigured: true`), ALL installed official CLIs appear symmetrically (including Codex!)
+    const allInList = helper.buildAllCliBridgeProviders(cleanAgent, {
+      ...mockBins,
+      includeInstalledUnconfigured: true,
+    });
+    assert.deepEqual(
+      allInList.map((p) => p.id).sort(),
+      ["agy-cli", "claude-bridge", "codex", "opencode"],
+      "list mode must surface every installed official CLI bridge symmetrically without favoring agy-cli",
+    );
+
+    // In `bridges` mode (`includeInstalledUnconfigured: false`, default for Integrations alerts),
+    // unconfigured CLIs do NOT leak false warnings into an isolated home (symmetrical across ALL bridges including agy-cli!)
+    const inBridgesDefault = helper.buildAllCliBridgeProviders(cleanAgent, {
+      whichFn: () => "/mock/bin",
+      fs: {
+        ...fs,
+        existsSync: (p) => p === "/mock/bin" || fs.existsSync(p),
+      },
+      runStatus: stubProbe,
+    });
+    assert.deepEqual(
+      inBridgesDefault,
+      [],
+      "bridges alert mode must only probe bridges configured for the active agentDir (including agy-cli symmetrically)",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

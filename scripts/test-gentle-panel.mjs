@@ -2054,3 +2054,86 @@ test("TMH-63: MCP UI exposes inline quick reconnect/login icons, reauth action, 
   assert.match(body, /SHARED_FEED_CACHE\.lastMcpRefreshAt\s*=\s*0/, "handleMcpAction must bypass 1800ms MCP refresh throttle");
   assert.match(body, /this\.scheduleRefresh\(innerCx,\s*true\)/, "handleMcpAction must force immediate refresh");
 });
+
+test("TMH-66 T3: Integrations offers agnostic 1-click sign-in fallback for any unknown bridge or native Pi provider, and removes agy-cli visual coupling", () => {
+  // 1. Unknown third-party bridge (e.g. custom-gemini-bridge or future provider) in blocked/unauthenticated state gets agnostic open-provider-login action
+  const customBlocked = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-custom" } },
+    {
+      integrations: [
+        {
+          id: "acme-bridge-account",
+          kind: "account",
+          label: "Acme Bridge",
+          providerId: "openai",
+          state: "unauthenticated",
+          detail: "Authentication required",
+        },
+      ],
+    },
+  );
+  const acmeRow = customBlocked.items.find((i) => i.id === "acme-bridge-account");
+  assert.ok(acmeRow);
+  assert.equal(acmeRow.tone, "working");
+  assert.deepEqual(acmeRow.quickAction, {
+    id: "open-provider-login",
+    label: "Iniciar sesión",
+    providerId: "openai",
+    providerName: "Acme Bridge",
+    authType: "provider_modal",
+    searchQuery: "openai",
+  });
+
+  // 2. Declarative oauth/api_key authType from bridge-feed/v1 passes straight through
+  const declarativeOauth = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-oauth" } },
+    {
+      integrations: [
+        {
+          id: "openai-codex-account",
+          kind: "account",
+          label: "OpenAI Codex",
+          providerId: "openai-codex",
+          authType: "oauth",
+          state: "blocked",
+          detail: "Token expired",
+        },
+      ],
+    },
+  );
+  const oauthRow = declarativeOauth.items.find((i) => i.id === "openai-codex-account");
+  assert.ok(oauthRow);
+  assert.equal(oauthRow.quickAction?.providerId, "openai-codex");
+  assert.equal(oauthRow.quickAction?.authType, "oauth");
+
+  // 3. Unknown Pi extension status reporting auth failure also gets generic provider_modal login action
+  const extAuthErr = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-ext" } },
+    null,
+    [{ key: "gemini-bridge", text: "✗ Gemini CLI · Authentication required" }],
+  );
+  const extRow = extAuthErr.items.find((i) => i.id === "ext:gemini-bridge");
+  assert.ok(extRow);
+  assert.equal(extRow.quickAction?.id, "open-provider-login");
+  assert.equal(extRow.quickAction?.authType, "provider_modal");
+
+  // 4. Non-auth warning/error extensions (like FFF or generic linter) must NOT show a bogus sign-in button
+  const nonAuthErr = buildIntegrationsCardModel(
+    { identity: { sessionId: "s-fff" } },
+    null,
+    [{ key: "fff", text: "✗ FFF index failed" }],
+  );
+  const fffRow = nonAuthErr.items.find((i) => i.id === "ext:fff");
+  assert.ok(fffRow);
+  assert.equal(fffRow.quickAction ?? null, null);
+
+  // 5. Rail tooltip is agnostic (no hardcoded "Antigravity CLI")
+  const railSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/rail/rail-model.js", import.meta.url), "utf8");
+  assert.doesNotMatch(railSrc, /Antigravity CLI/);
+
+  // 6. Header model pill in main.js is agnostic (not gated exclusively on isAgyBridge) and handleIntegrationQuickAction supports open-provider-login + initialQuery
+  const panelMainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.doesNotMatch(panelMainSrc, /\.when\(isAgyBridge\s*&&\s*activeSection\s*!==\s*["']files["']/);
+  assert.match(panelMainSrc, /open-provider-login/);
+  assert.match(panelMainSrc, /initialQuery/);
+});

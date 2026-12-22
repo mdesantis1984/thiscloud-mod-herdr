@@ -143,6 +143,7 @@ import {
   DEFAULT_SETTINGS_PAGE,
   VOICE_WAVEFORM_SHARED_KEY,
   buildGentleShellInfoRows,
+  evaluateGentleShellHealth,
 } from "./composer/settings-modal-model.js";
 import {
   DISMISSED_STACK_RUN_SHARED_KEY,
@@ -862,6 +863,9 @@ export default class ThiscloudGentlePanel extends View {
     if (this.jobInspector?.noticeTimer) {
       this.jobInspector.noticeTimer = this.cancelTimer(this.jobInspector.noticeTimer);
     }
+    if (this.jobInspector?.scrollTimer) {
+      this.jobInspector.scrollTimer = this.cancelTimer(this.jobInspector.scrollTimer);
+    }
     if (this.diffInspector?.copiedTimer) {
       this.diffInspector.copiedTimer = this.cancelTimer(this.diffInspector.copiedTimer);
     }
@@ -1111,6 +1115,8 @@ export default class ThiscloudGentlePanel extends View {
       const agentDir = providersModal.agentDir ?? snap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
       const cwd = providersModal.cwd ?? snap?.project?.cwd ?? snap?.identity?.realCwd ?? snap?.identity?.cwd ?? null;
       const searchInput = InputState.new({ placeholder: "Buscar proveedores" });
+      const initialQuery = typeof providersModal.initialQuery === "string" ? providersModal.initialQuery.trim() : "";
+      if (initialQuery) searchInput.set_value(initialQuery);
       const answerInput = InputState.new({ placeholder: "" });
       this.providersModal = {
         snapshot: snap,
@@ -1118,7 +1124,7 @@ export default class ThiscloudGentlePanel extends View {
         cwd,
         originId: providersModal.originId ?? null,
         providers: [],
-        query: "",
+        query: initialQuery,
         loading: true,
         busyProvider: null,
         errorMessage: null,
@@ -1237,6 +1243,10 @@ export default class ThiscloudGentlePanel extends View {
         outputPath: inspectJob.job?.outputPath ?? null,
         truncated: false,
         loading: true,
+        followTail: true,
+        outputPollInFlight: false,
+        outputLastKey: "",
+        scrollTimer: null,
         actionPending: false,
         actionNotice: null,
         noticeTimer: null,
@@ -1251,8 +1261,8 @@ export default class ThiscloudGentlePanel extends View {
       this.jobInspector.focus.focus();
       if (!checking()) {
         this.loadJobInspectorOutput(cx);
-        this.trackTimer(cx.timer.every(1200, (innerCx) => {
-          if (this._closed || window()?.active === false) return;
+        this.trackTimer(cx.timer.every(500, (innerCx) => {
+          if (this._closed || !this.jobInspector) return;
           this.loadJobInspectorOutput(innerCx, { silent: true });
         }));
       }
@@ -3440,14 +3450,20 @@ export default class ThiscloudGentlePanel extends View {
       const baseHome = sm.agentDir.replace(/\/agent\/?$/, "");
       const configDir = `${baseHome}/gentle-ai`;
       const launcherPath = `${home()}/.local/bin/gentle-shell`;
-      let modelsPresent = false;
       let persona = "gentleman";
+      const [settingsRaw, modelsRaw, modelsStoreRaw, gentleCfgRaw] = await Promise.all([
+        readTextFile(`${sm.agentDir}/settings.json`).catch(() => null),
+        readTextFile(`${sm.agentDir}/models.json`).catch(() => null),
+        readTextFile(`${sm.agentDir}/models-store.json`).catch(() => null),
+        readTextFile(`${configDir}/config.json`).catch(() => null),
+      ]);
+      const health = evaluateGentleShellHealth({
+        settingsRaw,
+        modelsRaw,
+        modelsStoreRaw,
+        activeModel: sm.snapshot?.model ?? null,
+      });
       try {
-        const modelsRaw = await readTextFile(`${sm.agentDir}/models.json`).catch(() => null);
-        modelsPresent = Boolean(modelsRaw && modelsRaw.trim().startsWith("{"));
-      } catch {}
-      try {
-        const gentleCfgRaw = await readTextFile(`${configDir}/config.json`).catch(() => null);
         if (gentleCfgRaw) {
           const parsedCfg = JSON.parse(gentleCfgRaw);
           if (typeof parsedCfg?.persona === "string" && parsedCfg.persona.trim()) {
@@ -3472,11 +3488,12 @@ export default class ThiscloudGentlePanel extends View {
         configDir,
         launcherPath,
         persona,
-        modelsPresent,
+        modelsPresent: health.modelsPresent,
+        modelsSummary: health.modelsSummary,
         reviewSummary: reviewVm.chipLabel,
         repoCwd: sm.cwd ?? "",
       });
-      sm.healthOk = modelsPresent;
+      sm.healthOk = health.healthOk;
       innerCx.notify();
     });
     if (!skipUpdateCheck) {
@@ -4050,7 +4067,7 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  handleComposerOpenProvidersModal(snapshot, { autoStartLogin = null } = {}) {
+  handleComposerOpenProvidersModal(snapshot, { autoStartLogin = null, initialQuery = "" } = {}) {
     const focusedCtx = readFocusedContext();
     const activeSnap = snapshot ?? this.resolveComposerSnapshot(focusedCtx, null);
     const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
@@ -4067,6 +4084,7 @@ export default class ThiscloudGentlePanel extends View {
           cwd,
           originId: this.composerOriginId,
           autoStartLogin,
+          initialQuery: typeof initialQuery === "string" ? initialQuery.trim() : "",
         },
       },
     });
@@ -4074,6 +4092,12 @@ export default class ThiscloudGentlePanel extends View {
 
   handleIntegrationQuickAction(snapshot, action) {
     if (!action || typeof action !== "object") return;
+    if (action.id === "open-provider-login" || action.authType === "provider_modal") {
+      this.handleComposerOpenProvidersModal(snapshot, {
+        initialQuery: action.searchQuery || action.providerId || action.providerName || "",
+      });
+      return;
+    }
     const isSupportedAction = action.authType === "cli_bridge"
       || action.id === "bridge-login"
       || action.id === "agy-login"
@@ -8011,6 +8035,28 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  scrollJobInspectorToEof(cx) {
+    const ji = this.jobInspector;
+    if (!ji || !ji.followTail || !this.scroll) return;
+    try {
+      this.scroll.scroll_to_bottom?.();
+    } catch {
+      // Ignore if handle was released.
+    }
+    if (checking() || !cx?.timer?.after) return;
+    ji.scrollTimer?.cancel?.();
+    ji.scrollTimer = cx.timer.after(30, () => {
+      const cur = this.jobInspector;
+      if (!cur || !cur.followTail || !this.scroll) return;
+      cur.scrollTimer = null;
+      try {
+        this.scroll.scroll_to_bottom?.();
+      } catch {
+        // Ignore if handle was released.
+      }
+    });
+  }
+
   loadJobInspectorOutput(cx, { silent = false } = {}) {
     const ji = this.jobInspector;
     if (!ji || !ji.agentDir || !ji.sessionId || !ji.job?.id) {
@@ -8020,36 +8066,67 @@ export default class ThiscloudGentlePanel extends View {
       }
       return;
     }
+    if (ji.outputPollInFlight) return;
+    ji.outputPollInFlight = true;
     if (!silent) {
       ji.loading = true;
       cx.notify();
     }
     cx.spawn(async (innerCx) => {
       try {
-        const res = await dispatchJobsAction(
-          ji.agentDir,
-          ji.sessionId,
-          "inspect_output",
-          { jobId: ji.job.id, source: ji.job.source || "gentle-pi" },
-          { writeTextFile, readTextFile, timeoutMs: 2200, intervalMs: 60, cx: innerCx },
-        );
-        if (this._closed || !this.jobInspector) return;
-        if (res.ok && res.result) {
-          this.jobInspector.outputText = typeof res.result.outputText === "string" ? res.result.outputText : "";
-          if (res.result.outputPath) this.jobInspector.outputPath = res.result.outputPath;
-          this.jobInspector.truncated = Boolean(res.result.truncated);
-          if (res.result.status) {
-            this.jobInspector.job = {
-              ...this.jobInspector.job,
-              status: res.result.status,
-              paused: res.result.status === "paused",
-            };
+        let nextOutputText = null;
+        let nextOutputPath = this.jobInspector?.outputPath || ji.job?.outputPath || null;
+        let nextTruncated = Boolean(this.jobInspector?.truncated);
+
+        // Fast direct live stream path when outputPath is already known on silent ticks.
+        if (silent && nextOutputPath && (ji.job.source || "gentle-pi") !== "transcribe") {
+          const directRaw = await readTextFile(nextOutputPath).catch(() => null);
+          if (typeof directRaw === "string") {
+            const clean = directRaw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
+            const lines = clean.split("\n");
+            if (lines.length > 240) {
+              nextTruncated = true;
+              nextOutputText = lines.slice(-240).join("\n");
+            } else {
+              nextTruncated = false;
+              nextOutputText = clean;
+            }
           }
-        } else if (this.jobInspector.outputPath) {
-          const fallbackRaw = await readTextFile(this.jobInspector.outputPath).catch(() => null);
-          if (typeof fallbackRaw === "string") this.jobInspector.outputText = fallbackRaw;
         }
+
+        if (nextOutputText === null) {
+          const res = await dispatchJobsAction(
+            ji.agentDir,
+            ji.sessionId,
+            "inspect_output",
+            { jobId: ji.job.id, source: ji.job.source || "gentle-pi" },
+            { writeTextFile, readTextFile, timeoutMs: 2200, intervalMs: 60, cx: innerCx },
+          );
+          if (this._closed || !this.jobInspector) return;
+          if (res.ok && res.result) {
+            nextOutputText = typeof res.result.outputText === "string"
+              ? res.result.outputText.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "")
+              : "";
+            if (res.result.outputPath) nextOutputPath = res.result.outputPath;
+            nextTruncated = Boolean(res.result.truncated);
+            if (res.result.status) {
+              this.jobInspector.job = {
+                ...this.jobInspector.job,
+                status: res.result.status,
+                paused: res.result.status === "paused",
+              };
+            }
+          } else if (nextOutputPath) {
+            const fallbackRaw = await readTextFile(nextOutputPath).catch(() => null);
+            if (typeof fallbackRaw === "string") {
+              nextOutputText = fallbackRaw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
+            }
+          }
+        }
+        if (this._closed || !this.jobInspector) return;
+
         // Also refresh live job capabilities from thiscloud-jobs/<slug>.json or transcribe status JSON.
+        let prevStatusKey = `${this.jobInspector.job?.status || ""}|${this.jobInspector.job?.paused ? 1 : 0}|${JSON.stringify(this.jobInspector.job?.capabilities || {})}`;
         if ((ji.job.source || "gentle-pi") === "transcribe") {
           const safeTrSlug = String(ji.sessionId).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "global";
           const safeJobId = String(ji.job.id).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
@@ -8059,6 +8136,7 @@ export default class ThiscloudGentlePanel extends View {
             const [normalizedTr] = normalizeTranscribeJobs([parsedTr]);
             if (normalizedTr) {
               this.jobInspector.job = { ...this.jobInspector.job, ...normalizedTr };
+              if (normalizedTr.outputPath) nextOutputPath = normalizedTr.outputPath;
             }
           }
         } else {
@@ -8068,12 +8146,33 @@ export default class ThiscloudGentlePanel extends View {
           const liveMatch = parsedState?.jobs?.find((entry) => entry.id === ji.job.id && entry.source === (ji.job.source || "gentle-pi"));
           if (liveMatch && this.jobInspector) {
             this.jobInspector.job = { ...this.jobInspector.job, ...liveMatch };
+            if (liveMatch.outputPath) nextOutputPath = liveMatch.outputPath;
+          }
+        }
+        if (this._closed || !this.jobInspector) return;
+
+        const nextStatusKey = `${this.jobInspector.job?.status || ""}|${this.jobInspector.job?.paused ? 1 : 0}|${JSON.stringify(this.jobInspector.job?.capabilities || {})}`;
+        const resolvedText = typeof nextOutputText === "string" ? nextOutputText : this.jobInspector.outputText;
+        const nextOutKey = `${resolvedText.length}|${resolvedText.slice(-160)}|${nextTruncated ? 1 : 0}|${nextOutputPath || ""}`;
+        const outputChanged = nextOutKey !== this.jobInspector.outputLastKey;
+        if (outputChanged || nextStatusKey !== prevStatusKey || this.jobInspector.loading) {
+          this.jobInspector.outputLastKey = nextOutKey;
+          this.jobInspector.outputText = resolvedText;
+          this.jobInspector.outputPath = nextOutputPath;
+          this.jobInspector.truncated = nextTruncated;
+          this.jobInspector.loading = false;
+          innerCx.notify();
+          if (outputChanged && this.jobInspector.followTail && resolvedText) {
+            this.scrollJobInspectorToEof(innerCx);
           }
         }
       } finally {
         if (!this._closed && this.jobInspector) {
-          this.jobInspector.loading = false;
-          innerCx.notify();
+          this.jobInspector.outputPollInFlight = false;
+          if (this.jobInspector.loading) {
+            this.jobInspector.loading = false;
+            innerCx.notify();
+          }
         }
       }
     });
@@ -10435,6 +10534,7 @@ export default class ThiscloudGentlePanel extends View {
         outputPath: ji.outputPath,
         truncated: ji.truncated,
         loading: ji.loading,
+        followTail: ji.followTail !== false,
         actionPending: ji.actionPending,
         actionNotice: ji.actionNotice,
         copiedPath: ji.copiedKind === "path",
@@ -10448,6 +10548,11 @@ export default class ThiscloudGentlePanel extends View {
         t,
         fonts: liveFonts,
         onRefresh: (innerCx) => this.loadJobInspectorOutput(innerCx),
+        onToggleFollowTail: (innerCx) => {
+          ji.followTail = !ji.followTail;
+          innerCx.notify();
+          if (ji.followTail) this.scrollJobInspectorToEof(innerCx);
+        },
         onPause: (innerCx) => this.handleJobInspectorAction("pause_job", innerCx),
         onResume: (innerCx) => this.handleJobInspectorAction("resume_job", innerCx),
         onCancel: (innerCx) => this.handleJobInspectorAction("cancel_job", innerCx),
@@ -10800,7 +10905,7 @@ export default class ThiscloudGentlePanel extends View {
 
     const projectLabel = shortFolder(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? ctx.cwd) ?? ctx.spaceName ?? "Gentle Shell";
     const modelId = snapshot?.model?.id ?? null;
-    const isAgyBridge = Boolean(snapshot?.isAgyBridge || companion?.provider === "agy-cli");
+    const headerModelBadge = modelId || companion?.provider || null;
     const railShared = shared(RAIL_STATE_SHARED_KEY);
     const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
     const sectionMeta = getRailSectionMeta(activeSection);
@@ -10825,7 +10930,7 @@ export default class ThiscloudGentlePanel extends View {
       )
       .child(div().text_size(sz(12.5)).font_semibold().text_color(t.foreground).flex_none().child(sectionMeta.label))
       .child(div().flex_1().min_w(0).truncate().text_size(sz(11.5)).text_color(t.muted).child(projectLabel))
-      .when(isAgyBridge && activeSection !== "files", (el) =>
+      .when(Boolean(headerModelBadge) && activeSection !== "files", (el) =>
         el.child(
           div()
             .px(6)
@@ -10836,7 +10941,7 @@ export default class ThiscloudGentlePanel extends View {
             .font_medium()
             .text_color(t.accent)
             .flex_none()
-            .child(modelId || "agy-cli"),
+            .child(headerModelBadge),
         ),
       )
       .when(Boolean(snapshot), (el) => el.child(this.renderStatusBadge(snapshot, t, liveFonts)));

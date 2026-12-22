@@ -48,7 +48,12 @@ const KNOWN_CLI_BRIDGES = [
     providerId: "codex",
     providerName: "Codex CLI",
     actionId: "bridge-login",
-    match: (raw) => raw === "codex" || raw === "codex-cli" || raw === "codex-account" || raw === "ext:codex-account" || raw.includes("codex"),
+    match: (raw) =>
+      raw === "codex"
+      || raw === "codex-cli"
+      || raw === "codex-account"
+      || raw === "ext:codex-account"
+      || (raw.includes("codex") && !raw.includes("openai-codex")),
   },
 ];
 
@@ -64,7 +69,17 @@ function inferBridgeIdentity({ id = "", key = "", label = "", providerId = "" })
   return null;
 }
 
-function resolveBridgeQuickAction({ id = "", key = "", label = "", detail = "", kind = "", tone = "", state = "", providerId = "" }) {
+function resolveBridgeQuickAction({
+  id = "",
+  key = "",
+  label = "",
+  detail = "",
+  kind = "",
+  tone = "",
+  state = "",
+  providerId = "",
+  authType = "",
+}) {
   if (kind === "permission" || kind === "engram") return null;
   const needsAuth = tone === "blocked"
     || tone === "working"
@@ -75,17 +90,47 @@ function resolveBridgeQuickAction({ id = "", key = "", label = "", detail = "", 
     || AUTH_ISSUE_TEXT_RE.test(detail);
   if (!needsAuth) return null;
 
+  const cleanProviderId = typeof providerId === "string" ? providerId.trim() : "";
+  const cleanAuthType = typeof authType === "string" ? authType.trim().toLowerCase() : "";
+  const cleanLabel = typeof label === "string" ? label.trim() : "";
+  const cleanId = typeof id === "string" ? id.trim() : "";
+
+  // 1. Explicit declarative OAuth / API-Key provider action from bridge-feed/v1
+  if (cleanProviderId && (cleanAuthType === "oauth" || cleanAuthType === "api_key")) {
+    return {
+      id: "provider-login",
+      label: "Iniciar sesión",
+      providerId: cleanProviderId,
+      providerName: cleanLabel || cleanProviderId,
+      authType: cleanAuthType,
+    };
+  }
+
+  // 2. Known official CLI bridge action (`agy-cli`, `claude-bridge`, `opencode`, `codex`)
   const known = inferBridgeIdentity({ id, key, label, providerId });
   if (known) {
     return {
       id: known.actionId,
       label: "Iniciar sesión",
       providerId: known.providerId,
-      providerName: known.providerId === "agy-cli" && label ? label : known.providerName,
+      providerName: known.providerId === "agy-cli" && cleanLabel ? cleanLabel : known.providerName,
       authType: "cli_bridge",
     };
   }
-  return null;
+
+  // 3. Agnostic fallback for ANY native Pi provider or custom third-party bridge reporting auth issues
+  const isAuthRelated = kind === "account" || Boolean(cleanProviderId) || AUTH_ISSUE_TEXT_RE.test(detail);
+  if (!isAuthRelated) return null;
+  const targetId = cleanProviderId || cleanLabel || cleanId;
+  if (!targetId) return null;
+  return {
+    id: "open-provider-login",
+    label: "Iniciar sesión",
+    providerId: targetId,
+    providerName: cleanLabel || targetId,
+    authType: "provider_modal",
+    searchQuery: cleanProviderId || cleanLabel || "",
+  };
 }
 
 function parseExtensionStatusEntry(entry) {
@@ -291,6 +336,7 @@ export function buildIntegrationsCardModel(snapshot, companion, extensionStatuse
       tone,
       state,
       providerId: entry.providerId,
+      authType: entry.authType,
     });
 
     items.push({

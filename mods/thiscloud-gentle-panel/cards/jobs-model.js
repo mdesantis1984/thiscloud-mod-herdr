@@ -22,6 +22,13 @@ export function formatJobElapsed(ms) {
   return remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`;
 }
 
+function normalizePreviewLine(raw, maxLen = 140) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\r\n\t]+/g, " ").trim();
+  if (!cleaned) return null;
+  return cleaned.length <= maxLen ? cleaned : `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 function normalizeCapabilities(raw, fallback = {}) {
   return {
     inspectOutput: raw?.inspectOutput ?? fallback.inspectOutput ?? true,
@@ -183,6 +190,7 @@ export function normalizeGentleSnapshotJobs(snapshot, jobsState, nowMs = Date.no
       pid: e.pid ?? null,
       pgid: e.pgid ?? null,
       outputPath: e.outputPath || prev.outputPath || null,
+      lastOutputLine: normalizePreviewLine(e.lastOutputLine ?? prev.lastOutputLine ?? null),
       networkWarning: Boolean(e.networkWarning),
       timeoutWarning: Boolean(e.timeoutWarning),
       capabilities: normalizeCapabilities(e.capabilities, {
@@ -236,6 +244,7 @@ export function normalizeTranscribeJobs(transcribeJobs, nowMs = Date.now()) {
       device: raw.device || null,
       model: raw.model || null,
       previewText: raw.previewText || null,
+      lastOutputLine: normalizePreviewLine(raw.lastOutputLine ?? raw.previewText ?? null),
       error: raw.error || null,
       outputPath: raw.outputPath || null,
       networkWarning: false,
@@ -315,6 +324,7 @@ export function buildJobsCardModel(
       elapsedText: disp.elapsedText,
       metaText: metaParts.join(" · "),
       warnings,
+      lastOutputLine: normalizePreviewLine(item.lastOutputLine ?? item.previewText ?? null),
       pendingAction,
       capabilities: normalizeCapabilities(item.capabilities),
     };

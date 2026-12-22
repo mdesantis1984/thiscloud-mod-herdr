@@ -230,6 +230,17 @@ export function renderJobsCard(
                 .child(`⚠ ${job.warnings.join("/")}`),
             ),
           ),
+      )
+      .when(Boolean(job.lastOutputLine), (el) =>
+        el.child(
+          div()
+            .w_full()
+            .pl(15)
+            .truncate()
+            .text_size(sz(10.5))
+            .text_color(job.isActive ? t.muted : t.dim)
+            .child(job.lastOutputLine),
+        ),
       );
   };
 
