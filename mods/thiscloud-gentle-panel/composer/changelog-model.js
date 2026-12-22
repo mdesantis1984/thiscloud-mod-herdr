@@ -60,6 +60,32 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.9.0",
+    date: "2026-12-22",
+    dateLabel: "22 dic 2026",
+    headline: "Panel de Jobs hexagonal con control PGID, MCP sin caché y bridges CLI multi-home",
+    modules: [
+      {
+        section: "jobs",
+        label: "Panel de Jobs y Control de Procesos",
+        items: [
+          { kind: "added", text: "Card Jobs hexagonal debajo de Agents con matriz de capacidades (`GentleJobsAdapter` + `TranscribeJobsAdapter`), Job Inspector flotante en vivo y badge integrado en Activity Rail." },
+          { kind: "added", text: "Extensión `thiscloud-herdr-jobs.js` con pausa/reanudación `SIGSTOP`/`SIGCONT` sobre `PGID` (guardia fail-closed `startTimeJiffies`), cancelación segura, relanzado vía agente y notificaciones `steer` al agente." },
+          { kind: "added", text: "Controles reales de pausar, reanudar, cancelar y relanzar transcripciones Whisper en `thiscloud-herdr-transcribe`." },
+        ],
+      },
+      {
+        section: "mcp",
+        label: "MCP, Bridges CLI, Voz Wayland y Actualizaciones",
+        items: [
+          { kind: "added", text: "Actualización multi-home de paquetes de extensiones Pi (`--scope extensions`) y login directo para bridges CLI en Integraciones y Proveedores." },
+          { kind: "fixed", text: "Reconexión forzada sin caché de servidores MCP con botones inline y corrección de timeout/throttle en GUI." },
+          { kind: "fixed", text: "Elimina parpadeo Wayland/Vulkan en la barra de voz (Quads GPUI nativos), corrige envío con solo adjuntos y unifica la clave multi-home en `thiscloud-sidebar` + `thiscloud-tabs`." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.8.0",
     date: "2026-12-20",
     dateLabel: "20 dic 2026",
@@ -517,7 +543,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.8.0" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.9.0" : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

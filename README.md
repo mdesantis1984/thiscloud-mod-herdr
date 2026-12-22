@@ -14,7 +14,7 @@ Extensión open source para [Herdr](https://herdr.dev) basada en [Gentle Shell](
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-334155"></a>
   <img alt="Node >= 22" src="https://img.shields.io/badge/Node-%3E%3D22-455a64?logo=nodedotjs&logoColor=white">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.8.0"><img alt="Release v0.8.0" src="https://img.shields.io/badge/release-v0.8.0-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.9.0"><img alt="Release v0.9.0" src="https://img.shields.io/badge/release-v0.9.0-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell Pi y Pi puro" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Pi_puro-6a1b9a">
@@ -97,13 +97,13 @@ Usar agentes Pi solo en TUI te obliga a elegir entre la agilidad de la terminal 
 
 ## Estado del proyecto
 
-Versión publicada: **`v0.8.0`**. Cada estado se mantiene separado a propósito:
+Versión publicada: **`v0.9.0`**. Cada estado se mantiene separado a propósito:
 
 | Dimensión | Estado actual |
 | --- | --- |
-| **Implementado** | Layout `thiscloud-herdr`, mods `thiscloud-gentle-panel`, `thiscloud-tabs` y `thiscloud-sidebar` (sin buscador superior, Spaces agrupados en `Activos`/`Inactivos` minimizables con buscador inline y menús contextuales en `Agents` y `Spaces`), composer GPUI con bloqueo de pegado/tipeo en TUI suprimido y auto-scroll no intrusivo al fondo (retorno tras 5 min arriba), voz offline hasta 15 min con streaming sin retrocesos, diccionario nativo de reemplazos hot-reload + CRUD en Configuración (pack de 66 reglas dev/IA) y telemetría `takes.jsonl`, mitigación anti-OOM en QuickJS (`close()` + poda de snapshots MCP muertos), 9 presets de temas live, escalado tipográfico en vivo + Mesa de lectura, íconos oficiales, soporte Gentle Shell Pi + Pi puro, extensiones Pi (`tui-sync`, `mcp`, `transcribe`, `voice`), actualizador por UI con consola en vivo, [`CHANGELOG.md`](CHANGELOG.md) + Novedades e instalación dual (`bootstrap.mjs` + dentro de Herdr). |
-| **Verificado** | `npm run check` (`211` tests unitarios en 11 suites —incluyendo `thiscloud-sidebar`, guardia de pegado/auto-scroll TUI, anti-OOM QuickJS/MCP, streaming y reemplazos de voz, compatibilidad forward de telemetría/To Do, menú `+` multi-home y guard tipográfico repo-wide— + validación de enlaces Markdown), `herdr-app check` sobre los 3 mods, verificación visual e interactiva en vivo en instancia aislada `Xvfb`, y gate AppSec (LabSecurity: 0 bloqueantes, 0 secretos). |
-| **Publicado** | Release oficial [`v0.8.0`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.8.0) en `main` con repositorio público bajo licencia MIT. |
+| **Implementado** | Layout `thiscloud-herdr`, mods `thiscloud-gentle-panel`, `thiscloud-tabs` y `thiscloud-sidebar`, card **Jobs** hexagonal debajo de **Agents** con **Job Inspector** flotante, control `SIGSTOP`/`SIGCONT`/cancel/rerun por `PGID` con aviso al agente (`thiscloud-herdr-jobs.js` + controles en `thiscloud-herdr-transcribe`), reconexión MCP sin caché con botones inline, registro multi-home de bridges CLI con login directo, actualizador con paquetes de extensiones Pi, composer GPUI con voz Wayland sin parpadeo (Quads nativos) y auto-scroll no intrusivo, 9 presets de temas live, escalado tipográfico, extensiones Pi (`tui-sync`, `mcp`, `jobs`, `transcribe`, `voice`) e instalación dual. |
+| **Verificado** | `npm run check` (`231` tests unitarios en 12 suites + validación de enlaces Markdown), `herdr-app check` sobre los 3 mods, verificación independiente de seguridad `PGID`, verificación visual e interactiva en vivo en instancia aislada `Xvfb`, y gate AppSec (LabSecurity: 0 bloqueantes, 0 secretos, 0 CVEs). |
+| **Publicado** | Release oficial [`v0.9.0`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.9.0) en `main` con repositorio público bajo licencia MIT. |
 | **Pendiente** | Próximas mejoras incrementales sobre `develop` siguiendo Gitflow. |
 
 ## Cómo instalarlo
