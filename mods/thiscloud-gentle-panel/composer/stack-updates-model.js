@@ -7,6 +7,7 @@
 export const STACK_UPDATES_SHARED_KEY = "thiscloud.stackUpdates.status.v1";
 export const STACK_UPDATES_STORAGE_KEY = "thiscloud.stackUpdates.cache.v1";
 export const STACK_UPDATE_RUN_SHARED_KEY = "thiscloud.stackUpdates.run.v1";
+export const DISMISSED_STACK_RUN_SHARED_KEY = "thiscloud.stackUpdates.dismissedRunId.v1";
 export const STACK_UPDATE_RUN_SCHEMA = "thiscloud.stack-update-run/v1";
 export const STACK_UPDATES_TTL_MS = 30 * 60 * 1000;
 export const STACK_UPDATE_CHANNEL = "main";
@@ -516,6 +517,7 @@ export function parseStackUpdateRunState(rawJson) {
     startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : null,
     updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : null,
     finishedAt: typeof parsed.finishedAt === "string" ? parsed.finishedAt : null,
+    dismissedAt: typeof parsed.dismissedAt === "string" && parsed.dismissedAt.trim() ? parsed.dismissedAt.trim() : null,
     percent: typeof parsed.percent === "number" && Number.isFinite(parsed.percent)
       ? Math.max(0, Math.min(100, Math.round(parsed.percent)))
       : 0,
@@ -622,6 +624,7 @@ export function buildStackUpdateRunViewModel(runState, { now = Date.now() } = {}
     runId: runState.runId,
     scope: runState.scope,
     status: runState.status,
+    dismissedAt: runState.dismissedAt ?? null,
     isRunning,
     isFinished: !isRunning,
     hasErrors,
@@ -643,6 +646,93 @@ export function buildStackUpdateRunViewModel(runState, { now = Date.now() } = {}
     logPath: runState.logPath,
     versionDiffs,
     packagesUpdated: runState.packagesUpdated,
+  };
+}
+
+/**
+ * Determines whether a stack/mod update summary card should be displayed.
+ * Running updates are always shown; finished runs stay hidden once dismissed
+ * either via `current-run.json` (`dismissedAt`) or the global shared/stored run ID.
+ */
+export function isStackUpdateRunVisible(runVm, dismissedRunId = null) {
+  if (!runVm || typeof runVm !== "object") return false;
+  if (runVm.isRunning) return true;
+  if (runVm.dismissedAt) return false;
+  if (dismissedRunId && runVm.runId && dismissedRunId === runVm.runId) return false;
+  return true;
+}
+
+/**
+ * Stamps `dismissedAt` losslessly onto a finished `current-run.json` payload so the
+ * completed update banner never reappears in any present or future session.
+ * Returns `null` if the payload is invalid or still running.
+ */
+export function markStackUpdateRunDismissedJson(rawJson, dismissedAtIso = new Date().toISOString()) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || parsed.schema !== STACK_UPDATE_RUN_SCHEMA) return null;
+  if (parsed.status === "running") return null;
+  const stamp = typeof dismissedAtIso === "string" && dismissedAtIso.trim()
+    ? dismissedAtIso.trim()
+    : new Date().toISOString();
+  return `${JSON.stringify({ ...parsed, dismissedAt: stamp }, null, 2)}\n`;
+}
+
+const PRODUCT_SCOPE_MATCH = Object.freeze({
+  "thiscloud-mod": new Set(["thiscloud-mod"]),
+  "gentle-shell": new Set(["all", "gentle-shell", "extensions"]),
+  "gentle-ai": new Set(["all", "gentle-shell"]),
+  pi: new Set(["all", "gentle-shell", "extensions"]),
+  engram: new Set(["all", "engram"]),
+});
+
+/**
+ * Resolves the newest installation log file for a product tab inside
+ * `Novedades y changelog`, even after the update summary banner has been dismissed.
+ */
+export function resolveLatestUpdateLogForProduct(
+  productId,
+  { currentRun = null, logFiles = [], logsDir = "" } = {},
+) {
+  const allowedScopes = PRODUCT_SCOPE_MATCH[productId];
+  if (!allowedScopes) return null;
+
+  const cleanDir = typeof logsDir === "string" ? logsDir.replace(/\/+$/, "") : "";
+  const sortedLogs = Array.isArray(logFiles)
+    ? [...logFiles]
+        .filter((name) => typeof name === "string" && name.endsWith(".log") && !name.includes("/") && !name.includes(".."))
+        .sort((a, b) => (b > a ? 1 : b < a ? -1 : 0))
+    : [];
+
+  if (
+    currentRun &&
+    typeof currentRun.logPath === "string" &&
+    currentRun.logPath.trim() &&
+    allowedScopes.has(currentRun.scope || "all")
+  ) {
+    const p = currentRun.logPath.trim();
+    const slash = p.lastIndexOf("/");
+    return {
+      path: p,
+      fileName: slash >= 0 ? p.slice(slash + 1) : p,
+      scopeMatched: true,
+    };
+  }
+
+  if (!cleanDir || sortedLogs.length === 0) return null;
+  const isMod = productId === "thiscloud-mod";
+  const matched = sortedLogs.find((name) => (isMod ? name.includes("thiscloud-mod") : !name.includes("thiscloud-mod")));
+  const chosen = matched || sortedLogs[0];
+  if (!chosen) return null;
+  return {
+    path: `${cleanDir}/${chosen}`,
+    fileName: chosen,
+    scopeMatched: Boolean(matched),
   };
 }
 

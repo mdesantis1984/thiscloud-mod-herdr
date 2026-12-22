@@ -21,10 +21,14 @@ import {
   scrubLogLine,
 } from "./herdr-stack-updater.mjs";
 import {
+  DISMISSED_STACK_RUN_SHARED_KEY,
   buildStackUpdateRunViewModel,
   buildStackUpdatesViewModel,
+  isStackUpdateRunVisible,
+  markStackUpdateRunDismissedJson,
   parseExtensionPackageUpdatesJson,
   parseStackUpdateRunState,
+  resolveLatestUpdateLogForProduct,
 } from "../mods/thiscloud-gentle-panel/composer/stack-updates-model.js";
 
 function makeTempWorkspace(prefix) {
@@ -898,4 +902,91 @@ test("TMH-57: stack-updates-model surfaces outdated Pi extensions in rows, callo
   const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
   assert.match(mainSrc, /--check-extensions/);
   assert.match(mainSrc, /parseExtensionPackageUpdatesJson/);
+});
+
+test("TMH-65: dismissing a completed update run persists dismissedAt globally and hides banner across all sessions", () => {
+  assert.equal(DISMISSED_STACK_RUN_SHARED_KEY, "thiscloud.stackUpdates.dismissedRunId.v1");
+
+  const completedRaw = JSON.stringify({
+    schema: STACK_UPDATE_RUN_SCHEMA,
+    runId: "upd_done_1",
+    scope: "all",
+    status: "completed",
+    startedAt: "2026-12-21T17:54:32.538Z",
+    finishedAt: "2026-12-21T17:56:08.094Z",
+    percent: 100,
+    logPath: "/fixtures/update-logs/stack-update-20261221-175432.log",
+    steps: [{ id: "engram-backup", label: "Engram backup", status: "ok" }],
+  });
+
+  // Undismissed completed run is visible initially
+  const parsedBefore = parseStackUpdateRunState(completedRaw);
+  assert.equal(parsedBefore.dismissedAt, null);
+  const vmBefore = buildStackUpdateRunViewModel(parsedBefore);
+  assert.equal(isStackUpdateRunVisible(vmBefore, null), true);
+  assert.equal(isStackUpdateRunVisible(vmBefore, "upd_done_1"), false);
+
+  // Marking dismissed in current-run.json hides it even with null localStorage/shared dismissedRunId
+  const dismissedJson = markStackUpdateRunDismissedJson(completedRaw, "2026-12-22T14:00:00.000Z");
+  assert.ok(dismissedJson, "must return updated JSON payload");
+  const parsedAfter = parseStackUpdateRunState(dismissedJson);
+  assert.equal(parsedAfter.dismissedAt, "2026-12-22T14:00:00.000Z");
+  assert.equal(parsedAfter.logPath, "/fixtures/update-logs/stack-update-20261221-175432.log");
+  const vmAfter = buildStackUpdateRunViewModel(parsedAfter);
+  assert.equal(isStackUpdateRunVisible(vmAfter, null), false);
+
+  // A running update is NEVER dismissed and remains visible
+  const runningRaw = JSON.stringify({
+    schema: STACK_UPDATE_RUN_SCHEMA,
+    runId: "upd_run_2",
+    scope: "all",
+    status: "running",
+    percent: 40,
+    steps: [],
+  });
+  assert.equal(markStackUpdateRunDismissedJson(runningRaw), null);
+  const vmRunning = buildStackUpdateRunViewModel(parseStackUpdateRunState(runningRaw));
+  assert.equal(isStackUpdateRunVisible(vmRunning, "upd_run_2"), true);
+});
+
+test("TMH-65: resolveLatestUpdateLogForProduct resolves latest log per tool for Changelog even after banner dismissal", () => {
+  const logsDir = "/fixtures/update-logs";
+  const logFiles = [
+    "stack-update-20261218-032809.log",
+    "stack-update-20261221-175432.log",
+    "stack-update-20261220-002548.log",
+    "stack-update-20261222-101500-thiscloud-mod.log",
+  ];
+  const dismissedAllRun = {
+    runId: "upd_done_1",
+    scope: "all",
+    status: "completed",
+    dismissedAt: "2026-12-22T14:00:00.000Z",
+    logPath: `${logsDir}/stack-update-20261221-175432.log`,
+  };
+
+  const gsLog = resolveLatestUpdateLogForProduct("gentle-shell", { currentRun: dismissedAllRun, logFiles, logsDir });
+  assert.equal(gsLog?.path, `${logsDir}/stack-update-20261221-175432.log`);
+
+  const engramLog = resolveLatestUpdateLogForProduct("engram", { currentRun: dismissedAllRun, logFiles, logsDir });
+  assert.equal(engramLog?.path, `${logsDir}/stack-update-20261221-175432.log`);
+
+  const modLog = resolveLatestUpdateLogForProduct("thiscloud-mod", { currentRun: dismissedAllRun, logFiles, logsDir });
+  assert.equal(modLog?.path, `${logsDir}/stack-update-20261222-101500-thiscloud-mod.log`);
+
+  // Herdr uses native updater (no local stack-update log)
+  assert.equal(resolveLatestUpdateLogForProduct("herdr", { currentRun: dismissedAllRun, logFiles, logsDir }), null);
+
+  // Static wiring checks in settings-modal-view.js and main.js
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/composer/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(settingsViewSrc, /isStackUpdateRunVisible\(/);
+  assert.match(settingsViewSrc, /settings-changelog-open-last-log/);
+  assert.match(settingsViewSrc, /resolveLatestUpdateLogForProduct\(/);
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /DISMISSED_STACK_RUN_SHARED_KEY/);
+  assert.match(mainSrc, /markStackUpdateRunDismissedJson/);
 });

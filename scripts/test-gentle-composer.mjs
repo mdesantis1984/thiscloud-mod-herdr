@@ -3328,6 +3328,9 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   assert.match(changelogMd, /## \[0\.1\.0\]/);
   assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 11, true);
   assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.9.0");
+  for (const entry of THISCLOUD_MOD_CHANGELOG) {
+    assert.equal(typeof entry.title === "string" && entry.title.trim().length > 0, true, `Release ${entry.version} must define a non-empty title`);
+  }
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("thiscloud-mod"), true);
   assert.equal(CHANGELOG_PRODUCTS.map((p) => p.id).includes("pi"), true);
 

@@ -29,6 +29,8 @@ import {
 import {
   buildStackUpdateRunViewModel,
   buildStackUpdatesViewModel,
+  isStackUpdateRunVisible,
+  resolveLatestUpdateLogForProduct,
 } from "./stack-updates-model.js";
 import {
   CHANGELOG_PRODUCTS,
@@ -2349,7 +2351,7 @@ function renderStackUpdatesPage(
   const isModRun = runVm?.scope === "thiscloud-mod";
   const isRunning = Boolean(runVm?.isRunning && !isModRun);
   const showRunCard = Boolean(
-    runVm && !isModRun && (runVm.isRunning || !dismissedStackRunId || dismissedStackRunId !== runVm.runId),
+    runVm && !isModRun && isStackUpdateRunVisible(runVm, dismissedStackRunId),
   );
   const logExpanded = stackUpdateLogExpanded === null
     ? Boolean(runVm && (runVm.isRunning || runVm.hasErrors))
@@ -2752,7 +2754,7 @@ function renderHerdrAndModUpdatesPage(
   const isModRunning = Boolean(modRunVm?.isRunning);
   const anyUpdateRunning = Boolean(rawRunVm?.isRunning);
   const showModRunCard = Boolean(
-    modRunVm && (modRunVm.isRunning || !dismissedStackRunId || dismissedStackRunId !== modRunVm.runId),
+    modRunVm && isStackUpdateRunVisible(modRunVm, dismissedStackRunId),
   );
   const logExpanded = stackUpdateLogExpanded === null
     ? Boolean(modRunVm && (modRunVm.isRunning || modRunVm.hasErrors))
@@ -3161,6 +3163,9 @@ function renderChangelogPage(
     remoteChangelogs = {},
     changelogMetaByProduct = {},
     stackUpdatesState = null,
+    stackUpdateRun = null,
+    updateLogFiles = [],
+    updateLogsDir = "",
     changelogLoading = false,
     changelogError = null,
     githubAuth = null,
@@ -3173,6 +3178,7 @@ function renderChangelogPage(
     onRefreshChangelog,
     onOpenHerdrWhatsNew,
     onGoToUpdates,
+    onOpenUpdateLog,
     onLaunchGithubLogin,
     onVerifyGithubAuth,
   },
@@ -3184,6 +3190,11 @@ function renderChangelogPage(
     stackUpdatesState,
     loading: changelogLoading,
     error: changelogError,
+  });
+  const latestInstallLog = resolveLatestUpdateLogForProduct(vm.product.id, {
+    currentRun: stackUpdateRun,
+    logFiles: updateLogFiles,
+    logsDir: updateLogsDir,
   });
   const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a1b5";
@@ -3344,6 +3355,20 @@ function renderChangelogPage(
                     label: "Iniciar sesión",
                     icon: "mods/thiscloud-gentle-panel/icons/log-in.svg",
                     onClick: (_e, cx) => onLaunchGithubLogin?.(cx),
+                  },
+                  t,
+                ),
+              ),
+            )
+            .when(Boolean(latestInstallLog?.path), (el) =>
+              el.child(
+                renderGentlePillButton(
+                  {
+                    id: "settings-changelog-open-last-log",
+                    label: "Último log",
+                    icon: "mods/thiscloud-gentle-panel/icons/terminal.svg",
+                    tooltip: `Abrir último log de instalación (${latestInstallLog.fileName})`,
+                    onClick: (_e, cx) => onOpenUpdateLog?.(latestInstallLog.path, cx),
                   },
                   t,
                 ),
@@ -3836,6 +3861,9 @@ export function renderSettingsModal(
         remoteChangelogs: state?.remoteChangelogs ?? {},
         changelogMetaByProduct: state?.changelogMetaByProduct ?? {},
         stackUpdatesState: state?.stackUpdatesState ?? null,
+        stackUpdateRun: state?.stackUpdateRun ?? null,
+        updateLogFiles: state?.updateLogFiles ?? [],
+        updateLogsDir: state?.updateLogsDir ?? "",
         changelogLoading: Boolean(state?.changelogLoading),
         changelogError: state?.changelogError ?? null,
         githubAuth: state?.githubAuth ?? null,
@@ -3848,6 +3876,7 @@ export function renderSettingsModal(
         onRefreshChangelog,
         onOpenHerdrWhatsNew,
         onGoToUpdates,
+        onOpenUpdateLog,
         onLaunchGithubLogin,
         onVerifyGithubAuth,
       },

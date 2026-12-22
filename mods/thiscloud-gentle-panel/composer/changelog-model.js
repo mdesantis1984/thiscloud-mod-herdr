@@ -63,7 +63,7 @@ export const THISCLOUD_MOD_CHANGELOG = [
     version: "0.9.0",
     date: "2026-12-22",
     dateLabel: "22 dic 2026",
-    headline: "Panel de Jobs hexagonal con control PGID, MCP sin caché y bridges CLI multi-home",
+    title: "Panel de Jobs hexagonal con control PGID, MCP sin caché y bridges CLI multi-home",
     modules: [
       {
         section: "jobs",

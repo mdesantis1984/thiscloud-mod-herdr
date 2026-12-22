@@ -145,6 +145,7 @@ import {
   buildGentleShellInfoRows,
 } from "./composer/settings-modal-model.js";
 import {
+  DISMISSED_STACK_RUN_SHARED_KEY,
   STACK_UPDATES_SHARED_KEY,
   STACK_UPDATES_STORAGE_KEY,
   STACK_UPDATES_TTL_MS,
@@ -153,6 +154,7 @@ import {
   buildStackUpdatesViewModel,
   compareCommitSha,
   isStackUpdatesCacheFresh,
+  markStackUpdateRunDismissedJson,
   normalizeFullSha,
   parseChannelStateJson,
   parseCliVersionLine,
@@ -1562,7 +1564,9 @@ export default class ThiscloudGentlePanel extends View {
         stackUpgradePending: null,
         stackUpgradeLaunched: null,
         stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null,
-        dismissedStackRunId: loadDismissedStackRunId(),
+        dismissedStackRunId: shared(DISMISSED_STACK_RUN_SHARED_KEY) ?? loadDismissedStackRunId(),
+        updateLogFiles: [],
+        updateLogsDir: `${home()}/.gentle-shell/update-logs`,
         stackUpdateLogExpanded: restoredSettingsPage === "updates.herdr" || restoredSettingsPage === "updates.stack" ? true : null,
         updateLogScroll: ScrollHandle.new(),
         updateLogFollowEof: true,
@@ -1618,6 +1622,7 @@ export default class ThiscloudGentlePanel extends View {
         this.loadVersionInventory(cx);
         this.probeGithubAuthStatus(cx);
         this.pollStackUpdateRun(cx);
+        this.loadUpdateLogFiles(cx);
         this.trackTimer(cx.timer.every(400, (innerCx) => {
           const sm = this.settingsModal;
           if (this._closed || !sm) return;
@@ -3226,10 +3231,53 @@ export default class ThiscloudGentlePanel extends View {
     if (!sm) return;
     const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
     if (activeRun?.runId && activeRun.status !== "running") {
+      const dismissedAt = new Date().toISOString();
       sm.dismissedStackRunId = activeRun.runId;
+      setShared(DISMISSED_STACK_RUN_SHARED_KEY, activeRun.runId);
       saveDismissedStackRunId(activeRun.runId);
+      const updatedRun = { ...activeRun, dismissedAt };
+      sm.stackUpdateRun = updatedRun;
+      setShared(STACK_UPDATE_RUN_SHARED_KEY, updatedRun);
       cx.notify();
+
+      if (!checking()) {
+        const statePath = `${home()}/.gentle-shell/update-logs/current-run.json`;
+        cx.spawn(async () => {
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const raw = await readTextFile(statePath).catch(() => null);
+            const nextJson = markStackUpdateRunDismissedJson(raw, dismissedAt);
+            if (!nextJson) return;
+            try {
+              await writeTextFile(statePath, nextJson, raw);
+              return;
+            } catch {
+              // Retry once on CAS conflict.
+            }
+          }
+        });
+      }
     }
+  }
+
+  loadUpdateLogFiles(cx) {
+    if (checking() || !this.settingsModal) return;
+    const logsDir = `${home()}/.gentle-shell/update-logs`;
+    cx.spawn(async (innerCx) => {
+      try {
+        const entries = await readdir(logsDir);
+        const files = entries
+          .filter((name) => typeof name === "string" && name.endsWith(".log"))
+          .sort((a, b) => (b > a ? 1 : b < a ? -1 : 0))
+          .slice(0, 40);
+        if (!this._closed && this.settingsModal) {
+          this.settingsModal.updateLogsDir = logsDir;
+          this.settingsModal.updateLogFiles = files;
+          innerCx.notify();
+        }
+      } catch {
+        // Ignore missing update-logs folder cleanly.
+      }
+    });
   }
 
   loadProductChangelog(productId, cx, { force = false } = {}) {
@@ -3624,9 +3672,9 @@ export default class ThiscloudGentlePanel extends View {
         const prevLastLine = prevShared?.recentLogLines?.[prevShared.recentLogLines.length - 1] ?? "";
         const nextLastLine = parsed.recentLogLines?.[parsed.recentLogLines.length - 1] ?? "";
         const prevKey = prevShared
-          ? `${prevShared.runId}|${prevShared.status}|${prevShared.percent}|${prevShared.updatedAt}|${prevShared.recentLogLines?.length ?? 0}|${prevLastLine}`
+          ? `${prevShared.runId}|${prevShared.status}|${prevShared.percent}|${prevShared.updatedAt}|${prevShared.dismissedAt ?? ""}|${prevShared.recentLogLines?.length ?? 0}|${prevLastLine}`
           : "";
-        const nextKey = `${parsed.runId}|${parsed.status}|${parsed.percent}|${parsed.updatedAt}|${parsed.recentLogLines?.length ?? 0}|${nextLastLine}`;
+        const nextKey = `${parsed.runId}|${parsed.status}|${parsed.percent}|${parsed.updatedAt}|${parsed.dismissedAt ?? ""}|${parsed.recentLogLines?.length ?? 0}|${nextLastLine}`;
 
         if (parsed.status === "running") {
           this.stackUpdateObservedRunningId = parsed.runId ?? "__running__";
@@ -3650,6 +3698,7 @@ export default class ThiscloudGentlePanel extends View {
             || smPrev.status !== parsed.status
             || smPrev.percent !== parsed.percent
             || smPrev.updatedAt !== parsed.updatedAt
+            || (smPrev.dismissedAt ?? null) !== (parsed.dismissedAt ?? null)
             || (smPrev.recentLogLines?.length ?? 0) !== (parsed.recentLogLines?.length ?? 0)
             || smPrevLast !== nextLastLine;
           const nextLogSig = `${parsed.runId ?? ""}|${parsed.recentLogLines?.length ?? 0}|${nextLastLine}`;
@@ -3690,6 +3739,7 @@ export default class ThiscloudGentlePanel extends View {
           this.checkStackUpdates(innerCx, { force: true });
           if (this.settingsModal) {
             this.loadVersionInventory(innerCx);
+            this.loadUpdateLogFiles(innerCx);
             this.loadSettingsModalState(innerCx, { skipUpdateCheck: true });
           }
         }
@@ -9470,7 +9520,9 @@ export default class ThiscloudGentlePanel extends View {
           stackUpgradePending: sm.stackUpgradePending,
           stackUpgradeLaunched: sm.stackUpgradeLaunched,
           stackUpdateRun: shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun,
-          dismissedStackRunId: sm.dismissedStackRunId ?? null,
+          dismissedStackRunId: shared(DISMISSED_STACK_RUN_SHARED_KEY) ?? sm.dismissedStackRunId ?? null,
+          updateLogFiles: sm.updateLogFiles ?? [],
+          updateLogsDir: sm.updateLogsDir ?? `${home()}/.gentle-shell/update-logs`,
           stackUpdateLogExpanded: sm.stackUpdateLogExpanded,
           updateLogScroll: sm.updateLogScroll,
           updateLogFollowEof: sm.updateLogFollowEof !== false,
@@ -9693,6 +9745,7 @@ export default class ThiscloudGentlePanel extends View {
             saveSettingsReloadPage("updates.changelog");
             this.loadVersionInventory(innerCx);
             this.probeGithubAuthStatus(innerCx);
+            this.loadUpdateLogFiles(innerCx);
             this.loadProductChangelog(sm.changelogProductId ?? "thiscloud-mod", innerCx);
             innerCx.notify();
           },
