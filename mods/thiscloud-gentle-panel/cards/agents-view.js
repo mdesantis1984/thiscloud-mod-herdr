@@ -159,7 +159,7 @@ export function renderAgentsCard(
           .w_full()
           .gap(6)
           .items_center()
-          .child(div().text_size(sz(10.5)).font_semibold().text_color(t.accent).child("agy-cli live"))
+          .child(div().text_size(sz(10.5)).font_semibold().text_color(t.accent).child(`${model.bridgeProviderLabel || "bridge"} live`))
           .when(model.bridgeActive.length > 0, (el) =>
             el.child(div().text_size(sz(10.5)).text_color(t.dim).child(`${model.bridgeActive.length} active`)),
           ),

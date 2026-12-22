@@ -215,7 +215,16 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
 
   const agents = [...gentleAgents, ...agySubagents, ...historicGentleAgents];
 
-  const rawBridgeActive = Array.isArray(companion?.activity?.active) ? companion.activity.active : [];
+  const compStateLower = String(companion?.state ?? "").trim().toLowerCase();
+  const compIsIdle =
+    compStateLower === "idle"
+    || compStateLower === "done"
+    || compStateLower === "completed"
+    || compStateLower === "stopped"
+    || compStateLower === "cancelled";
+  const rawBridgeActive = !compIsIdle && Array.isArray(companion?.activity?.active)
+    ? companion.activity.active
+    : [];
   const rawBridgeRecent = Array.isArray(companion?.activity?.recent) ? companion.activity.recent : [];
 
   const bridgeActive = rawBridgeActive
@@ -242,16 +251,25 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
       durationText: formatDurationShort(item?.durationMs ?? 0),
     }));
 
+  const bridgeActiveSubagents = bridgeActive.filter((item) => item.kind === "subagent");
+  const bridgeActiveTools = bridgeActive.filter((item) => item.kind !== "subagent");
+
   const gentleRunning = typeof rawAgents.active === "number"
     ? rawAgents.active
     : gentleAgents.filter((a) => a.isRunning).length;
   const agyRunning = agySubagents.filter((a) => a.isRunning).length;
-  const runningCount = gentleRunning + agyRunning;
+  const runningCount = gentleRunning + agyRunning + (agyRunning === 0 ? bridgeActiveSubagents.length : 0);
 
   const statusParts = [];
   if (runningCount > 0) statusParts.push(`${runningCount} running`);
-  if (bridgeActive.length > 0) statusParts.push(`${bridgeActive.length} agy`);
+  if (bridgeActiveTools.length > 0) {
+    statusParts.push(`${bridgeActiveTools.length} ${bridgeActiveTools.length === 1 ? "tool" : "tools"}`);
+  }
   const statusLabel = statusParts.length ? statusParts.join(" · ") : "idle";
+  const bridgeProviderLabel =
+    typeof companion?.provider === "string" && companion.provider.trim()
+      ? companion.provider.trim()
+      : "bridge";
 
   return {
     title: "Agents",
@@ -261,6 +279,7 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
     runningCount,
     totalSpendText: formatSpendText(rawAgents.spend),
     agents,
+    bridgeProviderLabel,
     bridgeActive,
     bridgeRecent,
     hasAnyContent: agents.length > 0 || bridgeActive.length > 0 || bridgeRecent.length > 0,

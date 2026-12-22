@@ -155,6 +155,11 @@ export function collectActiveMascots(snapshot, companion) {
   return active;
 }
 
+function isCompanionIdleState(companion) {
+  const st = cleanText(companion?.state).toLowerCase();
+  return st === "idle" || st === "done" || st === "completed" || st === "stopped" || st === "cancelled";
+}
+
 function pickMascotFrame(def, frameIndex) {
   const frames = Array.isArray(def?.frames) && def.frames.length > 0 ? def.frames : [def?.idleIcon];
   const slot = Math.abs(Math.floor(frameIndex)) % frames.length;
@@ -193,11 +198,14 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
     };
   }
 
-  const activeTools = Array.isArray(companion?.activity?.active)
-    ? companion.activity.active.filter(Boolean)
-    : Array.isArray(companion?.active)
-      ? companion.active.filter(Boolean)
-      : [];
+  const companionIdle = isCompanionIdleState(companion);
+  const activeTools = companionIdle
+    ? []
+    : Array.isArray(companion?.activity?.active)
+      ? companion.activity.active.filter(Boolean)
+      : Array.isArray(companion?.active)
+        ? companion.active.filter(Boolean)
+        : [];
   if (activeTools.length > 0) {
     const tool = activeTools[Math.abs(Math.floor(rotationTick)) % activeTools.length];
     const def = MASCOT_DEFS.tools;
@@ -215,7 +223,8 @@ export function resolveMascotState(snapshot, companion, { frameIndex = 0, rotati
       roleTitle: def.title,
       label: toolLabel,
       detail: cleanText(tool.detail) || null,
-      count: activeTools.length,
+      // Numeric badge on the avatar is reserved strictly for parallel subagents, never plain tool calls.
+      count: 0,
       agentRef: null,
       tooltip: `Ejecutando: ${toolLabel}`,
     };

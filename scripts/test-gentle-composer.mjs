@@ -4398,3 +4398,41 @@ test("TMH-66 T3: providers-helper treats all official CLI bridges symmetrically 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("TMH-69: mascot-model never reports tool calls as parallel subagent count and ignores ghost activity when idle", () => {
+  const toolsWorking = resolveMascotState(
+    { activity: { working: true } },
+    {
+      state: "working",
+      subagents: [],
+      activity: {
+        active: [
+          { id: "c1", kind: "tool", name: "Read src-tauri/Cargo.toml" },
+          { id: "c2", kind: "tool", name: "npm test && npm run build" },
+        ],
+      },
+    },
+    { frameIndex: 0 },
+  );
+  assert.equal(toolsWorking.active, true);
+  assert.equal(toolsWorking.kind, "tools");
+  assert.equal(toolsWorking.count, 0, "tool calls must NOT set mascot.count > 0 (badge is strictly for parallel subagents)");
+
+  // Ghost active tools when companion.state === "idle" and snapshot not working -> mascot MUST stay idle!
+  const ghostToolsIdle = resolveMascotState(
+    { activity: { working: false, streaming: false, state: "idle" } },
+    {
+      state: "idle",
+      subagents: [],
+      activity: {
+        active: [
+          { id: "c1", kind: "tool", name: "Read src-tauri/Cargo.toml" },
+          { id: "c2", kind: "tool", name: "npm test" },
+        ],
+      },
+    },
+    { frameIndex: 0 },
+  );
+  assert.equal(ghostToolsIdle.active, false);
+  assert.equal(ghostToolsIdle.count, 0);
+});

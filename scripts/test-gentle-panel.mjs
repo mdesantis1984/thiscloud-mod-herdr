@@ -181,12 +181,26 @@ test("rail-model maps all 8 Gentle Shell sections, 4 bottom utilities, click tog
   assert.equal(idleBadges.agents, null);
   assert.equal(idleBadges.mcp, null);
 
-  // Active bridge tool calls in `companion.activity.active` array trigger agents badge
+  // Plain bridge tool calls (`kind: "tool"`) must NOT inflate the Agents rail badge (only real subagents or active jobs do)
   const activeToolBadges = buildRailBadges(
     { agents: { active: 0, items: [] } },
-    { state: "idle", activity: { active: [{ id: "call-1" }], recent: [] }, subagents: [] },
+    { state: "working", activity: { active: [{ id: "call-1", kind: "tool" }, { id: "call-2", kind: "tool" }], recent: [] }, subagents: [] },
   );
-  assert.deepEqual(activeToolBadges.agents, { count: 1, tone: "done" });
+  assert.equal(activeToolBadges.agents, null);
+
+  // Real bridge subagents in `activity.active` (`kind: "subagent"`) DO trigger the Agents rail badge while active
+  const activeSubBadges = buildRailBadges(
+    { agents: { active: 0, items: [] } },
+    { state: "working", activity: { active: [{ id: "sub-1", kind: "subagent" }], recent: [] }, subagents: [] },
+  );
+  assert.deepEqual(activeSubBadges.agents, { count: 1, tone: "done" });
+
+  // Stale/ghost `activity.active` when companion.state === "idle" must yield null Agents badge
+  const staleIdleBadges = buildRailBadges(
+    { agents: { active: 0, items: [] } },
+    { state: "idle", activity: { active: [{ id: "sub-stale", kind: "subagent" }], recent: [] }, subagents: [] },
+  );
+  assert.equal(staleIdleBadges.agents, null);
 });
 
 test("rail-model formats live Herdr zoom percentage and boundary flags for the Activity Rail", () => {
@@ -689,7 +703,7 @@ test("buildAgentsCardModel renders idle empty state, Gentle Shell subagents, and
   };
 
   const model = buildAgentsCardModel(snapshot, companion, { nowMs: 1_700_000_010_000 });
-  assert.equal(model.statusLabel, "1 running · 2 agy");
+  assert.equal(model.statusLabel, "2 running · 1 tool");
   assert.equal(model.agents.length, 3);
   assert.equal(model.agents[0].isRunning, true);
   assert.equal(model.agents[0].canCancel, true);
@@ -2215,4 +2229,44 @@ test("TMH-67: computeContextMenuHeight & computeAnchoredPopupAt prevent clipping
 
   const spaceMenuSrc = fs.readFileSync(new URL("../mods/thiscloud-sidebar/space-menu.js", import.meta.url), "utf8");
   assert.match(spaceMenuSrc, /size_full\(\)|h_full\(\)/);
+});
+
+test("TMH-69: Agents card distinguishes tool calls from running subagents and ignores ghost bridge activity when idle", () => {
+  const toolsOnly = buildAgentsCardModel(
+    { identity: { sessionId: "s-tools" }, agents: { active: 0, items: [{ id: "done-1", name: "gentle-ai-verify", state: "done" }] } },
+    {
+      provider: "agy-cli",
+      state: "working",
+      subagents: [],
+      activity: {
+        active: [
+          { id: "c1", kind: "tool", name: "Read src-tauri/Cargo.toml", toolKind: "edit", startedAtMs: 1000 },
+          { id: "c2", kind: "tool", name: "npm test && npm run build", toolKind: "execute", startedAtMs: 2000 },
+        ],
+        recent: [],
+      },
+    },
+    { nowMs: 10_000 },
+  );
+  assert.equal(toolsOnly.runningCount, 0, "tool calls must not increment runningCount");
+  assert.equal(toolsOnly.statusLabel, "2 tools", "header must say '2 tools', never ambiguous '2 agy'");
+  assert.equal(toolsOnly.bridgeActive.length, 2);
+
+  // When companion reports idle, leftover ghost entries in activity.active must be ignored cleanly
+  const ghostIdle = buildAgentsCardModel(
+    { identity: { sessionId: "s-ghost" }, agents: { active: 0, items: [] } },
+    {
+      provider: "agy-cli",
+      state: "idle",
+      subagents: [],
+      activity: {
+        active: [{ id: "c1", kind: "tool", name: "Read Cargo.toml", startedAtMs: 1000 }],
+        recent: [],
+      },
+    },
+    { nowMs: 90_000 },
+  );
+  assert.equal(ghostIdle.runningCount, 0);
+  assert.equal(ghostIdle.bridgeActive.length, 0);
+  assert.equal(ghostIdle.statusLabel, "idle");
 });

@@ -163,14 +163,25 @@ export function buildRailBadges(
   const gentleRunningItems = Array.isArray(snapshot?.agents?.items)
     ? snapshot.agents.items.filter((a) => a && isActiveAgentState(a.state ?? a.status)).length
     : 0;
+  const compStateLower = String(companion?.state ?? "").trim().toLowerCase();
+  const compIsIdle =
+    compStateLower === "idle"
+    || compStateLower === "done"
+    || compStateLower === "completed"
+    || compStateLower === "stopped"
+    || compStateLower === "cancelled";
   const compRunningSubs = Array.isArray(companion?.subagents)
     ? companion.subagents.filter((s) => s && isActiveAgentState(s.state ?? s.status)).length
     : 0;
-  const compActiveCount = Array.isArray(companion?.activity?.active)
-    ? companion.activity.active.length
-    : (companion?.activity?.active ? 1 : 0);
-  const compActive = compActiveCount > 0 || isActiveAgentState(companion?.state);
-  const runningAgentsTotal = Math.max(gentleActiveCount, gentleRunningItems) + compRunningSubs + (compActive && compRunningSubs === 0 ? Math.max(1, compActiveCount) : 0);
+  // Plain bridge tool calls (`kind: "tool"`) are NOT subagents and must not light up the Agents rail badge.
+  // Only count active bridge subagents when the companion is not explicitly idle/terminal.
+  const compActiveSubagents = !compIsIdle && Array.isArray(companion?.activity?.active)
+    ? companion.activity.active.filter((item) => item && item.kind === "subagent").length
+    : 0;
+  const runningAgentsTotal =
+    Math.max(gentleActiveCount, gentleRunningItems)
+    + compRunningSubs
+    + (compRunningSubs === 0 ? compActiveSubagents : 0);
 
   // Active background jobs (`desktop-feed/v1`, enriched `thiscloud.jobs-state/v1`, and active `transcribe` jobs).
   const activeJobIds = new Set();
