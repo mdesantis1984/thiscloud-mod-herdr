@@ -4,6 +4,20 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.9.0] — 2026-12-22
+
+### Panel de Jobs hexagonal, Inspector flotante y Aviso al Agente (`TMH-64`)
+- **Nuevo**: arquitectura hexagonal de **Jobs** (`JobsPort` + `capabilities` en `cards/jobs-model.js`, `cards/jobs-view.js` y `cards/job-inspector-view.js`) montada debajo de **Agents** en la sección **Agentes**, con badge integrado en el Activity Rail y ventana flotante redimensionable para salida en vivo.
+- **Nuevo**: extensión Pi dedicada `extensions/thiscloud-herdr-jobs.js` (sin mutar `gentle-pi` ni `pi`) que descubre `gentle:desktop:jobs-service/v1`, vincula `bash_background`/`monitor` a su grupo de procesos Linux (`PGID`) con guardia fail-closed por `startTimeJiffies`, soporta **Pausar (`SIGSTOP`)**, **Reanudar (`SIGCONT`)**, **Cancelar** (`SIGCONT` previo a `service.cancel` + fallback nativo `desktop/inbox`), **Relanzar vía agente** y notifica al agente en cada acción vía `pi.sendMessage` (`steer`).
+- **Nuevo**: control real de **Pausar / Reanudar / Cancelar / Relanzar / Ver salida** en transcripciones Whisper (`extensions/thiscloud-herdr-transcribe/{runner.mjs,herdr-transcribe.py}`) preservando `pid`, `pgid`, `startTimeJiffies` y `unitName`.
+
+### MCP sin caché, Bridges CLI multi-home, Voz Wayland y Actualizaciones (`TMH-57`–`TMH-63`)
+- **Nuevo**: detección y actualización de paquetes de extensiones Pi multi-home (`--check-extensions`, `--scope extensions`) en Configuración → Actualizaciones (`TMH-57`).
+- **Nuevo**: registro unificado multi-home de bridges CLI (`agy-cli`, `claude-bridge`, `opencode`, `codex`) con ícono compacto de inicio de sesión (`log-in.svg`) en **Integraciones**, sección **BRIDGES CLI** en **Proveedores** e ícono oficial `opencode.svg` (`TMH-61`).
+- **Corrección**: reconexión forzada sin caché de servidores MCP (`mcp.json`, `authStorage.reload()` y `clearConfigValueCache()`), fix de timeout de 3.2 s y throttle de 1800 ms en GUI + botones inline de recarga y login en filas MCP (`TMH-63`).
+- **Corrección**: elimina parpadeo Wayland/Vulkan en la barra superior de voz migrando **Spectrum Glow** a Quads nativos GPUI (`TMH-58`), corrige crash `startsWith(null)` al enviar solo adjuntos (`TMH-59`), alinea la clave compartida `thiscloud.new-menu.homes.v1` en `thiscloud-sidebar` (`TMH-60`) y precalienta el catálogo multi-home en arranque en frío desde `thiscloud-tabs` (`TMH-62`).
+- **Pruebas**: suite ampliada a `231` pruebas en `12` suites + `docs:check`, verificación independiente en seguridad de señales `PGID`, sandbox aislado `Xvfb` y gate LabSecurity PASS (`0` bloqueantes, `0` secretos, `0` CVEs).
+
 ## [0.8.0] — 2026-12-20
 
 ### Dictado por voz, Diccionario nativo y Telemetría (`TMH-52`, `TMH-53`, `TMH-55`)

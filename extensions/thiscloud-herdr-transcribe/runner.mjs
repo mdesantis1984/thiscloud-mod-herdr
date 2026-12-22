@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Self-contained isolated launcher and job-path utilities for Thiscloud Mod Herdr's
 // native faster-whisper audio/video transcriber (`herdr-transcribe.py`).
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -226,31 +226,6 @@ export function startBackgroundTranscriptionJob(
   fs.mkdirSync(paths.jobsDir, { recursive: true });
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 
-  const initialState = {
-    schema: TRANSCRIBE_JOB_SCHEMA,
-    jobId,
-    sessionId: String(sessionId || ""),
-    label: effectiveLabel,
-    fileName: path.basename(resolvedInput),
-    mediaKind,
-    sourcePath: resolvedInput,
-    outputPath,
-    status: "starting",
-    device: "",
-    model: model || DEFAULT_TRANSCRIBE_MODEL,
-    totalSec: 0,
-    processedSec: 0,
-    percent: 0,
-    etaSec: null,
-    speedFactor: null,
-    startedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    finishedAt: "",
-    previewText: "",
-    error: null,
-  };
-  fs.writeFileSync(paths.statusPath, `${JSON.stringify(initialState, null, 2)}\n`, "utf8");
-
   const resolvedScript = scriptPath || resolveTranscribeScriptPath();
   const launch = buildIsolatedTranscribeLaunch(resolvedScript, {
     inputPath: resolvedInput,
@@ -265,11 +240,63 @@ export function startBackgroundTranscriptionJob(
     device,
   });
 
+  const initialState = {
+    schema: TRANSCRIBE_JOB_SCHEMA,
+    jobId,
+    sessionId: String(sessionId || ""),
+    label: effectiveLabel,
+    fileName: path.basename(resolvedInput),
+    mediaKind,
+    sourcePath: resolvedInput,
+    outputPath,
+    status: "starting",
+    device: "",
+    model: model || DEFAULT_TRANSCRIBE_MODEL,
+    language: String(language || "es"),
+    unitName: launch.unitName,
+    slice: launch.slice,
+    pid: null,
+    pgid: null,
+    startTimeJiffies: null,
+    workerPid: null,
+    workerPgid: null,
+    workerStartTimeJiffies: null,
+    paused: false,
+    pausedAt: null,
+    totalSec: 0,
+    processedSec: 0,
+    percent: 0,
+    etaSec: null,
+    speedFactor: null,
+    startedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    finishedAt: "",
+    previewText: "",
+    error: null,
+  };
+  fs.writeFileSync(paths.statusPath, `${JSON.stringify(initialState, null, 2)}\n`, "utf8");
+
   const child = spawn(launch.command, launch.args, {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
   });
+
+  if (Number.isInteger(child.pid) && child.pid > 1) {
+    const stat = readLinuxProcStat(child.pid);
+    try {
+      const current = readTranscribeJobStatus(paths.statusPath) || initialState;
+      current.pid = child.pid;
+      current.pgid = stat?.pgrp ?? child.pid;
+      current.startTimeJiffies = stat?.startTimeJiffies ?? null;
+      current.unitName = launch.unitName;
+      current.slice = launch.slice;
+      current.updatedAt = new Date().toISOString();
+      writeTranscribeStatusAtomic(paths.statusPath, current);
+    } catch {
+      // Best-effort metadata update.
+    }
+  }
 
   let stdout = "";
   let stderr = "";
@@ -319,7 +346,7 @@ export function startBackgroundTranscriptionJob(
       `El proceso de transcripción finalizó con código ${code ?? "desconocido"}`;
     try {
       const prev = JSON.parse(fs.readFileSync(paths.statusPath, "utf8"));
-      if (prev.status !== "error" && prev.status !== "done") {
+      if (prev.status !== "error" && prev.status !== "done" && prev.status !== "stopped") {
         prev.status = "error";
         prev.error = errMsg;
         prev.finishedAt = new Date().toISOString();
@@ -362,6 +389,179 @@ export function readTranscribeJobStatus(statusPath) {
   } catch {
     return null;
   }
+}
+
+function writeTranscribeStatusAtomic(statusPath, payload) {
+  const tmpPath = `${statusPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, statusPath);
+}
+
+function readLinuxProcStat(pid) {
+  if (process.platform !== "linux" || !Number.isInteger(pid) || pid <= 1) return null;
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const openIdx = raw.indexOf("(");
+    const closeIdx = raw.lastIndexOf(")");
+    if (openIdx <= 0 || closeIdx <= openIdx) return null;
+    const rest = raw.slice(closeIdx + 1).trim().split(/\s+/);
+    if (rest.length < 20) return null;
+    return {
+      pid,
+      state: rest[0],
+      ppid: Number.parseInt(rest[1], 10),
+      pgrp: Number.parseInt(rest[2], 10),
+      startTimeJiffies: rest[19],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveTranscribeSignalTarget(state) {
+  const candidates = [];
+  if (Number.isInteger(state?.workerPid) && state.workerPid > 1) {
+    candidates.push({
+      pid: state.workerPid,
+      pgid: Number.isInteger(state.workerPgid) ? state.workerPgid : null,
+      startTimeJiffies: state.workerStartTimeJiffies || null,
+    });
+  }
+  if (Number.isInteger(state?.pid) && state.pid > 1) {
+    candidates.push({
+      pid: state.pid,
+      pgid: Number.isInteger(state.pgid) ? state.pgid : null,
+      startTimeJiffies: state.startTimeJiffies || null,
+    });
+  }
+
+  for (const cand of candidates) {
+    if (cand.pid === process.pid || cand.pid === process.ppid) continue;
+    const stat = readLinuxProcStat(cand.pid);
+    if (!stat || stat.state === "Z" || stat.state === "X") continue;
+    if (!cand.startTimeJiffies || !/^\d+$/.test(String(cand.startTimeJiffies))) continue;
+    if (stat.startTimeJiffies !== String(cand.startTimeJiffies)) continue;
+    const useGroup = Number.isInteger(cand.pgid) && cand.pgid === cand.pid && stat.pgrp === cand.pid && cand.pgid !== process.pid;
+    return { pid: cand.pid, signalTarget: useGroup ? -cand.pgid : cand.pid, stat };
+  }
+  return null;
+}
+
+export function pauseTranscriptionJob(statusPath) {
+  const state = readTranscribeJobStatus(statusPath);
+  if (!state) return { ok: false, error: "status_not_found" };
+  const target = resolveTranscribeSignalTarget(state);
+  if (!target) return { ok: false, error: "process_not_running" };
+  try {
+    process.kill(target.signalTarget, "SIGSTOP");
+  } catch (err) {
+    return { ok: false, error: String(err?.code || err?.message || "sigstop_failed") };
+  }
+  state.paused = true;
+  state.pausedAt = new Date().toISOString();
+  state.updatedAt = state.pausedAt;
+  writeTranscribeStatusAtomic(statusPath, state);
+  return { ok: true, jobId: state.jobId, label: state.label, pid: target.pid };
+}
+
+export function resumeTranscriptionJob(statusPath) {
+  const state = readTranscribeJobStatus(statusPath);
+  if (!state) return { ok: false, error: "status_not_found" };
+  const target = resolveTranscribeSignalTarget(state);
+  if (!target) return { ok: false, error: "process_not_running" };
+  try {
+    process.kill(target.signalTarget, "SIGCONT");
+  } catch (err) {
+    return { ok: false, error: String(err?.code || err?.message || "sigcont_failed") };
+  }
+  state.paused = false;
+  state.pausedAt = null;
+  state.updatedAt = new Date().toISOString();
+  writeTranscribeStatusAtomic(statusPath, state);
+  return { ok: true, jobId: state.jobId, label: state.label, pid: target.pid };
+}
+
+export function cancelTranscriptionJob(statusPath) {
+  const state = readTranscribeJobStatus(statusPath);
+  if (!state) return { ok: false, error: "status_not_found" };
+  const target = resolveTranscribeSignalTarget(state);
+  if (target) {
+    try {
+      process.kill(target.signalTarget, "SIGCONT");
+    } catch {
+      // ignore
+    }
+    try {
+      process.kill(target.signalTarget, "SIGTERM");
+    } catch {
+      // ignore
+    }
+  }
+  if (typeof state.unitName === "string" && /^thiscloud-transcribe-[a-z0-9_-]+$/.test(state.unitName)) {
+    try {
+      execFileSync("systemctl", ["--user", "stop", `${state.unitName}.scope`], {
+        stdio: "ignore",
+        timeout: 1500,
+      });
+    } catch {
+      // Scope may not exist if systemd-run wasn't used or already exited.
+    }
+  }
+  state.status = "stopped";
+  state.paused = false;
+  state.pausedAt = null;
+  state.finishedAt = new Date().toISOString();
+  state.updatedAt = state.finishedAt;
+  writeTranscribeStatusAtomic(statusPath, state);
+  return { ok: true, jobId: state.jobId, label: state.label };
+}
+
+export function restartTranscriptionJob(statusPath, { agentDir = null, sessionId = null, onComplete } = {}) {
+  const state = readTranscribeJobStatus(statusPath);
+  if (!state) return { ok: false, error: "status_not_found" };
+  if (state.status !== "done" && state.status !== "error" && state.status !== "stopped") {
+    cancelTranscriptionJob(statusPath);
+  }
+  const effectiveAgentDir = agentDir || path.resolve(path.dirname(statusPath), "..", "..", "..");
+  return startBackgroundTranscriptionJob(
+    {
+      agentDir: effectiveAgentDir,
+      sessionId: sessionId || state.sessionId || "global",
+      inputPath: state.sourcePath,
+      label: state.label,
+      language: state.language || "es",
+      model: state.model || DEFAULT_TRANSCRIBE_MODEL,
+      device: state.device === "cpu" || state.device === "cuda" ? state.device : "auto",
+    },
+    { onComplete },
+  );
+}
+
+export function readTranscriptionJobOutput(statusPath) {
+  const state = readTranscribeJobStatus(statusPath);
+  if (!state) return { ok: false, error: "status_not_found" };
+  let transcript = "";
+  if (typeof state.outputPath === "string" && state.outputPath && fs.existsSync(state.outputPath)) {
+    try {
+      transcript = fs.readFileSync(state.outputPath, "utf8");
+    } catch {
+      transcript = "";
+    }
+  }
+  const headerLines = [
+    `Archivo: ${state.fileName || state.sourcePath || ""}`,
+    `Estado: ${state.paused ? "pausado" : state.status || "unknown"} · ${Math.round(Number(state.percent) || 0)}% · modelo ${state.model || DEFAULT_TRANSCRIBE_MODEL}${state.device ? ` (${state.device})` : ""}`,
+  ];
+  if (state.error) headerLines.push(`Error: ${state.error}`);
+  const body = transcript.trim() || state.previewText || "(Sin salida transcrita todavía)";
+  return {
+    ok: true,
+    label: state.label || state.fileName || state.jobId,
+    status: state.paused ? "paused" : state.status,
+    outputPath: state.outputPath || null,
+    outputText: `${headerLines.join("\n")}\n\n${body}`,
+    truncated: false,
+  };
 }
 
 export function listSessionTranscribeJobs(agentDir, sessionId) {

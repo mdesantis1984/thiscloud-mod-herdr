@@ -556,3 +556,20 @@ test("space-menu-model builds context-aware menu items for inactive and active s
     "--home=/home/dev/.gentle-shell-work/agent",
   ]);
 });
+
+test("thiscloud-sidebar shares the exact NEW_MENU_HOMES_SHARED_KEY published by thiscloud-tabs", async () => {
+  const tabsModel = await import("../mods/thiscloud-tabs/new-menu-model.js");
+  const sidebarModel = await import("../mods/thiscloud-sidebar/space-menu-model.js");
+
+  assert.equal(sidebarModel.NEW_MENU_HOMES_SHARED_KEY, tabsModel.NEW_MENU_HOMES_SHARED_KEY);
+  assert.equal(sidebarModel.NEW_MENU_HOMES_SHARED_KEY, "thiscloud.new-menu.homes.v1");
+
+  for (const filename of ["space-menu-model.js", "space-menu.js", "agents.js"]) {
+    const src = fs.readFileSync(path.join(SIDEBAR_DIR, filename), "utf8");
+    assert.doesNotMatch(src, /thiscloud\.newMenu\.homes\.v1/, `${filename} must not use camelCase shared key`);
+  }
+  const spaceMenuSrc = fs.readFileSync(path.join(SIDEBAR_DIR, "space-menu.js"), "utf8");
+  const agentsSrc = fs.readFileSync(path.join(SIDEBAR_DIR, "agents.js"), "utf8");
+  assert.match(spaceMenuSrc, /NEW_MENU_HOMES_SHARED_KEY[\s\S]*from\s+["']\.\/space-menu-model\.js["']/);
+  assert.match(agentsSrc, /NEW_MENU_HOMES_SHARED_KEY[\s\S]*from\s+["']\.\/space-menu-model\.js["']/);
+});

@@ -8,6 +8,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -1008,6 +1009,7 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
   const env = deps.env ?? process.env;
   const homeDir = deps.homeDir ?? os.homedir();
   const agentDir = deps.agentDir ?? resolveAgentDir(env);
+  const clearConfigValueCacheFn = typeof deps.clearConfigValueCache === "function" ? deps.clearConfigValueCache : null;
   const desktopDir = path.join(agentDir, "desktop");
   const stateDir = path.join(desktopDir, "thiscloud-mcp");
   const sourcesFilePath = path.join(desktopDir, "thiscloud-mcp-sources.json");
@@ -1043,7 +1045,20 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
   let innerMcpCommand = null;
   let innerSessionStartHandlers = [];
   let startupSettled = false;
-  let statusCaptureInFlight = false;
+  let statusCapturePromise = null;
+
+  const invalidateCredentialCaches = () => {
+    try {
+      activeSessionCtx?.modelRegistry?.authStorage?.reload?.();
+    } catch {
+      // Best-effort auth.json reload.
+    }
+    try {
+      clearConfigValueCacheFn?.();
+    } catch {
+      // Best-effort !command cache clear.
+    }
+  };
 
   const ensureRuntimeRecord = (name) => {
     let rec = runtimeByServer.get(name);
@@ -1402,43 +1417,55 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
     }
   };
 
-  const captureStatusFromInner = async () => {
-    if (statusCaptureInFlight) return;
+  const captureStatusFromInner = async ({ force = false } = {}) => {
     if (!innerMcpCommand || typeof innerMcpCommand.handler !== "function" || !activeSessionCtx) return;
-    if (!startupSettled) return;
-    statusCaptureInFlight = true;
-    let captured = "";
-    const syntheticCtx = {
-      ...activeSessionCtx,
-      mode: "print",
-      hasUI: false,
-      ui: {
-        notify: (msg) => {
-          if (typeof msg === "string") captured = msg;
-        },
-        select: async () => undefined,
-        confirm: async () => false,
-        input: async () => undefined,
-      },
-    };
-    try {
-      await innerMcpCommand.handler("", syntheticCtx);
-    } catch {
-      return;
-    } finally {
-      statusCaptureInFlight = false;
-    }
-    const parsed = parsePiMcpFormatStatus(captured);
-    let changed = false;
-    for (const [name, info] of parsed.entries()) {
-      const rt = ensureRuntimeRecord(name);
-      if (rt.state !== info.state || rt.error !== info.error) {
-        rt.state = info.state;
-        rt.error = info.error;
-        changed = true;
+    if (!force && !startupSettled) return;
+    if (statusCapturePromise) {
+      if (!force) return;
+      try {
+        await statusCapturePromise;
+      } catch {
+        // Proceed with fresh capture below.
       }
     }
-    if (changed) scheduleStateEmit(20);
+    const run = (async () => {
+      let captured = "";
+      const syntheticCtx = {
+        ...activeSessionCtx,
+        mode: "print",
+        hasUI: false,
+        ui: {
+          notify: (msg) => {
+            if (typeof msg === "string") captured = msg;
+          },
+          select: async () => undefined,
+          confirm: async () => false,
+          input: async () => undefined,
+        },
+      };
+      try {
+        await innerMcpCommand.handler("", syntheticCtx);
+      } catch {
+        return;
+      }
+      const parsed = parsePiMcpFormatStatus(captured);
+      let changed = false;
+      for (const [name, info] of parsed.entries()) {
+        const rt = ensureRuntimeRecord(name);
+        if (rt.state !== info.state || rt.error !== info.error) {
+          rt.state = info.state;
+          rt.error = info.error;
+          changed = true;
+        }
+      }
+      if (changed) scheduleStateEmit(20);
+    })();
+    statusCapturePromise = run;
+    try {
+      await run;
+    } finally {
+      if (statusCapturePromise === run) statusCapturePromise = null;
+    }
   };
 
   const applyServerPatch = async (name, rawPatch) => {
@@ -1639,7 +1666,7 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
       return { ok: true, result: { autoEnableCodemode: getEffectiveAutoEnableCodemode() } };
     }
 
-    if (kind === "reconnect" || kind === "logout" || kind === "login") {
+    if (kind === "reconnect" || kind === "logout" || kind === "login" || kind === "reauth") {
       const name = typeof args.name === "string" ? args.name.trim() : "";
       if (!name || !SERVER_NAME_RE.test(name)) {
         return { ok: false, code: "invalid_name", error: "Nombre de servidor inválido" };
@@ -1647,7 +1674,29 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
       if (!innerMcpCommand || typeof innerMcpCommand.handler !== "function" || !activeSessionCtx) {
         return { ok: false, code: "mcp_unavailable", error: "El comando /mcp no está disponible en esta sesión" };
       }
-      if (kind === "reconnect") {
+
+      const reloadFreshServerConfig = () => {
+        catalog = loadMachineMcpCatalog({
+          agentDir,
+          cwd: activeCwd,
+          projectTrusted: activeProjectTrusted,
+          homeDir,
+          sourcesFilePath,
+        });
+        invalidateCredentialCaches();
+        const entry = catalog.servers.get(name);
+        if (entry && typeof pi.registerMcpServer === "function") {
+          const effective = buildEffectiveServerConfig(entry.defaultConfig, sessionState.overrides[name]);
+          try {
+            pi.registerMcpServer(name, effective);
+          } catch {
+            // Keep existing registration if re-register throws.
+          }
+        }
+      };
+
+      if (kind === "reconnect" || kind === "reauth") {
+        reloadFreshServerConfig();
         const rt = ensureRuntimeRecord(name);
         rt.state = "connecting";
         rt.error = null;
@@ -1655,31 +1704,41 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
       }
       let lastMessage = null;
       let lastLevel = "info";
-      const cmdCtx = kind === "login"
-        ? activeSessionCtx
-        : {
-            ...activeSessionCtx,
-            mode: "print",
-            ui: {
-              ...activeSessionCtx.ui,
-              notify: (msg, level = "info") => {
-                lastMessage = typeof msg === "string" ? msg : String(msg);
-                lastLevel = level;
-              },
-            },
-          };
-      // For OAuth login, launch in background so the inbox receipt returns immediately
-      // while the browser/TUI sign-in flow completes.
+      const makePrintCtx = () => ({
+        ...activeSessionCtx,
+        mode: "print",
+        ui: {
+          ...activeSessionCtx.ui,
+          notify: (msg, level = "info") => {
+            lastMessage = typeof msg === "string" ? msg : String(msg);
+            lastLevel = level;
+          },
+        },
+      });
+      // For OAuth login or reauth (logout + login), run sign-in in background so the
+      // inbox receipt returns immediately while the browser/TUI sign-in flow completes.
       if (kind === "login") {
-        void Promise.resolve(innerMcpCommand.handler(`login ${name}`, cmdCtx))
+        invalidateCredentialCaches();
+        void Promise.resolve(innerMcpCommand.handler(`login ${name}`, activeSessionCtx))
           .catch(() => undefined)
           .finally(() => {
-            void captureStatusFromInner().then(() => writeStateSnapshotNow());
+            void captureStatusFromInner({ force: true }).then(() => writeStateSnapshotNow());
           });
         return { ok: true, result: { name, kind: "login", started: true } };
       }
-      await innerMcpCommand.handler(`${kind} ${name}`, cmdCtx);
-      await captureStatusFromInner();
+      if (kind === "reauth") {
+        await innerMcpCommand.handler(`logout ${name}`, makePrintCtx());
+        void Promise.resolve(innerMcpCommand.handler(`login ${name}`, activeSessionCtx))
+          .catch(() => undefined)
+          .finally(() => {
+            void captureStatusFromInner({ force: true }).then(() => writeStateSnapshotNow());
+          });
+        await captureStatusFromInner({ force: true });
+        writeStateSnapshotNow();
+        return { ok: true, result: { name, kind: "reauth", started: true } };
+      }
+      await innerMcpCommand.handler(`${kind} ${name}`, makePrintCtx());
+      await captureStatusFromInner({ force: true });
       writeStateSnapshotNow();
       if (lastLevel === "error") {
         return { ok: false, code: `${kind}_failed`, error: scrubErrorMessage(lastMessage) || `Error en ${kind}` };
@@ -1696,10 +1755,50 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
         sourcesFilePath,
       });
       catalog = fresh;
+      invalidateCredentialCaches();
       registerAllCatalogServers();
-      await captureStatusFromInner();
+      await captureStatusFromInner({ force: true });
+
+      const reconnectAll = Boolean(args.reconnectAll);
+      const reconnectedServers = [];
+      if (innerMcpCommand && typeof innerMcpCommand.handler === "function" && activeSessionCtx) {
+        const toReconnect = [];
+        for (const [srvName, entry] of catalog.servers.entries()) {
+          const eff = buildEffectiveServerConfig(entry.defaultConfig, sessionState.overrides[srvName]);
+          if (eff.enabled === false) continue;
+          const rt = runtimeByServer.get(srvName);
+          const needsReconnect = reconnectAll
+            || rt?.state === "failed"
+            || rt?.state === "error"
+            || rt?.state === "disconnected";
+          if (needsReconnect) toReconnect.push(srvName);
+        }
+        const silentCtx = {
+          ...activeSessionCtx,
+          mode: "print",
+          ui: {
+            ...activeSessionCtx.ui,
+            notify: () => {},
+          },
+        };
+        for (const srvName of toReconnect) {
+          const rt = ensureRuntimeRecord(srvName);
+          rt.state = "connecting";
+          rt.error = null;
+          writeStateSnapshotNow();
+          try {
+            await innerMcpCommand.handler(`reconnect ${srvName}`, silentCtx);
+            reconnectedServers.push(srvName);
+          } catch {
+            // Continue reconnecting other errored servers.
+          }
+        }
+        if (toReconnect.length > 0) {
+          await captureStatusFromInner({ force: true });
+        }
+      }
       writeStateSnapshotNow();
-      return { ok: true, result: { serverCount: catalog.servers.size } };
+      return { ok: true, result: { serverCount: catalog.servers.size, reconnectedServers } };
     }
 
     return { ok: false, code: "unknown_kind", error: `Acción desconocida: ${kind}` };
@@ -2018,6 +2117,20 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
   };
 }
 
+function loadClearConfigValueCache() {
+  try {
+    const req = createRequire(import.meta.url);
+    const piEntry = fs.realpathSync(req.resolve("@earendil-works/pi-coding-agent"));
+    const piDistDir = path.dirname(piEntry);
+    const candidate = path.resolve(piDistDir, "core", "resolve-config-value.js");
+    if (!candidate.startsWith(`${piDistDir}${path.sep}`) || !fs.existsSync(candidate)) return null;
+    const mod = req(candidate);
+    return typeof mod?.clearConfigValueCache === "function" ? mod.clearConfigValueCache : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function thiscloudHerdrMcpExtension(pi) {
   let createMcpExtension = null;
   try {
@@ -2029,5 +2142,6 @@ export default async function thiscloudHerdrMcpExtension(pi) {
   if (typeof createMcpExtension !== "function") {
     return;
   }
-  createThiscloudMcpExtension(pi, { createMcpExtension });
+  const clearConfigValueCache = await loadClearConfigValueCache();
+  createThiscloudMcpExtension(pi, { createMcpExtension, clearConfigValueCache });
 }

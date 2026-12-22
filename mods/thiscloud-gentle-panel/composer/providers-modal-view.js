@@ -238,7 +238,9 @@ export function renderProvidersModal(
                     flow.authType === "api_key"
                       ? "Configuración por Clave de API (se guarda en auth.json 0600)"
                       : flow.authType === "cli_bridge"
-                        ? "Sesión oficial vía CLI (agy login) · no escribe en auth.json"
+                        ? (flow.cliLoginCommand
+                          ? `Sesión oficial vía CLI (${flow.cliLoginCommand}) · no escribe en auth.json`
+                          : "Sesión oficial vía CLI · no escribe en auth.json")
                         : "Inicio de sesión OAuth / suscripción",
                   ),
               ),
@@ -509,7 +511,7 @@ export function renderProvidersModal(
             .text_color(t.muted)
             .child(
               flow.authType === "cli_bridge"
-                ? "Esperando que completes el inicio de sesión oficial de Antigravity CLI en el navegador…"
+                ? `Esperando que completes el inicio de sesión oficial de ${flow.providerName || flow.provider} en el navegador…`
                 : "Conectando con el proveedor…",
             ),
         ),
@@ -740,7 +742,9 @@ export function renderProvidersModal(
                         id: `provider-login-cli-${provider.id}`,
                         icon: "mods/thiscloud-gentle-panel/icons/log-in.svg",
                         label: "Iniciar sesión",
-                        tooltip: "Ejecutar agy login (flujo OAuth oficial del CLI)",
+                        tooltip: provider.cliBridge?.loginCommand
+                          ? `Ejecutar ${provider.cliBridge.loginCommand} (flujo oficial del CLI)`
+                          : `Iniciar sesión en ${provider.name}`,
                         onClick: (cx) => onStartLogin?.(provider, "cli_bridge", cx),
                       },
                       t,
@@ -756,7 +760,9 @@ export function renderProvidersModal(
                         id: `provider-logout-cli-${provider.id}`,
                         icon: "mods/thiscloud-gentle-panel/icons/log-out.svg",
                         label: "Cerrar sesión",
-                        tooltip: "Ejecutar agy logout (cierra la sesión oficial del CLI)",
+                        tooltip: provider.cliBridge?.logoutCommand
+                          ? `Ejecutar ${provider.cliBridge.logoutCommand} (cierra la sesión oficial del CLI)`
+                          : `Cerrar sesión en ${provider.name}`,
                         onClick: (cx) => onRequestLogout?.(provider, cx),
                       },
                       t,

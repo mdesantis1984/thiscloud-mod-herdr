@@ -7,6 +7,8 @@
 
 import { resolveAgentCapabilities } from "./agent-menu-model.js";
 
+export const NEW_MENU_HOMES_SHARED_KEY = "thiscloud.new-menu.homes.v1";
+
 function normalizePath(p) {
   if (typeof p !== "string") return "";
   return p.trim().replace(/\/+$/, "");
@@ -37,7 +39,7 @@ function inferHomeProfileLabel(agentDir, homeDir) {
 
 /**
  * Lightweight fallback home discovery when `thiscloud-tabs` has not yet populated
- * `shared("thiscloud.newMenu.homes.v1")` during the current session.
+ * `shared("thiscloud.new-menu.homes.v1")` during the current session.
  */
 export function discoverQuickHomesFromConfig({ homeDir = "", launcherConfigRaw = null, rootsOverrideRaw = null } = {}) {
   const cleanHome = normalizePath(homeDir);

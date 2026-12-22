@@ -21,13 +21,13 @@ import { DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 import { AGENT_MENU_ACTION_SHARED_KEY } from "./agent-menu.js";
 import { resolveAgentCapabilities } from "./agent-menu-model.js";
 import {
+  NEW_MENU_HOMES_SHARED_KEY,
   buildSpaceLaunchOptions,
   buildSpaceMenuItems,
   discoverQuickHomesFromConfig,
   resolveDefaultSpaceLaunch,
 } from "./space-menu-model.js";
 
-const NEW_MENU_HOMES_SHARED_KEY = "thiscloud.newMenu.homes.v1";
 const KNOWN_AGENTS_SHARED_KEY = "new-menu.agents";
 
 function renderMenuIcon(spec, size = 14) {

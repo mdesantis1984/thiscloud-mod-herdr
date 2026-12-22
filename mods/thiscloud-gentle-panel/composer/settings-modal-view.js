@@ -2497,9 +2497,11 @@ function renderStackUpdatesPage(
                     .text_size(sz(12))
                     .text_color(t.foreground)
                     .child(
-                      stackUpgradePending.scope === "gentle-shell"
-                        ? "Se ejecutará la actualización en segundo plano con progreso en vivo acá mismo (gentle-shell upgrade --channel main, Pi, extensiones y gentle-ai sync) y refresco automático al terminar. ¿Confirmás?"
-                        : "Se ejecutará la actualización completa en segundo plano con progreso en vivo acá mismo (Engram con backup SQLite verificado, Gentle Shell + Gentle AI en main, Pi y todos los homes) y refresco automático al terminar. ¿Confirmás?",
+                      stackUpgradePending.scope === "extensions"
+                        ? "Se ejecutará la actualización de extensiones de Pi (update --extensions) en todos tus homes configurados, limpieza de caché jiti y refresco automático al terminar. ¿Confirmás?"
+                        : stackUpgradePending.scope === "gentle-shell"
+                          ? "Se ejecutará la actualización en segundo plano con progreso en vivo acá mismo (gentle-shell upgrade --channel main, Pi, extensiones y gentle-ai sync) y refresco automático al terminar. ¿Confirmás?"
+                          : "Se ejecutará la actualización completa en segundo plano con progreso en vivo acá mismo (Engram con backup SQLite verificado, Gentle Shell + Gentle AI en main, Pi y todos los homes) y refresco automático al terminar. ¿Confirmás?",
                     ),
                 )
                 .child(
@@ -2536,31 +2538,74 @@ function renderStackUpdatesPage(
                 .pt(2)
                 .gap(8)
                 .items_center()
-                .child(
-                  renderGentlePillButton(
-                    {
-                      id: "settings-updates-run-all-btn",
-                      label: "Actualizar ahora",
-                      icon: "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
-                      variant: "primary",
-                      disabled: isRunning,
-                      onClick: (_e, cx) => onRequestStackUpgrade?.("all", cx),
-                    },
-                    t,
-                  ),
-                )
-                .when(vm.hasShellOrAiUpdate && vm.hasEngramUpdate, (row) =>
-                  row.child(
-                    renderGentlePillButton(
-                      {
-                        id: "settings-updates-run-shell-btn",
-                        label: "Solo Gentle Shell",
-                        disabled: isRunning,
-                        onClick: (_e, cx) => onRequestStackUpgrade?.("gentle-shell", cx),
-                      },
-                      t,
+                .when(vm.hasExtensionsUpdate && !vm.hasShellOrAiUpdate && !vm.hasEngramUpdate, (row) =>
+                  row
+                    .child(
+                      renderGentlePillButton(
+                        {
+                          id: "settings-updates-run-extensions-btn",
+                          label: "Actualizar extensiones",
+                          icon: "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
+                          variant: "primary",
+                          disabled: isRunning,
+                          onClick: (_e, cx) => onRequestStackUpgrade?.("extensions", cx),
+                        },
+                        t,
+                      ),
+                    )
+                    .child(
+                      renderGentlePillButton(
+                        {
+                          id: "settings-updates-run-all-btn",
+                          label: "Actualizar todo el stack",
+                          disabled: isRunning,
+                          onClick: (_e, cx) => onRequestStackUpgrade?.("all", cx),
+                        },
+                        t,
+                      ),
                     ),
-                  ),
+                )
+                .when(!vm.hasExtensionsUpdate || vm.hasShellOrAiUpdate || vm.hasEngramUpdate, (row) =>
+                  row
+                    .child(
+                      renderGentlePillButton(
+                        {
+                          id: "settings-updates-run-all-btn",
+                          label: "Actualizar ahora",
+                          icon: "mods/thiscloud-gentle-panel/icons/arrow-up.svg",
+                          variant: "primary",
+                          disabled: isRunning,
+                          onClick: (_e, cx) => onRequestStackUpgrade?.("all", cx),
+                        },
+                        t,
+                      ),
+                    )
+                    .when(vm.hasShellOrAiUpdate && vm.hasEngramUpdate, (sub) =>
+                      sub.child(
+                        renderGentlePillButton(
+                          {
+                            id: "settings-updates-run-shell-btn",
+                            label: "Solo Gentle Shell",
+                            disabled: isRunning,
+                            onClick: (_e, cx) => onRequestStackUpgrade?.("gentle-shell", cx),
+                          },
+                          t,
+                        ),
+                      ),
+                    )
+                    .when(vm.hasExtensionsUpdate, (sub) =>
+                      sub.child(
+                        renderGentlePillButton(
+                          {
+                            id: "settings-updates-run-extensions-btn",
+                            label: "Solo extensiones",
+                            disabled: isRunning,
+                            onClick: (_e, cx) => onRequestStackUpgrade?.("extensions", cx),
+                          },
+                          t,
+                        ),
+                      ),
+                    ),
                 )
                 .child(div().flex_1())
                 .child(
@@ -2602,7 +2647,7 @@ function renderStackUpdatesPage(
                 div()
                   .text_size(sz(12.5))
                   .text_color(t.foreground)
-                  .child("Todo el stack (Gentle Shell, Gentle AI y Engram) está actualizado en main."),
+                  .child("Todo el stack (Gentle Shell, Gentle AI, Engram y Extensiones Pi) está actualizado."),
               ),
           )
           .child(
@@ -2625,7 +2670,7 @@ function renderStackUpdatesPage(
           id: "settings-stack-updates-card",
           icon: resolveBrandIcon("gentle-shell")?.path ?? "mods/thiscloud-gentle-panel/icons/refresh-cw.svg",
           title: "Gentle Shell, Gentle AI y Engram",
-          subtitle: "Estado del stack instalado respecto a la rama main en GitHub",
+          subtitle: "Estado del stack en main y paquetes/extensiones de Pi instalados",
           badge: isRunning
             ? { label: `Actualizando ${runVm.percent}%`, tone: "accent" }
             : vm.checking

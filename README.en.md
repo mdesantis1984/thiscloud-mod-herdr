@@ -14,7 +14,7 @@ Open-source extension for [Herdr](https://herdr.dev) built on top of [Gentle She
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Node >= 22" src="https://img.shields.io/badge/Node-%3E%3D22-455a64?logo=nodedotjs&logoColor=white">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.8.0"><img alt="Release v0.8.0" src="https://img.shields.io/badge/release-v0.8.0-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.9.0"><img alt="Release v0.9.0" src="https://img.shields.io/badge/release-v0.9.0-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell Pi and Vanilla Pi" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Vanilla_Pi-6a1b9a">
@@ -97,13 +97,13 @@ Running Pi agents purely in a terminal forces a tradeoff between TUI agility and
 
 ## Project status
 
-Published version: **`v0.8.0`**. Each state is kept separate on purpose:
+Published version: **`v0.9.0`**. Each state is kept separate on purpose:
 
 | Dimension | Current status |
 | --- | --- |
-| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel`, `thiscloud-tabs`, and `thiscloud-sidebar` mods (no top search bar, `Activos`/`Inactivos` collapsible Spaces grouping with inline search, and right-click context menus on `Agents` and `Spaces`), GPUI composer with suppressed TUI paste/input guard and non-intrusive bottom auto-scroll (5-min idle return), 15-min offline voice dictation with zero-flicker streaming, hot-reloaded native replacements dictionary + Settings CRUD (66 curated dev/AI rules) and `takes.jsonl` telemetry, QuickJS anti-OOM hardening (`close()` cleanup + dead-PID MCP snapshot pruning), 9 live theme presets, live typography scaling + Reading Desk, official brand-kit icons, Gentle Shell Pi + vanilla Pi support, Pi extensions (`tui-sync`, `mcp`, `transcribe`, `voice`), structured UI updater with live console, [`CHANGELOG.md`](CHANGELOG.md) + What's New view, and dual installer (`bootstrap.mjs` + in-Herdr modules). |
-| **Verified** | `npm run check` (`211` unit tests across 11 suites —including `thiscloud-sidebar`, TUI paste guard & auto-scroll, QuickJS/MCP anti-OOM, voice streaming/replacements, forward-compatible telemetry/To Do, multi-home `+` menu, and repo-wide typography guard— + local Markdown link validation), `herdr-app check` on all 3 mods, live isolated `Xvfb` UI verification & screenshots, and AppSec gate (LabSecurity: 0 blocking, 0 secrets). |
-| **Published** | Official release [`v0.8.0`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.8.0) on `main` as a public MIT-licensed repository. |
+| **Implemented** | `thiscloud-herdr` layout, `thiscloud-gentle-panel`, `thiscloud-tabs`, and `thiscloud-sidebar` mods, hexagonal **Jobs** card below **Agents** with floating **Job Inspector**, fail-closed Linux `PGID` `SIGSTOP`/`SIGCONT`/cancel/rerun control and mandatory agent steer notices (`thiscloud-herdr-jobs.js` + `thiscloud-herdr-transcribe` controls), cache-free MCP reconnect with inline row actions, unified multi-home CLI bridge sign-in, Pi extension package updates, flicker-free Wayland/Vulkan voice bar (native GPUI Quads), 9 live theme presets, live typography scaling, Pi extensions (`tui-sync`, `mcp`, `jobs`, `transcribe`, `voice`), and dual installer. |
+| **Verified** | `npm run check` (`231` unit tests across 12 suites + local Markdown link validation), `herdr-app check` on all 3 mods, independent `PGID` safety verification, live isolated `Xvfb` UI verification & screenshots, and AppSec gate (LabSecurity: 0 blocking, 0 secrets, 0 CVEs). |
+| **Published** | Official release [`v0.9.0`](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.9.0) on `main` as a public MIT-licensed repository. |
 | **Planned** | Next incremental improvements on `develop` following Gitflow. |
 
 ## How to install
