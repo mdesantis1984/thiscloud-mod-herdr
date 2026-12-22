@@ -390,16 +390,20 @@ export function renderFilesCard({
 /**
  * Renders popup menus for Card 7 (`⋯` workspace options menu and right-click file/folder context menu).
  */
-export function renderFilesPopupMenu({ items, focusHandle, t, fonts = null, onPick, onClose }) {
+export function renderFilesPopupMenu({ items, focusHandle, scroll = null, rowHeight = null, t, fonts = null, onPick, onClose }) {
   const sz = resolveUiFontScaler(fonts);
   const failColor = t.blocked ?? "#f87171";
   const doneColor = resolveDoneColor(t);
+  const resolvedRowH = Number.isFinite(Number(rowHeight)) && Number(rowHeight) > 0
+    ? Number(rowHeight)
+    : Math.max(28, Math.ceil(sz(11.8) * 1.45) + 10);
 
   return v_flex()
     .id("files-popup-menu")
     .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .track_focus(focusHandle)
-    .w_full()
+    .size_full()
+    .min_h(0)
     .p(5)
     .gap(1)
     .rounded(8)
@@ -407,6 +411,9 @@ export function renderFilesPopupMenu({ items, focusHandle, t, fonts = null, onPi
     .border_color(t.border)
     .bg(t.popover ?? t.chrome)
     .shadow_2xl()
+    .overflow_y_scrollbar()
+    .mode("hover")
+    .when(Boolean(scroll), (el) => el.track_scroll(scroll))
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();
@@ -416,13 +423,14 @@ export function renderFilesPopupMenu({ items, focusHandle, t, fonts = null, onPi
     .children(
       items.map((item, idx) => {
         if (item.separator) {
-          return div().id(`files-menu-sep-${idx}`).w_full().h(1).my(3).bg(t.border);
+          return div().id(`files-menu-sep-${idx}`).w_full().h(1).my(4).flex_none().bg(t.border);
         }
         return h_flex()
           .id(`files-menu-item-${idx}`)
           .w_full()
+          .h(resolvedRowH)
+          .flex_none()
           .px(8)
-          .py(5)
           .gap(8)
           .rounded(5)
           .items_center()

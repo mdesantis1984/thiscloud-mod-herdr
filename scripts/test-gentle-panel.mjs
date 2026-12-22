@@ -2137,3 +2137,82 @@ test("TMH-66 T3: Integrations offers agnostic 1-click sign-in fallback for any u
   assert.match(panelMainSrc, /open-provider-login/);
   assert.match(panelMainSrc, /initialQuery/);
 });
+
+test("TMH-67: computeContextMenuHeight & computeAnchoredPopupAt prevent clipping on Files menu and every anchored popup", async () => {
+  const geom = await import("../mods/thiscloud-gentle-panel/overlay-geometry.js");
+  assert.equal(typeof geom.computeContextMenuHeight, "function");
+
+  // 1. Typical 10-item + 3-separator Files row menu (exact repro where 'Mover a la papelera' clipped)
+  const fileItems = [
+    { id: "open", label: "Abrir en editor flotante" },
+    { id: "open-external", label: "Abrir con app del sistema" },
+    { separator: true },
+    { id: "copy-rel", label: "Copiar ruta relativa" },
+    { id: "copy-abs", label: "Copiar ruta absoluta" },
+    { id: "reveal", label: "Mostrar en explorador" },
+    { separator: true },
+    { id: "rename", label: "Renombrar" },
+    { id: "duplicate", label: "Duplicar" },
+    { id: "cut", label: "Cortar" },
+    { id: "copy", label: "Copiar" },
+    { id: "paste", label: "Pegar", disabled: true },
+    { separator: true },
+    { id: "trash", label: "Mover a la papelera", danger: true },
+  ];
+  const sizedDefault = geom.computeContextMenuHeight(fileItems, { fonts: { uiFontSize: 13 } });
+  const sizedLargeFont = geom.computeContextMenuHeight(fileItems, { fonts: { uiFontSize: 16 } });
+  // Must exceed old buggy 325px estimate and accommodate exact rowHeight + separators + gaps + padding/border
+  const expectedMinDefault = 10 * sizedDefault.rowHeight + 3 * 9 + 13 * 1 + 12;
+  assert.ok(sizedDefault.height >= expectedMinDefault, `height ${sizedDefault.height} must cover exact rendered height >= ${expectedMinDefault}`);
+  assert.ok(sizedLargeFont.height > sizedDefault.height, "larger UI font must scale context menu height proportionally");
+  assert.equal(sizedDefault.needsScroll, false);
+
+  // 2. Viewport clamping on short window triggers needsScroll and never exceeds available viewport height
+  const shortViewport = geom.computeContextMenuHeight(fileItems, {
+    fonts: { uiFontSize: 14 },
+    viewportHeight: 300,
+    zoom: 1,
+  });
+  assert.ok(shortViewport.height <= 276, `must clamp to viewport height (${shortViewport.height})`);
+  assert.equal(shortViewport.needsScroll, true);
+
+  // 3. computeAnchoredPopupAt flips below -> above and clamps x/y inside windowBounds so bottom items never clip off-screen
+  const flipped = geom.computeAnchoredPopupAt({
+    event: { bounds: { x: 1180, y: 700, width: 220, height: 24 } },
+    width: 235,
+    height: 390,
+    zoom: 1,
+    align: "right",
+    placement: "below",
+    gap: 4,
+    minMargin: 8,
+    windowBounds: { width: 1440, height: 860 },
+  });
+  assert.ok(flipped.y + 390 <= 860 - 8, `flipped popup bottom (${flipped.y + 390}) must fit inside window height 860`);
+  assert.ok(flipped.y >= 8, "flipped popup top must respect minMargin");
+  assert.ok(flipped.x + 235 <= 1440 - 8, "popup right edge must stay inside window width");
+
+  // 4. renderFilesPopupMenu uses size_full + overflow_y_scrollbar + deterministic row height, and openFilesMenuPopup uses computeContextMenuHeight
+  const filesViewSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/cards/files-view.js", import.meta.url), "utf8");
+  const fmStart = filesViewSrc.indexOf("export function renderFilesPopupMenu(");
+  assert.ok(fmStart > 0);
+  const fmBody = filesViewSrc.slice(fmStart);
+  assert.match(fmBody, /overflow_y_scrollbar|overflow_y_scroll/);
+  assert.match(fmBody, /size_full\(\)|h_full\(\)/);
+
+  const mainSrc = fs.readFileSync(new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  const openStart = mainSrc.indexOf("  openFilesMenuPopup(");
+  const openEnd = mainSrc.indexOf("  openFilesDotsMenu(", openStart);
+  assert.ok(openStart > 0 && openEnd > openStart);
+  const openBody = mainSrc.slice(openStart, openEnd);
+  assert.match(openBody, /computeContextMenuHeight/);
+  assert.match(openBody, /windowBounds/);
+
+  // 5. Sidebar context menus (AgentContextMenu & SpaceContextMenu) also enforce scroll safety & viewport clamping
+  const agentMenuSrc = fs.readFileSync(new URL("../mods/thiscloud-sidebar/agent-menu.js", import.meta.url), "utf8");
+  assert.match(agentMenuSrc, /overflow_y_scrollbar|overflow_y_scroll/);
+  assert.match(agentMenuSrc, /size_full\(\)|h_full\(\)/);
+
+  const spaceMenuSrc = fs.readFileSync(new URL("../mods/thiscloud-sidebar/space-menu.js", import.meta.url), "utf8");
+  assert.match(spaceMenuSrc, /size_full\(\)|h_full\(\)/);
+});

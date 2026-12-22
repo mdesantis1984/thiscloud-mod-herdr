@@ -18,8 +18,56 @@ export function readHerdrZoom(settingsObj) {
 }
 
 /**
+ * Computes exact, font-scale-aware logical height for vertical context menus
+ * (`renderFilesPopupMenu` and similar list popups) so bottom items never clip.
+ * Automatically clamps to available viewport height and flags `needsScroll`
+ * when the list exceeds the window.
+ */
+export function computeContextMenuHeight(
+  items = [],
+  {
+    fonts = null,
+    maxHeight = 520,
+    viewportHeight = null,
+    zoom = 1,
+    minMargin = 12,
+    baseFontSize = 11.8,
+  } = {},
+) {
+  const list = Array.isArray(items) ? items : [];
+  const rawUi = Number(fonts?.uiFontSize);
+  const scale = Number.isFinite(rawUi) && rawUi > 0 ? Math.max(0.75, Math.min(2.0, rawUi / 13)) : 1;
+  const scaledFont = Math.round(baseFontSize * scale * 10) / 10;
+  const rowHeight = Math.max(28, Math.ceil(scaledFont * 1.45) + 10);
+  const separatorHeight = 9; // 1px line + 4px top/bottom margin
+  const gapPx = 1;
+  const chromePadding = 16; // p(5) top+bottom (10) + border(1) top+bottom (2) + 4px subpixel slack
+
+  const contentHeight = list.reduce(
+    (sum, item, idx) => sum + (item?.separator ? separatorHeight : rowHeight) + (idx > 0 ? gapPx : 0),
+    chromePadding,
+  );
+
+  const z = readHerdrZoom({ zoom });
+  const viewportCap = Number.isFinite(Number(viewportHeight)) && Number(viewportHeight) > 0
+    ? Math.max(120, Math.floor(Number(viewportHeight) / z) - minMargin * 2)
+    : Infinity;
+  const cap = Math.max(120, Math.min(Number(maxHeight) || 520, viewportCap));
+  const height = Math.min(cap, Math.max(40, Math.ceil(contentHeight)));
+
+  return {
+    height,
+    rowHeight,
+    contentHeight: Math.ceil(contentHeight),
+    needsScroll: contentHeight > cap,
+  };
+}
+
+/**
  * Computes window-pixel `{ x, y }` for `openOverlay({ width, height, at })` anchored to
  * a clicked element (`event.bounds` preferred, falling back to `event.position`, else `"pointer"`).
+ * When `windowBounds` is provided, automatically flips `"below"` <-> `"above"` if needed and
+ * clamps both axes inside `[minMargin, viewport - renderedSize - minMargin]` so popups never clip off-screen.
  */
 export function computeAnchoredPopupAt({
   event,
@@ -30,6 +78,7 @@ export function computeAnchoredPopupAt({
   placement = "above",
   gap = 10,
   minMargin = 12,
+  windowBounds = null,
 }) {
   const z = readHerdrZoom({ zoom });
   const renderedW = Math.max(0, Number(width) || 0) * z;
@@ -59,16 +108,40 @@ export function computeAnchoredPopupAt({
     x = pos.x - 16;
   }
 
-  let y;
-  if (hasBounds) {
-    y = placement === "below" ? bounds.y + bounds.height + gap : bounds.y - renderedH - gap;
+  const anchorTop = hasBounds ? bounds.y : pos.y;
+  const anchorBottom = hasBounds ? bounds.y + bounds.height : pos.y;
+  const belowY = anchorBottom + gap;
+  const aboveY = anchorTop - renderedH - (hasBounds ? gap : gap + 8);
+  let y = placement === "below" ? belowY : aboveY;
+
+  const winW = Number(windowBounds?.width);
+  const winH = Number(windowBounds?.height);
+  if (Number.isFinite(winH) && winH > minMargin * 2) {
+    if (placement === "below" && y + renderedH + minMargin > winH) {
+      if (aboveY >= minMargin || anchorTop > winH - anchorBottom) {
+        y = aboveY;
+      }
+    } else if (placement === "above" && y < minMargin) {
+      if (belowY + renderedH + minMargin <= winH || winH - anchorBottom > anchorTop) {
+        y = belowY;
+      }
+    }
+    const maxY = Math.max(minMargin, winH - renderedH - minMargin);
+    y = Math.min(maxY, Math.max(minMargin, y));
   } else {
-    y = placement === "below" ? pos.y + gap : pos.y - renderedH - (gap + 8);
+    y = Math.max(minMargin, y);
+  }
+
+  if (Number.isFinite(winW) && winW > minMargin * 2) {
+    const maxX = Math.max(minMargin, winW - renderedW - minMargin);
+    x = Math.min(maxX, Math.max(minMargin, x));
+  } else {
+    x = Math.max(minMargin, x);
   }
 
   return {
-    x: Math.max(minMargin, Math.round(x)),
-    y: Math.max(minMargin, Math.round(y)),
+    x: Math.round(x),
+    y: Math.round(y),
   };
 }
 

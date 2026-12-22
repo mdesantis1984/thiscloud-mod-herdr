@@ -369,6 +369,7 @@ import {
   FLOATING_WINDOW_PRESETS,
   clampFloatingWindowSize,
   computeAnchoredPopupAt,
+  computeContextMenuHeight,
   computeResizedFloatingWindowSize,
   computeToggledFloatingWindowSize,
   computeZoomAdjustedDelta,
@@ -856,6 +857,9 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (this.inspector?.copiedTimer) {
       this.inspector.copiedTimer = this.cancelTimer(this.inspector.copiedTimer);
+    }
+    if (this.filesMenu?.scroll) {
+      this.filesMenu.scroll.release?.();
     }
     if (this.jobInspector?.copiedTimer) {
       this.jobInspector.copiedTimer = this.cancelTimer(this.jobInspector.copiedTimer);
@@ -1382,6 +1386,8 @@ export default class ThiscloudGentlePanel extends View {
       this.filesMenu = {
         menuId: filesMenu.menuId,
         items: Array.isArray(filesMenu.items) ? filesMenu.items : [],
+        rowHeight: filesMenu.rowHeight ?? null,
+        scroll: ScrollHandle.new(),
         focus: cx.focus_handle(),
       };
       this.filesMenu.focus.focus();
@@ -2344,6 +2350,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "left",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -2368,6 +2375,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "right",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -2442,6 +2450,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "right",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -2494,6 +2503,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "left",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     const sid = snapshot?.identity?.sessionId ?? null;
     const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
@@ -2744,10 +2754,11 @@ export default class ThiscloudGentlePanel extends View {
       event,
       width,
       height,
-      zoom: readHerdrZoom(settings),
+      zoom: readHerdrZoom(settings()),
       align: "right",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -3954,6 +3965,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "left",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -4771,6 +4783,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "left",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -6267,6 +6280,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "center",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -6307,6 +6321,7 @@ export default class ThiscloudGentlePanel extends View {
       align: "right",
       placement: "above",
       gap: 10,
+      windowBounds: window()?.bounds ?? null,
     });
     openOverlay({
       mod: "thiscloud-gentle-panel",
@@ -7308,19 +7323,43 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
   }
 
-  openFilesMenuPopup(items, onPick, atPosition) {
+  openFilesMenuPopup(items, onPick, anchorOrPosition) {
     const menuId = `fm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     FILES_MENU_HANDLERS.set(menuId, onPick);
-    const height = Math.min(420, items.reduce((h, i) => h + (i.separator ? 7 : 29), 14));
+    const width = 244;
+    const zoom = readHerdrZoom(settings());
+    const winBounds = window()?.bounds ?? null;
+    const sized = computeContextMenuHeight(items, {
+      fonts: this.resolveHostFonts(),
+      viewportHeight: winBounds?.height ?? null,
+      zoom,
+    });
+    const height = sized.height;
+    let atPosition = null;
+    if (anchorOrPosition && typeof anchorOrPosition === "object" && "event" in anchorOrPosition) {
+      atPosition = computeAnchoredPopupAt({
+        event: anchorOrPosition.event,
+        width,
+        height,
+        zoom,
+        align: anchorOrPosition.align ?? "right",
+        placement: anchorOrPosition.placement ?? "below",
+        gap: anchorOrPosition.gap ?? 4,
+        minMargin: anchorOrPosition.minMargin ?? 8,
+        windowBounds: winBounds,
+      });
+    } else if (anchorOrPosition) {
+      atPosition = anchorOrPosition;
+    }
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "popup",
       frame: "none",
-      width: 235,
+      width,
       height,
       ...(atPosition ? { at: atPosition } : {}),
       props: {
-        filesMenu: { menuId, items },
+        filesMenu: { menuId, items, rowHeight: sized.rowHeight },
       },
     });
   }
@@ -7355,7 +7394,7 @@ export default class ThiscloudGentlePanel extends View {
         exec(bin, [root]).catch(() => {});
       }
       menuCx.notify?.();
-    }, computeAnchoredPopupAt({ event, width: 235, height: 180, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 6, minMargin: 8 }));
+    }, { event, align: "right", placement: "below", gap: 6, minMargin: 8 });
   }
 
   openFilesRowContextMenu(snapshot, row, event, cx) {
@@ -7459,7 +7498,7 @@ export default class ThiscloudGentlePanel extends View {
         });
       }
       menuCx.notify?.();
-    }, computeAnchoredPopupAt({ event, width: 235, height: 220, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 4, minMargin: 8 }));
+    }, { event, align: "right", placement: "below", gap: 4, minMargin: 8 });
   }
 
   // ---- Card 8 (`Sessions`) & Floating `Sesiones` Modal methods ----
@@ -7952,7 +7991,7 @@ export default class ThiscloudGentlePanel extends View {
       } else if (item.id === "copy-id") this.setSessionCopied(session.id, session.id, cx);
       else if (item.id === "copy-path") this.setSessionCopied(session.id, session.filePath, cx);
       menuCx.notify?.();
-    }, computeAnchoredPopupAt({ event, width: 235, height: 220, zoom: readHerdrZoom(settings()), align: "right", placement: "below", gap: 4, minMargin: 8 }));
+    }, { event, align: "right", placement: "below", gap: 4, minMargin: 8 });
   }
 
   handleCancelAgent(snapshot, agentId, cx) {
@@ -10763,16 +10802,20 @@ export default class ThiscloudGentlePanel extends View {
       return renderFilesPopupMenu({
         items: fm.items,
         focusHandle: fm.focus,
+        scroll: fm.scroll,
+        rowHeight: fm.rowHeight,
         t,
         fonts: liveFonts,
         onPick: (item, cx) => {
           const handler = FILES_MENU_HANDLERS.get(fm.menuId);
           FILES_MENU_HANDLERS.delete(fm.menuId);
+          fm.scroll?.release?.();
           closeOverlay(overlayId);
           handler?.(item, cx);
         },
         onClose: () => {
           FILES_MENU_HANDLERS.delete(fm.menuId);
+          fm.scroll?.release?.();
           closeOverlay(overlayId);
         },
       });

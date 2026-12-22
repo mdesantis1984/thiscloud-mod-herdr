@@ -16,6 +16,7 @@ import {
   hc,
   shared,
   setShared,
+  settings,
   watchFolder,
   window,
   checking,
@@ -420,11 +421,15 @@ export class SpaceList {
   }
 
   menu(w) {
+    const zoom = Number(settings()?.zoom) > 0 ? Number(settings().zoom) : 1;
+    const winH = Number(window()?.bounds?.height);
+    const maxViewportH = Number.isFinite(winH) && winH > 120 ? Math.max(220, Math.floor(winH / zoom) - 24) : 440;
+    const height = Math.min(maxViewportH, 420);
     openOverlay({
       mod: "thiscloud-sidebar",
       kind: "popup",
       width: 276,
-      height: 390,
+      height,
       props: { menu: "space", space: w.id },
     });
   }

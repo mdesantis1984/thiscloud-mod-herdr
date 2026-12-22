@@ -245,7 +245,7 @@ export class SpaceContextMenu {
     return v_flex()
       .id("thiscloud-space-menu")
       .track_focus(this.focus)
-      .w_full()
+      .size_full()
       .min_h(0)
       .p(5)
       .bg(t.popover)

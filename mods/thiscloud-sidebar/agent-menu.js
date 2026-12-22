@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, props, run, setShared } from "herdr";
 import { buildAgentMenuItems, resolveAgentCapabilities } from "./agent-menu-model.js";
 
@@ -18,11 +18,13 @@ export class AgentContextMenu {
     this.options = options ?? {};
     this.overlayId = options?.overlay ?? props()?.overlay ?? null;
     this.at = 0;
+    this.scroll = ScrollHandle.new();
     this.focus = cx.focus_handle();
     this.focus.focus();
   }
 
   close() {
+    this.scroll?.release?.();
     closeOverlay(this.overlayId ?? props()?.overlay);
   }
 
@@ -71,17 +73,21 @@ export class AgentContextMenu {
     return v_flex()
       .id("thiscloud-agent-menu")
       .track_focus(this.focus)
-      .w_full()
+      .size_full()
       .min_h(0)
       .p(5)
       .bg(t.popover)
       .text_size(sz(12.5))
+      .overflow_y_scrollbar()
+      .mode("hover")
+      .track_scroll(this.scroll)
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           this.close();
         } else if (e.key === "up" || e.key === "down") {
           if (items.length > 0) {
             this.at = (this.at + (e.key === "down" ? 1 : items.length - 1)) % items.length;
+            this.scroll.scroll_to_item(this.at);
           }
         } else if (e.key === "enter") {
           this.execute(items[this.at]);

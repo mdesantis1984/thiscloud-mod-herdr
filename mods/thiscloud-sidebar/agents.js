@@ -13,6 +13,7 @@ import {
   run,
   setAgentOrder,
   setShared,
+  settings,
   shared,
   spaces,
   terminals,
@@ -135,7 +136,11 @@ const saveHelperChoices = (choices) => localStorage.setItem("helpers.folded", JS
 function estimateMenuHeight(agentProps) {
   const items = buildAgentMenuItems(agentProps);
   const separators = items.filter((item) => item.separated).length;
-  return 34 + items.length * 31 + separators * 9 + 14;
+  const rawHeight = 36 + items.length * 32 + separators * 9 + 18;
+  const zoom = Number(settings()?.zoom) > 0 ? Number(settings().zoom) : 1;
+  const winH = Number(window()?.bounds?.height);
+  const maxViewportH = Number.isFinite(winH) && winH > 120 ? Math.max(180, Math.floor(winH / zoom) - 24) : 520;
+  return Math.min(maxViewportH, rawHeight);
 }
 
 export class AgentList {
