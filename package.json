@@ -14,6 +14,7 @@
   },
   "scripts": {
     "bootstrap": "node scripts/bootstrap.mjs",
+    "build:release": "node scripts/build-release.mjs",
     "docs:check": "node scripts/check-docs.mjs",
     "install:herdr": "node scripts/install.mjs",
     "setup:voice": "node scripts/setup-voice.mjs",
