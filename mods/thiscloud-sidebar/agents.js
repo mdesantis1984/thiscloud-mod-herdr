@@ -24,8 +24,7 @@ import {
   resolveDuplicateLaunchSpec,
 } from "./agent-menu-model.js";
 import { AGENT_MENU_ACTION_SHARED_KEY } from "./agent-menu.js";
-
-const NEW_MENU_HOMES_SHARED_KEY = "thiscloud.newMenu.homes.v1";
+import { NEW_MENU_HOMES_SHARED_KEY } from "./space-menu-model.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = (status) => rank[status] ?? 0;
