@@ -3,6 +3,7 @@ export const BRIDGE_FEED_SCHEMA = "thiscloud.bridge-feed/v1";
 export const EXTENSION_STATUSES_SCHEMA = "thiscloud.extension-statuses/v1";
 export const COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
 export const MCP_STATE_SCHEMA = "thiscloud.mcp-state/v1";
+export const JOBS_STATE_SCHEMA = "thiscloud.jobs-state/v1";
 export const MAX_AGENT_ROOTS = 8;
 
 function isCompatibleSchemaVersion(actual, baseSchema) {
@@ -353,5 +354,64 @@ export function parseMcpStateSnapshot(rawJson) {
     errors: Array.isArray(data.errors) ? data.errors.filter((e) => typeof e === "string" && e.trim()) : [],
     servers,
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+  };
+}
+
+/**
+ * Parses an optional per-session Jobs control-plane state (`thiscloud.jobs-state/v1`)
+ * emitted by `extensions/thiscloud-herdr-jobs.js` with live pause state, PGID capability
+ * flags, output paths, and network/timeout warnings.
+ */
+export function parseJobsStateSnapshot(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  let data;
+  try {
+    data = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object") return null;
+  if (!isCompatibleSchemaVersion(data.schema, JOBS_STATE_SCHEMA)) return null;
+  if (typeof data.sessionId !== "string" || !data.sessionId.trim()) return null;
+
+  const jobs = Array.isArray(data.jobs)
+    ? data.jobs
+        .filter((j) => j && typeof j === "object" && typeof j.id === "string" && j.id.trim())
+        .map((j) => ({
+          id: j.id.trim(),
+          source: typeof j.source === "string" && j.source.trim() ? j.source.trim() : "gentle-pi",
+          sourceLabel: typeof j.sourceLabel === "string" && j.sourceLabel.trim() ? j.sourceLabel.trim() : (j.kind === "monitor" ? "monitor" : "bash"),
+          kind: typeof j.kind === "string" && j.kind.trim() ? j.kind.trim() : "command",
+          label: typeof j.label === "string" && j.label.trim() ? j.label.trim() : j.id.trim(),
+          status: typeof j.status === "string" && j.status.trim() ? j.status.trim() : "running",
+          paused: Boolean(j.paused),
+          pausedAt: typeof j.pausedAt === "number" && Number.isFinite(j.pausedAt) ? j.pausedAt : null,
+          stopping: Boolean(j.stopping),
+          startedAt: typeof j.startedAt === "number" && Number.isFinite(j.startedAt) ? j.startedAt : null,
+          endedAt: typeof j.endedAt === "number" && Number.isFinite(j.endedAt) ? j.endedAt : null,
+          exitCode: typeof j.exitCode === "number" && Number.isFinite(j.exitCode) ? j.exitCode : null,
+          events: typeof j.events === "number" && Number.isFinite(j.events) ? j.events : null,
+          pid: typeof j.pid === "number" && Number.isInteger(j.pid) ? j.pid : null,
+          pgid: typeof j.pgid === "number" && Number.isInteger(j.pgid) ? j.pgid : null,
+          outputPath: typeof j.outputPath === "string" && j.outputPath.trim() ? j.outputPath.trim() : null,
+          hasCommand: Boolean(j.hasCommand),
+          networkWarning: Boolean(j.networkWarning),
+          timeoutWarning: Boolean(j.timeoutWarning),
+          timeoutSeconds: typeof j.timeoutSeconds === "number" && Number.isFinite(j.timeoutSeconds) ? j.timeoutSeconds : null,
+          capabilities: {
+            inspectOutput: j.capabilities?.inspectOutput !== false,
+            pause: Boolean(j.capabilities?.pause),
+            resume: Boolean(j.capabilities?.resume),
+            cancel: Boolean(j.capabilities?.cancel),
+            rerun: j.capabilities?.rerun !== false,
+          },
+        }))
+    : [];
+
+  return {
+    schema: data.schema,
+    sessionId: data.sessionId.trim(),
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+    jobs,
   };
 }

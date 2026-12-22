@@ -11,6 +11,14 @@ export const THISCLOUD_MODELS_CATALOG_SCHEMA = "thiscloud.models-catalog/v1";
 export const THISCLOUD_COMMANDS_CATALOG_SCHEMA = "thiscloud.commands-catalog/v1";
 export const THISCLOUD_SUBMIT_COMMAND_SCHEMA = "thiscloud.submit-command/v1";
 export const THISCLOUD_MCP_ACTION_SCHEMA = "thiscloud.mcp-action/v1";
+export const THISCLOUD_JOBS_ACTION_SCHEMA = "thiscloud.jobs-action/v1";
+const ALLOWED_JOBS_ACTION_KINDS = new Set([
+  "inspect_output",
+  "pause_job",
+  "resume_job",
+  "cancel_job",
+  "rerun_job",
+]);
 const ALLOWED_MCP_ACTION_KINDS = new Set([
   "set_server",
   "set_global_enabled",
@@ -882,4 +890,141 @@ export async function dispatchThiscloudMcpAction(snapshot, kind, args, writeText
   } catch (err) {
     return { ok: false, reason: String(err ?? "write_failed") };
   }
+}
+
+export function buildCancelJobAction(
+  sessionId,
+  jobId,
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof jobId !== "string" || !jobId.trim()) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: DESKTOP_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: "cancel_job",
+    args: { id: jobId.trim() },
+    createdAt: createdAtIso,
+  };
+}
+
+/**
+ * Dispatches Gentle Shell's official `cancel_job` action on `desktop/inbox/<slug>`
+ * and awaits the outbox receipt. Upstream-proof even if `thiscloud-herdr-jobs.js` is absent.
+ */
+export async function dispatchCancelJob(
+  agentDir,
+  sessionId,
+  jobId,
+  { writeTextFile, readTextFile, timeoutMs = 2500, intervalMs = 80, sleepFn, cx } = {},
+) {
+  if (!agentDir || !sessionId || !jobId || typeof writeTextFile !== "function") {
+    return { ok: false, error: "missing_session_context", timedOut: false };
+  }
+  const action = buildCancelJobAction(sessionId, jobId);
+  if (!action) return { ok: false, error: "invalid_action", timedOut: false };
+  const targetPath = buildInboxActionPath(agentDir, sessionId, action.id);
+  const outboxPath = buildOutboxActionPath(agentDir, sessionId, action.id);
+  if (!targetPath || !outboxPath) return { ok: false, error: "invalid_path", timedOut: false };
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+  } catch (err) {
+    return { ok: false, error: String(err ?? "write_failed"), timedOut: false };
+  }
+  if (typeof readTextFile !== "function") {
+    return { ok: true, id: action.id, path: targetPath, outboxPath, timedOut: false };
+  }
+  return waitForActionResult(outboxPath, readTextFile, { timeoutMs, intervalMs, sleepFn, cx });
+}
+
+export function buildJobsInboxPath(agentDir, sessionId, actionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-jobs-inbox/${slug}/${actionId.trim()}.json`;
+}
+
+export function buildJobsOutboxPath(agentDir, sessionId, actionId) {
+  if (typeof agentDir !== "string" || !agentDir.trim()) return null;
+  const slug = desktopSessionSlug(sessionId);
+  if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
+  const cleanDir = agentDir.replace(/\/+$/, "");
+  return `${cleanDir}/desktop/thiscloud-jobs-outbox/${slug}/${actionId.trim()}.json`;
+}
+
+export function buildThiscloudJobsAction(
+  sessionId,
+  kind,
+  args = {},
+  createdAtIso = new Date().toISOString(),
+  actionId = generateActionId(),
+) {
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  if (typeof kind !== "string" || !ALLOWED_JOBS_ACTION_KINDS.has(kind.trim())) return null;
+  if (typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId)) return null;
+  return {
+    schema: THISCLOUD_JOBS_ACTION_SCHEMA,
+    id: actionId,
+    sessionId: sessionId.trim(),
+    kind: kind.trim(),
+    args: args && typeof args === "object" && !Array.isArray(args) ? args : {},
+    createdAt: createdAtIso,
+  };
+}
+
+/**
+ * Dispatches a Jobs Control Plane action (`pause_job`, `resume_job`, `cancel_job`,
+ * `rerun_job`, `inspect_output`) to `thiscloud-herdr-jobs.js`.
+ * If `cancel_job` for a `gentle-pi` job times out on the sidecar, automatically falls
+ * back to Gentle Shell's official native `desktop/inbox` `cancel_job` action.
+ */
+export async function dispatchJobsAction(
+  agentDir,
+  sessionId,
+  kind,
+  args = {},
+  { writeTextFile, readTextFile, timeoutMs = 2500, intervalMs = 60, sleepFn, cx } = {},
+) {
+  if (!agentDir || !sessionId || typeof writeTextFile !== "function") {
+    return { ok: false, error: "missing_session_context", timedOut: false };
+  }
+  const action = buildThiscloudJobsAction(sessionId, kind, args);
+  if (!action) return { ok: false, error: "invalid_action", timedOut: false };
+  const targetPath = buildJobsInboxPath(agentDir, sessionId, action.id);
+  const outboxPath = buildJobsOutboxPath(agentDir, sessionId, action.id);
+  if (!targetPath || !outboxPath) return { ok: false, error: "invalid_path", timedOut: false };
+
+  try {
+    await writeTextFile(targetPath, `${JSON.stringify(action)}\n`, null);
+  } catch (err) {
+    return { ok: false, error: String(err ?? "write_failed"), timedOut: false };
+  }
+
+  if (typeof readTextFile !== "function") {
+    return { ok: true, id: action.id, path: targetPath, outboxPath, timedOut: false };
+  }
+
+  const receipt = await waitForActionResult(outboxPath, readTextFile, { timeoutMs, intervalMs, sleepFn, cx });
+  if (
+    !receipt.ok &&
+    (receipt.timedOut || receipt.error === "jobs_service_unavailable") &&
+    kind === "cancel_job" &&
+    (args?.source ?? "gentle-pi") === "gentle-pi" &&
+    typeof args?.jobId === "string" &&
+    args.jobId.trim()
+  ) {
+    return dispatchCancelJob(agentDir, sessionId, args.jobId.trim(), {
+      writeTextFile,
+      readTextFile,
+      timeoutMs,
+      intervalMs,
+      sleepFn,
+      cx,
+    });
+  }
+  return receipt;
 }
