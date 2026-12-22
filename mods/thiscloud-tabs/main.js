@@ -158,6 +158,9 @@ export default class ThiscloudTabs extends View {
     this.widths = new Map();
     this.edges = { left: [], right: [] };
     this.lastPanelStateSig = null;
+    if (!checking()) {
+      this.warmUpNewMenuHomes(cx);
+    }
   }
 
   close() {
@@ -367,12 +370,91 @@ export default class ThiscloudTabs extends View {
     this.publishPanelState(space, effectivePanel, allPanes, composerOn, cx, railVisible);
   }
 
-  refreshNewMenu(cx) {
-    const nm = this.newMenu;
-    if (!nm || checking()) return;
+  async discoverLocalAgentHomes(knownAgentsList = []) {
     const homeDir = home();
     const appHomeDir = appHome();
     const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
+    const [rootsOverrideRaw, launcherConfigRaw, homeDirEntries] = await Promise.all([
+      readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
+      cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
+      cleanHome ? readdir(cleanHome).catch(() => []) : [],
+    ]);
+
+    const candidates = collectCandidateHomePaths({
+      homeDir: cleanHome,
+      launcherConfigRaw,
+      rootsOverrideRaw,
+      homeDirEntries,
+    });
+
+    const existingDirs = new Set();
+    const existingGentleAiDirs = new Set();
+    await Promise.all(
+      candidates.map(async (c) => {
+        try {
+          await readdir(c.path);
+          existingDirs.add(c.path);
+        } catch {
+          // Directory does not exist or is unreadable.
+        }
+        if (c.gentleAiDir) {
+          try {
+            await readdir(c.gentleAiDir);
+            existingGentleAiDirs.add(c.gentleAiDir);
+          } catch {
+            // Optional gentle-ai companion dir absent.
+          }
+        }
+      }),
+    );
+
+    const wrapperCandidates = [...new Set(candidates.flatMap((c) => buildWrapperCandidates(c)))];
+    const probe = buildWrapperProbeCommand(wrapperCandidates);
+    let probeRes = null;
+    try {
+      probeRes = await exec(probe.command, probe.args, { timeout: 3000 });
+    } catch {
+      probeRes = null;
+    }
+    const parsedProbe = parseWrapperProbeOutput(probeRes?.stdout ?? "");
+    const gentleShellInstalled = parsedProbe.gentleShellInstalled;
+    const piInstalled = parsedProbe.piInstalled || knownAgentsList.some((a) => a?.key === "pi" && a?.installed);
+    const shellBin = parsedProbe.shellBin;
+    const shellWrappers = parsedProbe.shellWrappers;
+
+    return buildAgentHomesCatalog({
+      homeDir: cleanHome,
+      launcherConfigRaw,
+      rootsOverrideRaw,
+      homeDirEntries,
+      existingDirs,
+      existingGentleAiDirs,
+      installedBinaries: { gentleShell: gentleShellInstalled, pi: piInstalled },
+      shellWrappers,
+      shellBin,
+    });
+  }
+
+  warmUpNewMenuHomes(cx) {
+    if (checking()) return;
+    const existing = shared(NEW_MENU_HOMES_SHARED_KEY)?.[""];
+    if (Array.isArray(existing) && existing.length > 0) return;
+    cx.spawn(async () => {
+      try {
+        const known = shared(KNOWN_AGENTS_SHARED_KEY)?.[""] ?? [];
+        const homes = await this.discoverLocalAgentHomes(Array.isArray(known) ? known : []);
+        if (Array.isArray(homes) && homes.length > 0) {
+          setShared(NEW_MENU_HOMES_SHARED_KEY, { ...(shared(NEW_MENU_HOMES_SHARED_KEY) ?? {}), "": homes });
+        }
+      } catch {
+        // Non-fatal cold-start warm-up failure.
+      }
+    });
+  }
+
+  refreshNewMenu(cx) {
+    const nm = this.newMenu;
+    if (!nm || checking()) return;
 
     cx.spawn(async (innerCx) => {
       try {
@@ -392,65 +474,7 @@ export default class ThiscloudTabs extends View {
       }
 
       try {
-        const [rootsOverrideRaw, launcherConfigRaw, homeDirEntries] = await Promise.all([
-          readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
-          cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
-          cleanHome ? readdir(cleanHome).catch(() => []) : [],
-        ]);
-
-        const candidates = collectCandidateHomePaths({
-          homeDir: cleanHome,
-          launcherConfigRaw,
-          rootsOverrideRaw,
-          homeDirEntries,
-        });
-
-        const existingDirs = new Set();
-        const existingGentleAiDirs = new Set();
-        await Promise.all(
-          candidates.map(async (c) => {
-            try {
-              await readdir(c.path);
-              existingDirs.add(c.path);
-            } catch {
-              // Directory does not exist or is unreadable.
-            }
-            if (c.gentleAiDir) {
-              try {
-                await readdir(c.gentleAiDir);
-                existingGentleAiDirs.add(c.gentleAiDir);
-              } catch {
-                // Optional gentle-ai companion dir absent.
-              }
-            }
-          }),
-        );
-
-        const wrapperCandidates = [...new Set(candidates.flatMap((c) => buildWrapperCandidates(c)))];
-        const probe = buildWrapperProbeCommand(wrapperCandidates);
-        let probeRes = null;
-        try {
-          probeRes = await exec(probe.command, probe.args, { timeout: 3000 });
-        } catch {
-          probeRes = null;
-        }
-        const parsedProbe = parseWrapperProbeOutput(probeRes?.stdout ?? "");
-        const gentleShellInstalled = parsedProbe.gentleShellInstalled;
-        const piInstalled = parsedProbe.piInstalled || nm.agents.some((a) => a?.key === "pi" && a?.installed);
-        const shellBin = parsedProbe.shellBin;
-        const shellWrappers = parsedProbe.shellWrappers;
-
-        const homes = buildAgentHomesCatalog({
-          homeDir: cleanHome,
-          launcherConfigRaw,
-          rootsOverrideRaw,
-          homeDirEntries,
-          existingDirs,
-          existingGentleAiDirs,
-          installedBinaries: { gentleShell: gentleShellInstalled, pi: piInstalled },
-          shellWrappers,
-          shellBin,
-        });
+        const homes = await this.discoverLocalAgentHomes(nm.agents);
         nm.homes = homes;
         setShared(NEW_MENU_HOMES_SHARED_KEY, { ...(shared(NEW_MENU_HOMES_SHARED_KEY) ?? {}), [nm.where]: homes });
         innerCx.notify();
