@@ -2023,3 +2023,34 @@ test("TMH-61: Integrations card exposes homogeneous log-in icon action for ANY b
   assert.doesNotMatch(qaBody, /action\.id\s*!==\s*["']agy-login["']/, "must not hardcode agy-login only");
   assert.match(qaBody, /cli_bridge/);
 });
+
+test("TMH-63: MCP UI exposes inline quick reconnect/login icons, reauth action, generous reconnect timeout, and immediate post-action state refresh", async () => {
+  const actionsMod = await import("../mods/thiscloud-gentle-panel/actions.js");
+  assert.equal(typeof actionsMod.resolveMcpActionTimeoutMs, "function");
+  assert.ok(actionsMod.resolveMcpActionTimeoutMs("reconnect") >= 15000, "reconnect timeout must allow slow stdio/npx handshakes");
+  assert.ok(actionsMod.resolveMcpActionTimeoutMs("refresh") >= 15000, "refresh timeout must allow multi-server reconnect");
+  assert.ok(actionsMod.resolveMcpActionTimeoutMs("reauth") >= 15000);
+  assert.ok(actionsMod.buildThiscloudMcpAction("sess_1", "reauth", { name: "oauth-srv" }), "buildThiscloudMcpAction must allow reauth");
+
+  const mcpViewSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/cards/mcp-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(mcpViewSrc, /mcp-quick-reconnect-/);
+  assert.match(mcpViewSrc, /mods\/thiscloud-gentle-panel\/icons\/refresh-cw\.svg/);
+  assert.match(mcpViewSrc, /mcp-quick-login-/);
+  assert.match(mcpViewSrc, /mods\/thiscloud-gentle-panel\/icons\/log-in\.svg/);
+  assert.match(mcpViewSrc, /mcp-reauth-/);
+
+  const panelMainSrc = fs.readFileSync(
+    new URL("../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  const start = panelMainSrc.indexOf("  handleMcpAction(");
+  const end = panelMainSrc.indexOf("  scheduleRefresh(", start);
+  assert.ok(start > 0 && end > start);
+  const body = panelMainSrc.slice(start, end);
+  assert.match(body, /resolveMcpActionTimeoutMs\(kind\)/, "handleMcpAction must use per-kind timeout instead of 3200ms");
+  assert.match(body, /SHARED_FEED_CACHE\.lastMcpRefreshAt\s*=\s*0/, "handleMcpAction must bypass 1800ms MCP refresh throttle");
+  assert.match(body, /this\.scheduleRefresh\(innerCx,\s*true\)/, "handleMcpAction must force immediate refresh");
+});

@@ -18,6 +18,7 @@ const ALLOWED_MCP_ACTION_KINDS = new Set([
   "reset_all",
   "set_auto_enable_codemode",
   "reconnect",
+  "reauth",
   "login",
   "logout",
   "refresh",
@@ -822,6 +823,14 @@ export function buildMcpOutboxPath(agentDir, sessionId, actionId) {
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
   const cleanDir = agentDir.replace(/\/+$/, "");
   return `${cleanDir}/desktop/thiscloud-mcp-outbox/${slug}/${actionId.trim()}.json`;
+}
+
+export function resolveMcpActionTimeoutMs(kind) {
+  const clean = typeof kind === "string" ? kind.trim() : "";
+  if (clean === "reconnect" || clean === "refresh" || clean === "logout" || clean === "reauth") {
+    return 20_000;
+  }
+  return 5_000;
 }
 
 export function buildThiscloudMcpAction(

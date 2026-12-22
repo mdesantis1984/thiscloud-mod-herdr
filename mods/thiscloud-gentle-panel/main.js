@@ -46,6 +46,7 @@ import {
   dispatchThiscloudSetPermissionMode,
   dispatchThiscloudSetThinkingLevel,
   dispatchAbortTurn,
+  resolveMcpActionTimeoutMs,
   waitForActionResult,
 } from "./actions.js";
 import {
@@ -8116,7 +8117,7 @@ export default class ThiscloudGentlePanel extends View {
           return;
         }
         const receipt = await waitForActionResult(dispatched.outboxPath, readTextFile, {
-          timeoutMs: 3200,
+          timeoutMs: resolveMcpActionTimeoutMs(kind),
           intervalMs: 60,
           cx: innerCx,
         });
@@ -8129,7 +8130,7 @@ export default class ThiscloudGentlePanel extends View {
           if (modal) modal.errorMessage = msg;
           else this.mcpErrorMessage = msg;
         } else {
-          const msg = successText || receipt.result?.message || "Cambio aplicado en esta sesión.";
+          const msg = receipt.result?.message || successText || "Cambio aplicado en esta sesión.";
           if (modal) modal.statusMessage = msg;
           else this.mcpStatusMessage = msg;
         }
@@ -8143,7 +8144,8 @@ export default class ThiscloudGentlePanel extends View {
           this.refreshMcpInspectorState(innerCx);
         } else {
           this.mcpBusyServer = null;
-          this.scheduleRefresh(innerCx, false);
+          SHARED_FEED_CACHE.lastMcpRefreshAt = 0;
+          this.scheduleRefresh(innerCx, true);
         }
         innerCx.notify();
         innerCx.timer.after(2600, (laterCx) => {
@@ -10606,7 +10608,13 @@ export default class ThiscloudGentlePanel extends View {
           onReconnectServer: (srv, innerCx) => {
             this.handleMcpAction(snapshot, "reconnect", { name: srv.name }, innerCx, {
               serverName: srv.name,
-              successText: `Reconectando ${srv.name}…`,
+              successText: `${srv.name} reconectado sin caché.`,
+            });
+          },
+          onReauthServer: (srv, innerCx) => {
+            this.handleMcpAction(snapshot, "reauth", { name: srv.name }, innerCx, {
+              serverName: srv.name,
+              successText: `Caché OAuth limpiado; iniciando sesión en ${srv.name}…`,
             });
           },
           onLoginServer: (srv, innerCx) => {
