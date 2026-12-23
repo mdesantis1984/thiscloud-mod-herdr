@@ -197,6 +197,7 @@ import {
   createHostTransport,
   parseMachineFromAddress,
   parseRemoteFeedPollOutput,
+  resolveLocalHostTabAction,
   stripMachinePrefix,
 } from "./core/host-transport.js";
 import {
@@ -3340,6 +3341,21 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  launchLocalHostTab({ name, argv }) {
+    const allSpaces = typeof spaces === "function" ? spaces() : [];
+    const activeSpaceId = typeof focused === "function" ? (focused()?.space ?? null) : null;
+    const fallbackFolder = typeof home === "function" ? home() : "";
+    const action = resolveLocalHostTabAction({
+      spaces: allSpaces,
+      activeSpaceId,
+      name,
+      argv,
+      fallbackFolder,
+    });
+    run(action.command, action.args);
+    return action;
+  }
+
   handleLaunchInstallProfile(profile, cx) {
     const sm = this.settingsModal;
     if (!sm || (profile !== "pi" && profile !== "gentle")) return;
@@ -3349,11 +3365,11 @@ export default class ThiscloudGentlePanel extends View {
       : `${appHome()}/mods/thiscloud-gentle-panel/herdr-bootstrap.mjs`;
     const argv = ["node", scriptPath, "--profile", profile, "--update-mod", "--target", appHome()];
     if (repoRoot) argv.push("--repo-root", repoRoot);
-    run("tab.new", {
+    this.launchLocalHostTab({
       name: profile === "pi" ? "Instalar Thiscloud + Pi" : "Instalar Thiscloud + Gentle",
       argv,
     });
-    sm.profileActionNotice = `Pestaña abierta para instalar/actualizar el perfil «${profile === "pi" ? "Thiscloud Mod + Pi" : "Thiscloud Mod + Gentle Stack"}».`;
+    sm.profileActionNotice = `Pestaña local abierta para instalar/actualizar el perfil «${profile === "pi" ? "Thiscloud Mod + Pi" : "Thiscloud Mod + Gentle Stack"}».`;
     cx.notify();
   }
 
@@ -3377,11 +3393,11 @@ export default class ThiscloudGentlePanel extends View {
     const voiceScript = repoRoot
       ? `${repoRoot}/runtime/setup-voice.mjs`
       : `${appHome()}/mods/thiscloud-gentle-panel/setup-voice.mjs`;
-    run("tab.new", {
+    this.launchLocalHostTab({
       name: "Configurar voz offline",
-      argv: ["node", voiceScript],
+      argv: ["node", voiceScript, "--target", appHome()],
     });
-    sm.profileActionNotice = "Pestaña «Configurar voz offline» abierta en Herdr.";
+    sm.profileActionNotice = "Pestaña local «Configurar voz offline» abierta en Herdr.";
     cx.notify();
   }
 
@@ -3417,11 +3433,11 @@ export default class ThiscloudGentlePanel extends View {
   handleLaunchGithubLogin(cx) {
     const sm = this.settingsModal;
     if (!sm || checking()) return;
-    run("tab.new", {
+    this.launchLocalHostTab({
       name: "Iniciar sesión en GitHub",
       argv: ["gh", "auth", "login", "--web", "-h", "github.com"],
     });
-    sm.githubAuthNotice = "Pestaña «Iniciar sesión en GitHub» abierta. Completá el login en el navegador y presioná «Verificar sesión» para pasar a 5.000 req/h.";
+    sm.githubAuthNotice = "Pestaña local «Iniciar sesión en GitHub» abierta. Completá el login en el navegador y presioná «Verificar sesión» para pasar a 5.000 req/h.";
     cx.notify();
   }
 
@@ -10223,7 +10239,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.3",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.4",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,

@@ -341,3 +341,154 @@ test("TMH-43: probeGitPullReadiness distinguishes no_upstream, dirty, and clean 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-77 S1/S2/S3: cross-platform Windows .cmd/.exe runner, setup-voice packaging, providers-helper Windows discovery, and local-space routing", async () => {
+  const updater = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof updater.prepareCrossPlatformSpawn, "function");
+  assert.equal(typeof updater.execCommandSync, "function");
+
+  // 1. Windows .cmd shim wrapping (npm.cmd, gentle-shell.cmd, pi.cmd) via cmd.exe /d /s /c
+  const winShim = updater.prepareCrossPlatformSpawn("npm", ["install", "-g", "@earendil-works/pi-coding-agent"], {
+    platform: "win32",
+    env: { Path: "C:\\Program Files\\nodejs", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    fsImpl: {
+      existsSync: (p) => p === "C:\\Program Files\\nodejs\\npm.cmd",
+      statSync: (p) => ({ isFile: () => p === "C:\\Program Files\\nodejs\\npm.cmd" }),
+    },
+  });
+  assert.equal(winShim.cmd, "C:\\Windows\\System32\\cmd.exe");
+  assert.deepEqual(winShim.args.slice(0, 3), ["/d", "/s", "/c"]);
+  assert.match(winShim.args[3], /npm\.cmd/i);
+  assert.match(winShim.args[3], /@earendil-works\/pi-coding-agent/);
+  assert.equal(winShim.windowsVerbatimArguments, true);
+
+  // Native .exe runs directly without cmd.exe wrapper
+  const winExe = updater.prepareCrossPlatformSpawn("herdr-app", ["--version"], {
+    platform: "win32",
+    env: { Path: "C:\\Tools" },
+    fsImpl: {
+      existsSync: (p) => p === "C:\\Tools\\herdr-app.exe",
+      statSync: (p) => ({ isFile: () => p === "C:\\Tools\\herdr-app.exe" }),
+    },
+  });
+  assert.equal(winExe.cmd, "C:\\Tools\\herdr-app.exe");
+  assert.deepEqual(winExe.args, ["--version"]);
+  assert.equal(winExe.windowsVerbatimArguments, false);
+
+  // 2. bootstrap.mjs resolves gentle-ai.exe on Windows
+  const bootstrap = await import("../../runtime/bootstrap.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-tmh77-"));
+  try {
+    const sha = "a".repeat(40);
+    const exeDir = path.join(tmp, ".pi", "gentle-ai", "main", "gentle-ai", sha);
+    fs.mkdirSync(exeDir, { recursive: true });
+    const exePath = path.join(exeDir, "gentle-ai.exe");
+    fs.writeFileSync(exePath, "MZ", "utf8");
+    fs.writeFileSync(path.join(tmp, ".pi", "gentle-ai", "channel.json"), JSON.stringify({ gentleAiCommit: sha }), "utf8");
+    assert.equal(bootstrap.resolveActiveGentleAiBinary(tmp, "win32"), exePath);
+
+    // 3. tools/install.mjs packages setup-voice.mjs alongside herdr-bootstrap.mjs
+    const target = path.join(tmp, "herdr");
+    const agent = path.join(tmp, "agent");
+    fs.mkdirSync(agent, { recursive: true });
+    runInstall(["--target", target, "--agent-dir", agent]);
+    assert.equal(fs.existsSync(path.join(target, "mods", "thiscloud-gentle-panel", "setup-voice.mjs")), true);
+
+    // 4. setup-voice.mjs resolves platform-aware venv python path
+    const setupVoice = await import("../../runtime/setup-voice.mjs");
+    assert.equal(typeof setupVoice.resolveVenvPythonPath, "function");
+    assert.ok(setupVoice.resolveVenvPythonPath("C:\\Users\\u\\.gentle-shell\\voice-parakeet", "win32").endsWith("Scripts\\python.exe"));
+    assert.ok(setupVoice.resolveVenvPythonPath("/home/u/.gentle-shell/voice-parakeet", "linux").endsWith("bin/python"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // 5. providers-helper.mjs resolves Windows CLI binaries without `which`
+  const providers = await import("../../mods/thiscloud-gentle-panel/features/providers/providers-helper.mjs");
+  const foundWinAgy = providers.resolveCliBinary(
+    "agy",
+    { Path: "C:\\Users\\pabeliz\\AppData\\Roaming\\npm" },
+    "C:\\Users\\pabeliz",
+    {
+      platform: "win32",
+      fs: {
+        existsSync: (p) => p === "C:\\Users\\pabeliz\\AppData\\Roaming\\npm\\agy.cmd",
+        statSync: (p) => ({ isFile: () => p === "C:\\Users\\pabeliz\\AppData\\Roaming\\npm\\agy.cmd" }),
+      },
+    },
+  );
+  assert.equal(foundWinAgy, "C:\\Users\\pabeliz\\AppData\\Roaming\\npm\\agy.cmd");
+
+  // 6. Local-host Settings actions MUST target a local space even when triggered from a remote space
+  const hostTransport = await import("../../mods/thiscloud-gentle-panel/core/host-transport.js");
+  assert.equal(typeof hostTransport.resolveLocalHostTabAction, "function");
+
+  const fromRemoteWithLocal = hostTransport.resolveLocalHostTabAction({
+    spaces: [
+      { id: "sp-remote", machine: "debian-server", name: "LaObra" },
+      { id: "sp-local", machine: null, name: "Local", folder: "C:\\Users\\pabeliz\\Proyectos" },
+    ],
+    activeSpaceId: "sp-remote",
+    name: "Instalar Thiscloud + Gentle",
+    argv: ["node", "C:\\Users\\pabeliz\\.config\\herdr-app\\mods\\thiscloud-gentle-panel\\herdr-bootstrap.mjs"],
+    fallbackFolder: "C:\\Users\\pabeliz",
+  });
+  assert.equal(fromRemoteWithLocal.command, "tab.new");
+  assert.equal(fromRemoteWithLocal.args.space, "sp-local");
+  assert.equal(fromRemoteWithLocal.args.folder, "C:\\Users\\pabeliz\\Proyectos");
+  assert.equal(fromRemoteWithLocal.args.focus, true);
+
+  const fromRemoteNoLocal = hostTransport.resolveLocalHostTabAction({
+    spaces: [{ id: "sp-remote", machine: "debian-server", name: "LaObra" }],
+    activeSpaceId: "sp-remote",
+    name: "Instalar Thiscloud + Gentle",
+    argv: ["node", "C:\\Users\\pabeliz\\.config\\herdr-app\\mods\\thiscloud-gentle-panel\\herdr-bootstrap.mjs"],
+    fallbackFolder: "C:\\Users\\pabeliz",
+  });
+  assert.equal(fromRemoteNoLocal.command, "space.new");
+  assert.equal(fromRemoteNoLocal.args.machine, "");
+  assert.equal(fromRemoteNoLocal.args.folder, "C:\\Users\\pabeliz");
+
+  // 7. Verifier regressions: bundled Windows gentle-ai.exe discovery & cmd.exe quoting hardening
+  const bundledTmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-bundled-"));
+  try {
+    const bundledExe = path.join(
+      bundledTmp,
+      "AppData",
+      "Local",
+      "gentle-shell",
+      "versions",
+      "5.4.0",
+      "node_modules",
+      "gentle-pi",
+      ".gentle-ai",
+      "win32-x64",
+      "gentle-ai.exe",
+    );
+    fs.mkdirSync(path.dirname(bundledExe), { recursive: true });
+    fs.writeFileSync(bundledExe, "MZ", "utf8");
+    const detectedBundled = bootstrap.resolveActiveGentleAiBinary(bundledTmp, "win32", {
+      LOCALAPPDATA: path.join(bundledTmp, "AppData", "Local"),
+    });
+    assert.equal(detectedBundled, bundledExe);
+  } finally {
+    fs.rmSync(bundledTmp, { recursive: true, force: true });
+  }
+
+  // Trailing backslash and control-char hardening in Windows cmd.exe quoting
+  const winHardened = updater.prepareCrossPlatformSpawn("npm", ["C:\\", "bad\r\ninject", "100%PATH%"], {
+    platform: "win32",
+    env: { Path: "C:\\Tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    fsImpl: {
+      existsSync: (p) => p === "C:\\Tools\\npm.cmd",
+      statSync: (p) => ({ isFile: () => p === "C:\\Tools\\npm.cmd" }),
+    },
+  });
+  assert.equal(winHardened.args[3].includes("\r"), false, "CR must be stripped from cmd.exe command line");
+  assert.equal(winHardened.args[3].includes("\n"), false, "LF must be stripped from cmd.exe command line");
+  assert.ok(winHardened.args[3].includes('"C:\\\\"'), `trailing backslash must be doubled, got: ${winHardened.args[3]}`);
+  assert.equal(winHardened.args[3].includes("%PATH%"), false, "%VAR% must be neutralized for cmd.exe /c");
+
+  const mainSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /resolveLocalHostTabAction/);
+});

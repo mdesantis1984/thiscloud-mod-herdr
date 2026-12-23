@@ -494,6 +494,7 @@ func installModFromFS(srcFS fs.FS, root string, opts modInstallOptions) (modInst
 		{"runtime/herdr-voice-bridge.mjs", "herdr-voice-bridge.mjs"},
 		{"runtime/herdr-stack-updater.mjs", "herdr-stack-updater.mjs"},
 		{"runtime/bootstrap.mjs", "herdr-bootstrap.mjs"},
+		{"runtime/setup-voice.mjs", "setup-voice.mjs"},
 	}
 	for _, h := range helperScripts {
 		p := path.Join(root, h.src)

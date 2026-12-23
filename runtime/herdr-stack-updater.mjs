@@ -11,7 +11,7 @@
  * - Before/after version tracking, updated extension package parsing, and release notes capture
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -719,9 +719,60 @@ function resolveWindowsExecutable(binName, env) {
 }
 
 function quoteWindowsCmdToken(arg) {
-  const str = String(arg ?? "");
-  const escaped = str.replace(/"/g, '""').replace(/%/g, "%%");
+  const clean = String(arg ?? "").replace(/[\r\n\0]/g, "");
+  // Double any trailing backslashes so MSVC/Node CommandLineToArgvW does not interpret `\"` as an escaped quote,
+  // escape embedded quotes as `""`, and split `%` outside quotes as `"^%"` so cmd.exe /c cannot expand `%VAR%`.
+  const escaped = clean
+    .replace(/"/g, '""')
+    .replace(/(\\+)$/, "$1$1")
+    .replace(/%/g, '"^%"');
   return `"${escaped}"`;
+}
+
+export function prepareCrossPlatformSpawn(
+  cmd,
+  args = [],
+  { env = process.env, platform = process.platform, fsImpl = fs } = {},
+) {
+  const safeArgs = Array.isArray(args) ? args : [];
+  if (platform !== "win32") {
+    return { cmd, args: safeArgs, windowsVerbatimArguments: false };
+  }
+  const resolved = resolveExecutableInEnvPath(cmd, env, "win32", fsImpl);
+  if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
+    const comSpec = getEnvCI(env, "ComSpec") || getEnvCI(process.env, "ComSpec") || "cmd.exe";
+    const cmdLine = [resolved, ...safeArgs].map(quoteWindowsCmdToken).join(" ");
+    return {
+      cmd: comSpec,
+      args: ["/d", "/s", "/c", `"${cmdLine}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return {
+    cmd: resolved || cmd,
+    args: safeArgs,
+    windowsVerbatimArguments: false,
+  };
+}
+
+export function execCommandSync(cmd, args = [], opts = {}) {
+  const platform = opts.platform || process.platform;
+  const fsImpl = opts.fsImpl || fs;
+  const homeDir = opts.homeDir || os.homedir();
+  const baseEnv = opts.env ? { ...process.env, ...opts.env } : process.env;
+  const effectiveEnv = opts.skipEnvEnrich ? baseEnv : buildUpdaterEnv(baseEnv, homeDir, fsImpl, platform);
+  const prepared = prepareCrossPlatformSpawn(cmd, args, { env: effectiveEnv, platform, fsImpl });
+  const execOpts = {
+    ...opts,
+    env: effectiveEnv,
+    windowsHide: true,
+    ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  };
+  delete execOpts.platform;
+  delete execOpts.fsImpl;
+  delete execOpts.homeDir;
+  delete execOpts.skipEnvEnrich;
+  return execFileSync(prepared.cmd, prepared.args, execOpts);
 }
 
 function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = {}) {
@@ -732,20 +783,10 @@ function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = 
       resolve(resolved ? { code: 0, stdout: `${resolved}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" });
       return;
     }
-    let spawnCmd = cmd;
-    let spawnArgs = args;
-    let windowsVerbatimArguments = false;
-    if (process.platform === "win32") {
-      const resolved = resolveWindowsExecutable(cmd, effectiveEnv);
-      if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
-        spawnCmd = getEnvCI(effectiveEnv, "ComSpec") || getEnvCI(process.env, "ComSpec") || "cmd.exe";
-        const cmdLine = [resolved, ...(args || [])].map(quoteWindowsCmdToken).join(" ");
-        spawnArgs = ["/d", "/s", "/c", `"${cmdLine}"`];
-        windowsVerbatimArguments = true;
-      } else if (resolved) {
-        spawnCmd = resolved;
-      }
-    }
+    const prepared = prepareCrossPlatformSpawn(cmd, args, { env: effectiveEnv, platform: process.platform });
+    const spawnCmd = prepared.cmd;
+    const spawnArgs = prepared.args;
+    const windowsVerbatimArguments = prepared.windowsVerbatimArguments;
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -1350,19 +1391,38 @@ export function resolveThiscloudModUpdateStrategy({
   };
 }
 
-function resolveExecutableInEnvPath(binName, env, platform = process.platform, fsImpl = fs) {
+export function resolveExecutableInEnvPath(binName, env, platform = process.platform, fsImpl = fs) {
   const name = String(binName ?? "").trim();
   if (!name) return null;
   const isWin = platform === "win32";
   const pathMod = isWin ? path.win32 : path;
-  const sep = isWin ? ";" : ":";
-  const pathVal = getEnvCI(env, "PATH") || "";
-  const dirs = String(pathVal).split(sep).filter(Boolean);
-  const pathext = isWin
+  const rawPathext = isWin
     ? String(getEnvCI(env, "PATHEXT") || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  const pathext = isWin
+    ? [...new Set([...rawPathext.map((e) => e.toLowerCase()), ...rawPathext])]
     : [""];
   const hasExt = isWin && pathMod.extname(name).length > 0;
   const exts = hasExt ? [""] : pathext;
+
+  // Direct/explicit path (e.g. `C:\Tools\npm.cmd` or `/usr/local/bin/node`)
+  if (name.includes("/") || name.includes("\\")) {
+    for (const ext of exts) {
+      const candidate = `${name}${ext}`;
+      try {
+        if (fsImpl.existsSync(candidate) && fsImpl.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // continue
+      }
+    }
+    return null;
+  }
+
+  const sep = isWin ? ";" : ":";
+  const pathVal = getEnvCI(env, "PATH") || "";
+  const dirs = String(pathVal).split(sep).filter(Boolean);
   for (const dir of dirs) {
     for (const ext of exts) {
       const candidate = pathMod.join(dir, `${name}${ext}`);

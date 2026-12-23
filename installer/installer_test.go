@@ -120,6 +120,7 @@ func TestInstallModPayloadAndDefaultLayout(t *testing.T) {
 		"payload/runtime/herdr-voice-bridge.mjs":                         {Data: []byte(`// voice`)},
 		"payload/runtime/herdr-stack-updater.mjs":                        {Data: []byte(`// updater`)},
 		"payload/runtime/bootstrap.mjs":                                  {Data: []byte(`// bootstrap`)},
+		"payload/runtime/setup-voice.mjs":                                {Data: []byte(`// setup-voice`)},
 		"payload/extensions/thiscloud-herdr-tui-sync.js":                 {Data: []byte(`// tui-sync`)},
 		"payload/extensions/thiscloud-herdr-mcp.js":                      {Data: []byte(`// mcp`)},
 		"payload/extensions/thiscloud-herdr-jobs.js":                     {Data: []byte(`// jobs`)},
@@ -139,6 +140,9 @@ func TestInstallModPayloadAndDefaultLayout(t *testing.T) {
 	}
 	if res.Version != "0.10.0" {
 		t.Fatalf("Version = %q, want 0.10.0", res.Version)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "mods", "thiscloud-gentle-panel", "setup-voice.mjs")); err != nil {
+		t.Fatalf("expected setup-voice.mjs to be installed: %v", err)
 	}
 	if len(res.AgentDirs) != 2 {
 		t.Fatalf("expected 2 discovered agent dirs, got %v", res.AgentDirs)
