@@ -11,7 +11,11 @@ const WINDOWS_UNC_RE = /^\\\\[^\\]+\\[^\\]+/;
 export function isWindowsPath(p) {
   if (typeof p !== "string") return false;
   const trimmed = p.trim();
-  return WINDOWS_DRIVE_RE.test(trimmed) || WINDOWS_UNC_RE.test(trimmed) || trimmed.includes("\\");
+  return (
+    WINDOWS_DRIVE_RE.test(trimmed)
+    || WINDOWS_UNC_RE.test(trimmed)
+    || (!trimmed.startsWith("/") && trimmed.includes("\\"))
+  );
 }
 
 export function isAbsoluteCrossPlatformPath(p) {
@@ -278,8 +282,7 @@ export function buildMoveToTrashCommand(absTarget, { isWindows = false, isMac = 
       "$ErrorActionPreference = 'Stop'",
       "Add-Type -AssemblyName Microsoft.VisualBasic",
       `$p = '${winPath}'`,
-      "if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }",
-      "else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }",
+      "if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }",
     ].join("; ");
     return { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", ps] };
   }

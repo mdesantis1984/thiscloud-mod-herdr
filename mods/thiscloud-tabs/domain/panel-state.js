@@ -25,8 +25,11 @@ export function resolveHerdrPanelStatePaths(
   const roots = [];
   const expandRoot = (candidate) => {
     if (typeof candidate !== "string") return null;
-    const trimmed = candidate.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    let trimmed = candidate.trim().replace(/\\/g, "/");
     if (!trimmed) return null;
+    if (trimmed !== "/" && !/^[a-zA-Z]:\/$/.test(trimmed)) {
+      trimmed = trimmed.replace(/\/+$/, "");
+    }
     if (trimmed === "~" && cleanHome) return cleanHome;
     if (trimmed.startsWith("~/") && cleanHome) return `${cleanHome}${trimmed.slice(1)}`;
     if (trimmed.startsWith("/") || /^[a-zA-Z]:\//.test(trimmed)) return trimmed;

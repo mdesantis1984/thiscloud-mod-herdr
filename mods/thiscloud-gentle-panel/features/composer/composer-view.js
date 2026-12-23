@@ -1702,7 +1702,7 @@ export function renderComposerBar(
         .id("thiscloud-composer-shell")
         .w_full()
         .when(layoutGeom.maxWidth !== null, (el) => el.max_w(layoutGeom.maxWidth))
-        .when(layoutGeom.density === "compact", (el) => el.max_h(136))
+        .when(layoutGeom.density === "compact", (el) => el.max_h(voiceActive && layoutGeom.showMascot ? 152 : 136))
         .when(layoutGeom.density === "standard", (el) => el.max_h(162))
         .h_full()
         .gap(4)

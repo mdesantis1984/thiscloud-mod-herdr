@@ -815,9 +815,11 @@ export function buildStackUpgradeScript({ scope = "all", extraHomes = [] } = {})
   const includeEngram = mode === "all" || mode === "engram";
   const includeShell = mode === "all" || mode === "gentle-shell";
   const safeHomes = Array.isArray(extraHomes)
-    ? extraHomes.filter(
-        (h) => typeof h === "string" && (h.trim().startsWith("/") || /^[a-zA-Z]:[\\/]/.test(h.trim())),
-      )
+    ? extraHomes.filter((h) => {
+        if (typeof h !== "string") return false;
+        const t = h.trim();
+        return t.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(t) || /^\\\\[^\\]+\\[^\\]+/.test(t);
+      })
     : [];
 
   const lines = [

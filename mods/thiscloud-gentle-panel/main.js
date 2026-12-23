@@ -798,7 +798,7 @@ function safeExtForImage(filePath) {
 
 function shortFolder(cwd) {
   if (typeof cwd !== "string" || !cwd) return null;
-  const parts = cwd.replace(/\/+$/, "").split("/").filter(Boolean);
+  const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : cwd;
 }
 
@@ -2347,7 +2347,7 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   cleanupOldStagedAttachments(cx) {
-    const dir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+    const dir = `${appHome().replace(/[\\/]+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
     const pruneCmd = buildNodePruneOldFilesCommand(dir, 360);
     cx.spawn(async () => {
       await exec(pruneCmd.command, pruneCmd.args, {
@@ -2361,7 +2361,7 @@ export default class ThiscloudGentlePanel extends View {
       ? paths.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim())
       : [];
     if (!list.length) return;
-    const destDir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+    const destDir = `${appHome().replace(/[\\/]+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
 
     cx.spawn(async (innerCx) => {
       const ready = [];
@@ -3532,7 +3532,7 @@ export default class ThiscloudGentlePanel extends View {
     sm.reviewLoading = true;
     cx.notify();
     cx.spawn(async (innerCx) => {
-      const baseHome = sm.agentDir.replace(/\/agent\/?$/, "");
+      const baseHome = sm.agentDir.replace(/[\\/]agent[\\/]?$/, "");
       const configDir = `${baseHome}/gentle-ai`;
       const launcherPath = `${home()}/.local/bin/gentle-shell`;
       let persona = "gentleman";
@@ -5281,13 +5281,13 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleComposerPasteImage(cx) {
-    const destDir = `${appHome().replace(/\/+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
+    const destDir = `${appHome().replace(/[\\/]+$/, "")}/${COMPOSER_ATTACHMENTS_REL_DIR}`;
     const uid = makeAttachmentUid();
     const clipCmd = buildClipboardImageCommand(destDir, uid, this.getPlatformEnv());
 
     cx.spawn(async (innerCx) => {
-      const res = await exec(clipCmd.command, clipCmd.args, { timeout: 5000 }).catch(() => null);
-      const line = typeof res?.stdout === "string" ? res.stdout.trim().split("\n")[0] : "";
+      const res = await exec(clipCmd.command, clipCmd.args, { timeout: 8000 }).catch(() => null);
+      const line = typeof res?.stdout === "string" ? res.stdout.trim().split(/\r?\n/)[0] : "";
       if (!res || res.code !== 0 || !line) return;
       const [mimeType, stagedAbsPath, stagedFile] = line.split("|");
       if (!stagedAbsPath || !stagedFile) return;
@@ -6689,7 +6689,7 @@ export default class ThiscloudGentlePanel extends View {
 
         const isUntracked = stageState === "untracked" || fileMeta?.status === "untracked";
         if (isUntracked) {
-          const absPath = `${cwd.replace(/\/+$/, "")}/${relPath.replace(/^\/+/, "")}`;
+          const absPath = `${cwd.replace(/[\\/]+$/, "")}/${relPath.replace(/^[\\/]+/, "")}`;
           const sizeCmd = buildNodeFileSizeCommand(absPath);
           const sizeRes = await exec(sizeCmd.command, sizeCmd.args, { timeout: 2000 }).catch(() => null);
           const byteSize = sizeRes?.code === 0 ? Number.parseInt((sizeRes.stdout ?? "").trim(), 10) : NaN;
@@ -6824,7 +6824,7 @@ export default class ThiscloudGentlePanel extends View {
   // ---- Floating File Viewer & Editor methods ----
 
   async stageFileViewerImagePreview(absPath) {
-    const destDir = `${appHome().replace(/\/+$/, "")}/${FILE_VIEWER_PREVIEWS_REL_DIR}`;
+    const destDir = `${appHome().replace(/[\\/]+$/, "")}/${FILE_VIEWER_PREVIEWS_REL_DIR}`;
     const res = await exec(
       "node",
       ["-e", STAGE_IMAGE_PREVIEW_SCRIPT, absPath, destDir, FILE_VIEWER_PREVIEWS_REL_DIR, String(MAX_VIEWER_IMAGE_BYTES)],
@@ -10517,7 +10517,13 @@ export default class ThiscloudGentlePanel extends View {
         ? normalizeComposerLayoutPrefs(sharedCompLayout)
         : normalizeComposerLayoutPrefs(this.composerLayout);
       const voiceActiveNow = Boolean(this.voice?.state && this.voice.state !== "idle" && this.voice.state !== "error");
-      this.syncComposerLayoutRows(effectiveComposerLayout, voiceActiveNow);
+      const desiredLayoutGeom = resolveComposerShellLayout(effectiveComposerLayout, { voiceActive: voiceActiveNow });
+      if (!checking() && this.composerInput && this.composerAppliedRows !== desiredLayoutGeom.effectiveRows) {
+        this.composerAppliedRows = desiredLayoutGeom.effectiveRows;
+        cx?.timer?.after?.(0, () => {
+          this.composerInput?.set_rows?.(desiredLayoutGeom.effectiveRows);
+        });
+      }
       return renderComposerBar(model, t, {
         fonts: liveFonts,
         mascot,

@@ -8,8 +8,9 @@ import { execFileSync } from "node:child_process";
 import { resolveRoots } from "../../../mods/thiscloud-gentle-panel/core/feed.js";
 import { matchSessionSnapshot, normalizePath } from "../../../mods/thiscloud-gentle-panel/core/matcher.js";
 import { resolveHerdrPanelStatePaths } from "../../../mods/thiscloud-tabs/domain/panel-state.js";
-import { expandHomePath } from "../../../mods/thiscloud-tabs/domain/new-menu-model.js";
+import { buildAgentHomesCatalog, buildWrapperProbeCommand, expandHomePath } from "../../../mods/thiscloud-tabs/domain/new-menu-model.js";
 import { SETTINGS_CATEGORIES } from "../../../mods/thiscloud-gentle-panel/features/settings/settings-modal-model.js";
+import { buildPlannedSteps, buildUpdaterEnv } from "../../../runtime/herdr-stack-updater.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
 
@@ -190,4 +191,60 @@ test("TMH-71 S4: composer-layout-model supports mascot left/right/hidden, alignm
 
   const appearance = SETTINGS_CATEGORIES.find((g) => g.id === "appearance");
   assert.ok(appearance?.items?.some((it) => it.id === "appearance.composer"), "Settings -> Apariencia must expose appearance.composer");
+});
+
+test("TMH-71 verifier regressions: PowerShell trash syntax, POSIX backslash paths, C:\\ root, Windows + menu, and updater Path/homes", async () => {
+  const plat = await import("../../../mods/thiscloud-gentle-panel/core/platform-exec.js");
+
+  // 1. PowerShell trash must NOT emit `; else {` syntax error
+  const psTrash = plat.buildMoveToTrashCommand("C:\\Users\\juan\\foo.txt", { isWindows: true });
+  assert.equal(psTrash.command, "powershell.exe");
+  const psCode = psTrash.args.join(" ");
+  assert.doesNotMatch(psCode, /;\s*else\b/, "PowerShell if/else must not have semicolon before else");
+  assert.match(psCode, /\}\s+else\s+\{/);
+
+  // 2. POSIX paths containing literal backslash must NOT be misclassified as Windows paths
+  assert.equal(plat.isWindowsPath("/home/user/foo\\bar"), false);
+  assert.equal(plat.isWindowsPath("C:\\Users\\juan"), true);
+  assert.equal(plat.isWindowsPath("\\\\server\\share\\dir"), true);
+
+  // 3. Drive root `C:\` in panel-state.js must not collapse to `C:` and drop
+  const rootPaths = resolveHerdrPanelStatePaths(
+    "C:\\",
+    JSON.stringify({ exclusive: true, roots: ["C:\\"] }),
+    null,
+    "C:\\Users\\juan\\.config\\herdr-app",
+  );
+  assert.ok(rootPaths.some((p) => p.startsWith("C:/")), `expected C:/ root preserved, got: ${JSON.stringify(rootPaths)}`);
+
+  // 4. Windows `+` menu probe must use `node`, never `sh`, and never emit Unix `env`
+  const winProbe = buildWrapperProbeCommand(["gs-personal"], { isWindows: true });
+  assert.equal(winProbe.command, "node");
+  const winHomes = buildAgentHomesCatalog({
+    homeDir: "C:\\Users\\juan",
+    existingDirs: ["C:/Users/juan/.gentle-shell/agent"],
+    gentleShellInstalled: true,
+    piInstalled: false,
+    shellBin: "powershell.exe",
+  });
+  assert.ok(winHomes.length >= 1);
+  assert.notEqual(winHomes[0].run[0], "env", "Windows agent launch must not use Unix env");
+
+  // 5. buildPlannedSteps accepts Windows extraHomes and friendly labels
+  const winSteps = buildPlannedSteps({
+    scope: "extensions",
+    extraHomes: ["C:\\Users\\juan\\.gentle-shell-work\\agent"],
+    vanillaPiHome: "C:\\Users\\juan\\.pi\\agent",
+  });
+  assert.ok(winSteps.some((s) => s.id === "home-extra-0" && s.homeLabel === "work"));
+  assert.ok(winSteps.some((s) => s.id === "home-pi-extensions"));
+
+  // 6. buildUpdaterEnv preserves Windows `Path` key instead of clobbering it with `PATH`
+  const fakeFs = {
+    existsSync: (d) => d.includes("pnpm") || d.includes(".local"),
+    statSync: () => ({ isDirectory: () => true }),
+  };
+  const winEnv = buildUpdaterEnv({ Path: "C:\\Windows\\System32" }, "C:\\Users\\juan", fakeFs);
+  assert.ok(winEnv.Path.includes("C:\\Windows\\System32"), "existing Windows Path entries must be preserved");
+  assert.equal(winEnv.PATH, undefined, "must update existing Path key instead of creating duplicate PATH");
 });

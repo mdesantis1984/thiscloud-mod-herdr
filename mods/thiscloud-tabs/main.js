@@ -409,7 +409,8 @@ export default class ThiscloudTabs extends View {
     );
 
     const wrapperCandidates = [...new Set(candidates.flatMap((c) => buildWrapperCandidates(c)))];
-    const probe = buildWrapperProbeCommand(wrapperCandidates);
+    const isWindowsHost = /^[a-zA-Z]:[\\/]/.test(String(cleanHome ?? "")) || window()?.platform === "windows";
+    const probe = buildWrapperProbeCommand(wrapperCandidates, { isWindows: isWindowsHost });
     let probeRes = null;
     try {
       probeRes = await exec(probe.command, probe.args, { timeout: 3000 });
