@@ -60,6 +60,24 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.11.3",
+    date: "2026-12-23",
+    dateLabel: "23 dic 2026",
+    title: "Actualizador adaptativo multiusuario, trazabilidad completa y verificación macOS ARM64",
+    modules: [
+      {
+        section: "updates",
+        label: "Actualizador Adaptativo y Diagnóstico",
+        items: [
+          { kind: "added", text: "Auto-actualización multiusuario sin repositorio Git local: cadena adaptativa `repo local` → binario oficial de GitHub Releases verificado con `SHA256SUMS.txt` (`timingSafeEqual`) → fallback a `tarball_url`, preservando multi-home de extensiones Pi." },
+          { kind: "added", text: "Trazabilidad completa y saneada en cada `stack-update-*.log` (`DIAGNOSTIC HEADER`, trazas `[CMD]` en todos los scopes, `[HINT]`, `RUN SUMMARY` con sesiones y redacción de secretos en disco) + botón **Copiar log** en Configuración con soporte de rutas Windows." },
+          { kind: "fixed", text: "Reintentos/backoff ante locks transitorios de Windows NTFS en el instalador nativo Go y validación estática ESM (`node --check`) de respaldo cuando `herdr-app check` corre en entornos headless." },
+          { kind: "added", text: "Matriz reusable `tools/verify-updater-matrix.mjs` y workflow pre-release en `macos-15` (Apple Silicon ARM64) validando el binario nativo antes de cada release." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.11.2",
     date: "2026-12-23",
     dateLabel: "23 dic 2026",
@@ -628,7 +646,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.2") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.3") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
