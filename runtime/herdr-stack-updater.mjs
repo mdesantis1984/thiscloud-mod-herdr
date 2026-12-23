@@ -1218,6 +1218,7 @@ function expandHomePrefix(rawPath, homeDir) {
 export function resolveThiscloudModReleaseAssetName(platform = process.platform, arch = process.arch) {
   if (platform === "win32" && arch === "x64") return "thiscloud-mod-herdr-installer-windows-amd64.exe";
   if (platform === "linux" && arch === "x64") return "thiscloud-mod-herdr-installer-linux-amd64";
+  if (platform === "linux" && arch === "arm64") return "thiscloud-mod-herdr-installer-linux-arm64";
   if (platform === "darwin" && arch === "arm64") return "thiscloud-mod-herdr-installer-darwin-arm64";
   if (platform === "darwin" && arch === "x64") return "thiscloud-mod-herdr-installer-darwin-amd64";
   return null;

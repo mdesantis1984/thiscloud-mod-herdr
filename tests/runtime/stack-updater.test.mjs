@@ -1616,9 +1616,10 @@ test("TMH-75 S1/S2: adaptive strategy resolver, SHA-256 verification, URL trust 
 
   assert.equal(mod.resolveThiscloudModReleaseAssetName("win32", "x64"), "thiscloud-mod-herdr-installer-windows-amd64.exe");
   assert.equal(mod.resolveThiscloudModReleaseAssetName("linux", "x64"), "thiscloud-mod-herdr-installer-linux-amd64");
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("linux", "arm64"), "thiscloud-mod-herdr-installer-linux-arm64");
   assert.equal(mod.resolveThiscloudModReleaseAssetName("darwin", "arm64"), "thiscloud-mod-herdr-installer-darwin-arm64");
   assert.equal(mod.resolveThiscloudModReleaseAssetName("darwin", "x64"), "thiscloud-mod-herdr-installer-darwin-amd64");
-  assert.equal(mod.resolveThiscloudModReleaseAssetName("linux", "arm64"), null);
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("win32", "arm64"), null);
 
   const sums = mod.parseSha256SumsText(
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  thiscloud-mod-herdr-installer-windows-amd64.exe\n"
@@ -1666,7 +1667,7 @@ test("TMH-75 S1/S2: adaptive strategy resolver, SHA-256 verification, URL trust 
   const stratArm = mod.resolveThiscloudModUpdateStrategy({
     repoRoot: null,
     manifest: { installedBy: "thiscloud-mod-herdr-installer" },
-    platform: "linux",
+    platform: "win32",
     arch: "arm64",
     fsImpl: { existsSync: () => false },
   });
@@ -2031,7 +2032,7 @@ test("TMH-75 S1: architecture without prebuilt binary falls back to github-relea
         modReleaseApiUrl: "http://127.0.0.1:19996/releases/latest",
       },
       {
-        platform: "linux",
+        platform: "win32",
         arch: "arm64",
         sleep: async () => {},
         fetchFn,
