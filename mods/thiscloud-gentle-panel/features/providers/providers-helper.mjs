@@ -60,8 +60,12 @@ function getEnvCICaseInsensitive(env, key) {
 }
 
 function quoteWinCmdArg(arg) {
-  const str = String(arg ?? "");
-  return `"${str.replace(/"/g, '""').replace(/%/g, "%%")}"`;
+  const clean = String(arg ?? "").replace(/[\r\n\0]/g, "");
+  const escaped = clean
+    .replace(/"/g, '""')
+    .replace(/(\\+)$/, "$1$1")
+    .replace(/%/g, '"^%"');
+  return `"${escaped}"`;
 }
 
 function prepareWinShimInvocation(bin, args, env = process.env, platform = process.platform) {

@@ -550,14 +550,19 @@ export function resolveLocalHostTabAction({
     : list.find(isLocalSpace) ?? null;
 
   if (targetLocalSpace) {
+    const args = {
+      space: targetLocalSpace.id,
+      name,
+      argv,
+      focus: true,
+    };
+    const localFolder = targetLocalSpace.folder || fallbackFolder;
+    if (localFolder && (!activeSpace || activeSpace.id !== targetLocalSpace.id || activeSpace.machine)) {
+      args.folder = localFolder;
+    }
     return {
       command: "tab.new",
-      args: {
-        space: targetLocalSpace.id,
-        name,
-        argv,
-        focus: true,
-      },
+      args,
       openedInLocalSpace: true,
       createdSpace: false,
     };
@@ -566,6 +571,7 @@ export function resolveLocalHostTabAction({
     command: "space.new",
     args: {
       name: name || "Local",
+      machine: "",
       folder: fallbackFolder || ".",
       argv,
     },

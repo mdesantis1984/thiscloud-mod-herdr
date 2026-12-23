@@ -155,18 +155,63 @@ export function readInstalledModInfo(targetDir, repoRoot = REPO_ROOT) {
   };
 }
 
-export function resolveActiveGentleAiBinary(homeDir = os.homedir(), platform = process.platform) {
+function compareVersionNamesDesc(a, b) {
+  const pa = String(a).replace(/^v/i, "").split(/[^0-9]+/).filter(Boolean).map(Number);
+  const pb = String(b).replace(/^v/i, "").split(/[^0-9]+/).filter(Boolean).map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pb[i] || 0) - (pa[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return String(b).localeCompare(String(a));
+}
+
+export function resolveActiveGentleAiBinary(
+  homeDir = os.homedir(),
+  platform = process.platform,
+  env = process.env,
+) {
   const isWin = platform === "win32";
+  const binNames = isWin ? ["gentle-ai.exe", "gentle-ai"] : ["gentle-ai"];
   try {
     const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
     if (fs.existsSync(channelPath)) {
       const ch = JSON.parse(fs.readFileSync(channelPath, "utf8"));
       const commit = typeof ch?.gentleAiCommit === "string" ? ch.gentleAiCommit.trim().toLowerCase() : "";
       if (/^[0-9a-f]{40}$/.test(commit)) {
-        const names = isWin ? ["gentle-ai.exe", "gentle-ai"] : ["gentle-ai"];
-        for (const name of names) {
+        for (const name of binNames) {
           const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, name);
           if (fs.existsSync(candidate)) return candidate;
+        }
+      }
+    }
+  } catch {
+    // Fall through to bundled Gentle Shell scan and PATH.
+  }
+
+  // Scan bundled Gentle Shell installations (especially Windows `%LOCALAPPDATA%\gentle-shell\versions\...`)
+  try {
+    const localAppData = Object.entries(env || {}).find(([k]) => k.toLowerCase() === "localappdata")?.[1]
+      || path.join(homeDir, "AppData", "Local");
+    const bundleRoots = [
+      path.join(localAppData, "gentle-shell", "versions"),
+      path.join(homeDir, ".gentle-shell-bundle", "versions"),
+    ];
+    for (const versionsRoot of bundleRoots) {
+      if (!fs.existsSync(versionsRoot)) continue;
+      const versionDirs = fs
+        .readdirSync(versionsRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort(compareVersionNamesDesc);
+      for (const ver of versionDirs) {
+        const aiRoot = path.join(versionsRoot, ver, "node_modules", "gentle-pi", ".gentle-ai");
+        if (!fs.existsSync(aiRoot)) continue;
+        for (const archDir of fs.readdirSync(aiRoot, { withFileTypes: true }).filter((d) => d.isDirectory())) {
+          for (const name of binNames) {
+            const candidate = path.join(aiRoot, archDir.name, name);
+            if (fs.existsSync(candidate)) return candidate;
+          }
         }
       }
     }

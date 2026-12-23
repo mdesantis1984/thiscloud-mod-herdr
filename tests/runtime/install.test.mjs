@@ -426,7 +426,7 @@ test("TMH-77 S1/S2/S3: cross-platform Windows .cmd/.exe runner, setup-voice pack
   const fromRemoteWithLocal = hostTransport.resolveLocalHostTabAction({
     spaces: [
       { id: "sp-remote", machine: "debian-server", name: "LaObra" },
-      { id: "sp-local", machine: null, name: "Local" },
+      { id: "sp-local", machine: null, name: "Local", folder: "C:\\Users\\pabeliz\\Proyectos" },
     ],
     activeSpaceId: "sp-remote",
     name: "Instalar Thiscloud + Gentle",
@@ -435,6 +435,7 @@ test("TMH-77 S1/S2/S3: cross-platform Windows .cmd/.exe runner, setup-voice pack
   });
   assert.equal(fromRemoteWithLocal.command, "tab.new");
   assert.equal(fromRemoteWithLocal.args.space, "sp-local");
+  assert.equal(fromRemoteWithLocal.args.folder, "C:\\Users\\pabeliz\\Proyectos");
   assert.equal(fromRemoteWithLocal.args.focus, true);
 
   const fromRemoteNoLocal = hostTransport.resolveLocalHostTabAction({
@@ -445,7 +446,48 @@ test("TMH-77 S1/S2/S3: cross-platform Windows .cmd/.exe runner, setup-voice pack
     fallbackFolder: "C:\\Users\\pabeliz",
   });
   assert.equal(fromRemoteNoLocal.command, "space.new");
+  assert.equal(fromRemoteNoLocal.args.machine, "");
   assert.equal(fromRemoteNoLocal.args.folder, "C:\\Users\\pabeliz");
+
+  // 7. Verifier regressions: bundled Windows gentle-ai.exe discovery & cmd.exe quoting hardening
+  const bundledTmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-mod-herdr-bundled-"));
+  try {
+    const bundledExe = path.join(
+      bundledTmp,
+      "AppData",
+      "Local",
+      "gentle-shell",
+      "versions",
+      "5.4.0",
+      "node_modules",
+      "gentle-pi",
+      ".gentle-ai",
+      "win32-x64",
+      "gentle-ai.exe",
+    );
+    fs.mkdirSync(path.dirname(bundledExe), { recursive: true });
+    fs.writeFileSync(bundledExe, "MZ", "utf8");
+    const detectedBundled = bootstrap.resolveActiveGentleAiBinary(bundledTmp, "win32", {
+      LOCALAPPDATA: path.join(bundledTmp, "AppData", "Local"),
+    });
+    assert.equal(detectedBundled, bundledExe);
+  } finally {
+    fs.rmSync(bundledTmp, { recursive: true, force: true });
+  }
+
+  // Trailing backslash and control-char hardening in Windows cmd.exe quoting
+  const winHardened = updater.prepareCrossPlatformSpawn("npm", ["C:\\", "bad\r\ninject", "100%PATH%"], {
+    platform: "win32",
+    env: { Path: "C:\\Tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    fsImpl: {
+      existsSync: (p) => p === "C:\\Tools\\npm.cmd",
+      statSync: (p) => ({ isFile: () => p === "C:\\Tools\\npm.cmd" }),
+    },
+  });
+  assert.equal(winHardened.args[3].includes("\r"), false, "CR must be stripped from cmd.exe command line");
+  assert.equal(winHardened.args[3].includes("\n"), false, "LF must be stripped from cmd.exe command line");
+  assert.ok(winHardened.args[3].includes('"C:\\\\"'), `trailing backslash must be doubled, got: ${winHardened.args[3]}`);
+  assert.equal(winHardened.args[3].includes("%PATH%"), false, "%VAR% must be neutralized for cmd.exe /c");
 
   const mainSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
   assert.match(mainSrc, /resolveLocalHostTabAction/);

@@ -719,8 +719,13 @@ function resolveWindowsExecutable(binName, env) {
 }
 
 function quoteWindowsCmdToken(arg) {
-  const str = String(arg ?? "");
-  const escaped = str.replace(/"/g, '""').replace(/%/g, "%%");
+  const clean = String(arg ?? "").replace(/[\r\n\0]/g, "");
+  // Double any trailing backslashes so MSVC/Node CommandLineToArgvW does not interpret `\"` as an escaped quote,
+  // escape embedded quotes as `""`, and split `%` outside quotes as `"^%"` so cmd.exe /c cannot expand `%VAR%`.
+  const escaped = clean
+    .replace(/"/g, '""')
+    .replace(/(\\+)$/, "$1$1")
+    .replace(/%/g, '"^%"');
   return `"${escaped}"`;
 }
 
