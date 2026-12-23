@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { execFileSync } from "node:child_process";
+
+import { resolveRoots } from "../../../mods/thiscloud-gentle-panel/core/feed.js";
+import { matchSessionSnapshot, normalizePath } from "../../../mods/thiscloud-gentle-panel/core/matcher.js";
+import { resolveHerdrPanelStatePaths } from "../../../mods/thiscloud-tabs/domain/panel-state.js";
+import { expandHomePath } from "../../../mods/thiscloud-tabs/domain/new-menu-model.js";
+import { SETTINGS_CATEGORIES } from "../../../mods/thiscloud-gentle-panel/features/settings/settings-modal-model.js";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
+
+test("TMH-71 S1: core/platform-exec.js provides shell-free cross-platform Node helpers and OS commands", async () => {
+  const mod = await import("../../../mods/thiscloud-gentle-panel/core/platform-exec.js");
+
+  assert.equal(mod.isWindowsHost({ homeDir: "C:\\Users\\juan", appHomeDir: "C:\\Users\\juan\\.config\\herdr-app" }), true);
+  assert.equal(mod.isWindowsHost({ homeDir: "/home/juan", appHomeDir: "/home/juan/.config/herdr-app" }), false);
+  assert.equal(mod.isWindowsHost({ platform: "windows", homeDir: "" }), true);
+
+  assert.equal(mod.isAbsoluteCrossPlatformPath("/home/juan"), true);
+  assert.equal(mod.isAbsoluteCrossPlatformPath("C:\\Users\\juan"), true);
+  assert.equal(mod.isAbsoluteCrossPlatformPath("C:/Users/juan"), true);
+  assert.equal(mod.isAbsoluteCrossPlatformPath("relative/path"), false);
+
+  // Detached node launcher never uses `sh`
+  const detached = mod.buildDetachedNodeCommand("/tmp/script.mjs", ["--scope", "all"]);
+  assert.equal(detached.command, "node");
+  assert.ok(detached.args.includes("--"));
+  assert.ok(detached.args.includes("/tmp/script.mjs"));
+
+  // OS external open command
+  assert.equal(mod.buildOpenExternalCommand("C:\\Work\\file.txt", { isWindows: true }).command, "explorer.exe");
+  assert.equal(mod.buildOpenExternalCommand("/Users/a/file.txt", { isMac: true }).command, "open");
+  assert.equal(mod.buildOpenExternalCommand("/home/a/file.txt", {}).command, "xdg-open");
+
+  // Clipboard image extraction command per OS
+  const winClip = mod.buildClipboardImageCommand("C:\\tmp\\att", "att-1", { isWindows: true });
+  assert.equal(winClip.command, "powershell.exe");
+  assert.ok(winClip.args.join(" ").includes("Clipboard"));
+
+  const linuxClip = mod.buildClipboardImageCommand("/tmp/att", "att-1", { isWindows: false, isMac: false });
+  assert.equal(linuxClip.command, "sh");
+
+  // Pure Node FS helpers work end-to-end without Unix shell utilities
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tmh71-plat-"));
+  try {
+    const nested = path.join(tmpDir, "a", "b");
+    const mk = mod.buildNodeMkdirCommand(nested);
+    assert.equal(mk.command, "node");
+    execFileSync(mk.command, mk.args, { encoding: "utf8" });
+    assert.equal(fs.existsSync(nested), true);
+
+    const sampleFile = path.join(nested, "hello.txt");
+    fs.writeFileSync(sampleFile, "0123456789abcdef", "utf8");
+
+    const lsCmd = mod.buildNodeListDirCommand(nested);
+    const lsOut = execFileSync(lsCmd.command, lsCmd.args, { encoding: "utf8" });
+    assert.ok(lsOut.includes("f\0hello.txt\0"));
+
+    const tailCmd = mod.buildNodeTailBytesCommand(sampleFile, 6);
+    const tailOut = execFileSync(tailCmd.command, tailCmd.args, { encoding: "utf8" });
+    assert.equal(tailOut, "abcdef");
+
+    const sizeCmd = mod.buildNodeFileSizeCommand(sampleFile);
+    const sizeOut = execFileSync(sizeCmd.command, sizeCmd.args, { encoding: "utf8" });
+    assert.equal(sizeOut, "16");
+
+    const aliveCmd = mod.buildNodeAlivePidsCommand([process.pid, 99999999]);
+    const aliveOut = execFileSync(aliveCmd.command, aliveCmd.args, { encoding: "utf8" });
+    assert.ok(aliveOut.split(/\s+/).includes(String(process.pid)));
+    assert.ok(!aliveOut.split(/\s+/).includes("99999999"));
+
+    const stagedImg = path.join(tmpDir, "staged", "copy.txt");
+    const stageCmd = mod.buildNodeStageImageCommand(sampleFile, path.join(tmpDir, "staged"), stagedImg);
+    execFileSync(stageCmd.command, stageCmd.args, { encoding: "utf8" });
+    assert.equal(fs.readFileSync(stagedImg, "utf8"), "0123456789abcdef");
+
+    const rmCmd = mod.buildNodeRemoveCommand(path.join(tmpDir, "a"));
+    execFileSync(rmCmd.command, rmCmd.args, { encoding: "utf8" });
+    assert.equal(fs.existsSync(path.join(tmpDir, "a")), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-71 S2: Windows drive paths work across feed, matcher, panel-state, and new-menu", () => {
+  const roots = resolveRoots(
+    "C:\\Users\\juan",
+    JSON.stringify({ roots: ["C:\\Users\\juan\\.gentle-shell-work\\agent"] }),
+    JSON.stringify({ home: "C:\\Users\\juan\\.gentle-shell\\agent" }),
+  );
+  assert.ok(roots.some((r) => r.includes(".gentle-shell/agent") || r.includes(".gentle-shell\\agent")));
+  assert.ok(roots.some((r) => r.includes(".gentle-shell-work")));
+
+  assert.equal(normalizePath("C:\\Users\\juan\\Repo\\"), normalizePath("c:/Users/juan/Repo"));
+  const matched = matchSessionSnapshot(
+    { cwd: "C:\\Users\\juan\\Repo" },
+    [{ identity: { sessionId: "win-1", cwd: "c:/Users/juan/Repo/" }, updatedAt: "2026-12-22T00:00:00Z" }],
+  );
+  assert.equal(matched.snapshot?.identity?.sessionId, "win-1");
+
+  const statePaths = resolveHerdrPanelStatePaths(
+    "C:\\Users\\juan",
+    null,
+    JSON.stringify({ home: "C:\\Users\\juan\\.gentle-shell\\agent" }),
+    "C:\\Users\\juan\\.config\\herdr-app",
+  );
+  assert.ok(statePaths.length >= 2, `expected Windows panel-state paths, got: ${JSON.stringify(statePaths)}`);
+  assert.ok(statePaths.some((p) => p.includes(".gentle-shell/agent/desktop/herdr-panel-state.json")));
+
+  const expanded = expandHomePath("C:\\Users\\juan\\.gentle-shell\\agent", "C:\\Users\\juan");
+  assert.equal(expanded, "C:/Users/juan/.gentle-shell/agent");
+});
+
+test("TMH-71 S3: Composer paste helper splices text cleanly and main.js wires cross-platform paste without raw sh", async () => {
+  const { applyComposerPasteText } = await import(
+    "../../../mods/thiscloud-gentle-panel/features/composer/composer-layout-model.js"
+  );
+  const inserted = applyComposerPasteText("hola mundo", { start: 5, end: 10 }, "Windows");
+  assert.deepEqual(inserted, { nextText: "hola Windows", nextCursor: 12 });
+
+  const normalizedCrLf = applyComposerPasteText("a", { start: 1, end: 1 }, "\r\nb\r\nc");
+  assert.deepEqual(normalizedCrLf, { nextText: "a\nb\nc", nextCursor: 5 });
+
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.match(mainSrc, /thiscloud_composer_paste/);
+  assert.match(mainSrc, /read_from_clipboard/);
+  assert.doesNotMatch(
+    mainSrc,
+    /exec\(\s*["'](sh|bash|mkdir|rm|mv|cp|find|tail|stat|gio|xdg-open|ps)["']/,
+    "main.js must not invoke Unix-only binaries directly",
+  );
+
+  const filesOpsSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/features/files/files-ops.js"),
+    "utf8",
+  );
+  assert.doesNotMatch(filesOpsSrc, /exec\(\s*["']sh["']/, "files-ops must be cross-platform without sh");
+});
+
+test("TMH-71 S4: composer-layout-model supports mascot left/right/hidden, alignment full/center/left/right, compact density, and storage round-trip", async () => {
+  const {
+    DEFAULT_COMPOSER_LAYOUT_PREFS,
+    loadComposerLayoutPrefs,
+    normalizeComposerLayoutPrefs,
+    resolveComposerShellLayout,
+    saveComposerLayoutPrefs,
+  } = await import("../../../mods/thiscloud-gentle-panel/features/composer/composer-layout-model.js");
+
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  saveComposerLayoutPrefs({ mascotPosition: "hidden", alignment: "full", density: "compact" }, fakeStorage);
+  assert.deepEqual(loadComposerLayoutPrefs(fakeStorage), {
+    mascotPosition: "hidden",
+    alignment: "full",
+    density: "compact",
+  });
+
+  assert.equal(DEFAULT_COMPOSER_LAYOUT_PREFS.mascotPosition, "left");
+  assert.equal(DEFAULT_COMPOSER_LAYOUT_PREFS.alignment, "center");
+
+  const fullHiddenCompact = normalizeComposerLayoutPrefs({
+    mascotPosition: "hidden",
+    alignment: "full",
+    density: "compact",
+  });
+  const geom = resolveComposerShellLayout(fullHiddenCompact, { voiceActive: false });
+  assert.equal(geom.showMascot, false);
+  assert.equal(geom.maxWidth, null);
+  assert.equal(geom.justify, "center");
+  assert.equal(geom.baseRows, 2);
+  assert.equal(geom.effectiveRows, 2);
+
+  const rightMascotLeftAligned = resolveComposerShellLayout(
+    normalizeComposerLayoutPrefs({ mascotPosition: "right", alignment: "left", density: "tall" }),
+    { voiceActive: true },
+  );
+  assert.equal(rightMascotLeftAligned.showMascot, true);
+  assert.equal(rightMascotLeftAligned.mascotSide, "right");
+  assert.equal(rightMascotLeftAligned.justify, "start");
+  assert.equal(rightMascotLeftAligned.maxWidth, 900);
+  assert.equal(rightMascotLeftAligned.baseRows, 4);
+  assert.equal(rightMascotLeftAligned.effectiveRows, 3);
+
+  const appearance = SETTINGS_CATEGORIES.find((g) => g.id === "appearance");
+  assert.ok(appearance?.items?.some((it) => it.id === "appearance.composer"), "Settings -> Apariencia must expose appearance.composer");
+});

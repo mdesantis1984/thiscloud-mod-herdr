@@ -2161,7 +2161,7 @@ test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionProm
   assert.match(mainSrc, /thiscloud_composer_down/);
   assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
   assert.match(mainSrc, /writeTextFile\(historyPath,\s*payload,\s*existingRaw\)/);
-  assert.match(mainSrc, /exec\("tail",\s*\["-c"/);
+  assert.match(mainSrc, /buildNodeTailBytesCommand\(sessionFile,\s*786432\)/);
   assert.match(viewSrc, /\.key_context\(composerKeyContext\)/);
   assert.match(viewSrc, /"ThiscloudComposerAcOpen"/);
   assert.match(viewSrc, /"ThiscloudComposerEscActive"/);
@@ -2194,7 +2194,7 @@ test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multili
     new URL("../../../mods/thiscloud-gentle-panel/main.js", import.meta.url),
     "utf8",
   );
-  assert.match(mainSrc, /TextareaState\.new\(\{\s*placeholder:\s*"[^"]+",\s*rows:\s*4\s*\}\)/);
+  assert.match(mainSrc, /TextareaState\.new\(\{\s*placeholder:\s*"[^"]+",\s*rows:\s*(?:4|initialLayoutGeom\.effectiveRows)\s*\}\)/);
   assert.doesNotMatch(mainSrc, /composerInput\.set_auto_grow\(/);
   assert.match(mainSrc, /composerInput\.set_soft_wrap\(true\)/);
 
@@ -2781,8 +2781,9 @@ test("Voice dictation streaming auto-scrolls Textarea to EOF after GPUI soft-wra
   assert.match(mainSrc, /this\.moveComposerCursorToEnd\(cx,\s*nextValue\)/);
   assert.match(mainSrc, /this\.applyComposerVoiceStreamText\(v\.baseText,\s*spoken,\s*innerCx\)/);
   assert.match(mainSrc, /set_selected_range\?\.\(\{\s*start:\s*end\s*-\s*1,\s*end:\s*end\s*-\s*1\s*\}\)/);
-  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(3\)/);
-  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(4\)/);
+  assert.match(mainSrc, /this\.composerInput\.set_rows\?\.\(geom\.effectiveRows\)/);
+  assert.match(mainSrc, /this\.syncComposerLayoutRows\([^\n]*,\s*true\)/);
+  assert.match(mainSrc, /this\.syncComposerLayoutRows\([^\n]*,\s*false\)/);
 });
 
 test("TMH-28 (1/2): stack-updates-model parses live versions/channel, detects newer main commits, and builds safe main upgrade script", () => {

@@ -9,6 +9,7 @@ import { resolveProviderColor, splitQualifiedModel } from "../providers/model-pi
 import { DEFAULT_VOICE_WAVEFORM_STYLE } from "../voice/voice-waveform-model.js";
 import { renderVoiceWaveformStrip } from "../voice/voice-waveform-view.js";
 import { resolveUiFontScaler } from "../settings/typography-model.js";
+import { resolveComposerShellLayout } from "./composer-layout-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -930,7 +931,9 @@ export function renderComposerBar(
     onVerticalKey,
     onTabKey,
     onEscapeKey,
+    onPasteAction,
     onSyncCursorRange,
+    composerLayout = null,
   },
 ) {
   const sz = resolveUiFontScaler(fonts);
@@ -1003,6 +1006,7 @@ export function renderComposerBar(
         .on_action("thiscloud_composer_tab", (_e, cx) => onTabKey?.(cx))
         .on_action("thiscloud_composer_escape", (_e, cx) => onEscapeKey?.(cx))
         .on_action("thiscloud_composer_followup", (_e, cx) => onQueueFollowUp?.(cx))
+        .on_action("thiscloud_composer_paste", (_e, cx) => onPasteAction?.(cx))
         .on_mouse_down("left", stopMouseDown)
         .on_mouse_up("left", (_e, cx) => onSyncCursorRange?.(cx, { userNavigated: true }))
         .on_key_up((e, cx) => {
@@ -1680,21 +1684,26 @@ export function renderComposerBar(
     )
     .child(card);
 
+  const layoutGeom = resolveComposerShellLayout(composerLayout, { voiceActive });
   return h_flex()
     .id("thiscloud-gentle-composer-root")
     .when(Boolean(fonts?.uiFont), (el) => el.font_family(fonts.uiFont))
     .size_full()
-    .px(16)
+    .px(layoutGeom.alignment === "full" ? 10 : 16)
     .pt(3)
     .pb(6)
-    .justify_center()
-    .items_center()
+    .when(layoutGeom.justify === "start", (el) => el.justify_start())
+    .when(layoutGeom.justify === "end", (el) => el.justify_end())
+    .when(layoutGeom.justify === "center", (el) => el.justify_center())
+    .items_end()
     .bg(t.background)
     .child(
       v_flex()
         .id("thiscloud-composer-shell")
         .w_full()
-        .max_w(900)
+        .when(layoutGeom.maxWidth !== null, (el) => el.max_w(layoutGeom.maxWidth))
+        .when(layoutGeom.density === "compact", (el) => el.max_h(136))
+        .when(layoutGeom.density === "standard", (el) => el.max_h(162))
         .h_full()
         .gap(4)
         .child(topStatusStrip)
@@ -1703,10 +1712,15 @@ export function renderComposerBar(
             .w_full()
             .flex_1()
             .min_h(0)
-            .gap(10)
+            .gap(layoutGeom.showMascot ? 10 : 0)
             .items_stretch()
-            .child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz))
-            .child(composerColumn),
+            .when(layoutGeom.showMascot && layoutGeom.mascotSide === "left", (row) =>
+              row.child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz)),
+            )
+            .child(composerColumn)
+            .when(layoutGeom.showMascot && layoutGeom.mascotSide === "right", (row) =>
+              row.child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz)),
+            ),
         ),
     );
 }
