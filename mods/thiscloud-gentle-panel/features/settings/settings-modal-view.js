@@ -22,6 +22,12 @@ import {
 import { renderVoiceWaveformStrip } from "../voice/voice-waveform-view.js";
 import { buildReviewConfirmationPrompt } from "../composer/review-mode-model.js";
 import {
+  COMPOSER_ALIGNMENT_OPTIONS,
+  COMPOSER_DENSITY_OPTIONS,
+  MASCOT_POSITION_OPTIONS,
+  normalizeComposerLayoutPrefs,
+} from "../composer/composer-layout-model.js";
+import {
   DEFAULT_SETTINGS_PAGE,
   filterSettingsCategories,
   findSettingsPageMeta,
@@ -3616,6 +3622,201 @@ function renderChangelogPage(
     );
 }
 
+function renderComposerLayoutPage(state, t, fonts, { onUpdateComposerLayout } = {}) {
+  const sz = resolveUiFontScaler(fonts);
+  const prefs = normalizeComposerLayoutPrefs(state?.composerLayout);
+  const doneColor = t.done ?? t.ansi2 ?? "#4ade80";
+
+  const renderOptionCard = (opt, selectedId, field) => {
+    const active = opt.id === selectedId;
+    return v_flex()
+      .id(`settings-composer-${field}-${opt.id}`)
+      .flex_1()
+      .min_w(0)
+      .px(12)
+      .py(10)
+      .gap(4)
+      .rounded(10)
+      .border(active ? 2 : 1)
+      .border_color(active ? (t.accent ?? t.selected) : t.border)
+      .bg(active ? (t.selected ?? t.raised) : (t.background ?? t.chrome))
+      .cursor_pointer()
+      .hover((s) => s.border_color(t.accent ?? t.foreground))
+      .on_mouse_down("left", stopMouseDown)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        onUpdateComposerLayout?.({ ...prefs, [field]: opt.id }, cx);
+      })
+      .child(
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .gap(6)
+          .child(
+            div()
+              .text_size(sz(12))
+              .font_semibold()
+              .text_color(active ? (t.accent ?? t.foreground) : t.foreground)
+              .truncate()
+              .child(opt.label),
+          )
+          .when(active, (el) =>
+            el.child(div().size(7).rounded(4).bg(doneColor).flex_none()),
+          ),
+      )
+      .child(
+        div()
+          .text_size(sz(10.5))
+          .text_color(t.muted)
+          .child(opt.description),
+      );
+  };
+
+  const renderChoiceGroup = (groupId, title, subtitle, options, selectedId, field) => {
+    const rows =
+      options.length === 4
+        ? [options.slice(0, 2), options.slice(2, 4)]
+        : [options];
+    return renderGentleSurfaceCard(
+      {
+        id: `settings-composer-${groupId}`,
+        icon: "mods/thiscloud-gentle-panel/icons/sliders.svg",
+        title,
+        subtitle,
+        badge: {
+          label: options.find((o) => o.id === selectedId)?.label ?? selectedId,
+          tone: "accent",
+        },
+        children: [
+          v_flex()
+            .w_full()
+            .gap(8)
+            .children(
+              rows.map((rowOpts) =>
+                h_flex()
+                  .w_full()
+                  .gap(8)
+                  .children(rowOpts.map((opt) => renderOptionCard(opt, selectedId, field))),
+              ),
+            ),
+        ],
+      },
+      t,
+      fonts,
+    );
+  };
+
+  // Live visual schematic preview of alignment + mascot position + width
+  const showMascot = prefs.mascotPosition !== "hidden";
+  const mascotRight = prefs.mascotPosition === "right";
+  const alignStart = prefs.alignment === "left";
+  const alignEnd = prefs.alignment === "right";
+  const isFull = prefs.alignment === "full";
+  const previewHeight = prefs.density === "compact" ? 32 : prefs.density === "tall" ? 56 : 44;
+
+  const mascotChip = div()
+    .w(28)
+    .h(previewHeight)
+    .flex_none()
+    .rounded(8)
+    .border(1)
+    .border_color(t.accent ?? t.border)
+    .bg(t.selected ?? t.raised)
+    .flex()
+    .items_center()
+    .justify_center()
+    .text_size(sz(10))
+    .font_semibold()
+    .text_color(t.accent ?? t.foreground)
+    .child("AI");
+
+  const inputMock = div()
+    .flex_1()
+    .min_w(0)
+    .h(previewHeight)
+    .px(10)
+    .rounded(10)
+    .border(1)
+    .border_color(t.border)
+    .bg(t.chrome ?? t.background)
+    .flex()
+    .items_center()
+    .justify_between()
+    .child(div().text_size(sz(11)).text_color(t.muted).child("¿Qué cocinamos?"))
+    .child(div().size(16).rounded(8).bg(t.accent ?? t.selected));
+
+  const previewCard = renderGentleSurfaceCard(
+    {
+      id: "settings-composer-preview",
+      icon: "mods/thiscloud-gentle-panel/icons/sparkles.svg",
+      title: "Vista previa en vivo",
+      subtitle: "Los cambios se aplican al instante en todas tus sesiones abiertas",
+      children: [
+        h_flex()
+          .w_full()
+          .px(12)
+          .py(12)
+          .rounded(10)
+          .border(1)
+          .border_color(t.border)
+          .bg(t.background ?? t.chrome)
+          .when(alignStart, (el) => el.justify_start())
+          .when(alignEnd, (el) => el.justify_end())
+          .when(!alignStart && !alignEnd, (el) => el.justify_center())
+          .child(
+            h_flex()
+              .when(isFull, (el) => el.w_full())
+              .when(!isFull, (el) => el.w(340))
+              .gap(8)
+              .items_center()
+              .when(showMascot && !mascotRight, (el) => el.child(mascotChip))
+              .child(inputMock)
+              .when(showMascot && mascotRight, (el) => el.child(mascotChip)),
+          ),
+      ],
+    },
+    t,
+    fonts,
+  );
+
+  return v_flex()
+    .id("settings-composer-layout-page")
+    .w_full()
+    .gap(14)
+    .child(previewCard)
+    .child(
+      renderChoiceGroup(
+        "mascot",
+        "Robot / Mascota del composer",
+        "Elegí si mostrar el robot a la izquierda, a la derecha o quitarlo por completo",
+        MASCOT_POSITION_OPTIONS,
+        prefs.mascotPosition,
+        "mascotPosition",
+      ),
+    )
+    .child(
+      renderChoiceGroup(
+        "alignment",
+        "Ancho y alineación del cuadro de entrada",
+        "Estirá el composer a lo largo de toda la pantalla o alinealo al centro, izquierda o derecha",
+        COMPOSER_ALIGNMENT_OPTIONS,
+        prefs.alignment,
+        "alignment",
+      ),
+    )
+    .child(
+      renderChoiceGroup(
+        "density",
+        "Altura y densidad del input",
+        "Eliminá el espacio muerto vertical eligiendo un cuadro compacto de 2 filas",
+        COMPOSER_DENSITY_OPTIONS,
+        prefs.density,
+        "density",
+      ),
+    );
+}
+
 /**
  * Renders the full Gentle GPUI-style custom `Configuración` window (`frame: "none"`).
  */
@@ -3650,6 +3851,7 @@ export function renderSettingsModal(
     onSelectUiFont,
     onSelectMonoFont,
     onResetTypography,
+    onUpdateComposerLayout,
     onRequestReviewToggle,
     onConfirmReviewToggle,
     onCancelReviewConfirm,
@@ -3761,6 +3963,13 @@ export function renderSettingsModal(
         onSelectMonoFont,
         onResetTypography,
       },
+    );
+  } else if (meta.item.id === "appearance.composer") {
+    pageBody = renderComposerLayoutPage(
+      { composerLayout: state?.composerLayout },
+      t,
+      fonts,
+      { onUpdateComposerLayout },
     );
   } else if (meta.item.id === "agents.review") {
     pageBody = renderReviewModeSettingsPage(
@@ -3963,5 +4172,6 @@ export function renderSettingsModal(
       closeTooltip: "Cerrar Configuración (Esc)",
     },
     t,
+    fonts,
   );
 }

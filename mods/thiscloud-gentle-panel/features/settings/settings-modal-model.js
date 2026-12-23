@@ -46,6 +46,12 @@ export const SETTINGS_CATEGORIES = [
         subtitle: "Tamaño de interfaz, Mesa de lectura en vivo y fuentes nativas (IBM Plex Sans + Lilex)",
         keywords: ["tipografia", "fuente", "font", "zoom", "mesa de lectura", "ibm plex", "lilex", "ventana", "apariencia"],
       },
+      {
+        id: "appearance.composer",
+        label: "Composer y diseño",
+        subtitle: "Robot/mascota (izquierda, derecha u oculto), ancho completo o alineación y altura del input",
+        keywords: ["composer", "robot", "mascota", "avatar", "ocultar", "izquierda", "derecha", "centro", "ancho", "completo", "largo", "compacto", "espacio", "input", "diseno", "diseño", "personalizacion"],
+      },
     ],
   },
   {

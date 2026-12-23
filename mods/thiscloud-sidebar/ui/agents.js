@@ -504,7 +504,8 @@ export class AgentList {
   async readLocalProcessEnv(pid) {
     const num = Number(pid);
     if (!Number.isInteger(num) || num <= 0) return { agentDir: null, gentleConfigHome: null };
-    if (window()?.platform && window().platform !== "linux") {
+    const plat = window()?.platform;
+    if ((plat && plat !== "linux") || (typeof home === "function" && !String(home() ?? "").startsWith("/"))) {
       return { agentDir: null, gentleConfigHome: null };
     }
     try {

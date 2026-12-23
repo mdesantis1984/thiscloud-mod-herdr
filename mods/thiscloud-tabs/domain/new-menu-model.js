@@ -17,14 +17,14 @@ const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 
 function trimTrailingSlash(p) {
   if (typeof p !== "string") return "";
-  const trimmed = p.trim();
-  if (trimmed === "/") return "/";
+  const trimmed = p.trim().replace(/\\/g, "/");
+  if (trimmed === "/" || /^[a-zA-Z]:\/$/.test(trimmed)) return trimmed;
   return trimmed.replace(/\/+$/, "");
 }
 
 export function expandHomePath(raw, homeDir) {
   if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/\\/g, "/");
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || TRAVERSAL_RE.test(trimmed)) return null;
   const cleanHome = trimTrailingSlash(homeDir);
   if (trimmed === "~") return cleanHome || null;
@@ -32,7 +32,7 @@ export function expandHomePath(raw, homeDir) {
     if (!cleanHome) return null;
     return trimTrailingSlash(`${cleanHome}/${trimmed.slice(2)}`);
   }
-  if (trimmed.startsWith("/")) {
+  if (trimmed.startsWith("/") || /^[a-zA-Z]:\//.test(trimmed)) {
     return trimTrailingSlash(trimmed);
   }
   return null;
@@ -292,7 +292,7 @@ export function buildWrapperCandidates(entry) {
  * slug-validated wrapper names via positional arguments without failing when a
  * trailing candidate is absent.
  */
-export function buildWrapperProbeCommand(candidates = []) {
+export function buildWrapperProbeCommand(candidates = [], { isWindows = false } = {}) {
   const safeCandidates = [];
   const seen = new Set();
   for (const raw of Array.isArray(candidates) ? candidates : []) {
@@ -301,6 +301,14 @@ export function buildWrapperProbeCommand(candidates = []) {
     if (!name || !SAFE_SLUG_RE.test(name) || seen.has(name)) continue;
     seen.add(name);
     safeCandidates.push(name);
+  }
+  if (isWindows) {
+    const code =
+      "import('node:fs').then(async fs=>{const p=await import('node:path');const dirs=(process.env.PATH||process.env.Path||'').split(p.delimiter).filter(Boolean);const exts=(process.env.PATHEXT||'.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean);const has=(b)=>{for(const d of dirs){for(const ex of exts){try{if(fs.statSync(p.join(d,b+ex)).isFile())return true}catch{}}}return false};const out=[];if(has('gentle-shell'))out.push('BIN:gentle-shell');if(has('pi'))out.push('BIN:pi');out.push('SHELL:powershell.exe');for(const w of process.argv.slice(1)){if(has(w))out.push('WRAP:'+w+'=1')}process.stdout.write(out.join('\\n'));})";
+    return {
+      command: "node",
+      args: ["-e", code, "--", ...safeCandidates],
+    };
   }
   const inner =
     'command -v gentle-shell >/dev/null 2>&1 && echo "BIN:gentle-shell"; ' +
@@ -415,23 +423,26 @@ export function buildAgentHomesCatalog({
       name = c.isDefault ? "Pi" : `Pi · ${humanizeSlug(c.slug)}`;
     }
 
+    const isWinHome = /^[a-zA-Z]:[\\/]/.test(String(cleanHome ?? ""));
     let run;
     if (c.argv) {
       run = c.argv;
     } else if (c.command) {
-      run = [safeShell, "-ic", c.command];
+      run = isWinHome ? ["powershell.exe", "-NoProfile", "-Command", c.command] : [safeShell, "-ic", c.command];
     } else if (matchedWrapper) {
-      run = [safeShell, "-ic", matchedWrapper];
+      run = isWinHome ? [matchedWrapper] : [safeShell, "-ic", matchedWrapper];
     } else if (c.runtime === "gentle-shell") {
       const hasGentleAi = Boolean(c.gentleAiDir && gentleAiSet.has(c.gentleAiDir));
       const homeFlag = c.isDefault ? "--isolated" : `--home=${c.path}`;
-      if (hasGentleAi) {
+      if (isWinHome) {
+        run = ["gentle-shell", homeFlag];
+      } else if (hasGentleAi) {
         run = ["env", "-u", "PI_CODING_AGENT_DIR", `GENTLE_PI_CONFIG_HOME=${c.gentleAiDir}`, "gentle-shell", homeFlag];
       } else {
         run = ["env", "-u", "PI_CODING_AGENT_DIR", "gentle-shell", homeFlag];
       }
     } else {
-      run = ["env", `PI_CODING_AGENT_DIR=${c.path}`, "pi"];
+      run = isWinHome ? ["pi"] : ["env", `PI_CODING_AGENT_DIR=${c.path}`, "pi"];
     }
 
     return {

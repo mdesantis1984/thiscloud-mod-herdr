@@ -2160,8 +2160,8 @@ test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionProm
   assert.match(mainSrc, /thiscloud_composer_up/);
   assert.match(mainSrc, /thiscloud_composer_down/);
   assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
-  assert.match(mainSrc, /writeTextFile\(historyPath,\s*payload,\s*existingRaw\)/);
-  assert.match(mainSrc, /exec\("tail",\s*\["-c"/);
+  assert.match(mainSrc, /(?:host\.writeTextFileCompat|writeTextFile)\(historyPath,\s*payload,\s*existingRaw\)/);
+  assert.match(mainSrc, /buildNodeTailBytesCommand\(sessionFile,\s*786432\)/);
   assert.match(viewSrc, /\.key_context\(composerKeyContext\)/);
   assert.match(viewSrc, /"ThiscloudComposerAcOpen"/);
   assert.match(viewSrc, /"ThiscloudComposerEscActive"/);
@@ -2194,7 +2194,7 @@ test("TMH-19 T2 (S2): composer has comfortable height (>=176px), bounded multili
     new URL("../../../mods/thiscloud-gentle-panel/main.js", import.meta.url),
     "utf8",
   );
-  assert.match(mainSrc, /TextareaState\.new\(\{\s*placeholder:\s*"[^"]+",\s*rows:\s*4\s*\}\)/);
+  assert.match(mainSrc, /TextareaState\.new\(\{\s*placeholder:\s*"[^"]+",\s*rows:\s*(?:4|initialLayoutGeom\.effectiveRows)\s*\}\)/);
   assert.doesNotMatch(mainSrc, /composerInput\.set_auto_grow\(/);
   assert.match(mainSrc, /composerInput\.set_soft_wrap\(true\)/);
 
@@ -2372,7 +2372,7 @@ test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidde
   assert.ok(submitMatch, "handleComposerSubmit block not found");
   const submitSrc = submitMatch[0];
   assert.match(submitSrc, /\}\s*catch\s*\{/);
-  assert.match(submitSrc, /dispatchSubmitCommand\(snapshot,\s*finalPrompt,\s*writeTextFile\)/);
+  assert.match(submitSrc, /dispatchSubmitCommand\(snapshot,\s*finalPrompt,\s*(?:host\.writeTextFileCompat|writeTextFile)\)/);
   // Plain text fallback via dispatchSubmitCommand must not be gated exclusively on isSlashOrBang
   assert.doesNotMatch(
     submitSrc,
@@ -2781,8 +2781,9 @@ test("Voice dictation streaming auto-scrolls Textarea to EOF after GPUI soft-wra
   assert.match(mainSrc, /this\.moveComposerCursorToEnd\(cx,\s*nextValue\)/);
   assert.match(mainSrc, /this\.applyComposerVoiceStreamText\(v\.baseText,\s*spoken,\s*innerCx\)/);
   assert.match(mainSrc, /set_selected_range\?\.\(\{\s*start:\s*end\s*-\s*1,\s*end:\s*end\s*-\s*1\s*\}\)/);
-  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(3\)/);
-  assert.match(mainSrc, /this\.composerInput\?\.set_rows\?\.\(4\)/);
+  assert.match(mainSrc, /this\.composerInput\.set_rows\?\.\(geom\.effectiveRows\)/);
+  assert.match(mainSrc, /this\.syncComposerLayoutRows\([^\n]*,\s*true\)/);
+  assert.match(mainSrc, /this\.syncComposerLayoutRows\([^\n]*,\s*false\)/);
 });
 
 test("TMH-28 (1/2): stack-updates-model parses live versions/channel, detects newer main commits, and builds safe main upgrade script", () => {
@@ -3316,7 +3317,9 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   } = await import("../../../mods/thiscloud-gentle-panel/features/settings/changelog-model.js");
   const { SETTINGS_CATEGORIES } = await import("../../../mods/thiscloud-gentle-panel/features/settings/settings-modal-model.js");
 
+  const pkg = JSON.parse(fs.readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
   const changelogMd = fs.readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, new RegExp(`## \\[${pkg.version.replace(/\./g, "\\.")}\\]`));
   assert.match(changelogMd, /## \[0\.10\.0\]/);
   assert.match(changelogMd, /## \[0\.9\.0\]/);
   assert.match(changelogMd, /## \[0\.8\.0\]/);
@@ -3327,8 +3330,8 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   assert.match(changelogMd, /## \[0\.6\.0\]/);
   assert.match(changelogMd, /## \[0\.5\.0\]/);
   assert.match(changelogMd, /## \[0\.1\.0\]/);
-  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 12, true);
-  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.10.0");
+  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 13, true);
+  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, pkg.version);
   for (const entry of THISCLOUD_MOD_CHANGELOG) {
     assert.equal(typeof entry.title === "string" && entry.title.trim().length > 0, true, `Release ${entry.version} must define a non-empty title`);
   }
@@ -3337,11 +3340,12 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
 
   // Bundled Thiscloud Mod view model marks current running release and maps kind labels
   const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
-  assert.equal(modVm.runningVersion, "0.10.0");
+  assert.equal(modVm.runningVersion, pkg.version);
   assert.equal(modVm.releases[0].mark, "running");
   assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Nuevo");
   assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Nuevo");
-  assert.equal(modVm.releases[3].modules[0].items[0].kindLabel, "Quitado");
+  const rel070 = modVm.releases.find((r) => r.version === "0.7.0");
+  assert.equal(rel070?.modules[0].items[0].kindLabel, "Quitado");
 
   // GitHub releases parser + newer mark detection
   const parsedReleases = parseGitHubReleasesToChangelog(
