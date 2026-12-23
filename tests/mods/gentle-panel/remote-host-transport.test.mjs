@@ -21,6 +21,11 @@ test("TMH-72 S1: core/host-transport.js parses machine prefixes, polls feeds in 
   assert.equal(mod.stripMachinePrefix("192.168.71.2/p12", "192.168.71.2"), "p12");
   assert.equal(mod.stripMachinePrefix("p12", null), "p12");
 
+  // Pure-JS UTF-8 -> Base64 encoder (QuickJS has no Node Buffer global!)
+  for (const sample of ["", "a", "ab", "abc", "Hola ñandú 🚀 café — línea\n2", JSON.stringify({ ok: true, icon: "🔥" })]) {
+    assert.equal(mod.utf8ToBase64(sample), Buffer.from(sample, "utf8").toString("base64"));
+  }
+
   // 1. End-to-end execution of buildRemoteFeedPollCommand against a real temp fake remote HOME
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "tmh72-remote-home-"));
   try {

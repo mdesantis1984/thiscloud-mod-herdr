@@ -223,8 +223,47 @@ export function buildHerdrPanelState({
  * `herdr-panel-state.json` atomically into every existing Gentle Shell / Pi agent dir on a
  * remote machine so `thiscloud-herdr-tui-sync.js` hides the duplicate TUI editor remotely too.
  */
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function utf8ToBase64(input) {
+  const str = String(input ?? "");
+  const bytes = [];
+  for (let i = 0; i < str.length; i += 1) {
+    let cp = str.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+        i += 1;
+      } else {
+        cp = 0xfffd;
+      }
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      cp = 0xfffd;
+    }
+    if (cp < 0x80) bytes.push(cp);
+    else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    else bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const hasB = i + 1 < bytes.length;
+    const hasC = i + 2 < bytes.length;
+    const b = hasB ? bytes[i + 1] : 0;
+    const c = hasC ? bytes[i + 2] : 0;
+    const triplet = (a << 16) | (b << 8) | c;
+    out += BASE64_ALPHABET[(triplet >> 18) & 0x3f];
+    out += BASE64_ALPHABET[(triplet >> 12) & 0x3f];
+    out += hasB ? BASE64_ALPHABET[(triplet >> 6) & 0x3f] : "=";
+    out += hasC ? BASE64_ALPHABET[triplet & 0x3f] : "=";
+  }
+  return out;
+}
+
 export function buildRemotePanelStateSyncCommand(payloadJson) {
-  const b64 = Buffer.from(String(payloadJson ?? ""), "utf8").toString("base64");
+  const b64 = utf8ToBase64(payloadJson);
   const code = `
 import('node:fs').then(async (fs) => {
   const os = await import('node:os');
