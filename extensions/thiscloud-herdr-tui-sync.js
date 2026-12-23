@@ -173,21 +173,25 @@ export function buildMultimodalUserContent(payload) {
       const targetPath = path.resolve(item.path.trim());
       try {
         const stat = fs.statSync(targetPath);
-        if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_IMAGE_BYTES) continue;
-        buf = fs.readFileSync(targetPath);
+        if (stat.isFile() && stat.size > 0 && stat.size <= MAX_IMAGE_BYTES) {
+          buf = fs.readFileSync(targetPath);
+        }
       } catch {
-        continue;
+        // Fall through to inline base64 `item.data` when available (e.g. remote host fallback).
       }
-    } else if (typeof item.data === "string" && item.data.trim()) {
+    }
+    if (!buf && typeof item.data === "string" && item.data.trim()) {
       try {
-        buf = Buffer.from(item.data.trim(), "base64");
-        if (buf.length <= 0 || buf.length > MAX_IMAGE_BYTES) continue;
+        const decoded = Buffer.from(item.data.trim(), "base64");
+        if (decoded.length > 0 && decoded.length <= MAX_IMAGE_BYTES) {
+          buf = decoded;
+        }
       } catch {
-        continue;
+        buf = null;
       }
     }
     if (!buf) continue;
-    const mimeType = detectImageMime(buf, item.path ?? "", item.mimeType ?? "");
+    const mimeType = detectImageMime(buf, item.path ?? item.name ?? "", item.mimeType ?? "");
     if (!mimeType) continue;
     imageBlocks.push({
       type: "image",
@@ -197,7 +201,10 @@ export function buildMultimodalUserContent(payload) {
   }
 
   if (!text && imageBlocks.length === 0) {
-    return { ok: false, error: "empty_payload" };
+    return { ok: false, error: rawImages.length > 0 ? "images_unreadable" : "empty_payload" };
+  }
+  if (rawImages.length > 0 && imageBlocks.length === 0) {
+    return { ok: false, error: "images_unreadable" };
   }
   if (imageBlocks.length === 0) {
     return { ok: true, content: text, imageCount: 0 };
@@ -2710,12 +2717,56 @@ export function removeEmptyDirSafe(dirPath) {
   return false;
 }
 
+function isProcessAliveSafe(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === "EPERM");
+  }
+}
+
+function collectLiveSessionSlugs(desktopDir) {
+  const live = new Set();
+  const sessionsDir = path.join(desktopDir, "sessions");
+  let names;
+  try {
+    names = fs.readdirSync(sessionsDir);
+  } catch {
+    return live;
+  }
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.startsWith(".")) continue;
+    const filePath = path.join(sessionsDir, name);
+    try {
+      const st = fs.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile() || st.size > 1048576) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const pid = parsed?.identity?.pid;
+      if (!isProcessAliveSafe(pid)) continue;
+      const baseSlug = name.slice(0, -5);
+      if (baseSlug) live.add(baseSlug);
+      const sid = typeof parsed?.identity?.sessionId === "string" ? parsed.identity.sessionId.trim() : "";
+      if (sid) {
+        const slug = sessionSlugForInbox(sid);
+        if (slug) live.add(slug);
+      }
+    } catch {
+      // Ignore unreadable/corrupt snapshot files.
+    }
+  }
+  return live;
+}
+
 /**
  * Removes orphaned empty per-session directories under `desktop/thiscloud-inbox/` and
- * `desktop/thiscloud-outbox/` (skipping `activeSlug`) so closed sessions leave zero clutter.
+ * `desktop/thiscloud-outbox/` (skipping `activeSlug` and any sibling live session in
+ * `desktop/sessions/`) so closed sessions leave zero clutter without breaking concurrent sessions.
  */
 export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
   if (!desktopDir) return 0;
+  const liveSlugs = collectLiveSessionSlugs(desktopDir);
   let removed = 0;
   for (const sub of ["thiscloud-inbox", "thiscloud-outbox"]) {
     const root = path.join(desktopDir, sub);
@@ -2726,7 +2777,7 @@ export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
       continue;
     }
     for (const name of entries) {
-      if (activeSlug && name === activeSlug) continue;
+      if ((activeSlug && name === activeSlug) || liveSlugs.has(name)) continue;
       if (removeEmptyDirSafe(path.join(root, name))) {
         removed += 1;
       }
@@ -2970,7 +3021,20 @@ export default function thiscloudHerdrTuiSync(pi) {
     let entries;
     try {
       entries = fs.readdirSync(activeInboxDir);
-    } catch {
+    } catch (err) {
+      if (err?.code === "ENOENT") {
+        try {
+          fs.mkdirSync(activeInboxDir, { recursive: true, mode: 0o700 });
+          if (inboxWatcher) {
+            try { inboxWatcher.close(); } catch { /* ignore */ }
+            inboxWatcher = null;
+          }
+          inboxWatcher = fs.watch(activeInboxDir, () => drainComposerInbox());
+          inboxWatcher.unref?.();
+        } catch {
+          inboxWatcher = null;
+        }
+      }
       return;
     }
     const jsonFiles = entries.filter((name) => name.endsWith(".json")).sort();

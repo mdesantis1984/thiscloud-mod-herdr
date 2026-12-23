@@ -168,6 +168,7 @@ import {
   buildClipboardImageCommand,
   buildDetachedNodeCommand,
   buildLinuxFilteredFilePickerCommand,
+  buildLocalImagesToBase64Command,
   buildMoveToTrashCommand,
   buildNodeAlivePidsCommand,
   buildNodeAppendLineCommand,
@@ -6468,6 +6469,7 @@ export default class ThiscloudGentlePanel extends View {
 
     cx.spawn(async (innerCx) => {
       let delivered = false;
+      let imageDeliveryError = null;
       try {
         // When two instances share the same repository cwd (or a new terminal just started
         // gentle-shell), refresh terminal PID metadata before dispatching so we bind to the
@@ -6496,29 +6498,64 @@ export default class ThiscloudGentlePanel extends View {
           || requestedDeliverAs === "followUp"
           || (isWorkingNow && (!isSlashOrBang || commandRoute?.route === "prompt_template"));
         if (preferDirectInbox && !hasPendingQuestion && snapshot) {
-          const multiRes = await dispatchMultimodalPrompt(
-            snapshot,
-            { text: finalPrompt, images: payload.images, deliverAs: requestedDeliverAs },
-            host.writeTextFileCompat,
-          );
-          if (multiRes.ok && multiRes.outboxPath) {
-            const receipt = await waitForActionResult(multiRes.outboxPath, host.readText, {
-              timeoutMs: 1200,
-              intervalMs: 60,
-              cx: innerCx,
-            });
-            if (receipt.ok) {
-              delivered = true;
-              if (requestedDeliverAs === "followUp") {
-                this.flashComposerDeliveryNotice("Encolado (follow-up)", innerCx);
-              } else if (isWorkingNow) {
-                this.flashComposerDeliveryNotice("Enviado al orquestador", innerCx);
+          let imagesToSend = payload.images;
+          let imagesReady = true;
+          if (payload.hasImages && host.isRemote) {
+            const encCmd = buildLocalImagesToBase64Command(payload.images);
+            const encRes = await exec(encCmd.command, encCmd.args, { timeout: 15_000 }).catch(() => null);
+            let encParsed = null;
+            try {
+              encParsed = encRes && encRes.code === 0 ? JSON.parse(String(encRes.stdout || "")) : null;
+            } catch {
+              encParsed = null;
+            }
+            if (
+              !encParsed?.ok
+              || !Array.isArray(encParsed.images)
+              || encParsed.images.length !== payload.images.length
+            ) {
+              imagesReady = false;
+              imageDeliveryError = "No se pudieron codificar las imágenes locales para el host remoto";
+            } else {
+              imagesToSend = encParsed.images;
+            }
+          }
+          if (imagesReady) {
+            const multiRes = await dispatchMultimodalPrompt(
+              snapshot,
+              { text: finalPrompt, images: imagesToSend, deliverAs: requestedDeliverAs },
+              host.writeTextFileCompat,
+            );
+            if (multiRes.ok && multiRes.outboxPath) {
+              const receipt = await waitForActionResult(multiRes.outboxPath, host.readText, {
+                timeoutMs: host.isRemote ? 3500 : 1200,
+                intervalMs: host.isRemote ? 100 : 60,
+                cx: innerCx,
+              });
+              if (receipt.ok) {
+                delivered = true;
+                if (requestedDeliverAs === "followUp") {
+                  this.flashComposerDeliveryNotice("Encolado (follow-up)", innerCx);
+                } else if (isWorkingNow) {
+                  this.flashComposerDeliveryNotice("Enviado al orquestador", innerCx);
+                }
+              } else if (payload.hasImages) {
+                imageDeliveryError = receipt?.error === "images_unreadable"
+                  ? "El agente no pudo leer la imagen adjunta"
+                  : (host.isRemote
+                    ? "La sesión remota no confirmó la recepción de la imagen"
+                    : "La sesión no confirmó la recepción de la imagen");
               }
+            } else if (payload.hasImages) {
+              imageDeliveryError = host.isRemote
+                ? "No se pudo transferir la imagen al host remoto"
+                : "No se pudo escribir la imagen en el inbox de la sesión";
             }
           }
         }
         if (
           !delivered
+          && !payload.hasImages
           && !hasPendingQuestion
           && snapshot
           && finalPrompt
@@ -6537,7 +6574,7 @@ export default class ThiscloudGentlePanel extends View {
           }
         }
         let blockedByOpenDialog = false;
-        if (!delivered && !hasPendingQuestion && snapshot && finalPrompt) {
+        if (!delivered && !payload.hasImages && !hasPendingQuestion && snapshot && finalPrompt) {
           // Handles both slash/bang commands AND plain/voice prompts when gentle-pi's
           // `send_prompt` rejects a brand-new session's synthetic empty `pendingQuestion`
           // with `question_open`, while still refusing if a real modal occupies the editor.
@@ -6555,7 +6592,7 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
         }
-        if (!delivered && !blockedByOpenDialog && !isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
+        if (!delivered && !payload.hasImages && !blockedByOpenDialog && !isSlashOrBang && !hasPendingQuestion && snapshot && finalPrompt) {
           // Direct Pi `sendUserMessage` fallback via `thiscloud-inbox` if editorContainer
           // was not yet hooked on a brand-new session.
           const directRes = await dispatchMultimodalPrompt(
@@ -6574,14 +6611,14 @@ export default class ThiscloudGentlePanel extends View {
             }
           }
         }
-        if (!delivered && !blockedByOpenDialog && isSlashOrBang && terminal && finalPrompt && /^[\x20-\x7e]{1,120}$/.test(finalPrompt)) {
+        if (!delivered && !payload.hasImages && !blockedByOpenDialog && isSlashOrBang && terminal && finalPrompt && /^[\x20-\x7e]{1,120}$/.test(finalPrompt)) {
           const keyTokens = Array.from(finalPrompt).map((ch) => (ch === " " ? "space" : ch));
           const rk = await hc(["keys", terminal, ...keyTokens, "enter"]).catch(() => null);
           if (rk && rk.code === 0) {
             delivered = true;
           }
         }
-        if (!delivered && !blockedByOpenDialog && terminal && finalPrompt) {
+        if (!delivered && !payload.hasImages && !blockedByOpenDialog && terminal && finalPrompt) {
           let r = await hc(["send", terminal, finalPrompt]).catch(() => null);
           if (!r || r.code !== 0) {
             r = await hc(["send", "--force", terminal, finalPrompt]).catch(() => null);
@@ -6601,6 +6638,14 @@ export default class ThiscloudGentlePanel extends View {
           this.composerInput.set_value(promptText);
           this.composerAttachments = pendingAttachments;
           this.focusComposerInputAtEnd(innerCx);
+          if (payload.hasImages) {
+            const fallbackErr = imageDeliveryError || (
+              !snapshot
+                ? "No hay una sesión de agente conectada para recibir la imagen"
+                : "No se pudo entregar la imagen al agente"
+            );
+            this.flashComposerDeliveryNotice(fallbackErr, innerCx);
+          }
         }
         this.composerSending = false;
         innerCx.notify();
@@ -10239,7 +10284,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.4",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.5",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,

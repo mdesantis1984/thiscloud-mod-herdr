@@ -4,6 +4,13 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.11.5] — 2026-12-23
+
+### Imágenes multimodales en sesiones remotas y blindaje de `thiscloud-inbox` multi-sesión (`TMH-78`)
+- **Corrección (Imágenes en sesiones SSH remotas)**: agrega `buildLocalImagesToBase64Command` en `mods/thiscloud-gentle-panel/core/platform-exec.js` para codificar en base64 las imágenes pegadas o adjuntadas localmente (omitiendo la ruta local inaccesible para compatibilidad inmediata incluso con servidores remotos `v0.11.x`), y extiende la escritura atómica por chunks (`0600`, symlinks bloqueados, `createOnly`, cálculo exacto de `maxBytes` y limpieza segura `initCreated`) de `writeTextAtomic` en `mods/thiscloud-gentle-panel/core/host-transport.js` a Linux, macOS y Windows.
+- **Corrección (Rutas Windows y contrato multimodal)**: `buildMultimodalSubmitAction` en `mods/thiscloud-gentle-panel/core/actions.js` acepta `data` base64 y/o `path`, y todos los constructores `build*Path` recortan tanto `/` como `\` finales en `agentDir`.
+- **Corrección (`thiscloud-inbox` multi-sesión y cero pérdida silenciosa)**: `sweepStaleComposerDirs` en `extensions/thiscloud-herdr-tui-sync.js` preserva los directorios vacíos de sesiones hermanas vivas (`desktop/sessions/*.json` con PID activo), `drainComposerInbox` auto-repara `activeInboxDir` ante `ENOENT`, `buildMultimodalUserContent` cae de `path` a `data` y falla explícitamente con `images_unreadable` si ninguna imagen pudo leerse, y `handleComposerSubmit` en `mods/thiscloud-gentle-panel/main.js` bloquea todo fallback solo-texto cuando hay imágenes adjuntas restaurando borrador y adjuntos con aviso visible.
+
 ## [0.11.4] — 2026-12-23
 
 ### Fix sistémico Windows (`.cmd`/`which`/bootstrap/voz/proveedores) y pestañas locales desde espacios remotos (`TMH-77`)

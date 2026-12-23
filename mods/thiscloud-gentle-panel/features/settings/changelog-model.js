@@ -60,6 +60,23 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.11.5",
+    date: "2026-12-23",
+    dateLabel: "23 dic 2026",
+    title: "Imágenes multimodales en sesiones remotas y blindaje de thiscloud-inbox",
+    modules: [
+      {
+        section: "composer",
+        label: "Composer Multimodal y Sesiones Remotas",
+        items: [
+          { kind: "fixed", text: "Las imágenes pegadas o adjuntadas en el Composer desde una sesión SSH remota ahora se codifican localmente en base64 y viajan por escritura atómica chunked (Linux, macOS y Windows) sin depender de rutas locales inaccesibles en el servidor." },
+          { kind: "fixed", text: "`sweepStaleComposerDirs` preserva los directorios `thiscloud-inbox` y `thiscloud-outbox` de sesiones hermanas activas (`desktop/sessions/*.json` con PID vivo) y `drainComposerInbox` auto-repara su carpeta ante `ENOENT`." },
+          { kind: "fixed", text: "Cero degradación silenciosa cuando hay imágenes adjuntas: `buildMultimodalUserContent` devuelve `images_unreadable` si no logra decodificarlas y el Composer bloquea fallbacks solo-texto restaurando borrador y adjuntos con aviso claro." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.11.4",
     date: "2026-12-23",
     dateLabel: "23 dic 2026",
@@ -663,7 +680,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.4") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.5") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
