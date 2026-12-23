@@ -291,6 +291,65 @@ test("TMH-71 QA bugs: hides duplicate Gentle Shell tabbar button when activity-r
   assert.equal(plat.formatMissingGentleAiError("git error: not a repo"), "git error: not a repo");
 });
 
+test("TMH-74 S2 & S3: prioritizeGentleAiCandidates never pins an outdated commit over channel.json and githubApiCache compacts compare diffs", async () => {
+  const plat = await import("../../../mods/thiscloud-gentle-panel/core/platform-exec.js");
+  assert.equal(typeof plat.prioritizeGentleAiCandidates, "function");
+
+  const oldSha = "f16046745c032d5a72f47ca55f1e217f1c93a31b";
+  const newSha = "1820831fbe7e17c525f9843122280b25b9a5e137";
+  const oldBin = `/home/user/.pi/gentle-ai/main/gentle-ai/${oldSha}/gentle-ai`;
+  const newBin = `/home/user/.pi/gentle-ai/main/gentle-ai/${newSha}/gentle-ai`;
+  const candidates = plat.resolveGentleAiBinaryCandidates({
+    homeDir: "/home/user",
+    channelCommit: newSha,
+    isWindows: false,
+  });
+
+  // When channel.json moved to newSha, stale cached oldBin MUST NOT jump ahead of newBin
+  const ordered = plat.prioritizeGentleAiCandidates(candidates, oldBin, newSha);
+  assert.equal(ordered[0], newBin);
+  assert.equal(ordered.includes(oldBin), false, "outdated commit binary must not remain prioritized");
+
+  // When channel.json still matches cachedBin, cachedBin stays first
+  const sameCommitOrdered = plat.prioritizeGentleAiCandidates(candidates, newBin, newSha);
+  assert.equal(sameCommitOrdered[0], newBin);
+
+  // When no channelCommit is present, cached PATH/custom binary is reused first
+  const noChannelOrdered = plat.prioritizeGentleAiCandidates(["/usr/local/bin/gentle-ai", "gentle-ai"], "/opt/custom/gentle-ai", null);
+  assert.equal(noChannelOrdered[0], "/opt/custom/gentle-ai");
+
+  // S3: GitHub compare responses strip massive files[] diffs while keeping ahead_by & commits intact
+  const gh = await import("../../../mods/thiscloud-gentle-panel/features/settings/github-client-model.js");
+  const { parseGitHubCompareNotes } = await import(
+    "../../../mods/thiscloud-gentle-panel/features/settings/stack-updates-model.js"
+  );
+  const bloatedCompare = JSON.stringify({
+    ahead_by: 2,
+    files: Array.from({ length: 40 }, (_, i) => ({
+      filename: `src/file-${i}.js`,
+      patch: "x".repeat(2500),
+    })),
+    commits: [
+      { sha: "1111111aaaaaaa", commit: { message: "fix: first\ndetails", author: { date: "2026-12-23T10:00:00Z" } } },
+      { sha: "2222222bbbbbbb", commit: { message: "feat: second", author: { date: "2026-12-23T11:00:00Z" } } },
+    ],
+  });
+  assert.ok(bloatedCompare.length > 90_000, "fixture should simulate real ~100KB GitHub compare payload");
+  const cacheKey = "application/vnd.github+json|repos/Gentleman-Programming/gentle-shell/compare/aaa...bbb";
+  const nextCache = gh.upsertGithubCacheEntry({}, cacheKey, {
+    etag: '"e1"',
+    body: bloatedCompare,
+    fetchedAt: Date.now(),
+    source: "gh",
+  });
+  assert.ok(nextCache[cacheKey], "compacted compare entry must be cached");
+  assert.ok(nextCache[cacheKey].body.length < 4096, `expected compact <4KB, got ${nextCache[cacheKey].body.length}`);
+  const notes = parseGitHubCompareNotes(nextCache[cacheKey].body, "Gentleman-Programming/gentle-shell", "aaa1111", "bbb2222");
+  assert.equal(notes?.aheadBy, 2);
+  assert.equal(notes?.commits.length, 2);
+  assert.equal(notes?.commits[0].subject, "feat: second");
+});
+
 test("TMH-71 attach popup z-order: hides above-composer attachment preview while any composer popup overlay is open, and AGENTS.md enforces multiplatform rule", async () => {
   const { shouldShowComposerAbovePopup } = await import(
     "../../../mods/thiscloud-gentle-panel/features/composer/composer-layout-model.js"

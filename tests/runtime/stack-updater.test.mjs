@@ -990,3 +990,616 @@ test("TMH-65: resolveLatestUpdateLogForProduct resolves latest log per tool for 
   assert.match(mainSrc, /DISMISSED_STACK_RUN_SHARED_KEY/);
   assert.match(mainSrc, /markStackUpdateRunDismissedJson/);
 });
+
+test("TMH-74 S1: runStackUpdate retries gentle-shell upgrade on GitHub CDN lag and fails cleanly if target SHA is never reached", async () => {
+  const dir = makeTempWorkspace("herdr-upd-cdn-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(path.join(homeDir, ".pi", "gentle-ai"), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, ".pi", "gentle-ai", "channel.json"),
+      JSON.stringify({
+        channel: "main",
+        shellCommit: "108b79e8395f42af306ca1448c658a9f66017ce0",
+        gentleAiCommit: "f16046745c032d5a72f47ca55f1e217f1c93a31b",
+      }),
+    );
+
+    const expectedAi = "1820831fbe7e17c525f9843122280b25b9a5e137";
+    let upgradeAttempts = 0;
+    const sleeps = [];
+    const resRecovered = await runStackUpdate(
+      {
+        scope: "gentle-shell",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        extraHomes: [],
+        expectShellSha: "108b79e8395f42af306ca1448c658a9f66017ce0",
+        expectGentleAiSha: expectedAi,
+      },
+      {
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+        execCmd: async (cmd, args = [], opts = {}) => {
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: '{"gentleShell":"5.4.0-main.108b79e8395f","pi":"1.11.0"}\n', stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "upgrade") {
+            upgradeAttempts += 1;
+            if (upgradeAttempts === 1) {
+              opts.onOutput?.("gentle-shell is already at the latest main: Gentle Shell 108b79e8395f, Gentle AI f16046745c03.\n");
+              return { code: 0, stdout: "gentle-shell is already at the latest main\n", stderr: "" };
+            }
+            fs.writeFileSync(
+              path.join(homeDir, ".pi", "gentle-ai", "channel.json"),
+              JSON.stringify({
+                channel: "main",
+                shellCommit: "108b79e8395f42af306ca1448c658a9f66017ce0",
+                gentleAiCommit: expectedAi,
+              }),
+            );
+            opts.onOutput?.(`Updated to the latest main: Gentle Shell 108b79e8395f, Gentle AI ${expectedAi.slice(0, 12)}.\n`);
+            return { code: 0, stdout: "Updated\n", stderr: "" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "not found" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(resRecovered.ok, true);
+    assert.equal(upgradeAttempts, 2, "must retry gentle-shell upgrade when channel.json did not reach expected SHA");
+    assert.ok(sleeps.length >= 1, "must back off before retrying across CDN window");
+
+    // Now simulate persistent CDN lag across all retries: must NOT report green ok!
+    fs.writeFileSync(
+      path.join(homeDir, ".pi", "gentle-ai", "channel.json"),
+      JSON.stringify({
+        channel: "main",
+        shellCommit: "108b79e8395f42af306ca1448c658a9f66017ce0",
+        gentleAiCommit: "f16046745c032d5a72f47ca55f1e217f1c93a31b",
+      }),
+    );
+    let stuckAttempts = 0;
+    const resLagging = await runStackUpdate(
+      {
+        scope: "gentle-shell",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        extraHomes: [],
+        expectGentleAiSha: expectedAi,
+      },
+      {
+        sleep: async () => {},
+        cdnMaxRetries: 2,
+        execCmd: async (cmd, args = [], opts = {}) => {
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: '{"gentleShell":"5.4.0-main.108b79e8395f","pi":"1.11.0"}\n', stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "upgrade") {
+            stuckAttempts += 1;
+            opts.onOutput?.("gentle-shell is already at the latest main: Gentle Shell 108b79e8395f, Gentle AI f16046745c03.\n");
+            return { code: 0, stdout: "already at the latest main\n", stderr: "" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "not found" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(stuckAttempts, 3, "initial try + 2 retries");
+    assert.equal(resLagging.ok, false);
+    const upgStep = resLagging.state.steps.find((s) => s.id === "gentle-shell-upgrade");
+    assert.equal(upgStep?.status, "failed");
+    assert.equal(upgStep?.exitCode, 75);
+    assert.match(upgStep?.errorSnippet ?? "", /CDN|GitHub|1820831fbe7e/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-74 S4: engram-build resolves real latest semver tag from git ls-remote when shallow clone lacks tags", async () => {
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof mod.parseLatestSemverTagFromLsRemote, "function");
+  const tag = mod.parseLatestSemverTagFromLsRemote(
+    [
+      "aaa111\trefs/tags/v3.7.3",
+      "bbb222\trefs/tags/v3.10.0-beta.1",
+      "ccc333\trefs/tags/v3.9.0",
+      "ddd444\trefs/tags/v3.8.0",
+      "eee555\trefs/tags/gentle-engram-v0.10.0",
+    ].join("\n"),
+  );
+  assert.equal(tag, "3.9.0");
+
+  const dir = makeTempWorkspace("herdr-upd-engram-tag-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    const fakeBin = path.join(dir, "engram");
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(fakeBin, "#!/bin/sh\n", { mode: 0o755 });
+
+    let builtLdflags = "";
+    const res = await runStackUpdate(
+      { scope: "engram", homeDir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        sleep: async () => {},
+        fetchFn: async () => ({ ok: true, status: 200 }),
+        execCmd: async (cmd, args = []) => {
+          if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
+          if (cmd === "git" && args[0] === "clone") {
+            fs.mkdirSync(path.join(args[args.length - 1], ".git"), { recursive: true });
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("rev-parse")) return { code: 0, stdout: "fa4ed0b\n", stderr: "" };
+          if (cmd === "git" && args.includes("describe")) {
+            return { code: 128, stdout: "", stderr: "fatal: No names found, cannot describe anything." };
+          }
+          if (cmd === "git" && args.includes("ls-remote")) {
+            return { code: 0, stdout: "111\trefs/tags/v3.8.0\n222\trefs/tags/v3.9.0\n", stderr: "" };
+          }
+          if (cmd === "go" && args[0] === "build") {
+            builtLdflags = args[args.indexOf("-ldflags") + 1] ?? "";
+            const outBin = args[args.indexOf("-o") + 1];
+            fs.writeFileSync(outBin, "#!/bin/sh\n", { mode: 0o755 });
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd.includes("engram-main-")) return { code: 0, stdout: "engram 3.9.0-main.fa4ed0b\n", stderr: "" };
+          if (cmd === "systemctl") return { code: 1, stdout: "", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.match(builtLdflags, /main\.version=3\.9\.0-main\.fa4ed0b/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-74 S5: engram-backup uses native node:sqlite VACUUM INTO + integrity_check when sqlite3 CLI is absent (Windows)", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = makeTempWorkspace("herdr-upd-sqlite-win-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    const fakeBin = path.join(dir, "engram.exe");
+    const dbDir = path.join(homeDir, ".engram");
+    const dbPath = path.join(dbDir, "engram.db");
+    fs.mkdirSync(dbDir, { recursive: true });
+    fs.writeFileSync(fakeBin, "MZ-mock-engram");
+
+    // Create a real SQLite database using Node's built-in node:sqlite
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE observations (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO observations (title) VALUES ('hello-windows');");
+    db.close();
+
+    const res = await runStackUpdate(
+      { scope: "engram", homeDir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        platform: "win32",
+        sleep: async () => {},
+        fetchFn: async () => ({ ok: true, status: 200 }),
+        execCmd: async (cmd, args = []) => {
+          if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
+          if (cmd === "which" && args[0] === "sqlite3") return { code: 1, stdout: "", stderr: "" };
+          if (cmd === "git" && args[0] === "clone") {
+            fs.mkdirSync(path.join(args[args.length - 1], ".git"), { recursive: true });
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("rev-parse")) return { code: 0, stdout: "fa4ed0b\n", stderr: "" };
+          if (cmd === "git" && args.includes("describe")) return { code: 0, stdout: "v3.9.0\n", stderr: "" };
+          if (cmd === "go" && args[0] === "build") {
+            const outBin = args[args.indexOf("-o") + 1];
+            fs.writeFileSync(outBin, "MZ-new-engram");
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd.includes("engram-main-")) return { code: 0, stdout: "engram 3.9.0-main.fa4ed0b\n", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true, `expected Windows native node:sqlite backup to succeed, got: ${JSON.stringify(res.state.failedSteps)}`);
+    const bkStep = res.state.steps.find((s) => s.id === "engram-backup");
+    assert.equal(bkStep?.status, "ok");
+    assert.match(bkStep?.summary ?? "", /node:sqlite|verificado/i);
+
+    const backupsRoot = path.join(homeDir, ".engram-backups");
+    const stampDirs = fs.readdirSync(backupsRoot);
+    assert.equal(stampDirs.length, 1);
+    const backedUpDb = path.join(backupsRoot, stampDirs[0], "engram.db");
+    assert.equal(fs.existsSync(backedUpDb), true);
+    const verifyDb = new DatabaseSync(backedUpDb, { readOnly: true });
+    const row = verifyDb.prepare("SELECT title FROM observations").get();
+    verifyDb.close();
+    assert.equal(row?.title, "hello-windows");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-74 S6: Windows engram binary swap handles locked .exe via .old rename, stops/restarts via engram CLI and uses native fetch healthcheck", async () => {
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof mod.replaceBinarySafely, "function");
+
+  // 1. Unit test replaceBinarySafely when Windows locks target .exe until it is moved to .old
+  const ops = [];
+  let targetMovedToOld = false;
+  const fakeFs = {
+    copyFileSync: (a, b) => ops.push(["copy", a, b]),
+    chmodSync: (p, m) => ops.push(["chmod", p, m]),
+    existsSync: (p) => (p === "C:\\bin\\engram.exe" && !targetMovedToOld) || p.endsWith(".new") || (p.endsWith(".old") && targetMovedToOld),
+    rmSync: (p) => ops.push(["rm", p]),
+    renameSync: (a, b) => {
+      ops.push(["rename", a, b]);
+      if (a === "C:\\bin\\engram.exe" && b === "C:\\bin\\engram.exe.old") {
+        targetMovedToOld = true;
+        return;
+      }
+      if (a.endsWith(".new") && b === "C:\\bin\\engram.exe" && !targetMovedToOld) {
+        const err = new Error("EPERM: operation not permitted");
+        err.code = "EPERM";
+        throw err;
+      }
+    },
+  };
+  mod.replaceBinarySafely("C:\\tmp\\engram-main.exe", "C:\\bin\\engram.exe", {
+    platform: "win32",
+    fsImpl: fakeFs,
+    sleepSync: () => {},
+  });
+  assert.equal(
+    ops.some(([op, a, b]) => op === "rename" && a === "C:\\bin\\engram.exe" && b === "C:\\bin\\engram.exe.old"),
+    true,
+    "must rename locked Windows target .exe to .old before moving staged binary into place",
+  );
+  assert.equal(
+    ops.some(([op, a, b]) => op === "rename" && a === "C:\\bin\\engram.exe.new" && b === "C:\\bin\\engram.exe"),
+    true,
+  );
+
+  // 2. Integration test: Windows engram-restart uses engram CLI (never systemctl, never curl) + native fetchFn
+  const dir = makeTempWorkspace("herdr-upd-win-restart-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    const fakeBin = path.join(dir, "engram.exe");
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(fakeBin, "MZ-old");
+
+    const calls = [];
+    let fetchHits = 0;
+    const res = await runStackUpdate(
+      { scope: "engram", homeDir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        platform: "win32",
+        sleep: async () => {},
+        fetchFn: async (url) => {
+          fetchHits += 1;
+          assert.equal(url, "http://127.0.0.1:7437/health");
+          return { ok: true, status: 200 };
+        },
+        execCmd: async (cmd, args = []) => {
+          calls.push([cmd, ...args].join(" "));
+          if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
+          if (cmd === "git" && args[0] === "clone") {
+            fs.mkdirSync(path.join(args[args.length - 1], ".git"), { recursive: true });
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("rev-parse")) return { code: 0, stdout: "fa4ed0b\n", stderr: "" };
+          if (cmd === "git" && args.includes("describe")) return { code: 0, stdout: "v3.9.0\n", stderr: "" };
+          if (cmd === "go" && args[0] === "build") {
+            const outBin = args[args.indexOf("-o") + 1];
+            fs.writeFileSync(outBin, "MZ-new");
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd.includes("engram-main-")) return { code: 0, stdout: "engram 3.9.0-main.fa4ed0b\n", stderr: "" };
+          if (cmd === "systemctl") throw new Error("systemctl must NEVER be called on Windows");
+          if (cmd === "curl") throw new Error("curl must NEVER be called when fetchFn is available");
+          if (args[0] === "ps") return { code: 0, stdout: "running (pid 1234) on port 7437\n", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(calls.some((c) => c.includes(" stop")), true, "must stop engram daemon on Windows before swap");
+    assert.equal(calls.some((c) => c.includes(" run -d") || c.includes(" restart")), true, "must restart engram daemon via engram CLI on Windows");
+    assert.ok(fetchHits >= 1, "must verify health via native fetchFn");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-74 S7: Windows buildUpdaterEnv includes npm/pnpm/gentle-shell dirs, writeAtomicJson retries EBUSY, and silent long steps emit live heartbeat", async () => {
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof mod.renameWithWindowsRetrySync, "function");
+
+  // 1. Windows PATH enrichment
+  const existingDirs = new Set([
+    "C:\\Users\\pabeliz\\AppData\\Roaming\\npm",
+    "C:\\Users\\pabeliz\\AppData\\Local\\pnpm",
+    "C:\\Users\\pabeliz\\AppData\\Local\\gentle-shell\\bin",
+    "C:\\Program Files\\Go\\bin",
+  ]);
+  const fakeFs = {
+    existsSync: (p) => existingDirs.has(p),
+    statSync: (p) => ({ isDirectory: () => existingDirs.has(p) }),
+    readFileSync: () => "",
+  };
+  const winEnv = buildUpdaterEnv(
+    {
+      Path: "C:\\Windows\\System32",
+      APPDATA: "C:\\Users\\pabeliz\\AppData\\Roaming",
+      LOCALAPPDATA: "C:\\Users\\pabeliz\\AppData\\Local",
+    },
+    "C:\\Users\\pabeliz",
+    fakeFs,
+    "win32",
+  );
+  assert.match(winEnv.Path, /AppData\\Roaming\\npm/);
+  assert.match(winEnv.Path, /AppData\\Local\\pnpm/);
+  assert.match(winEnv.Path, /AppData\\Local\\gentle-shell\\bin/);
+  assert.match(winEnv.Path, /Program Files\\Go\\bin/);
+
+  // 2. renameWithWindowsRetrySync recovers from transient EBUSY
+  let attempts = 0;
+  mod.renameWithWindowsRetrySync("a.tmp", "a.json", {
+    platform: "win32",
+    sleepSync: () => {},
+    fsImpl: {
+      renameSync: () => {
+        attempts += 1;
+        if (attempts < 3) {
+          const err = new Error("EBUSY");
+          err.code = "EBUSY";
+          throw err;
+        }
+      },
+    },
+  });
+  assert.equal(attempts, 3);
+
+  // 3. Silent long step emits live heartbeat lines instead of frozen 5-line log
+  const dir = makeTempWorkspace("herdr-upd-heartbeat-");
+  try {
+    const stateFile = path.join(dir, "current-run.json");
+    const logDir = path.join(dir, "logs");
+    const res = await runStackUpdate(
+      { scope: "gentle-shell", homeDir: dir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        heartbeatIntervalMs: 35,
+        sleep: async () => {},
+        execCmd: async (cmd, args = []) => {
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: '{"gentleShell":"5.4.0-main.108b79e8395f","pi":"1.11.0"}\n', stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "upgrade") {
+            await new Promise((r) => setTimeout(r, 110));
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(
+      res.state.recentLogLines.some((l) => /en curso|progreso|ejecutándose/i.test(l)),
+      true,
+      `expected live heartbeat line in recentLogLines, got: ${JSON.stringify(res.state.recentLogLines)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-74 S8: finalize-versions safely sends /reload via hc ONLY to idle/done gentle-shell/pi sessions and never interrupts working sessions", async () => {
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof mod.parseHcSessionsForSafeReload, "function");
+
+  const parsed = mod.parseHcSessionsForSafeReload(
+    JSON.stringify({
+      terminals: [
+        { address: "t2", agent: "bash", state: "live" },
+        { address: "t2p", agent: "gentle-shell", state: "live", status: "idle", where: "HomeLab / 1" },
+        { address: "t39", agent: "gentle-shell", state: "live", status: "done", where: "HomeLab / 2" },
+        { address: "t3j", agent: "gentle-shell", state: "live", status: "working", where: "Suite / 1" },
+        { address: "t40", agent: "pi", state: "live", status: "idle", where: "App / 1" },
+        { address: "t41", agent: "gentle-shell", state: "finished", status: "done", where: "Old / 1" },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    parsed.eligible.map((s) => s.address),
+    ["t2p", "t39", "t40"],
+  );
+  assert.deepEqual(
+    parsed.skippedWorking.map((s) => s.address),
+    ["t3j"],
+  );
+
+  // Integration inside runStackUpdate finalize-versions
+  const dir = makeTempWorkspace("herdr-upd-reload-");
+  try {
+    const stateFile = path.join(dir, "current-run.json");
+    const logDir = path.join(dir, "logs");
+    const hcSent = [];
+    const res = await runStackUpdate(
+      { scope: "extensions", homeDir: dir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args = []) => {
+          if (cmd === "hc" && args[0] === "ls") {
+            return {
+              code: 0,
+              stdout: JSON.stringify({
+                terminals: [
+                  { address: "t2p", agent: "gentle-shell", state: "live", status: "idle", where: "HomeLab / 1" },
+                  { address: "t3j", agent: "gentle-shell", state: "live", status: "working", where: "Suite / 1" },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          if (cmd === "hc" && args[0] === "send") {
+            hcSent.push(args.slice(1));
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.ok, true);
+    assert.deepEqual(hcSent, [["t2p", "/reload"]]);
+    assert.deepEqual(res.state.sessionsReloaded, { reloaded: ["t2p"], skippedWorking: ["t3j"] });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Static wiring checks in mods/thiscloud-gentle-panel/main.js for S1, S2, S3
+  const mainSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /--expect-shell-sha/);
+  assert.match(mainSrc, /--expect-ai-sha/);
+  assert.match(mainSrc, /prioritizeGentleAiCandidates\(/);
+  assert.match(mainSrc, /const latestCacheMap = loadGithubApiCache\(\)/);
+});
+
+test("TMH-74 verifier regressions: newer-than-UI commit succeeds, locked .old uses unique fallback + rollback, and Windows skips daemon restart when inactive", async () => {
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+
+  // 1. S1 regression: advancing to an EVEN NEWER commit than UI snapshot must succeed without CDN exit 75
+  const dir = makeTempWorkspace("herdr-upd-verifier-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(path.join(homeDir, ".pi", "gentle-ai"), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, ".pi", "gentle-ai", "channel.json"),
+      JSON.stringify({
+        channel: "main",
+        shellCommit: "108b79e8395f42af306ca1448c658a9f66017ce0",
+        gentleAiCommit: "f16046745c032d5a72f47ca55f1e217f1c93a31b",
+      }),
+    );
+
+    const newerOnMain = "e52db7c63debeabfb1c86c877719220ecd2ab5f8";
+    let attempts = 0;
+    const resNewer = await runStackUpdate(
+      {
+        scope: "gentle-shell",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        extraHomes: [],
+        expectGentleAiSha: "1820831fbe7e17c525f9843122280b25b9a5e137",
+      },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args = []) => {
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: '{"gentleShell":"5.4.0-main.108b79e8395f","pi":"1.11.0"}\n', stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "upgrade") {
+            attempts += 1;
+            fs.writeFileSync(
+              path.join(homeDir, ".pi", "gentle-ai", "channel.json"),
+              JSON.stringify({
+                channel: "main",
+                shellCommit: "108b79e8395f42af306ca1448c658a9f66017ce0",
+                gentleAiCommit: newerOnMain,
+              }),
+            );
+            return { code: 0, stdout: "Updated\n", stderr: "" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(resNewer.ok, true);
+    assert.equal(attempts, 1, "must NOT falsely retry when channel.json moved to an even newer commit");
+
+    // 2. S6 regression: second Windows update when `.old` is still locked uses unique `.old.<pid>.<ts>`
+    const ops = [];
+    let movedToUniqueOld = null;
+    mod.replaceBinarySafely("C:\\tmp\\new.exe", "C:\\bin\\engram.exe", {
+      platform: "win32",
+      sleepSync: () => {},
+      fsImpl: {
+        copyFileSync: () => {},
+        chmodSync: () => {},
+        existsSync: (p) => p === "C:\\bin\\engram.exe.old" || (p === "C:\\bin\\engram.exe" && !movedToUniqueOld) || p === "C:\\bin\\engram.exe.new",
+        rmSync: (p) => {
+          if (p === "C:\\bin\\engram.exe.old") {
+            const err = new Error("EBUSY");
+            err.code = "EBUSY";
+            throw err;
+          }
+        },
+        renameSync: (a, b) => {
+          ops.push([a, b]);
+          if (a === "C:\\bin\\engram.exe.new" && b === "C:\\bin\\engram.exe" && !movedToUniqueOld) {
+            const err = new Error("EPERM");
+            err.code = "EPERM";
+            throw err;
+          }
+          if (a === "C:\\bin\\engram.exe" && b.startsWith("C:\\bin\\engram.exe.old.")) {
+            movedToUniqueOld = b;
+          }
+        },
+      },
+    });
+    assert.ok(movedToUniqueOld, "must pick a unique .old.<pid>.<ts> path when .old is locked");
+
+    // 3. S6 regression: Windows stdio-only MCP user (no HTTP daemon running) must NOT spawn engram daemon
+    const fakeBin = path.join(dir, "engram.exe");
+    fs.writeFileSync(fakeBin, "MZ-old");
+    const calls = [];
+    const resNoDaemon = await runStackUpdate(
+      { scope: "engram", homeDir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        platform: "win32",
+        sleep: async () => {},
+        fetchFn: async () => ({ ok: false, status: 503 }),
+        execCmd: async (cmd, args = []) => {
+          calls.push([cmd, ...args].join(" "));
+          if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
+          if (cmd === "git" && args[0] === "clone") {
+            fs.mkdirSync(path.join(args[args.length - 1], ".git"), { recursive: true });
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === "git" && args.includes("rev-parse")) return { code: 0, stdout: "fa4ed0b\n", stderr: "" };
+          if (cmd === "git" && args.includes("describe")) return { code: 0, stdout: "v3.9.0\n", stderr: "" };
+          if (cmd === "go" && args[0] === "build") {
+            fs.writeFileSync(args[args.indexOf("-o") + 1], "MZ-new");
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd.includes("engram-main-")) return { code: 0, stdout: "engram 3.9.0-main.fa4ed0b\n", stderr: "" };
+          if (args[0] === "ps") return { code: 0, stdout: "not running\n", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(resNoDaemon.ok, true);
+    assert.equal(resNoDaemon.state.steps.find((s) => s.id === "engram-restart")?.status, "skipped");
+    assert.equal(calls.some((c) => c.includes(" restart") || c.includes(" run -d")), false, "must NOT start daemon when none was running");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
