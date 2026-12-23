@@ -569,7 +569,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? "0.9.0" : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.10.0") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

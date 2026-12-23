@@ -3337,6 +3337,7 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
 
   // Bundled Thiscloud Mod view model marks current running release and maps kind labels
   const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
+  assert.equal(modVm.runningVersion, "0.10.0");
   assert.equal(modVm.releases[0].mark, "running");
   assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Nuevo");
   assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Nuevo");

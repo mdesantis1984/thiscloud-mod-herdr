@@ -25,7 +25,7 @@ Get-FileHash .\thiscloud-mod-herdr-installer-windows-amd64.exe -Algorithm SHA256
 1. Checks the installed Herdr Desktop version against `https://releases.herdr.dev/app/latest.json` (strict HTTPS allowlist; never modifies Herdr binaries directly).
 2. If Herdr is missing or outdated (`installed < latest`), invokes Herdr's official installer (`install.sh` on Linux/macOS or `install.ps1` on Windows). If Herdr is already up to date, skips download cleanly.
 3. Deploys the embedded `thiscloud-herdr` layout, all 9 live themes, all 3 mods (`thiscloud-gentle-panel`, `thiscloud-sidebar`, `thiscloud-tabs`), runtime helpers (`herdr-voice-bridge.mjs`, `herdr-stack-updater.mjs`, `herdr-bootstrap.mjs`), and Pi/Gentle Shell extensions into every discovered agent home.
-4. Sets `layout: "thiscloud-herdr"` in Herdr's `settings.json` (unless `--no-default` is passed) and merges the `F8` voice shortcut into `keys.json` losslessly.
+4. Sets `layout: "thiscloud-herdr"` in Herdr's `shared.json` (unless `--no-default` is passed) and merges the `F8` voice shortcut into `keys.json` losslessly.
 
 ### Supported binary flags
 

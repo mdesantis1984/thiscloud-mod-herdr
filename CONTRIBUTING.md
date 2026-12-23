@@ -38,7 +38,7 @@ npm run docs:check
 `docs:check` prueba enlaces locales sin conexión y comprueba las rutas relativas y los fragmentos de encabezados Markdown en los archivos rastreados por Git y en los archivos Markdown nuevos no ignorados. Omite el código entre delimitadores y los destinos remotos sin consultarlos. Para una prueba aislada, usá:
 
 ```bash
-node scripts/check-docs.mjs --root <directorio-temporal> --file <ruta-markdown-relativa>
+node tools/check-docs.mjs --root <directorio-temporal> --file <ruta-markdown-relativa>
 ```
 
 Repetí `--file` para páginas adicionales. Los enlaces rotos terminan con código 1 y muestran `origen:línea -> destino: motivo`; una raíz inválida termina con código 2. Es una comprobación acotada de enlaces locales, no un analizador completo de CommonMark/HTML. **No** verifica URL remotas, privacidad de Git, versiones ni afirmaciones factuales; revisá esas afirmaciones manualmente. Registrá las comprobaciones ejecutadas y las omitidas, y sus límites. No agregues artefactos generados ni secretos.
