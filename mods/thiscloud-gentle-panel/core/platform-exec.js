@@ -334,6 +334,54 @@ export function resolveGentleAiBinaryCandidates({ homeDir = "", channelCommit = 
   return out;
 }
 
+const GENTLE_AI_MAIN_SHA_PATH_RE = /\/\.pi\/gentle-ai\/main\/gentle-ai\/([0-9a-f]{40})\//i;
+
+/**
+ * Reorders `candidates` with an optional previously resolved binary path without
+ * letting a stale `main/gentle-ai/<OLD_SHA>` binary shadow a newer commit from `channel.json`.
+ */
+export function prioritizeGentleAiCandidates(candidates, cachedBin = null, channelCommit = null) {
+  const list = Array.isArray(candidates) ? [...candidates] : [];
+  if (typeof cachedBin !== "string" || !cachedBin.trim()) return list;
+  const cleanCached = cachedBin.trim();
+  const normCached = normalizeCrossPlatformPath(cleanCached);
+  const sha = typeof channelCommit === "string" ? channelCommit.trim().toLowerCase() : "";
+  const hasChannelSha = /^[0-9a-f]{40}$/.test(sha);
+  const cachedShaMatch = GENTLE_AI_MAIN_SHA_PATH_RE.exec(normCached);
+  const cachedSha = cachedShaMatch ? cachedShaMatch[1].toLowerCase() : null;
+
+  if (hasChannelSha) {
+    // If cached binary points to a different main commit (or a generic fallback when a newer commit exists),
+    // keep channel.json's commit-pinned candidates first.
+    if (cachedSha && cachedSha !== sha) {
+      return list.filter((item) => normalizeCrossPlatformPath(item) !== normCached);
+    }
+    if (cachedSha === sha) {
+      const idx = list.indexOf(cleanCached);
+      if (idx > 0) {
+        list.splice(idx, 1);
+        list.unshift(cleanCached);
+      } else if (idx === -1) {
+        list.unshift(cleanCached);
+      }
+      return list;
+    }
+    // Generic cached path (e.g. bundled or PATH): place right after commit-pinned candidates.
+    const filtered = list.filter((item) => item !== cleanCached);
+    let insertAt = 0;
+    while (insertAt < filtered.length && normalizeCrossPlatformPath(filtered[insertAt]).toLowerCase().includes(`/${sha}/`)) {
+      insertAt += 1;
+    }
+    filtered.splice(insertAt, 0, cleanCached);
+    return filtered;
+  }
+
+  const idx = list.indexOf(cleanCached);
+  if (idx >= 0) list.splice(idx, 1);
+  list.unshift(cleanCached);
+  return list;
+}
+
 export function isBinaryNotFoundError(err) {
   const msg = String(err?.message ?? err ?? "").toLowerCase();
   return (

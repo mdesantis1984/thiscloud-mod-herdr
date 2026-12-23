@@ -527,6 +527,10 @@ export function parseStackUpdateRunState(rawJson) {
     beforeVersions: parsed.beforeVersions && typeof parsed.beforeVersions === "object" ? parsed.beforeVersions : null,
     afterVersions: parsed.afterVersions && typeof parsed.afterVersions === "object" ? parsed.afterVersions : null,
     packagesUpdated,
+    sessionsReloaded:
+      parsed.sessionsReloaded && typeof parsed.sessionsReloaded === "object"
+        ? parsed.sessionsReloaded
+        : null,
     releaseNotes: parsed.releaseNotes && typeof parsed.releaseNotes === "object" ? parsed.releaseNotes : {},
     steps,
     recentLogLines,
