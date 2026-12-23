@@ -368,26 +368,325 @@ function friendlyHomeLabel(dirPath) {
   return last;
 }
 
-function writeAtomicJson(filePath, payload) {
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [40, 120, 250, 500, 1000];
+const WINDOWS_LOCK_ERR_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+function defaultSleepSync(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.round(ms));
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // Fallback when SharedArrayBuffer is unavailable.
+    }
+  }
+}
+
+export function renameWithWindowsRetrySync(
+  from,
+  to,
+  {
+    platform = process.platform,
+    fsImpl = fs,
+    sleepSync = defaultSleepSync,
+    delays = WINDOWS_RENAME_RETRY_DELAYS_MS,
+  } = {},
+) {
+  if (platform !== "win32") {
+    fsImpl.renameSync(from, to);
+    return;
+  }
+  let lastErr = null;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      fsImpl.renameSync(from, to);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!WINDOWS_LOCK_ERR_CODES.has(err?.code) || attempt === delays.length) {
+        throw err;
+      }
+      sleepSync(delays[attempt]);
+    }
+  }
+  if (lastErr) throw lastErr;
+}
+
+export function replaceBinarySafely(
+  srcBin,
+  targetBin,
+  {
+    platform = process.platform,
+    fsImpl = fs,
+    sleepSync = defaultSleepSync,
+  } = {},
+) {
+  const stagedTarget = `${targetBin}.new`;
+  fsImpl.copyFileSync(srcBin, stagedTarget);
+  if (platform !== "win32") {
+    try {
+      fsImpl.chmodSync(stagedTarget, 0o755);
+    } catch {
+      // Best-effort permissions.
+    }
+    fsImpl.renameSync(stagedTarget, targetBin);
+    return;
+  }
+
+  try {
+    renameWithWindowsRetrySync(stagedTarget, targetBin, { platform, fsImpl, sleepSync, delays: [40, 120] });
+    return;
+  } catch (err) {
+    if (!WINDOWS_LOCK_ERR_CODES.has(err?.code)) throw err;
+  }
+
+  // On Windows NTFS, a running .exe cannot be overwritten in-place, but it CAN be renamed
+  // out of the way to `.old` (or a unique `.old.<pid>.<ts>` if a previous MCP session still holds `.old`)
+  // so active MCP/client sessions keep running while new launches get the updated binary.
+  let oldTarget = `${targetBin}.old`;
+  try {
+    if (fsImpl.existsSync(oldTarget)) {
+      fsImpl.rmSync(oldTarget, { force: true });
+    }
+  } catch {
+    // Previous `.old` is still locked by an active process; pick a unique sibling name.
+  }
+  if (fsImpl.existsSync(oldTarget)) {
+    oldTarget = `${targetBin}.old.${process.pid}.${Date.now()}`;
+  }
+  let movedOriginal = false;
+  if (fsImpl.existsSync(targetBin)) {
+    renameWithWindowsRetrySync(targetBin, oldTarget, { platform, fsImpl, sleepSync });
+    movedOriginal = true;
+  }
+  try {
+    renameWithWindowsRetrySync(stagedTarget, targetBin, { platform, fsImpl, sleepSync });
+  } catch (err) {
+    if (movedOriginal) {
+      try {
+        renameWithWindowsRetrySync(oldTarget, targetBin, { platform, fsImpl, sleepSync });
+      } catch {
+        // Best-effort rollback.
+      }
+    }
+    try {
+      fsImpl.rmSync(stagedTarget, { force: true });
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+  try {
+    fsImpl.rmSync(oldTarget, { force: true });
+  } catch {
+    // Harmless on Windows while an older MCP process still holds the image open.
+  }
+}
+
+export function parseLatestSemverTagFromLsRemote(stdout) {
+  if (typeof stdout !== "string" || !stdout.trim()) return null;
+  const stableTags = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const m = /\brefs\/tags\/v(\d+\.\d+\.\d+)$/.exec(rawLine.trim());
+    if (m) stableTags.push(m[1]);
+  }
+  if (stableTags.length === 0) return null;
+  stableTags.sort((a, b) => compareSemver(b, a));
+  return stableTags[0];
+}
+
+export function parseHcSessionsForSafeReload(stdout) {
+  const eligible = [];
+  const skippedWorking = [];
+  if (typeof stdout !== "string" || !stdout.trim()) {
+    return { eligible, skippedWorking };
+  }
+  try {
+    const parsed = JSON.parse(stdout);
+    const terminals = Array.isArray(parsed?.terminals) ? parsed.terminals : [];
+    for (const term of terminals) {
+      if (!term || typeof term !== "object") continue;
+      const address = typeof term.address === "string" ? term.address.trim() : "";
+      const agent = typeof term.agent === "string" ? term.agent.trim().toLowerCase() : "";
+      const state = typeof term.state === "string" ? term.state.trim().toLowerCase() : "live";
+      const status = typeof term.status === "string" ? term.status.trim().toLowerCase() : "";
+      if (!address || state === "finished") continue;
+      if (agent !== "gentle-shell" && agent !== "pi") continue;
+      const item = { address, agent, status: status || "unknown", where: typeof term.where === "string" ? term.where : "" };
+      if (status === "idle" || status === "done") {
+        eligible.push(item);
+      } else {
+        skippedWorking.push(item);
+      }
+    }
+  } catch {
+    // Ignore malformed hc output cleanly.
+  }
+  return { eligible, skippedWorking };
+}
+
+function matchesExpectedSha(actualSha, expectedSha) {
+  const normExpected = typeof expectedSha === "string" ? expectedSha.trim().toLowerCase() : "";
+  if (!HEX_SHA_RE.test(normExpected)) return true;
+  const normActual = typeof actualSha === "string" ? actualSha.trim().toLowerCase() : "";
+  if (!HEX_SHA_RE.test(normActual)) return false;
+  const len = Math.min(normActual.length, normExpected.length);
+  return normActual.slice(0, len) === normExpected.slice(0, len);
+}
+
+function readChannelCommits(homeDir) {
+  try {
+    const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
+    if (!fs.existsSync(channelPath)) return { shellCommit: null, gentleAiCommit: null };
+    const parsed = JSON.parse(fs.readFileSync(channelPath, "utf8"));
+    return {
+      shellCommit: typeof parsed?.shellCommit === "string" && HEX_SHA_RE.test(parsed.shellCommit.trim())
+        ? parsed.shellCommit.trim().toLowerCase()
+        : null,
+      gentleAiCommit: typeof parsed?.gentleAiCommit === "string" && HEX_SHA_RE.test(parsed.gentleAiCommit.trim())
+        ? parsed.gentleAiCommit.trim().toLowerCase()
+        : null,
+    };
+  } catch {
+    return { shellCommit: null, gentleAiCommit: null };
+  }
+}
+
+export async function backupAndVerifySqliteDb(
+  dbPath,
+  backupDb,
+  { execCmd, onOutput, sqliteModuleLoader = () => import("node:sqlite") } = {},
+) {
+  const escapedBackup = String(backupDb).replace(/'/g, "''");
+  const whichSqlite = await execCmd("which", ["sqlite3"]);
+  if (whichSqlite.code === 0) {
+    const bkCmd = await execCmd("sqlite3", [dbPath, `.backup '${escapedBackup}'`], { onOutput });
+    if (bkCmd.code !== 0) {
+      return {
+        ok: false,
+        exitCode: bkCmd.code,
+        summary: "Falló el backup SQLite de Engram",
+        errorSnippet: extractErrorSnippet(bkCmd.stderr, bkCmd.stdout),
+      };
+    }
+    const chkCmd = await execCmd("sqlite3", [backupDb, "PRAGMA integrity_check;"], { onOutput });
+    const firstLine = (chkCmd.stdout || "").trim().split(/\r?\n/)[0]?.trim();
+    if (chkCmd.code !== 0 || firstLine !== "ok") {
+      return {
+        ok: false,
+        exitCode: chkCmd.code || 1,
+        summary: "Integridad SQLite inválida",
+        errorSnippet: `PRAGMA integrity_check devolvió: ${firstLine || "vacío"}`,
+      };
+    }
+    onOutput?.(`Backup SQLite OK: ${backupDb}\n`);
+    return { ok: true, method: "sqlite3", summary: "Backup SQLite verificado (ok)" };
+  }
+
+  // Cross-platform zero-dependency fallback (especially Windows): Node 22+ built-in `node:sqlite`.
+  let sqliteMod;
+  try {
+    sqliteMod = await sqliteModuleLoader();
+  } catch (err) {
+    return {
+      ok: false,
+      exitCode: 1,
+      summary: "sqlite3 no disponible y node:sqlite falló",
+      errorSnippet: `No se encontró sqlite3 en PATH y node:sqlite no está disponible: ${scrubLogLine(err?.message ?? String(err))}`,
+    };
+  }
+  const DatabaseSync = sqliteMod?.DatabaseSync;
+  if (typeof DatabaseSync !== "function") {
+    return {
+      ok: false,
+      exitCode: 1,
+      summary: "sqlite3 no encontrado para respaldar engram.db",
+      errorSnippet: "No se encontró sqlite3 en PATH ni DatabaseSync en node:sqlite (requiere Node 22+).",
+    };
+  }
+
+  let srcDb = null;
+  let verifyDb = null;
+  try {
+    if (fs.existsSync(backupDb)) {
+      fs.rmSync(backupDb, { force: true });
+    }
+    // Try readOnly first with a 5s busy timeout; fall back to read-write if SQLite requires WAL recovery
+    // (VACUUM INTO never mutates the source database).
+    try {
+      srcDb = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+    } catch {
+      srcDb = new DatabaseSync(dbPath, { timeout: 5000 });
+    }
+    try {
+      srcDb.exec("PRAGMA busy_timeout = 5000;");
+    } catch {
+      // Best-effort busy timeout.
+    }
+    srcDb.exec(`VACUUM INTO '${escapedBackup}';`);
+    srcDb.close();
+    srcDb = null;
+
+    verifyDb = new DatabaseSync(backupDb, { readOnly: true, timeout: 5000 });
+    const row = verifyDb.prepare("PRAGMA integrity_check;").get();
+    verifyDb.close();
+    verifyDb = null;
+    const integrity = String(row?.integrity_check ?? Object.values(row || {})[0] ?? "").trim().toLowerCase();
+    if (integrity !== "ok") {
+      return {
+        ok: false,
+        exitCode: 1,
+        summary: "Integridad SQLite inválida (node:sqlite)",
+        errorSnippet: `PRAGMA integrity_check devolvió: ${integrity || "vacío"}`,
+      };
+    }
+    onOutput?.(`Backup SQLite OK (node:sqlite): ${backupDb}\n`);
+    return { ok: true, method: "node:sqlite", summary: "Backup SQLite verificado via node:sqlite (ok)" };
+  } catch (err) {
+    try { srcDb?.close(); } catch { /* ignore */ }
+    try { verifyDb?.close(); } catch { /* ignore */ }
+    return {
+      ok: false,
+      exitCode: 1,
+      summary: "Falló el backup SQLite de Engram (node:sqlite)",
+      errorSnippet: scrubLogLine(err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR_SNIPPET_CHARS),
+    };
+  }
+}
+
+function writeAtomicJson(filePath, payload, platform = process.platform) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-  try {
-    fs.chmodSync(tmp, 0o600);
-  } catch {
-    // Best-effort permissions hardening.
+  if (platform !== "win32") {
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {
+      // Best-effort permissions hardening.
+    }
   }
-  fs.renameSync(tmp, filePath);
+  renameWithWindowsRetrySync(tmp, filePath, { platform });
+}
+
+function getEnvCI(env, keyName) {
+  if (!env || typeof env !== "object") return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, keyName)) return env[keyName];
+  const lower = String(keyName).toLowerCase();
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === lower) return env[k];
+  }
+  return undefined;
 }
 
 function resolveWindowsExecutable(binName, env) {
   const name = String(binName ?? "").trim();
   if (!name) return null;
   if (fs.existsSync(name)) return name;
-  const pathVal = env?.PATH || env?.Path || process.env.PATH || process.env.Path || "";
-  const dirs = pathVal.split(path.delimiter).filter(Boolean);
-  const pathext = (env?.PATHEXT || process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
+  const pathVal = getEnvCI(env, "PATH") || getEnvCI(process.env, "PATH") || "";
+  const dirs = String(pathVal).split(path.delimiter).filter(Boolean);
+  const pathext = String(getEnvCI(env, "PATHEXT") || getEnvCI(process.env, "PATHEXT") || ".EXE;.CMD;.BAT;.COM")
     .split(";")
     .filter(Boolean);
   const hasExt = path.extname(name).length > 0;
@@ -425,7 +724,7 @@ function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = 
     if (process.platform === "win32") {
       const resolved = resolveWindowsExecutable(cmd, effectiveEnv);
       if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
-        spawnCmd = effectiveEnv.ComSpec || process.env.ComSpec || "cmd.exe";
+        spawnCmd = getEnvCI(effectiveEnv, "ComSpec") || getEnvCI(process.env, "ComSpec") || "cmd.exe";
         const cmdLine = [resolved, ...(args || [])].map(quoteWindowsCmdToken).join(" ");
         spawnArgs = ["/d", "/s", "/c", `"${cmdLine}"`];
         windowsVerbatimArguments = true;
@@ -902,15 +1201,28 @@ function expandHomePrefix(rawPath, homeDir) {
  * Without `$PNPM_HOME/bin` in PATH, `pnpm list -g` exits 1 and causes
  * `gentle-shell update` to fail with `ownership listing failed`.
  */
-export function buildUpdaterEnv(baseEnv = process.env, homeDir = os.homedir(), fsImpl = fs) {
+export function buildUpdaterEnv(
+  baseEnv = process.env,
+  homeDir = os.homedir(),
+  fsImpl = fs,
+  platform = process.platform,
+) {
   const env = { ...(baseEnv || {}) };
-  const sep = path.delimiter;
-  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") || "PATH";
-  const currentEntries = String(env[pathKey] || "")
-    .split(sep)
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path;
+  const sep = isWin ? ";" : path.delimiter;
+  const pathKeys = Object.keys(env).filter((k) => k.toLowerCase() === "path");
+  const pathKey = pathKeys[0] || (isWin ? "Path" : "PATH");
+  const currentEntries = pathKeys
+    .flatMap((k) => String(env[k] || "").split(sep))
     .map((p) => p.trim())
     .filter(Boolean);
-  const seen = new Set(currentEntries);
+  if (isWin && pathKeys.length > 1) {
+    for (let i = 1; i < pathKeys.length; i += 1) {
+      delete env[pathKeys[i]];
+    }
+  }
+  const seen = new Set(isWin ? currentEntries.map((p) => p.toLowerCase()) : currentEntries);
 
   const dirExists = (dir) => {
     if (!dir) return false;
@@ -921,53 +1233,81 @@ export function buildUpdaterEnv(baseEnv = process.env, homeDir = os.homedir(), f
     }
   };
 
-  const xdgDataHome = env.XDG_DATA_HOME || path.join(homeDir, ".local", "share");
-  const xdgConfigHome = env.XDG_CONFIG_HOME || path.join(homeDir, ".config");
-  const defaultPnpmHome = path.join(xdgDataHome, "pnpm");
   const candidates = [];
 
-  // Respect explicit `global-bin-dir` in pnpm user rc if present.
-  try {
-    const pnpmRcPath = path.join(xdgConfigHome, "pnpm", "rc");
-    if (fsImpl.existsSync(pnpmRcPath)) {
-      const rcText = fsImpl.readFileSync(pnpmRcPath, "utf8");
-      for (const line of rcText.split(/\r?\n/)) {
-        const m = /^\s*global-bin-dir\s*=\s*(.+?)\s*$/.exec(line);
-        if (m) {
-          const resolved = expandHomePrefix(m[1], homeDir);
-          if (resolved) candidates.push(resolved);
+  if (isWin) {
+    const appData = getEnvCI(env, "APPDATA") || pathMod.join(homeDir, "AppData", "Roaming");
+    const localAppData = getEnvCI(env, "LOCALAPPDATA") || pathMod.join(homeDir, "AppData", "Local");
+    const pnpmHomeEnv = getEnvCI(env, "PNPM_HOME");
+    const defaultWinPnpm = pathMod.join(localAppData, "pnpm");
+    if (pnpmHomeEnv) {
+      candidates.push(pnpmHomeEnv, pathMod.join(pnpmHomeEnv, "bin"));
+    }
+    if (dirExists(defaultWinPnpm)) {
+      if (!pnpmHomeEnv) env.PNPM_HOME = defaultWinPnpm;
+      candidates.push(defaultWinPnpm, pathMod.join(defaultWinPnpm, "bin"));
+    }
+    candidates.push(
+      pathMod.join(appData, "npm"),
+      pathMod.join(localAppData, "gentle-shell", "bin"),
+      pathMod.join(homeDir, ".gentle-shell", "bin"),
+      pathMod.join(homeDir, ".local", "bin"),
+      pathMod.join(homeDir, "go", "bin"),
+      pathMod.join(homeDir, ".cargo", "bin"),
+      pathMod.join(localAppData, "Programs", "gentle-ai"),
+      pathMod.join(localAppData, "Programs", "herdr-app"),
+      "C:\\Program Files\\Go\\bin",
+      "C:\\Program Files\\nodejs",
+    );
+  } else {
+    const xdgDataHome = env.XDG_DATA_HOME || pathMod.join(homeDir, ".local", "share");
+    const xdgConfigHome = env.XDG_CONFIG_HOME || pathMod.join(homeDir, ".config");
+    const defaultPnpmHome = pathMod.join(xdgDataHome, "pnpm");
+
+    // Respect explicit `global-bin-dir` in pnpm user rc if present.
+    try {
+      const pnpmRcPath = pathMod.join(xdgConfigHome, "pnpm", "rc");
+      if (fsImpl.existsSync(pnpmRcPath)) {
+        const rcText = fsImpl.readFileSync(pnpmRcPath, "utf8");
+        for (const line of rcText.split(/\r?\n/)) {
+          const m = /^\s*global-bin-dir\s*=\s*(.+?)\s*$/.exec(line);
+          if (m) {
+            const resolved = expandHomePrefix(m[1], homeDir);
+            if (resolved) candidates.push(resolved);
+          }
         }
       }
+    } catch {
+      // Ignore unreadable pnpm rc.
     }
-  } catch {
-    // Ignore unreadable pnpm rc.
-  }
 
-  if (env.PNPM_HOME) {
-    candidates.push(path.join(env.PNPM_HOME, "bin"), env.PNPM_HOME);
-  }
-  if (dirExists(defaultPnpmHome)) {
-    if (!env.PNPM_HOME) {
-      env.PNPM_HOME = defaultPnpmHome;
+    if (env.PNPM_HOME) {
+      candidates.push(pathMod.join(env.PNPM_HOME, "bin"), env.PNPM_HOME);
     }
-    candidates.push(path.join(defaultPnpmHome, "bin"), defaultPnpmHome);
-  }
+    if (dirExists(defaultPnpmHome)) {
+      if (!env.PNPM_HOME) {
+        env.PNPM_HOME = defaultPnpmHome;
+      }
+      candidates.push(pathMod.join(defaultPnpmHome, "bin"), defaultPnpmHome);
+    }
 
-  candidates.push(
-    path.join(homeDir, "Library", "pnpm"),
-    path.join(homeDir, ".local", "bin"),
-    path.join(homeDir, ".npm-global", "bin"),
-    path.join(homeDir, ".volta", "bin"),
-    path.join(homeDir, ".bun", "bin"),
-    path.join(homeDir, "go", "bin"),
-    path.join(homeDir, ".cargo", "bin"),
-    "/usr/local/go/bin",
-  );
+    candidates.push(
+      pathMod.join(homeDir, "Library", "pnpm"),
+      pathMod.join(homeDir, ".local", "bin"),
+      pathMod.join(homeDir, ".npm-global", "bin"),
+      pathMod.join(homeDir, ".volta", "bin"),
+      pathMod.join(homeDir, ".bun", "bin"),
+      pathMod.join(homeDir, "go", "bin"),
+      pathMod.join(homeDir, ".cargo", "bin"),
+      "/usr/local/go/bin",
+    );
+  }
 
   const extraEntries = [];
   for (const dir of candidates) {
-    if (!dir || seen.has(dir) || !dirExists(dir)) continue;
-    seen.add(dir);
+    const key = isWin ? String(dir || "").toLowerCase() : dir;
+    if (!dir || seen.has(key) || !dirExists(dir)) continue;
+    seen.add(key);
     extraEntries.push(dir);
   }
 
@@ -1030,15 +1370,28 @@ export async function runStackUpdate(
     prefetchedNotes = null,
     repoRoot = null,
     targetDir = null,
+    expectShellSha = null,
+    expectGentleAiSha = null,
   } = {},
   deps = {},
 ) {
+  const effectivePlatform = deps.platform ?? process.platform;
   const rawExecCmd = deps.execCmd ?? defaultSpawnCommand;
-  const updaterEnv = buildUpdaterEnv(deps.baseEnv ?? process.env, homeDir);
+  const updaterEnv = buildUpdaterEnv(deps.baseEnv ?? process.env, homeDir, fs, effectivePlatform);
   const execCmd = (cmd, args = [], opts = {}) =>
     rawExecCmd(cmd, args, { ...opts, env: { ...updaterEnv, ...(opts.env || {}) } });
   const pidAliveFn = deps.isProcessAlive ?? isProcessAlive;
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const fetchFn = deps.fetchFn ?? (!deps.execCmd && typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+  const heartbeatIntervalMs = typeof deps.heartbeatIntervalMs === "number" && deps.heartbeatIntervalMs > 0
+    ? deps.heartbeatIntervalMs
+    : 15_000;
+  const cdnMaxRetries = typeof deps.cdnMaxRetries === "number" && deps.cdnMaxRetries >= 0
+    ? Math.round(deps.cdnMaxRetries)
+    : 2;
+  const cdnRetryDelayMs = typeof deps.cdnRetryDelayMs === "number" && deps.cdnRetryDelayMs >= 0
+    ? deps.cdnRetryDelayMs
+    : 35_000;
   const resolvedLogDir = logDir || path.join(homeDir, ".gentle-shell", "update-logs");
   const resolvedStateFile = stateFile || path.join(resolvedLogDir, "current-run.json");
   const resolvedTargetDir = targetDir || updaterEnv.HERDR_APP_HOME || path.join(homeDir, ".config", "herdr-app");
@@ -1160,14 +1513,16 @@ export async function runStackUpdate(
         errorSnippet: s.errorSnippet,
       }));
     try {
-      writeAtomicJson(resolvedStateFile, state);
+      writeAtomicJson(resolvedStateFile, state, effectivePlatform);
     } catch {
       // Never crash the runner if state write fails transiently.
     }
   };
 
+  let lastLogWriteAt = Date.now();
   const appendLog = (text) => {
     if (!text) return;
+    lastLogWriteAt = Date.now();
     if (logFd !== null) {
       try {
         fs.writeSync(logFd, text);
@@ -1197,6 +1552,17 @@ export async function runStackUpdate(
     flushState(true);
 
     const startMs = Date.now();
+    let heartbeatTimer = null;
+    if (heartbeatIntervalMs > 0) {
+      const jitterTolerance = Math.min(500, Math.floor(heartbeatIntervalMs / 5));
+      heartbeatTimer = setInterval(() => {
+        if (Date.now() - lastLogWriteAt < heartbeatIntervalMs - jitterTolerance) return;
+        const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+        appendLog(`[en curso · ${elapsedSec}s] ${step.label} sigue ejecutándose en segundo plano…\n`);
+        flushState(true);
+      }, heartbeatIntervalMs);
+      heartbeatTimer.unref?.();
+    }
     try {
       const outcome = await fn(step);
       step.endedAt = new Date().toISOString();
@@ -1225,6 +1591,11 @@ export async function runStackUpdate(
       appendLog(`ERROR: ${step.errorSnippet}\n`);
       flushState(true);
       return { ok: false, status: "failed" };
+    } finally {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
     }
   };
 
@@ -1373,38 +1744,30 @@ export async function runStackUpdate(
           appendLog("No existe engram.db local; backup binario listo.\n");
           return { ok: true, summary: "Binario respaldado (sin DB local)" };
         }
-        const whichSqlite = await execCmd("which", ["sqlite3"]);
-        if (whichSqlite.code !== 0) {
-          return {
-            ok: false,
-            exitCode: 1,
-            summary: "sqlite3 no encontrado para respaldar engram.db",
-            errorSnippet: "No se encontró sqlite3 en PATH para garantizar un backup íntegro de Engram.",
-          };
-        }
         const backupDb = path.join(backupDir, "engram.db");
-        const bkCmd = await execCmd("sqlite3", [dbPath, `.backup '${backupDb}'`], { onOutput: appendLog });
-        if (bkCmd.code !== 0) {
-          return {
-            ok: false,
-            exitCode: bkCmd.code,
-            summary: "Falló el backup SQLite de Engram",
-            errorSnippet: extractErrorSnippet(bkCmd.stderr, bkCmd.stdout),
-          };
-        }
-        const chkCmd = await execCmd("sqlite3", [backupDb, "PRAGMA integrity_check;"], { onOutput: appendLog });
-        const firstLine = (chkCmd.stdout || "").trim().split(/\r?\n/)[0]?.trim();
-        if (chkCmd.code !== 0 || firstLine !== "ok") {
-          return {
-            ok: false,
-            exitCode: chkCmd.code || 1,
-            summary: "Integridad SQLite inválida",
-            errorSnippet: `PRAGMA integrity_check devolvió: ${firstLine || "vacío"}`,
-          };
-        }
-        appendLog(`Backup SQLite OK: ${backupDb}\n`);
-        return { ok: true, summary: "Backup SQLite verificado (ok)" };
+        return backupAndVerifySqliteDb(dbPath, backupDb, {
+          execCmd,
+          onOutput: appendLog,
+          sqliteModuleLoader: deps.sqliteModuleLoader,
+        });
       });
+
+      const checkEngramHealth = async () => {
+        if (fetchFn) {
+          try {
+            const resp = await fetchFn("http://127.0.0.1:7437/health", {
+              signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(2000) : undefined,
+            });
+            return Boolean(resp?.ok);
+          } catch {
+            return false;
+          }
+        }
+        const health = await execCmd("curl", ["-sf", "-m", "2", "http://127.0.0.1:7437/health"]);
+        return health.code === 0;
+      };
+
+      let engramDaemonWasRunning = false;
 
       if (!backupRes.ok) {
         skipStep("engram-build", "Omitido: falló backup SQLite");
@@ -1414,7 +1777,7 @@ export async function runStackUpdate(
           const srcDir = path.join(tmpDir, "engram-main-src");
           const outBin = path.join(
             tmpDir,
-            `engram-main-${process.pid}${process.platform === "win32" ? ".exe" : ""}`,
+            `engram-main-${process.pid}${effectivePlatform === "win32" ? ".exe" : ""}`,
           );
           if (fs.existsSync(path.join(srcDir, ".git"))) {
             const fetchRes = await execCmd("git", ["-C", srcDir, "fetch", "--depth=1", "origin", "main"], { onOutput: appendLog });
@@ -1444,7 +1807,11 @@ export async function runStackUpdate(
           const shaRes = await execCmd("git", ["-C", srcDir, "rev-parse", "--short=7", "HEAD"]);
           const sha = shaRes.code === 0 ? shaRes.stdout.trim() : "main";
           const tagRes = await execCmd("git", ["-C", srcDir, "describe", "--tags", "--abbrev=0"]);
-          const baseVer = tagRes.code === 0 ? tagRes.stdout.trim().replace(/^v/, "") : "3.7.3";
+          let baseVer = tagRes.code === 0 ? tagRes.stdout.trim().replace(/^v/, "") : "";
+          if (!baseVer) {
+            const lsRemoteTags = await execCmd("git", ["-C", srcDir, "ls-remote", "--tags", "--refs", "origin"]);
+            baseVer = (lsRemoteTags.code === 0 ? parseLatestSemverTagFromLsRemote(lsRemoteTags.stdout) : null) || "3.9.0";
+          }
           const ver = `${baseVer}-main.${sha}`;
 
           const goRes = await execCmd(
@@ -1461,10 +1828,20 @@ export async function runStackUpdate(
             return { ok: false, exitCode: verCheck.code, errorSnippet: extractErrorSnippet(verCheck.stderr, verCheck.stdout) };
           }
 
-          const stagedTarget = `${engramReal}.new`;
-          fs.copyFileSync(outBin, stagedTarget);
-          fs.chmodSync(stagedTarget, 0o755);
-          fs.renameSync(stagedTarget, engramReal);
+          if (effectivePlatform === "win32") {
+            const psRes = await execCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
+            const psOut = `${psRes?.stdout ?? ""} ${psRes?.stderr ?? ""}`.toLowerCase();
+            engramDaemonWasRunning = Boolean(
+              (psRes?.code === 0 && /\brunning\b/.test(psOut) && !/\bnot running\b/.test(psOut))
+              || (await checkEngramHealth()),
+            );
+            if (engramDaemonWasRunning) {
+              appendLog("Deteniendo daemon HTTP de Engram en Windows antes de reemplazar el binario…\n");
+              await execCmd(engramReal, ["stop"], { timeoutMs: 8000, onOutput: appendLog }).catch(() => null);
+            }
+          }
+
+          replaceBinarySafely(outBin, engramReal, { platform: effectivePlatform });
           try {
             fs.unlinkSync(outBin);
           } catch {
@@ -1477,32 +1854,62 @@ export async function runStackUpdate(
           skipStep("engram-restart", "Omitido: falló compilación de Engram");
         } else {
           await runStep("engram-restart", async () => {
-            const unitCheck = await execCmd("systemctl", ["--user", "list-unit-files", "engram-serve.service"]);
-            if (unitCheck.code !== 0 || !unitCheck.stdout.includes("engram-serve.service")) {
-              return { ok: true, skipped: true, summary: "Sin servicio engram-serve.service de usuario" };
-            }
-            const restartRes = await execCmd("systemctl", ["--user", "restart", "engram-serve.service"], { onOutput: appendLog });
-            if (restartRes.code !== 0) {
-              return { ok: false, exitCode: restartRes.code, errorSnippet: extractErrorSnippet(restartRes.stderr, restartRes.stdout) };
-            }
-            let healthy = false;
-            for (let i = 0; i < 15; i += 1) {
-              const health = await execCmd("curl", ["-sf", "-m", "2", "http://127.0.0.1:7437/health"]);
-              if (health.code === 0) {
-                healthy = true;
-                break;
+            const waitHealthy = async () => {
+              for (let i = 0; i < 15; i += 1) {
+                if (await checkEngramHealth()) return true;
+                await sleep(700);
               }
-              await sleep(700);
+              return false;
+            };
+
+            if (effectivePlatform === "linux") {
+              const unitCheck = await execCmd("systemctl", ["--user", "list-unit-files", "engram-serve.service"]);
+              if (unitCheck.code === 0 && unitCheck.stdout.includes("engram-serve.service")) {
+                const restartRes = await execCmd("systemctl", ["--user", "restart", "engram-serve.service"], { onOutput: appendLog });
+                if (restartRes.code !== 0) {
+                  return { ok: false, exitCode: restartRes.code, errorSnippet: extractErrorSnippet(restartRes.stderr, restartRes.stdout) };
+                }
+                if (!(await waitHealthy())) {
+                  return {
+                    ok: false,
+                    exitCode: 1,
+                    summary: "engram-serve no respondió /health",
+                    errorSnippet: "El servicio engram-serve.service reinició pero http://127.0.0.1:7437/health no respondió a tiempo.",
+                  };
+                }
+                return { ok: true, summary: "engram-serve reiniciado y saludable" };
+              }
             }
-            if (!healthy) {
+
+            // On non-systemd hosts (Windows, macOS, Linux without engram-serve.service),
+            // only restart the HTTP daemon if one was already active (never spawn one unexpectedly for stdio-only MCP users).
+            if (!engramDaemonWasRunning) {
+              const psRes = await execCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
+              const psOut = `${psRes?.stdout ?? ""} ${psRes?.stderr ?? ""}`.toLowerCase();
+              engramDaemonWasRunning = Boolean(
+                psRes?.code === 0 && /\brunning\b/.test(psOut) && !/\bnot running\b/.test(psOut),
+              );
+            }
+            if (!engramDaemonWasRunning) {
+              return { ok: true, skipped: true, summary: "Sin daemon HTTP local de Engram activo" };
+            }
+
+            const restartRes = await execCmd(engramReal, ["restart"], { timeoutMs: 15_000, onOutput: appendLog });
+            if (restartRes.code !== 0) {
+              const runRes = await execCmd(engramReal, ["run", "-d"], { timeoutMs: 15_000, onOutput: appendLog });
+              if (runRes.code !== 0) {
+                return { ok: false, exitCode: runRes.code, errorSnippet: extractErrorSnippet(runRes.stderr, runRes.stdout) };
+              }
+            }
+            if (!(await waitHealthy())) {
               return {
                 ok: false,
                 exitCode: 1,
-                summary: "engram-serve no respondió /health",
-                errorSnippet: "El servicio engram-serve.service reinició pero http://127.0.0.1:7437/health no respondió a tiempo.",
+                summary: "engram no respondió /health",
+                errorSnippet: "El daemon de Engram reinició pero http://127.0.0.1:7437/health no respondió a tiempo.",
               };
             }
-            return { ok: true, summary: "engram-serve reiniciado y saludable" };
+            return { ok: true, summary: "engram reiniciado y saludable" };
           });
         }
       }
@@ -1574,11 +1981,58 @@ export async function runStackUpdate(
   // --- GENTLE SHELL / PI / EXTENSIONS STEPS ---
   if (findStep("gentle-shell-upgrade")) {
     await runStep("gentle-shell-upgrade", async () => {
-      const res = await execCmd("gentle-shell", ["upgrade", "--channel", "main"], { onOutput: appendLog });
-      if (res.code !== 0) {
-        return { ok: false, exitCode: res.code, errorSnippet: extractErrorSnippet(res.stderr, res.stdout) };
+      const hasExpectedTarget = Boolean(
+        (expectShellSha && HEX_SHA_RE.test(expectShellSha))
+        || (expectGentleAiSha && HEX_SHA_RE.test(expectGentleAiSha)),
+      );
+      const beforeChannel = readChannelCommits(homeDir);
+      let attempt = 0;
+      let res = null;
+      while (true) {
+        appendLog(
+          attempt === 0
+            ? "Ejecutando gentle-shell upgrade --channel main (compila Gentle AI y empaqueta Gentle Shell si hubo cambios)…\n"
+            : `Reintentando gentle-shell upgrade --channel main (intento ${attempt}/${cdnMaxRetries})…\n`,
+        );
+        res = await execCmd("gentle-shell", ["upgrade", "--channel", "main"], {
+          timeoutMs: 20 * 60_000,
+          onOutput: appendLog,
+        });
+        if (res.code !== 0) {
+          return { ok: false, exitCode: res.code, errorSnippet: extractErrorSnippet(res.stderr, res.stdout) };
+        }
+        if (!hasExpectedTarget) {
+          return { ok: true, summary: "Gentle Shell y Gentle AI actualizados a main" };
+        }
+        const ch = readChannelCommits(homeDir);
+        // Satisfied if component reached the UI's expected SHA OR advanced beyond its pre-upgrade commit
+        // (handles the case where an even newer commit landed on main between UI check and upgrade).
+        const shellOk = matchesExpectedSha(ch.shellCommit, expectShellSha)
+          || Boolean(ch.shellCommit && beforeChannel.shellCommit && ch.shellCommit !== beforeChannel.shellCommit);
+        const aiOk = matchesExpectedSha(ch.gentleAiCommit, expectGentleAiSha)
+          || Boolean(ch.gentleAiCommit && beforeChannel.gentleAiCommit && ch.gentleAiCommit !== beforeChannel.gentleAiCommit);
+        if (shellOk && aiOk) {
+          return { ok: true, summary: "Gentle Shell y Gentle AI actualizados a main" };
+        }
+        if (attempt >= cdnMaxRetries) {
+          const lagging = [];
+          if (!shellOk) lagging.push(`Gentle Shell (${(ch.shellCommit || "?").slice(0, 12)} ≠ ${expectShellSha.slice(0, 12)})`);
+          if (!aiOk) lagging.push(`Gentle AI (${(ch.gentleAiCommit || "?").slice(0, 12)} ≠ ${expectGentleAiSha.slice(0, 12)})`);
+          const msg = `La caché CDN anónima de GitHub todavía no reflejó el commit nuevo para ${lagging.join(" y ")}. Esperá ~1 minuto y reintentá.`;
+          appendLog(`AVISO CDN: ${msg}\n`);
+          return {
+            ok: false,
+            exitCode: 75,
+            summary: "Caché CDN de GitHub demorada (reintentá en 1 min)",
+            errorSnippet: msg,
+          };
+        }
+        attempt += 1;
+        const waitSec = Math.max(1, Math.round(cdnRetryDelayMs / 1000));
+        appendLog(`La caché CDN de GitHub todavía sirve un commit anterior; reintentando en ${waitSec}s (${attempt}/${cdnMaxRetries})…\n`);
+        flushState(true);
+        await sleep(cdnRetryDelayMs);
       }
-      return { ok: true, summary: "Gentle Shell y Gentle AI actualizados a main" };
     });
 
     await runStep("gentle-shell-update", async () => {
@@ -1636,13 +2090,47 @@ export async function runStackUpdate(
     });
   }
 
-  // --- FINALIZE: clean jiti cache, probe final versions & enrich release notes ---
+  // --- FINALIZE: clean jiti cache, safe /reload of idle/done sessions, probe final versions & enrich release notes ---
   await runStep("finalize-versions", async () => {
     try {
       fs.rmSync(path.join(homeDir, ".cache", "pi-tmp", "jiti"), { recursive: true, force: true });
     } catch {
       // Non-fatal.
     }
+
+    // Apply our non-destructive AGENTS.md §4.5 reload policy: only send `/reload` to idle/done
+    // Gentle Shell / Pi sessions via `hc`, NEVER interrupting working sessions.
+    let reloadSuffix = "";
+    if (normalizedScope !== "engram") {
+      try {
+        const lsRes = await execCmd("hc", ["ls", "--json"], { timeoutMs: 5000 });
+        if (lsRes.code === 0 && lsRes.stdout) {
+          const { eligible, skippedWorking } = parseHcSessionsForSafeReload(lsRes.stdout);
+          const reloaded = [];
+          for (const sess of eligible) {
+            const sendRes = await execCmd("hc", ["send", sess.address, "/reload"], { timeoutMs: 5000 }).catch(() => null);
+            if (sendRes?.code === 0) {
+              reloaded.push(sess.address);
+              appendLog(`Recargada sesión ${sess.address} (${sess.status}): /reload enviado.\n`);
+            }
+          }
+          const skippedAddrs = skippedWorking.map((s) => s.address);
+          if (skippedAddrs.length > 0) {
+            appendLog(`Sesiones activas omitidas para no interrumpir trabajo: ${skippedAddrs.join(", ")}.\n`);
+          }
+          if (reloaded.length > 0 || skippedAddrs.length > 0) {
+            state.sessionsReloaded = { reloaded, skippedWorking: skippedAddrs };
+            const reloadParts = [];
+            if (reloaded.length > 0) reloadParts.push(`${reloaded.length} recargada${reloaded.length === 1 ? "" : "s"}`);
+            if (skippedAddrs.length > 0) reloadParts.push(`${skippedAddrs.length} activa${skippedAddrs.length === 1 ? "" : "s"} omitida${skippedAddrs.length === 1 ? "" : "s"}`);
+            reloadSuffix = ` · sesiones: ${reloadParts.join(", ")}`;
+          }
+        }
+      } catch {
+        // Non-fatal if `hc` is unavailable on this host.
+      }
+    }
+
     if (normalizedScope === "thiscloud-mod") {
       const afterMod = await probeThiscloudModVersion(execCmd, resolvedTargetDir, resolvedModRepo);
       state.afterVersions = {
@@ -1650,15 +2138,15 @@ export async function runStackUpdate(
         thiscloudModVersion: afterMod.version,
         thiscloudModCommit: afterMod.commit,
       };
-      const label = afterMod.label ? `Thiscloud Mod ${afterMod.label}` : "Thiscloud Mod verificado";
+      const label = `${afterMod.label ? `Thiscloud Mod ${afterMod.label}` : "Thiscloud Mod verificado"}${reloadSuffix}`;
       appendLog(`Versión final instalada: ${label}\n`);
       return { ok: true, summary: label };
     }
     if (normalizedScope === "extensions") {
       const count = state.packagesUpdated.length;
-      const summary = count > 0
+      const summary = `${count > 0
         ? `${count} paquete${count === 1 ? "" : "s"} actualizado${count === 1 ? "" : "s"} · caché jiti limpia`
-        : "Extensiones verificadas · caché jiti limpia";
+        : "Extensiones verificadas · caché jiti limpia"}${reloadSuffix}`;
       appendLog(`${summary}\n`);
       return { ok: true, summary };
     }
@@ -1685,8 +2173,9 @@ export async function runStackUpdate(
       state.afterVersions.pi ? `pi ${state.afterVersions.pi}` : null,
       state.afterVersions.engram ? `engram ${state.afterVersions.engram}` : null,
     ].filter(Boolean);
-    appendLog(`Versiones finales: ${parts.join(" · ")}\n`);
-    return { ok: true, summary: parts.join(" · ") || "Versiones verificadas" };
+    const summaryText = `${parts.join(" · ") || "Versiones verificadas"}${reloadSuffix}`;
+    appendLog(`Versiones finales: ${summaryText}\n`);
+    return { ok: true, summary: summaryText };
   });
 
   state.status = deriveFinalRunStatus(state.steps);
@@ -1721,6 +2210,8 @@ function parseCliArgs(argv) {
     notesFile: null,
     repoRoot: null,
     targetDir: null,
+    expectShellSha: null,
+    expectGentleAiSha: null,
     extraHomes: [],
     hasExplicitHomes: false,
   };
@@ -1733,6 +2224,8 @@ function parseCliArgs(argv) {
     else if (arg === "--notes-file") opts.notesFile = argv[++i] || null;
     else if (arg === "--repo-root") opts.repoRoot = argv[++i] || null;
     else if (arg === "--target") opts.targetDir = argv[++i] || null;
+    else if (arg === "--expect-shell-sha") opts.expectShellSha = argv[++i] || null;
+    else if (arg === "--expect-ai-sha") opts.expectGentleAiSha = argv[++i] || null;
     else if (arg === "--extra-home") {
       const val = argv[++i];
       if (val) {
@@ -1766,6 +2259,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     logDir: cli.logDir,
     repoRoot: cli.repoRoot,
     targetDir: cli.targetDir,
+    expectShellSha: cli.expectShellSha,
+    expectGentleAiSha: cli.expectGentleAiSha,
     extraHomes: cli.hasExplicitHomes ? cli.extraHomes : null,
     prefetchedNotes,
   });

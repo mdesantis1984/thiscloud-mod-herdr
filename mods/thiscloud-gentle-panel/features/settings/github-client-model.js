@@ -146,15 +146,44 @@ export function isGithubCacheFresh(entry, ttlMs = GITHUB_CHANGELOG_CACHE_TTL_MS,
 }
 
 /**
+ * Compacts oversized GitHub `/compare/` JSON responses by dropping huge `files[]` diffs
+ * while preserving `ahead_by` and commit metadata consumed by `parseGitHubCompareNotes`.
+ */
+export function compactGithubCachedBody(cacheKey, body) {
+  if (typeof body !== "string" || !body) return body;
+  if (typeof cacheKey !== "string" || !cacheKey.includes("/compare/")) return body;
+  try {
+    const parsed = JSON.parse(body);
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.commits)) return body;
+    const commits = parsed.commits.slice(-15).map((c) => ({
+      sha: typeof c?.sha === "string" ? c.sha : "",
+      commit: {
+        message: typeof c?.commit?.message === "string" ? c.commit.message.split(/\r?\n/, 1)[0].slice(0, 200) : "",
+        author: {
+          date: typeof c?.commit?.author?.date === "string" ? c.commit.author.date : null,
+        },
+      },
+    }));
+    return JSON.stringify({
+      ahead_by: typeof parsed.ahead_by === "number" ? parsed.ahead_by : commits.length,
+      commits,
+    });
+  } catch {
+    return body;
+  }
+}
+
+/**
  * Normalizes and bounds a persisted GitHub API cache map (evicting oldest entries past the cap).
  */
 export function upsertGithubCacheEntry(cacheMap, cacheKey, entry, maxEntries = GITHUB_MAX_CACHE_ENTRIES) {
   const next = cacheMap && typeof cacheMap === "object" ? { ...cacheMap } : {};
   if (!cacheKey || !entry || typeof entry.body !== "string") return next;
-  if (entry.body.length > GITHUB_MAX_CACHED_BODY_CHARS) return next;
+  const compactedBody = compactGithubCachedBody(cacheKey, entry.body);
+  if (compactedBody.length > GITHUB_MAX_CACHED_BODY_CHARS) return next;
   next[cacheKey] = {
     etag: typeof entry.etag === "string" && entry.etag ? entry.etag : null,
-    body: entry.body,
+    body: compactedBody,
     fetchedAt: Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : Date.now(),
     source: entry.source === "gh" ? "gh" : "anonymous",
   };

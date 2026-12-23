@@ -189,6 +189,7 @@ import {
   isMacHost,
   isWindowsHost,
   isWindowsPath,
+  prioritizeGentleAiCandidates,
   resolveGentleAiBinaryCandidates,
 } from "./core/platform-exec.js";
 import {
@@ -2940,17 +2941,15 @@ export default class ThiscloudGentlePanel extends View {
     const isWindows = this.getPlatformEnv().isWindows;
     const channelRaw = await readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null);
     const channelInfo = parseChannelStateJson(channelRaw);
-    const candidates = resolveGentleAiBinaryCandidates({
-      homeDir: home(),
-      channelCommit: channelInfo?.gentleAiCommit ?? null,
-      isWindows,
-    });
-    if (this._resolvedGentleAiBin && candidates.includes(this._resolvedGentleAiBin)) {
-      candidates.splice(candidates.indexOf(this._resolvedGentleAiBin), 1);
-      candidates.unshift(this._resolvedGentleAiBin);
-    } else if (this._resolvedGentleAiBin) {
-      candidates.unshift(this._resolvedGentleAiBin);
-    }
+    const candidates = prioritizeGentleAiCandidates(
+      resolveGentleAiBinaryCandidates({
+        homeDir: home(),
+        channelCommit: channelInfo?.gentleAiCommit ?? null,
+        isWindows,
+      }),
+      this._resolvedGentleAiBin,
+      channelInfo?.gentleAiCommit ?? null,
+    );
     let lastErr = null;
     for (const bin of candidates) {
       try {
@@ -3486,7 +3485,8 @@ export default class ThiscloudGentlePanel extends View {
     }
 
     if (parsedResp?.status === 304 && cachedEntry?.body) {
-      const refreshed = upsertGithubCacheEntry(cacheMap, cacheKey, {
+      const latestCacheMap = loadGithubApiCache();
+      const refreshed = upsertGithubCacheEntry(latestCacheMap, cacheKey, {
         ...cachedEntry,
         etag: parsedResp.etag || cachedEntry.etag,
         fetchedAt: Date.now(),
@@ -3507,7 +3507,8 @@ export default class ThiscloudGentlePanel extends View {
     }
 
     if (parsedResp && parsedResp.status >= 200 && parsedResp.status < 300 && parsedResp.body) {
-      const nextCache = upsertGithubCacheEntry(cacheMap, cacheKey, {
+      const latestCacheMap = loadGithubApiCache();
+      const nextCache = upsertGithubCacheEntry(latestCacheMap, cacheKey, {
         etag: parsedResp.etag,
         body: parsedResp.body,
         fetchedAt: Date.now(),
@@ -4192,6 +4193,15 @@ export default class ThiscloudGentlePanel extends View {
       setShared("thiscloud.stackUpdates.activeRunId.v1", "__launching__");
 
       const scriptArgs = ["--scope", scope];
+      if (!isModScope && !isExtensionsScope) {
+        const stackState = shared(STACK_UPDATES_SHARED_KEY) ?? sm?.stackUpdatesState ?? null;
+        if (typeof stackState?.latestShellSha === "string" && /^[0-9a-f]{7,40}$/i.test(stackState.latestShellSha)) {
+          scriptArgs.push("--expect-shell-sha", stackState.latestShellSha);
+        }
+        if (typeof stackState?.latestGentleAiSha === "string" && /^[0-9a-f]{7,40}$/i.test(stackState.latestGentleAiSha)) {
+          scriptArgs.push("--expect-ai-sha", stackState.latestGentleAiSha);
+        }
+      }
       if (notesPath) scriptArgs.push("--notes-file", notesPath);
       if (targetDir) scriptArgs.push("--target", targetDir);
       if (repoRoot) scriptArgs.push("--repo-root", repoRoot);
@@ -10188,7 +10198,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.1",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.2",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
