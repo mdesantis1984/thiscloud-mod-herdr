@@ -126,9 +126,18 @@ func main() {
 	}
 }
 
+func isHeadlessHerdrCheckError(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "cannot open windows while headless") ||
+		strings.Contains(lower, "failed to open display") ||
+		strings.Contains(lower, "no wayland display") ||
+		strings.Contains(lower, "cannot open display")
+}
+
 func verifyAndActivateInHerdr(herdrBin, targetDir string, setDefault bool) {
 	baseEnv := setEnvVar(os.Environ(), "HERDR_APP_HOME", targetDir)
 	checkOK := true
+	headlessDetected := false
 	for _, mod := range modDirs {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		cmd, err := newHerdrCommand(ctx, herdrBin, baseEnv, "check", filepath.Join(targetDir, "mods", mod))
@@ -141,12 +150,20 @@ func verifyAndActivateInHerdr(herdrBin, targetDir string, setDefault bool) {
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
+			outText := strings.TrimSpace(string(out))
+			if isHeadlessHerdrCheckError(outText) {
+				headlessDetected = true
+				checkOK = false
+				break
+			}
 			checkOK = false
-			fmt.Fprintf(os.Stderr, "      Advertencia: herdr-app check %s devolvió error: %s\n", mod, strings.TrimSpace(string(out)))
+			fmt.Fprintf(os.Stderr, "      Advertencia: herdr-app check %s devolvió error: %s\n", mod, outText)
 		}
 	}
 	if checkOK {
 		fmt.Println("[3/3] Verificación `herdr-app check` OK en los 3 mods.")
+	} else if headlessDetected {
+		fmt.Println("[3/3] Archivos de los 3 mods desplegados OK (`herdr-app check` omitido: sesión headless sin ventana gráfica).")
 	}
 
 	if setDefault {

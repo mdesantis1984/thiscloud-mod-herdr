@@ -2088,3 +2088,85 @@ test("TMH-75 S3: Settings UI exposes one-click diagnostic log copy and handles W
   assert.ok(openFnMatch, "openStackUpdateLog must exist");
   assert.match(openFnMatch[0], /lastIndexOf\("\\\\"\)|dirnameOfPath|\[\\\\\/\]/);
 });
+
+test("TMH-75 S6 (WinBoat catch): mod-herdr-check falls back to static ESM verification on headless display errors, but still fails on real JS errors", async () => {
+  const crypto = await import("node:crypto");
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof mod.isHeadlessHerdrCheckFailure, "function");
+  assert.equal(mod.isHeadlessHerdrCheckFailure("cannot open windows while headless\ncheck failed: C:\\x"), true);
+  assert.equal(mod.isHeadlessHerdrCheckFailure("ReferenceError: foo is not defined"), false);
+
+  const dir = makeTempWorkspace("herdr-upd-headless-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const targetDir = path.join(homeDir, ".config", "herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    for (const m of ["thiscloud-gentle-panel", "thiscloud-tabs", "thiscloud-sidebar"]) {
+      fs.mkdirSync(path.join(targetDir, "mods", m), { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "mods", m, "main.js"), "export default { init() {}, render() { return null; } };\n");
+    }
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.2", installedBy: "thiscloud-mod-herdr-installer" }),
+    );
+
+    const binaryBytes = Buffer.from("ok-bin");
+    const binarySha = crypto.createHash("sha256").update(binaryBytes).digest("hex");
+    const assetName = "thiscloud-mod-herdr-installer-windows-amd64.exe";
+    const fetchFn = async (url) => {
+      if (url.endsWith("/releases/latest")) {
+        const payload = {
+          tag_name: "v0.11.3",
+          assets: [
+            { name: assetName, browser_download_url: `http://127.0.0.1:19995/${assetName}` },
+            { name: "SHA256SUMS.txt", browser_download_url: "http://127.0.0.1:19995/SHA256SUMS.txt" },
+          ],
+        };
+        return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload };
+      }
+      if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, status: 200, text: async () => `${binarySha}  ${assetName}\n` };
+      return { ok: true, status: 200, arrayBuffer: async () => binaryBytes.buffer.slice(binaryBytes.byteOffset, binaryBytes.byteOffset + binaryBytes.byteLength) };
+    };
+
+    const nodeCheckCalls = [];
+    const res = await runStackUpdate(
+      {
+        scope: "thiscloud-mod",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        targetDir,
+        extraHomes: [],
+        modReleaseApiUrl: "http://127.0.0.1:19995/releases/latest",
+      },
+      {
+        platform: "win32",
+        arch: "x64",
+        sleep: async () => {},
+        fetchFn,
+        execCmd: async (cmd, args = []) => {
+          if (String(cmd).endsWith(assetName)) return { code: 0, stdout: "ok\n", stderr: "" };
+          if (String(cmd).includes("herdr-app") && args[0] === "check") {
+            return { code: 1, stdout: "", stderr: "cannot open windows while headless\ncheck failed: panel\n" };
+          }
+          if (cmd === process.execPath && args[0] === "--check") {
+            nodeCheckCalls.push(path.basename(path.dirname(args[1])));
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true, `headless fallback must succeed, got: ${JSON.stringify(res.state.failedSteps)}`);
+    assert.deepEqual(nodeCheckCalls, ["thiscloud-gentle-panel", "thiscloud-tabs", "thiscloud-sidebar"]);
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.match(logText, /headless/i);
+    assert.match(logText, /node --check|validación estática/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

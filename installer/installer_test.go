@@ -306,3 +306,12 @@ func TestRenameFileWithRetryRecoversTransientLock(t *testing.T) {
 		t.Fatalf("expected 2 backoff sleeps, got %d", sleeps)
 	}
 }
+
+func TestIsHeadlessHerdrCheckError(t *testing.T) {
+	if !isHeadlessHerdrCheckError("cannot open windows while headless\ncheck failed: foo") {
+		t.Fatal("expected headless check error to be detected")
+	}
+	if isHeadlessHerdrCheckError("ReferenceError: x is not defined") {
+		t.Fatal("real JS error must NOT be treated as headless error")
+	}
+}

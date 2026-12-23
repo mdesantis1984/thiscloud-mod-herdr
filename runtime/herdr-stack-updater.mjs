@@ -1378,6 +1378,14 @@ function resolveExecutableInEnvPath(binName, env, platform = process.platform, f
   return null;
 }
 
+const HEADLESS_HERDR_CHECK_ERROR_RE =
+  /(?:cannot open windows while headless|failed to open display|no wayland display|cannot open display|could not connect to display|enoent)/i;
+
+export function isHeadlessHerdrCheckFailure(outputText) {
+  if (typeof outputText !== "string" || !outputText.trim()) return false;
+  return HEADLESS_HERDR_CHECK_ERROR_RE.test(outputText);
+}
+
 export function resolveHerdrAppBinary({
   homeDir = os.homedir(),
   env = process.env,
@@ -2390,10 +2398,16 @@ export async function runStackUpdate(
         });
         const checkEnv = { HERDR_APP_HOME: resolvedTargetDir };
         const checked = [];
+        let headlessFallbackReason = null;
         for (const modName of THISCLOUD_MOD_CHECK_DIRS) {
           const modDir = path.join(resolvedTargetDir, "mods", modName);
           const checkRes = await tracedExecCmd(herdrBin, ["check", modDir], { env: checkEnv, onOutput: appendLog });
           if (checkRes.code !== 0) {
+            const combinedOut = `${checkRes.stderr || ""}\n${checkRes.stdout || ""}`;
+            if (checkRes.code === 127 || isHeadlessHerdrCheckFailure(combinedOut)) {
+              headlessFallbackReason = extractErrorSnippet(checkRes.stderr, checkRes.stdout);
+              break;
+            }
             return {
               ok: false,
               exitCode: checkRes.code,
@@ -2402,6 +2416,37 @@ export async function runStackUpdate(
             };
           }
           checked.push(modName);
+        }
+        if (headlessFallbackReason) {
+          appendLog(
+            `AVISO: herdr-app check no disponible en entorno headless (${headlessFallbackReason}); ejecutando validación estática ESM (node --check) e integridad en los 3 mods…\n`,
+          );
+          const staticChecked = [];
+          for (const modName of THISCLOUD_MOD_CHECK_DIRS) {
+            const entryFile = path.join(resolvedTargetDir, "mods", modName, "main.js");
+            if (!fs.existsSync(entryFile)) {
+              return {
+                ok: false,
+                exitCode: 1,
+                summary: `Falta main.js en ${modName}`,
+                errorSnippet: `No se encontró ${entryFile} tras la instalación.`,
+              };
+            }
+            const synRes = await tracedExecCmd(process.execPath, ["--check", entryFile], { onOutput: appendLog });
+            if (synRes.code !== 0) {
+              return {
+                ok: false,
+                exitCode: synRes.code,
+                summary: `Error de sintaxis en ${modName}`,
+                errorSnippet: extractErrorSnippet(synRes.stderr, synRes.stdout),
+              };
+            }
+            staticChecked.push(modName);
+          }
+          return {
+            ok: true,
+            summary: `${staticChecked.join(", ")} validados (validación estática ESM · entorno headless)`,
+          };
         }
         return { ok: true, summary: `${checked.join(", ")} validados` };
       });
