@@ -60,6 +60,22 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.11.1",
+    date: "2026-12-23",
+    dateLabel: "23 dic 2026",
+    title: "Hotfix crítico de actualizaciones (channelInfo) y guarda estática no-undef",
+    modules: [
+      {
+        section: "updates",
+        label: "Actualizaciones y Estabilidad",
+        items: [
+          { kind: "fixed", text: "Restaura `channelInfo` en `checkStackUpdates()` eliminando `No se pudo consultar GitHub: channelInfo is not defined` y el bucle infinito al refrescar versiones tras actualizar el stack." },
+          { kind: "fixed", text: "Importa `home` desde `herdr` en `thiscloud-sidebar/ui/agents.js` y suma una guarda estática AST `no-undef` en `npm run check` sobre todo el repositorio." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.11.0",
     date: "2026-12-23",
     dateLabel: "23 dic 2026",
@@ -595,7 +611,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.0") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.1") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
