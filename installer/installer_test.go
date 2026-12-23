@@ -280,3 +280,29 @@ func TestValidateHerdrBinaryPath(t *testing.T) {
 		t.Fatalf("expected valid herdr binary path, got (%q, %v)", clean, err)
 	}
 }
+
+func TestRenameFileWithRetryRecoversTransientLock(t *testing.T) {
+	attempts := 0
+	var sleeps int
+	err := renameFileWithRetry(
+		"a.tmp",
+		"a.json",
+		func(_, _ string) error {
+			attempts++
+			if attempts < 3 {
+				return os.ErrPermission
+			}
+			return nil
+		},
+		func(_ int) { sleeps++ },
+	)
+	if err != nil {
+		t.Fatalf("expected transient lock recovery, got err: %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("expected 3 rename attempts, got %d", attempts)
+	}
+	if sleeps != 2 {
+		t.Fatalf("expected 2 backoff sleeps, got %d", sleeps)
+	}
+}
