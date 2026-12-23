@@ -2170,3 +2170,120 @@ test("TMH-75 S6 (WinBoat catch): mod-herdr-check falls back to static ESM verifi
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("TMH-75 verifier regressions: scrubbed .log on disk, ENOENT not treated as headless, tracedExecCmd across all scopes, RUN SUMMARY sessions, and Windows Path+PATH merge", async () => {
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+
+  // Defect #2: ENOENT from herdr-app check (e.g. missing imported JS file) must NOT be misclassified as headless.
+  assert.equal(
+    mod.isHeadlessHerdrCheckFailure("check failed: Error: ENOENT: no such file or directory, open '.../missing.js'"),
+    false,
+    "ENOENT inside herdr-app check output must NOT trigger headless fallback",
+  );
+
+  // Defect #4: buildUpdaterEnv must keep both Path and PATH entries on Windows even when extraEntries is empty,
+  // and always use ':' for POSIX platforms.
+  const winMerged = mod.buildUpdaterEnv(
+    { Path: "C:\\Tools\\A", PATH: "C:\\Tools\\B" },
+    "C:\\Users\\tester",
+    { existsSync: () => false, statSync: () => ({ isDirectory: () => false }) },
+    "win32",
+  );
+  const winPathKeys = Object.keys(winMerged).filter((k) => k.toLowerCase() === "path");
+  assert.equal(winPathKeys.length, 1, "must collapse duplicate Windows Path/PATH keys");
+  assert.ok(winMerged[winPathKeys[0]].includes("C:\\Tools\\A"), "must preserve primary Path entry");
+  assert.ok(winMerged[winPathKeys[0]].includes("C:\\Tools\\B"), "must preserve secondary PATH entry when extraEntries is empty");
+
+  const posixEnv = mod.buildUpdaterEnv(
+    { PATH: "/usr/bin" },
+    "/Users/tester",
+    { existsSync: (p) => p === "/opt/homebrew/bin", statSync: () => ({ isDirectory: () => true }) },
+    "darwin",
+  );
+  assert.equal(posixEnv.PATH, "/usr/bin:/opt/homebrew/bin");
+
+  const dir = makeTempWorkspace("herdr-upd-verifier-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const targetDir = path.join(homeDir, ".config", "herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(path.join(homeDir, ".gentle-shell", "agent"), { recursive: true });
+    for (const m of ["thiscloud-gentle-panel", "thiscloud-tabs", "thiscloud-sidebar"]) {
+      fs.mkdirSync(path.join(targetDir, "mods", m), { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "mods", m, "main.js"), "export default { init() {}, render() { return null; } };\n");
+    }
+
+    // Defect #1 & #3: non-mod scope (`gentle-shell`) must scrub secrets written to .log on disk,
+    // emit [CMD]/[CMD END] traces, and report reloaded/skipped sessions in RUN SUMMARY.
+    const res = await runStackUpdate(
+      { scope: "gentle-shell", homeDir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args = [], opts = {}) => {
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: '{"gentleShell":"5.4.0-main.aaaa111","pi":"1.11.0"}\n', stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "upgrade") {
+            // Stream a secret split across chunks + ANSI escapes
+            opts.onOutput?.("\u001b[31mAuthorization: Bearer superSecret");
+            opts.onOutput?.("Token987654321 token=my_secret_val\n");
+            return { code: 0, stdout: "ok\n", stderr: "" };
+          }
+          if (cmd === "hc" && args[0] === "ls") {
+            return {
+              code: 0,
+              stdout: JSON.stringify({
+                terminals: [
+                  { address: "t1", agent: "gentle-shell", status: "idle" },
+                  { address: "t2", agent: "gentle-shell", status: "working" },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          if (cmd === "hc" && args[0] === "send") return { code: 0, stdout: "ok\n", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.ok, true);
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.equal(logText.includes("superSecretToken987654321"), false, "raw Bearer secret must NEVER be written to .log on disk");
+    assert.equal(logText.includes("my_secret_val"), false, "raw token= value must NEVER be written to .log on disk");
+    assert.equal(logText.includes("\u001b["), false, "ANSI escape codes must be stripped from .log on disk");
+    assert.match(logText, /Bearer \[redacted\]/);
+    assert.match(logText, /token=\[redacted\]/);
+    assert.match(logText, /\[CMD\] gentle-shell upgrade --channel main/);
+    assert.match(logText, /\[CMD END\] exit=0/);
+    assert.match(logText, /\[CMD\] hc ls --json/);
+    assert.match(logText, /sessions=reloaded:t1 skippedWorking:t2/);
+
+    // Defect #2 end-to-end: ENOENT from herdr-app check must fail mod-herdr-check (not pass via node --check).
+    const repoDir = path.join(dir, "repo");
+    fs.mkdirSync(path.join(repoDir, "tools"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "tools", "install.mjs"), "// mock installer\n");
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.2", repoRoot: repoDir }),
+    );
+    const resEnoent = await runStackUpdate(
+      { scope: "thiscloud-mod", homeDir, tmpDir: dir, logDir, stateFile, targetDir, repoRoot: repoDir, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args = []) => {
+          if (cmd === process.execPath && String(args[0] || "").endsWith("install.mjs")) return { code: 0, stdout: "installed\n", stderr: "" };
+          if (String(cmd).includes("herdr-app") && args[0] === "check") {
+            return { code: 1, stdout: "", stderr: "check failed: ENOENT: no such file or directory, open '.../missing.js'\n" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(resEnoent.ok, false, "mod-herdr-check must FAIL when herdr-app check reports ENOENT");
+    assert.equal(resEnoent.state.steps.find((s) => s.id === "mod-herdr-check")?.status, "failed");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1379,7 +1379,7 @@ function resolveExecutableInEnvPath(binName, env, platform = process.platform, f
 }
 
 const HEADLESS_HERDR_CHECK_ERROR_RE =
-  /(?:cannot open windows while headless|failed to open display|no wayland display|cannot open display|could not connect to display|enoent)/i;
+  /(?:cannot open windows while headless|failed to open display|no wayland display|cannot open display|could not connect to display)/i;
 
 export function isHeadlessHerdrCheckFailure(outputText) {
   if (typeof outputText !== "string" || !outputText.trim()) return false;
@@ -1436,7 +1436,7 @@ export function buildUpdaterEnv(
   const env = { ...(baseEnv || {}) };
   const isWin = platform === "win32";
   const pathMod = isWin ? path.win32 : path;
-  const sep = isWin ? ";" : path.delimiter;
+  const sep = isWin ? ";" : ":";
   const pathKeys = Object.keys(env).filter((k) => k.toLowerCase() === "path");
   const pathKey = pathKeys[0] || (isWin ? "Path" : "PATH");
   const currentEntries = pathKeys
@@ -1565,7 +1565,7 @@ export function buildUpdaterEnv(
     extraEntries.push(dir);
   }
 
-  if (extraEntries.length > 0) {
+  if (extraEntries.length > 0 || (isWin && pathKeys.length > 1)) {
     env[pathKey] = [...currentEntries, ...extraEntries].join(sep);
   }
   return env;
@@ -1947,20 +1947,29 @@ export async function runStackUpdate(
   };
 
   let lastLogWriteAt = Date.now();
+  const writeScrubbedLineToFd = (rawLine) => {
+    if (logFd === null) return;
+    try {
+      fs.writeSync(logFd, `${scrubLogLine(rawLine)}\n`);
+    } catch {
+      // Ignore write failures.
+    }
+  };
+  const flushPendingLogFragment = () => {
+    if (!pendingLogFragment) return;
+    const tail = pendingLogFragment;
+    pendingLogFragment = "";
+    writeScrubbedLineToFd(tail);
+    pushRecentLine(tail);
+  };
   const appendLog = (text) => {
     if (!text) return;
     lastLogWriteAt = Date.now();
-    if (logFd !== null) {
-      try {
-        fs.writeSync(logFd, text);
-      } catch {
-        // Ignore write failures.
-      }
-    }
     const combined = `${pendingLogFragment}${text}`;
     const parts = combined.split(/\r?\n/);
     pendingLogFragment = parts.pop() ?? "";
     for (const raw of parts) {
+      writeScrubbedLineToFd(raw);
       pushRecentLine(raw);
     }
     flushState(false);
@@ -2009,6 +2018,7 @@ export async function runStackUpdate(
     }
     try {
       const outcome = await fn(step);
+      flushPendingLogFragment();
       step.endedAt = nowIso();
       step.durationMs = Math.max(0, Date.now() - startMs);
       step.exitCode = typeof outcome?.exitCode === "number" ? outcome.exitCode : (outcome?.ok === false ? 1 : 0);
@@ -2270,6 +2280,7 @@ export async function runStackUpdate(
 
       // Fallback: source archive (`tarball_url`) for architectures without a prebuilt native binary
       preparedStrategy = "github-release-archive";
+      state.modUpdateStrategy = preparedStrategy;
       const tarballUrl = typeof release.tarball_url === "string" && release.tarball_url.trim() ? release.tarball_url.trim() : null;
       if (!tarballUrl) {
         return {
@@ -2484,7 +2495,7 @@ export async function runStackUpdate(
         }
         const backupDb = path.join(backupDir, "engram.db");
         return backupAndVerifySqliteDb(dbPath, backupDb, {
-          execCmd,
+          execCmd: tracedExecCmd,
           onOutput: appendLog,
           sqliteModuleLoader: deps.sqliteModuleLoader,
         });
@@ -2512,7 +2523,7 @@ export async function runStackUpdate(
         skipStep("engram-restart", "Omitido: no se compiló Engram");
       } else {
         const buildRes = await runStep("engram-build", async () => {
-          const whichGo = await execCmd("which", ["go"]);
+          const whichGo = await tracedExecCmd("which", ["go"]);
           if (whichGo.code !== 0) {
             return {
               ok: false,
@@ -2522,7 +2533,7 @@ export async function runStackUpdate(
               hint: "En Windows podés instalar Go con `winget install GoLang.Go` y reabrir Herdr.",
             };
           }
-          const whichGit = await execCmd("which", ["git"]);
+          const whichGit = await tracedExecCmd("which", ["git"]);
           if (whichGit.code !== 0) {
             return {
               ok: false,
@@ -2538,21 +2549,21 @@ export async function runStackUpdate(
             `engram-main-${process.pid}${effectivePlatform === "win32" ? ".exe" : ""}`,
           );
           if (fs.existsSync(path.join(srcDir, ".git"))) {
-            const fetchRes = await execCmd("git", ["-C", srcDir, "fetch", "--depth=1", "origin", "main"], { onOutput: appendLog });
+            const fetchRes = await tracedExecCmd("git", ["-C", srcDir, "fetch", "--depth=1", "origin", "main"], { onOutput: appendLog });
             if (fetchRes.code !== 0) {
               return { ok: false, exitCode: fetchRes.code, errorSnippet: extractErrorSnippet(fetchRes.stderr, fetchRes.stdout) };
             }
-            const coRes = await execCmd("git", ["-C", srcDir, "checkout", "-q", "main"], { onOutput: appendLog });
+            const coRes = await tracedExecCmd("git", ["-C", srcDir, "checkout", "-q", "main"], { onOutput: appendLog });
             if (coRes.code !== 0) {
               return { ok: false, exitCode: coRes.code, errorSnippet: extractErrorSnippet(coRes.stderr, coRes.stdout) };
             }
-            const rstRes = await execCmd("git", ["-C", srcDir, "reset", "--hard", "origin/main"], { onOutput: appendLog });
+            const rstRes = await tracedExecCmd("git", ["-C", srcDir, "reset", "--hard", "origin/main"], { onOutput: appendLog });
             if (rstRes.code !== 0) {
               return { ok: false, exitCode: rstRes.code, errorSnippet: extractErrorSnippet(rstRes.stderr, rstRes.stdout) };
             }
           } else {
             fs.rmSync(srcDir, { recursive: true, force: true });
-            const cloneRes = await execCmd(
+            const cloneRes = await tracedExecCmd(
               "git",
               ["clone", "--depth=1", "--branch", "main", `https://github.com/${STACK_UPDATE_REPOS.engram}`, srcDir],
               { onOutput: appendLog },
@@ -2562,17 +2573,17 @@ export async function runStackUpdate(
             }
           }
 
-          const shaRes = await execCmd("git", ["-C", srcDir, "rev-parse", "--short=7", "HEAD"]);
+          const shaRes = await tracedExecCmd("git", ["-C", srcDir, "rev-parse", "--short=7", "HEAD"]);
           const sha = shaRes.code === 0 ? shaRes.stdout.trim() : "main";
-          const tagRes = await execCmd("git", ["-C", srcDir, "describe", "--tags", "--abbrev=0"]);
+          const tagRes = await tracedExecCmd("git", ["-C", srcDir, "describe", "--tags", "--abbrev=0"]);
           let baseVer = tagRes.code === 0 ? tagRes.stdout.trim().replace(/^v/, "") : "";
           if (!baseVer) {
-            const lsRemoteTags = await execCmd("git", ["-C", srcDir, "ls-remote", "--tags", "--refs", "origin"]);
+            const lsRemoteTags = await tracedExecCmd("git", ["-C", srcDir, "ls-remote", "--tags", "--refs", "origin"]);
             baseVer = (lsRemoteTags.code === 0 ? parseLatestSemverTagFromLsRemote(lsRemoteTags.stdout) : null) || "3.9.0";
           }
           const ver = `${baseVer}-main.${sha}`;
 
-          const goRes = await execCmd(
+          const goRes = await tracedExecCmd(
             "go",
             ["build", "-trimpath", "-ldflags", `-s -w -X main.version=${ver}`, "-o", outBin, "./cmd/engram"],
             { cwd: srcDir, env: { GOTOOLCHAIN: "auto" }, onOutput: appendLog },
@@ -2581,13 +2592,13 @@ export async function runStackUpdate(
             return { ok: false, exitCode: goRes.code, errorSnippet: extractErrorSnippet(goRes.stderr, goRes.stdout) };
           }
 
-          const verCheck = await execCmd(outBin, ["--version"], { onOutput: appendLog });
+          const verCheck = await tracedExecCmd(outBin, ["--version"], { onOutput: appendLog });
           if (verCheck.code !== 0) {
             return { ok: false, exitCode: verCheck.code, errorSnippet: extractErrorSnippet(verCheck.stderr, verCheck.stdout) };
           }
 
           if (effectivePlatform === "win32") {
-            const psRes = await execCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
+            const psRes = await tracedExecCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
             const psOut = `${psRes?.stdout ?? ""} ${psRes?.stderr ?? ""}`.toLowerCase();
             engramDaemonWasRunning = Boolean(
               (psRes?.code === 0 && /\brunning\b/.test(psOut) && !/\bnot running\b/.test(psOut))
@@ -2595,7 +2606,7 @@ export async function runStackUpdate(
             );
             if (engramDaemonWasRunning) {
               appendLog("Deteniendo daemon HTTP de Engram en Windows antes de reemplazar el binario…\n");
-              await execCmd(engramReal, ["stop"], { timeoutMs: 8000, onOutput: appendLog }).catch(() => null);
+              await tracedExecCmd(engramReal, ["stop"], { timeoutMs: 8000, onOutput: appendLog }).catch(() => null);
             }
           }
 
@@ -2621,9 +2632,9 @@ export async function runStackUpdate(
             };
 
             if (effectivePlatform === "linux") {
-              const unitCheck = await execCmd("systemctl", ["--user", "list-unit-files", "engram-serve.service"]);
+              const unitCheck = await tracedExecCmd("systemctl", ["--user", "list-unit-files", "engram-serve.service"]);
               if (unitCheck.code === 0 && unitCheck.stdout.includes("engram-serve.service")) {
-                const restartRes = await execCmd("systemctl", ["--user", "restart", "engram-serve.service"], { onOutput: appendLog });
+                const restartRes = await tracedExecCmd("systemctl", ["--user", "restart", "engram-serve.service"], { onOutput: appendLog });
                 if (restartRes.code !== 0) {
                   return { ok: false, exitCode: restartRes.code, errorSnippet: extractErrorSnippet(restartRes.stderr, restartRes.stdout) };
                 }
@@ -2642,7 +2653,7 @@ export async function runStackUpdate(
             // On non-systemd hosts (Windows, macOS, Linux without engram-serve.service),
             // only restart the HTTP daemon if one was already active (never spawn one unexpectedly for stdio-only MCP users).
             if (!engramDaemonWasRunning) {
-              const psRes = await execCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
+              const psRes = await tracedExecCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
               const psOut = `${psRes?.stdout ?? ""} ${psRes?.stderr ?? ""}`.toLowerCase();
               engramDaemonWasRunning = Boolean(
                 psRes?.code === 0 && /\brunning\b/.test(psOut) && !/\bnot running\b/.test(psOut),
@@ -2652,9 +2663,9 @@ export async function runStackUpdate(
               return { ok: true, skipped: true, summary: "Sin daemon HTTP local de Engram activo" };
             }
 
-            const restartRes = await execCmd(engramReal, ["restart"], { timeoutMs: 15_000, onOutput: appendLog });
+            const restartRes = await tracedExecCmd(engramReal, ["restart"], { timeoutMs: 15_000, onOutput: appendLog });
             if (restartRes.code !== 0) {
-              const runRes = await execCmd(engramReal, ["run", "-d"], { timeoutMs: 15_000, onOutput: appendLog });
+              const runRes = await tracedExecCmd(engramReal, ["run", "-d"], { timeoutMs: 15_000, onOutput: appendLog });
               if (runRes.code !== 0) {
                 return { ok: false, exitCode: runRes.code, errorSnippet: extractErrorSnippet(runRes.stderr, runRes.stdout) };
               }
@@ -2677,7 +2688,7 @@ export async function runStackUpdate(
   // --- EXTENSIONS-ONLY STEPS (`pi update --extensions` / `gentle-shell update --extensions`) ---
   if (findStep("home-default-extensions")) {
     await runStep("home-default-extensions", async () => {
-      const extRes = await execCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
+      const extRes = await tracedExecCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
       const updated = parseUpdatedPackagesFromOutput(extRes.stdout, "principal");
       state.packagesUpdated.push(...updated);
       if (extRes.code !== 0) {
@@ -2696,7 +2707,7 @@ export async function runStackUpdate(
         if (!step.homePath || !fs.existsSync(step.homePath)) {
           return { ok: true, skipped: true, summary: "Directorio del home no existe" };
         }
-        const extRes = await execCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
+        const extRes = await tracedExecCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
         const updated = parseUpdatedPackagesFromOutput(extRes.stdout, step.homeLabel || "extra");
         state.packagesUpdated.push(...updated);
         if (extRes.code !== 0) {
@@ -2717,7 +2728,7 @@ export async function runStackUpdate(
         if (!piStep.homePath || !fs.existsSync(piStep.homePath)) {
           return { ok: true, skipped: true, summary: "Home Pi no existe" };
         }
-        const extRes = await execCmd("pi", ["update", "--extensions"], {
+        const extRes = await tracedExecCmd("pi", ["update", "--extensions"], {
           env: { PI_CODING_AGENT_DIR: piStep.homePath },
           onOutput: appendLog,
         });
@@ -2752,7 +2763,7 @@ export async function runStackUpdate(
             ? "Ejecutando gentle-shell upgrade --channel main (compila Gentle AI y empaqueta Gentle Shell si hubo cambios)…\n"
             : `Reintentando gentle-shell upgrade --channel main (intento ${attempt}/${cdnMaxRetries})…\n`,
         );
-        res = await execCmd("gentle-shell", ["upgrade", "--channel", "main"], {
+        res = await tracedExecCmd("gentle-shell", ["upgrade", "--channel", "main"], {
           timeoutMs: 20 * 60_000,
           onOutput: appendLog,
         });
@@ -2794,7 +2805,7 @@ export async function runStackUpdate(
     });
 
     await runStep("gentle-shell-update", async () => {
-      const res = await execCmd("gentle-shell", ["update"], { onOutput: appendLog });
+      const res = await tracedExecCmd("gentle-shell", ["update"], { onOutput: appendLog });
       if (res.code !== 0) {
         return { ok: false, exitCode: res.code, errorSnippet: extractErrorSnippet(res.stderr, res.stdout) };
       }
@@ -2802,8 +2813,8 @@ export async function runStackUpdate(
     });
 
     await runStep("home-default-setup", async () => {
-      const setupRes = await execCmd("gentle-shell", ["--isolated", "setup"], { onOutput: appendLog });
-      const extRes = await execCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
+      const setupRes = await tracedExecCmd("gentle-shell", ["--isolated", "setup"], { onOutput: appendLog });
+      const extRes = await tracedExecCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
       state.packagesUpdated.push(...parseUpdatedPackagesFromOutput(extRes.stdout, "principal"));
       if (setupRes.code !== 0) {
         return { ok: false, exitCode: setupRes.code, errorSnippet: extractErrorSnippet(setupRes.stderr, setupRes.stdout) };
@@ -2819,8 +2830,8 @@ export async function runStackUpdate(
         if (!step.homePath || !fs.existsSync(step.homePath)) {
           return { ok: true, skipped: true, summary: "Directorio del home no existe" };
         }
-        const setupRes = await execCmd("gentle-shell", ["--home", step.homePath, "setup"], { onOutput: appendLog });
-        const extRes = await execCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
+        const setupRes = await tracedExecCmd("gentle-shell", ["--home", step.homePath, "setup"], { onOutput: appendLog });
+        const extRes = await tracedExecCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
         state.packagesUpdated.push(...parseUpdatedPackagesFromOutput(extRes.stdout, step.homeLabel || "extra"));
         if (setupRes.code !== 0) {
           return { ok: false, exitCode: setupRes.code, errorSnippet: extractErrorSnippet(setupRes.stderr, setupRes.stdout) };
@@ -2835,12 +2846,12 @@ export async function runStackUpdate(
     await runStep("gentle-ai-sync", async () => {
       const gentleAiBin = resolveActiveGentleAiBinary(homeDir);
       if (gentleAiBin === "gentle-ai") {
-        const whichAi = await execCmd("which", ["gentle-ai"]);
+        const whichAi = await tracedExecCmd("which", ["gentle-ai"]);
         if (whichAi.code !== 0) {
           return { ok: true, skipped: true, summary: "gentle-ai no encontrado en PATH" };
         }
       }
-      const syncRes = await execCmd(gentleAiBin, ["sync"], { onOutput: appendLog });
+      const syncRes = await tracedExecCmd(gentleAiBin, ["sync"], { onOutput: appendLog });
       if (syncRes.code !== 0) {
         return { ok: false, exitCode: syncRes.code, errorSnippet: extractErrorSnippet(syncRes.stderr, syncRes.stdout) };
       }
@@ -2861,12 +2872,12 @@ export async function runStackUpdate(
     let reloadSuffix = "";
     if (normalizedScope !== "engram") {
       try {
-        const lsRes = await execCmd("hc", ["ls", "--json"], { timeoutMs: 5000 });
+        const lsRes = await tracedExecCmd("hc", ["ls", "--json"], { timeoutMs: 5000 });
         if (lsRes.code === 0 && lsRes.stdout) {
           const { eligible, skippedWorking } = parseHcSessionsForSafeReload(lsRes.stdout);
           const reloaded = [];
           for (const sess of eligible) {
-            const sendRes = await execCmd("hc", ["send", sess.address, "/reload"], { timeoutMs: 5000 }).catch(() => null);
+            const sendRes = await tracedExecCmd("hc", ["send", sess.address, "/reload"], { timeoutMs: 5000 }).catch(() => null);
             if (sendRes?.code === 0) {
               reloaded.push(sess.address);
               appendLog(`Recargada sesión ${sess.address} (${sess.status}): /reload enviado.\n`);
@@ -2943,6 +2954,8 @@ export async function runStackUpdate(
   const totalDurationMs = Math.max(0, Date.now() - runStartMs);
   const failedList = state.steps.filter((s) => s.status === "failed");
   const skippedList = state.steps.filter((s) => s.status === "skipped");
+  const sessReloaded = state.sessionsReloaded?.reloaded || [];
+  const sessSkipped = state.sessionsReloaded?.skippedWorking || [];
   appendLog(
     [
       "",
@@ -2950,6 +2963,7 @@ export async function runStackUpdate(
       `status=${state.status} exitCode=${state.status === "completed" ? 0 : 1} duration=${totalDurationMs}ms`,
       `before=${JSON.stringify(state.beforeVersions || {})}`,
       `after=${JSON.stringify(state.afterVersions || {})}`,
+      `sessions=reloaded:${sessReloaded.length > 0 ? sessReloaded.join(",") : "none"} skippedWorking:${sessSkipped.length > 0 ? sessSkipped.join(",") : "none"}`,
       `failedSteps=${failedList.length > 0 ? failedList.map((s) => `${s.id}(exit=${s.exitCode}): ${s.errorSnippet || s.summary}`).join(" | ") : "none"}`,
       `skippedSteps=${skippedList.length > 0 ? skippedList.map((s) => `${s.id}: ${s.summary}`).join(" | ") : "none"}`,
       `logPath=${logPath}`,
@@ -2957,6 +2971,7 @@ export async function runStackUpdate(
       "",
     ].join("\n"),
   );
+  flushPendingLogFragment();
   clearPendingFlushTimer();
   flushState(true);
   if (logFd !== null) {
