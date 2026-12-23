@@ -15,8 +15,8 @@ function isCompatibleSchemaVersion(actual, baseSchema) {
 
 function trimTrailingSlash(p) {
   if (typeof p !== "string") return "";
-  const trimmed = p.trim();
-  if (trimmed === "/") return "/";
+  const trimmed = p.trim().replace(/\\/g, "/");
+  if (trimmed === "/" || /^[a-zA-Z]:\/$/.test(trimmed)) return trimmed;
   return trimmed.replace(/\/+$/, "");
 }
 
@@ -25,8 +25,12 @@ function expandRoot(entry, homeDir) {
   const raw = entry.trim();
   if (!raw) return null;
   if (raw === "~") return trimTrailingSlash(homeDir);
-  if (raw.startsWith("~/")) return trimTrailingSlash(`${trimTrailingSlash(homeDir)}/${raw.slice(2)}`);
-  if (raw.startsWith("/")) return trimTrailingSlash(raw);
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return trimTrailingSlash(`${trimTrailingSlash(homeDir)}/${raw.slice(2)}`);
+  }
+  if (raw.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith("\\\\")) {
+    return trimTrailingSlash(raw);
+  }
   return null;
 }
 

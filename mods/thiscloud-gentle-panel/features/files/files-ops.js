@@ -1,3 +1,14 @@
+import {
+  buildMoveToTrashCommand,
+  buildNodeCopyCommand,
+  buildNodeFindFilesCommand,
+  buildNodeListDirCommand,
+  buildNodeMkdirCommand,
+  buildNodeRenameCommand,
+  buildNodeWhichBinsCommand,
+  isWindowsPath,
+} from "../../core/platform-exec.js";
+
 const GIT_READ_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 
 const KNOWN_EDITORS = [
@@ -11,18 +22,18 @@ const KNOWN_EDITORS = [
 ];
 
 export function joinRootPath(root, relPath) {
-  const cleanRoot = String(root ?? "").replace(/\/+$/, "");
-  const cleanRel = String(relPath ?? "").replace(/^\/+/, "");
+  const cleanRoot = String(root ?? "").replace(/[\\/]+$/, "");
+  const cleanRel = String(relPath ?? "").replace(/^[\\/]+/, "");
   return cleanRel ? `${cleanRoot}/${cleanRel}` : cleanRoot;
 }
 
 /**
- * Lists direct children of a directory cleanly (distinguishing folders vs files, skipping `.git`).
+ * Lists direct children of a directory cleanly across Linux, Windows, and macOS
+ * (distinguishing folders vs files, skipping `.git`, zero `sh` dependency).
  */
 export async function listDirectory(exec, absDir) {
-  const script =
-    'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
-  const res = await exec("sh", ["-c", script, "files", absDir], { timeout: 5000 });
+  const cmd = buildNodeListDirCommand(absDir);
+  const res = await exec(cmd.command, cmd.args, { timeout: 5000 });
   if (res.code !== 0) {
     throw new Error((res.stderr || "").trim() || "No se pudo listar la carpeta");
   }
@@ -49,7 +60,7 @@ export async function findIgnoredPaths(exec, root, relPaths) {
   ).catch(() => null);
   if (res && res.stdout) {
     for (const entry of res.stdout.split("\0")) {
-      const clean = entry.trim().replace(/^\/+/, "");
+      const clean = entry.trim().replace(/\\/g, "/").replace(/^\/+/, "");
       if (clean) ignored.add(clean);
     }
   }
@@ -68,14 +79,11 @@ export async function indexWorkspaceFiles(exec, root, includeIgnored = false) {
   if (gitRes?.code === 0 && typeof gitRes.stdout === "string") {
     return gitRes.stdout.split("\0").filter(Boolean).slice(0, 4000);
   }
-  const findRes = await exec(
-    "find",
-    [".", "-maxdepth", "6", "-not", "-path", "*/.git/*", "-not", "-path", "*/node_modules/*", "-type", "f"],
-    { cwd: root, timeout: 5000 },
-  ).catch(() => null);
+  const findCmd = buildNodeFindFilesCommand(root, 6);
+  const findRes = await exec(findCmd.command, findCmd.args, { cwd: root, timeout: 5000 }).catch(() => null);
   if (findRes?.code === 0 && typeof findRes.stdout === "string") {
     return findRes.stdout
-      .split("\n")
+      .split(/\r?\n/)
       .map((l) => l.trim().replace(/^\.\//, ""))
       .filter(Boolean)
       .slice(0, 4000);
@@ -84,28 +92,30 @@ export async function indexWorkspaceFiles(exec, root, includeIgnored = false) {
 }
 
 /**
- * Detects installed desktop code editors available in PATH on Linux.
+ * Detects installed desktop code editors available in PATH across Linux, Windows, and macOS.
  */
 export async function detectInstalledEditors(exec) {
   const names = KNOWN_EDITORS.map((e) => e.bin);
-  const res = await exec("sh", ["-c", 'for b in "$@"; do command -v "$b" >/dev/null 2>&1 && printf "%s\\n" "$b"; done', "ed", ...names], {
-    timeout: 2500,
-  }).catch(() => null);
+  const cmd = buildNodeWhichBinsCommand(names);
+  const res = await exec(cmd.command, cmd.args, { timeout: 2500 }).catch(() => null);
   if (res?.code !== 0 || !res.stdout) return [];
-  const found = new Set(res.stdout.split("\n").map((s) => s.trim()).filter(Boolean));
+  const found = new Set(res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
   return KNOWN_EDITORS.filter((e) => found.has(e.bin));
 }
 
 export async function createFileOrFolder(exec, writeTextFile, root, relPath, isDir) {
   const absTarget = joinRootPath(root, relPath);
   if (isDir) {
-    const res = await exec("mkdir", ["-p", "--", absTarget], { timeout: 4000 });
+    const mkCmd = buildNodeMkdirCommand(absTarget);
+    const res = await exec(mkCmd.command, mkCmd.args, { timeout: 4000 });
     if (res.code !== 0) throw new Error((res.stderr || "").trim() || "No se pudo crear la carpeta");
     return absTarget;
   }
-  const parent = absTarget.slice(0, absTarget.lastIndexOf("/"));
+  const slashIdx = Math.max(absTarget.lastIndexOf("/"), absTarget.lastIndexOf("\\"));
+  const parent = slashIdx > 0 ? absTarget.slice(0, slashIdx) : "";
   if (parent) {
-    const mk = await exec("mkdir", ["-p", "--", parent], { timeout: 4000 });
+    const mkCmd = buildNodeMkdirCommand(parent);
+    const mk = await exec(mkCmd.command, mkCmd.args, { timeout: 4000 });
     if (mk.code !== 0) throw new Error((mk.stderr || "").trim() || "No se pudo crear la carpeta padre");
   }
   await writeTextFile(absTarget, "", null);
@@ -115,11 +125,8 @@ export async function createFileOrFolder(exec, writeTextFile, root, relPath, isD
 export async function renameEntry(exec, root, fromRel, toRel) {
   const absFrom = joinRootPath(root, fromRel);
   const absTo = joinRootPath(root, toRel);
-  const parent = absTo.slice(0, absTo.lastIndexOf("/"));
-  if (parent) {
-    await exec("mkdir", ["-p", "--", parent], { timeout: 4000 });
-  }
-  const res = await exec("mv", ["-n", "--", absFrom, absTo], { timeout: 4000 });
+  const cmd = buildNodeRenameCommand(absFrom, absTo);
+  const res = await exec(cmd.command, cmd.args, { timeout: 4000 });
   if (res.code !== 0) throw new Error((res.stderr || "").trim() || "No se pudo renombrar");
   return absTo;
 }
@@ -127,24 +134,24 @@ export async function renameEntry(exec, root, fromRel, toRel) {
 export async function copyEntry(exec, root, fromRel, toRel) {
   const absFrom = joinRootPath(root, fromRel);
   const absTo = joinRootPath(root, toRel);
-  const parent = absTo.slice(0, absTo.lastIndexOf("/"));
-  if (parent) {
-    await exec("mkdir", ["-p", "--", parent], { timeout: 4000 });
-  }
-  const res = await exec("cp", ["-a", "--", absFrom, absTo], { timeout: 8000 });
+  const cmd = buildNodeCopyCommand(absFrom, absTo);
+  const res = await exec(cmd.command, cmd.args, { timeout: 8000 });
   if (res.code !== 0) throw new Error((res.stderr || "").trim() || "No se pudo copiar");
   return absTo;
 }
 
 /**
- * Moves a file or folder safely to the system trash (`gio trash` on Linux).
- * Refuses permanent `rm -rf` fallback so accidental deletes remain recoverable.
+ * Moves a file or folder safely to the OS trash/Recycle Bin across Linux, Windows, and macOS.
+ * Never performs permanent deletion so accidental deletes remain recoverable.
  */
-export async function moveEntryToTrash(exec, root, relPath) {
+export async function moveEntryToTrash(exec, root, relPath, platformOpts = {}) {
   const absTarget = joinRootPath(root, relPath);
-  const res = await exec("gio", ["trash", "--", absTarget], { timeout: 5000 });
+  const isWindows = platformOpts.isWindows ?? isWindowsPath(absTarget);
+  const isMac = platformOpts.isMac ?? false;
+  const cmd = buildMoveToTrashCommand(absTarget, { isWindows, isMac });
+  const res = await exec(cmd.command, cmd.args, { timeout: 6000 });
   if (res.code !== 0) {
-    throw new Error((res.stderr || "").trim() || "No se pudo mover a la papelera (requiere gio trash)");
+    throw new Error((res.stderr || "").trim() || "No se pudo mover a la papelera");
   }
   return absTarget;
 }

@@ -375,8 +375,49 @@ function writeAtomicJson(filePath, payload) {
   fs.renameSync(tmp, filePath);
 }
 
+function resolveWindowsExecutable(binName, env) {
+  const name = String(binName ?? "").trim();
+  if (!name) return null;
+  if (fs.existsSync(name)) return name;
+  const pathVal = env?.PATH || env?.Path || process.env.PATH || process.env.Path || "";
+  const dirs = pathVal.split(path.delimiter).filter(Boolean);
+  const pathext = (env?.PATHEXT || process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
+    .split(";")
+    .filter(Boolean);
+  const hasExt = path.extname(name).length > 0;
+  const exts = hasExt ? [""] : pathext;
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${name}${ext}`);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
 function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = {}) {
   return new Promise((resolve) => {
+    const effectiveEnv = env || process.env;
+    if (process.platform === "win32" && cmd === "which" && Array.isArray(args) && args.length > 0) {
+      const resolved = resolveWindowsExecutable(args[0], effectiveEnv);
+      resolve(resolved ? { code: 0, stdout: `${resolved}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" });
+      return;
+    }
+    let spawnCmd = cmd;
+    let spawnArgs = args;
+    if (process.platform === "win32") {
+      const resolved = resolveWindowsExecutable(cmd, effectiveEnv);
+      if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
+        spawnCmd = effectiveEnv.ComSpec || process.env.ComSpec || "cmd.exe";
+        spawnArgs = ["/d", "/s", "/c", resolved, ...(args || [])];
+      } else if (resolved) {
+        spawnCmd = resolved;
+      }
+    }
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -392,10 +433,11 @@ function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = 
       resolve(res);
     };
     try {
-      child = spawn(cmd, args, {
+      child = spawn(spawnCmd, spawnArgs, {
         cwd: cwd || undefined,
-        env: env || process.env,
+        env: effectiveEnv,
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

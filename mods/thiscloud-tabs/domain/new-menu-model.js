@@ -17,14 +17,14 @@ const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 
 function trimTrailingSlash(p) {
   if (typeof p !== "string") return "";
-  const trimmed = p.trim();
-  if (trimmed === "/") return "/";
+  const trimmed = p.trim().replace(/\\/g, "/");
+  if (trimmed === "/" || /^[a-zA-Z]:\/$/.test(trimmed)) return trimmed;
   return trimmed.replace(/\/+$/, "");
 }
 
 export function expandHomePath(raw, homeDir) {
   if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/\\/g, "/");
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || TRAVERSAL_RE.test(trimmed)) return null;
   const cleanHome = trimTrailingSlash(homeDir);
   if (trimmed === "~") return cleanHome || null;
@@ -32,7 +32,7 @@ export function expandHomePath(raw, homeDir) {
     if (!cleanHome) return null;
     return trimTrailingSlash(`${cleanHome}/${trimmed.slice(2)}`);
   }
-  if (trimmed.startsWith("/")) {
+  if (trimmed.startsWith("/") || /^[a-zA-Z]:\//.test(trimmed)) {
     return trimTrailingSlash(trimmed);
   }
   return null;

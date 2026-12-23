@@ -21,15 +21,15 @@ export function resolveHerdrPanelStatePaths(
   launcherConfigRaw = null,
   appHomeDir = null,
 ) {
-  const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
+  const cleanHome = typeof homeDir === "string" ? homeDir.trim().replace(/\\/g, "/").replace(/\/+$/, "") : "";
   const roots = [];
   const expandRoot = (candidate) => {
     if (typeof candidate !== "string") return null;
-    const trimmed = candidate.trim().replace(/\/+$/, "");
+    const trimmed = candidate.trim().replace(/\\/g, "/").replace(/\/+$/, "");
     if (!trimmed) return null;
     if (trimmed === "~" && cleanHome) return cleanHome;
     if (trimmed.startsWith("~/") && cleanHome) return `${cleanHome}${trimmed.slice(1)}`;
-    if (trimmed.startsWith("/")) return trimmed;
+    if (trimmed.startsWith("/") || /^[a-zA-Z]:\//.test(trimmed)) return trimmed;
     return null;
   };
   const pushRoot = (candidate) => {

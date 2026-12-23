@@ -6,8 +6,14 @@ export function normalizePath(p) {
   if (typeof p !== "string") return "";
   const trimmed = p.trim();
   if (!trimmed) return "";
-  if (trimmed === "/") return "/";
-  return trimmed.replace(/\/+$/, "");
+  let out = trimmed.replace(/\\/g, "/");
+  if (out !== "/" && !/^[a-zA-Z]:\/$/.test(out)) {
+    out = out.replace(/\/+$/, "");
+  }
+  if (/^[A-Z]:\//.test(out)) {
+    out = out[0].toLowerCase() + out.slice(1);
+  }
+  return out;
 }
 
 function snapshotPidSet(snapshot) {
