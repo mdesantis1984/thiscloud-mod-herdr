@@ -363,18 +363,37 @@ export function buildNodeFindBundledGentleAiCommand(homeDir) {
 import('node:fs').then(async (fs) => {
   const path = await import('node:path');
   const home = process.argv[1];
-  const bases = [
-    path.join(home, 'AppData', 'Local', 'gentle-shell', 'versions'),
-    path.join(home, '.gentle-shell-bundle', 'versions'),
-  ];
+  const localAppData = typeof process.env.LOCALAPPDATA === 'string' && process.env.LOCALAPPDATA.trim()
+    ? process.env.LOCALAPPDATA.trim()
+    : '';
+  const bases = [];
+  if (localAppData) bases.push(path.join(localAppData, 'gentle-shell', 'versions'));
+  if (home) {
+    bases.push(path.join(home, 'AppData', 'Local', 'gentle-shell', 'versions'));
+    bases.push(path.join(home, '.gentle-shell-bundle', 'versions'));
+  }
+  const cmpVerDesc = (a, b) => {
+    const pa = String(a).replace(/^v/i, '').split(/[^0-9]+/).map((n) => Number.parseInt(n, 10) || 0);
+    const pb = String(b).replace(/^v/i, '').split(/[^0-9]+/).map((n) => Number.parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i += 1) {
+      const diff = (pb[i] || 0) - (pa[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return String(b).localeCompare(String(a));
+  };
+  const seenBase = new Set();
   const hits = [];
   for (const base of bases) {
+    const normBase = base.replace(/\\\\/g, '/').toLowerCase();
+    if (seenBase.has(normBase)) continue;
+    seenBase.add(normBase);
     let vers = [];
-    try { vers = fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse(); } catch { continue; }
+    try { vers = fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(cmpVerDesc); } catch { continue; }
     for (const v of vers.slice(0, 8)) {
       const gaDir = path.join(base, v, 'node_modules', 'gentle-pi', '.gentle-ai');
       let subs = [];
-      try { subs = fs.readdirSync(gaDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse(); } catch { continue; }
+      try { subs = fs.readdirSync(gaDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(cmpVerDesc); } catch { continue; }
       for (const s of subs.slice(0, 8)) {
         const exe = path.join(gaDir, s, 'gentle-ai.exe');
         try { if (fs.statSync(exe).isFile()) { hits.push(exe.replace(/\\\\/g, '/')); } } catch {}

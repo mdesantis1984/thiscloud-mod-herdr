@@ -271,35 +271,58 @@ import('node:fs').then(async (fs) => {
   const crypto = await import('node:crypto');
   const content = Buffer.from(process.argv[1], 'base64').toString('utf8');
   const homeDir = os.homedir();
-  const roots = [path.join(homeDir, '.gentle-shell', 'agent'), path.join(homeDir, '.pi', 'agent')];
+  const norm = (p) => String(p || '').trim().replace(/\\\\/g, '/').replace(/\\/+$/, '');
+  const roots = [];
+  const seen = new Set();
+  const pushRoot = (p) => {
+    let r = norm(p);
+    if (!r) return;
+    if (r === '~') r = norm(homeDir);
+    else if (r.startsWith('~/')) r = norm(homeDir) + r.slice(1);
+    if (!(r.startsWith('/') || /^[A-Za-z]:\\//.test(r))) return;
+    if (!seen.has(r) && roots.length < 12) { seen.add(r); roots.push(r); }
+  };
+  pushRoot(path.join(homeDir, '.gentle-shell', 'agent'));
+  pushRoot(path.join(homeDir, '.pi', 'agent'));
   try {
     const cfg = JSON.parse(fs.readFileSync(path.join(homeDir, '.gentle-shell', 'config.json'), 'utf8'));
-    if (typeof cfg?.home === 'string') roots.push(cfg.home);
+    if (typeof cfg?.home === 'string') pushRoot(cfg.home);
     if (cfg?.provisioned && typeof cfg.provisioned === 'object') {
-      for (const dir of Object.keys(cfg.provisioned)) roots.push(dir);
+      for (const dir of Object.keys(cfg.provisioned)) pushRoot(dir);
     }
   } catch {}
   try {
     for (const ent of fs.readdirSync(homeDir, { withFileTypes: true })) {
       if (ent.isDirectory() && ent.name.startsWith('.gentle-shell-')) {
-        roots.push(path.join(homeDir, ent.name, 'agent'));
+        pushRoot(path.join(homeDir, ent.name, 'agent'));
       }
     }
   } catch {}
-  const seen = new Set();
   for (const r of roots) {
-    if (!r || seen.has(r)) continue;
-    seen.add(r);
-    try { if (!fs.statSync(r).isDirectory()) continue; } catch { continue; }
-    const dir = path.join(r, 'desktop');
-    try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { continue; }
-    const target = path.join(dir, 'herdr-panel-state.json');
-    const tmp = path.join(dir, '.herdr-panel-state-' + process.pid + '-' + crypto.randomBytes(3).toString('hex') + '.tmp');
     try {
-      fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
+      const rst = fs.lstatSync(r);
+      if (rst.isSymbolicLink() || !rst.isDirectory()) continue;
+    } catch { continue; }
+    const dir = path.join(r, 'desktop');
+    try {
+      const dst = fs.lstatSync(dir);
+      if (dst.isSymbolicLink() || !dst.isDirectory()) continue;
+    } catch {
+      try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { continue; }
+    }
+    const target = path.join(dir, 'herdr-panel-state.json');
+    try {
+      const tst = fs.lstatSync(target);
+      if (tst.isSymbolicLink()) continue;
+    } catch {}
+    const tmp = path.join(dir, '.herdr-panel-state-' + process.pid + '-' + crypto.randomBytes(4).toString('hex') + '.tmp');
+    try {
+      const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+      try { fs.writeFileSync(fd, content, 'utf8'); } finally { fs.closeSync(fd); }
+      try { fs.chmodSync(tmp, 0o600); } catch {}
       fs.renameSync(tmp, target);
     } catch {
-      try { fs.rmSync(tmp, { force: true }); } catch {}
+      try { fs.unlinkSync(tmp); } catch {}
     }
   }
 });`.trim();

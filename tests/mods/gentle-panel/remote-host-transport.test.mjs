@@ -116,6 +116,57 @@ test("TMH-72 S1: core/host-transport.js parses machine prefixes, polls feeds in 
       requireParentDir: true,
     });
     assert.throws(() => execFileSync(linkWriteCmd.command, linkWriteCmd.args, { stdio: "pipe" }));
+
+    // 5. Atomic write refuses > 16 KiB payload on inbox (`too_large`)
+    const oversizedCmd = mod.buildRemoteAtomicWriteCommand(
+      path.join(existingInbox, "big.json"),
+      "x".repeat(20_000),
+      { requireParentDir: true, maxBytes: 16384 },
+    );
+    assert.throws(() => execFileSync(oversizedCmd.command, oversizedCmd.args, { stdio: "pipe" }));
+
+    // 6. Atomic write honors `createOnly: true` (`expected === null`) and refuses to overwrite existing files
+    const createOnlyCmd = mod.buildRemoteAtomicWriteCommand(targetFile, '{"overwrite":true}\n', {
+      createOnly: true,
+    });
+    assert.throws(() => execFileSync(createOnlyCmd.command, createOnlyCmd.args, { stdio: "pipe" }));
+    assert.equal(fs.readFileSync(targetFile, "utf8"), '{"hello":"remote"}\n', "existing file must remain untouched");
+
+    // 7. Large (> 130 KiB) remote write splits base64 across argv chunks so Linux MAX_ARG_STRLEN never hits E2BIG
+    const largePayload = `${"A".repeat(150_000)}\n`;
+    const largeTarget = path.join(fakeHome, "large-remote-file.txt");
+    const largeCmd = mod.buildRemoteAtomicWriteCommand(largeTarget, largePayload, { createOnly: false });
+    assert.ok(largeCmd.args.length > 8, "base64 must be chunked across multiple argv slots");
+    execFileSync(largeCmd.command, largeCmd.args, { encoding: "utf8" });
+    assert.equal(fs.readFileSync(largeTarget, "utf8"), largePayload);
+
+    // 8. Remote poll refuses symlinked snapshot files and normalizes transcribeBySession keyed by raw sessionId
+    const realSecret = path.join(fakeHome, "secret.json");
+    fs.writeFileSync(realSecret, JSON.stringify(liveSnap), "utf8");
+    fs.symlinkSync(realSecret, path.join(sessionsDir, "symlink-snap.json"));
+    const trDir = path.join(agentDir, "desktop", "thiscloud-transcribe", "remote-sess-1");
+    fs.mkdirSync(trDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(trDir, "job1.json"),
+      JSON.stringify({
+        schema: "thiscloud.transcribe-job/v1",
+        jobId: "job1",
+        sessionId: "remote-sess-1",
+        fileName: "audio.ogg",
+        status: "transcribing",
+        percent: 42,
+      }),
+      "utf8",
+    );
+    const pollCmd2 = mod.buildRemoteFeedPollCommand({ includeHeavy: true });
+    const stdout2 = execFileSync(pollCmd2.command, pollCmd2.args, {
+      encoding: "utf8",
+      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+    });
+    const parsed2 = mod.parseRemoteFeedPollOutput(stdout2, "192.168.71.2");
+    assert.equal(parsed2.snapshots.length, 1, "symlinked snapshot file must be skipped");
+    assert.equal(parsed2.transcribeBySession.get("remote-sess-1")?.length, 1);
+    assert.equal(parsed2.transcribeBySession.get("remote-sess-1")[0].percent, 42);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -193,17 +244,26 @@ test("TMH-72 S2/S3: main.js enables remote fetchTerminalMeta, remote polling iso
   const syncCmd = buildRemotePanelStateSyncCommand(JSON.stringify(payload));
   assert.equal(syncCmd.command, "node");
 
-  // Verify remote panel-state sync script writes herdr-panel-state.json into fake remote HOME atomically
+  // Verify remote panel-state sync script expands ~/ in config.json, refuses symlinks, and writes atomically
   const fakeRemoteHome = fs.mkdtempSync(path.join(os.tmpdir(), "tmh72-panel-sync-"));
   try {
     const remoteAgentDir = path.join(fakeRemoteHome, ".gentle-shell", "agent");
+    const customTildeDir = path.join(fakeRemoteHome, ".custom-gentle", "agent");
     fs.mkdirSync(remoteAgentDir, { recursive: true });
+    fs.mkdirSync(customTildeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeRemoteHome, ".gentle-shell", "config.json"),
+      JSON.stringify({ home: "~/.custom-gentle/agent" }),
+      "utf8",
+    );
     execFileSync(syncCmd.command, syncCmd.args, {
       encoding: "utf8",
       env: { ...process.env, HOME: fakeRemoteHome, USERPROFILE: fakeRemoteHome },
     });
     const writtenPath = path.join(remoteAgentDir, "desktop", "herdr-panel-state.json");
+    const tildeWrittenPath = path.join(customTildeDir, "desktop", "herdr-panel-state.json");
     assert.equal(fs.existsSync(writtenPath), true, "remote sync must write herdr-panel-state.json");
+    assert.equal(fs.existsSync(tildeWrittenPath), true, "remote sync must expand ~/ in config.json");
     const written = JSON.parse(fs.readFileSync(writtenPath, "utf8"));
     assert.equal(written.composerByTerminal["t4"], true);
     assert.equal(written.panelByPane["p9"], "gentle-shell");
@@ -211,39 +271,68 @@ test("TMH-72 S2/S3: main.js enables remote fetchTerminalMeta, remote polling iso
     fs.rmSync(fakeRemoteHome, { recursive: true, force: true });
   }
 
-  // Verify strict per-machine isolation seams in main.js
+  // Verify strict per-machine isolation & inFlight dedup seams in main.js and thiscloud-tabs/main.js
+  const tabsMainSrc = fs.readFileSync(path.join(REPO_ROOT, "mods/thiscloud-tabs/main.js"), "utf8");
+  assert.match(tabsMainSrc, /lastRemotePanelStateSigByMachine/);
+  assert.match(tabsMainSrc, /if\s*\(res\s*&&\s*res\.code\s*===\s*0\)/);
   assert.match(mainSrc, /getFeedBucketForMachine/);
   assert.match(mainSrc, /scheduleRemoteRefresh/);
+  assert.match(mainSrc, /bucket\.pendingForce\s*=\s*true/);
   assert.match(mainSrc, /parseMachineFromAddress\(termId\)\s*!==\s*targetMachine/);
   assert.match(mainSrc, /buildNodeFindBundledGentleAiCommand/);
+  assert.match(mainSrc, /machine:\s*settingsModal\.machine/);
+  assert.match(mainSrc, /machine:\s*sm\.machine\s*\?\?\s*null/);
+  assert.match(mainSrc, /const railFallbackMcp = ctx\.machine \? \[\] : this\.fallbackMcpServers/);
+  assert.match(mainSrc, /liveStepsById:\s*ctx\.machine \? new Map\(\) : this\.agentLiveSteps/);
+  assert.match(mainSrc, /historicalTasks:\s*ctx\.machine \? \[\] : this\.historicalTasks/);
   assert.doesNotMatch(mainSrc, /local desktop feeds apply to local sessions/);
 });
 
-test("TMH-72 S4: bundled Windows gentle-ai.exe paths from windows-enterprise-readiness.md are discovered", async () => {
+test("TMH-72 S4: bundled Windows gentle-ai.exe paths from windows-enterprise-readiness.md are discovered with semver ordering & LOCALAPPDATA", async () => {
   const plat = await import("../../../mods/thiscloud-gentle-panel/core/platform-exec.js");
   const fakeWinHome = fs.mkdtempSync(path.join(os.tmpdir(), "tmh72-win-bundled-"));
+  const fakeLocalAppData = fs.mkdtempSync(path.join(os.tmpdir(), "tmh72-win-localappdata-"));
   try {
-    const bundledExe = path.join(
-      fakeWinHome,
-      "AppData",
-      "Local",
+    const oldExe = path.join(
+      fakeLocalAppData,
       "gentle-shell",
       "versions",
-      "5.4.0",
+      "9.9.9",
       "node_modules",
       "gentle-pi",
       ".gentle-ai",
       "1.2.3",
       "gentle-ai.exe",
     );
-    fs.mkdirSync(path.dirname(bundledExe), { recursive: true });
-    fs.writeFileSync(bundledExe, "MZ", "utf8");
+    const newExe = path.join(
+      fakeLocalAppData,
+      "gentle-shell",
+      "versions",
+      "10.0.1",
+      "node_modules",
+      "gentle-pi",
+      ".gentle-ai",
+      "1.10.0",
+      "gentle-ai.exe",
+    );
+    fs.mkdirSync(path.dirname(oldExe), { recursive: true });
+    fs.mkdirSync(path.dirname(newExe), { recursive: true });
+    fs.writeFileSync(oldExe, "MZ", "utf8");
+    fs.writeFileSync(newExe, "MZ", "utf8");
 
     const findCmd = plat.buildNodeFindBundledGentleAiCommand(fakeWinHome);
     assert.equal(findCmd.command, "node");
-    const found = execFileSync(findCmd.command, findCmd.args, { encoding: "utf8" }).trim();
-    assert.equal(found.replace(/\\/g, "/"), bundledExe.replace(/\\/g, "/"));
+    const found = execFileSync(findCmd.command, findCmd.args, {
+      encoding: "utf8",
+      env: { ...process.env, LOCALAPPDATA: fakeLocalAppData },
+    }).trim();
+    assert.equal(
+      found.replace(/\\/g, "/"),
+      newExe.replace(/\\/g, "/"),
+      "numeric semver ordering must pick 10.0.1 over 9.9.9 and honor LOCALAPPDATA",
+    );
   } finally {
     fs.rmSync(fakeWinHome, { recursive: true, force: true });
+    fs.rmSync(fakeLocalAppData, { recursive: true, force: true });
   }
 });

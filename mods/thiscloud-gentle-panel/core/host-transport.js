@@ -17,6 +17,8 @@ import {
   parseJobsStateSnapshot,
   parseMcpStateSnapshot,
 } from "./feed.js";
+import { parseTranscribeJobState } from "../features/voice/transcription-model.js";
+import { isWindowsPath } from "./platform-exec.js";
 
 /**
  * Extracts the Herdr remote machine name from a qualified address (`"192.168.71.2/t7"` -> `"192.168.71.2"`).
@@ -94,15 +96,21 @@ import('node:fs').then(async (fs) => {
   };
   const readBounded = (fp, maxBytes = 1048576) => {
     try {
-      const st = fs.statSync(fp);
-      if (!st.isFile() || st.size > maxBytes) return null;
+      const st = fs.lstatSync(fp);
+      if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
       return fs.readFileSync(fp, 'utf8');
     } catch { return null; }
+  };
+  const sessionSlug = (sid) => {
+    const t = String(sid || '').trim();
+    if (!t) return '';
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(t)) return t;
+    return crypto.createHash('sha256').update(t).digest('hex');
   };
 
   const rawSnapshots = [];
   const liveFiles = new Set();
-  const liveSlugs = new Set();
+  const liveTranscribeMap = new Map();
   for (const root of roots) {
     const sDir = path.join(root, 'desktop', 'sessions');
     let names = [];
@@ -120,8 +128,14 @@ import('node:fs').then(async (fs) => {
         liveFiles.add(name);
         const sid = typeof j.identity.sessionId === 'string' ? j.identity.sessionId.trim() : '';
         if (sid) {
-          const slug = sid.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
-          if (slug) { liveFiles.add(slug + '.json'); liveSlugs.add(slug); }
+          const dSlug = sessionSlug(sid);
+          if (dSlug) liveFiles.add(dSlug + '.json');
+          const trSlug = sid.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+          if (trSlug) {
+            liveFiles.add(trSlug + '.json');
+            liveTranscribeMap.set(trSlug, sid);
+          }
+          if (dSlug && dSlug !== trSlug) liveTranscribeMap.set(dSlug, sid);
         }
       } catch {}
     }
@@ -148,20 +162,17 @@ import('node:fs').then(async (fs) => {
   const mcpStates = includeHeavy ? readBucket('thiscloud-mcp') : [];
   const jobsStates = includeHeavy ? readBucket('thiscloud-jobs') : [];
   const transcribe = {};
-  if (includeHeavy && liveSlugs.size > 0) {
+  if (includeHeavy && liveTranscribeMap.size > 0) {
     for (const root of roots) {
-      for (const slug of liveSlugs) {
+      for (const [slug, sid] of liveTranscribeMap.entries()) {
         const tDir = path.join(root, 'desktop', 'thiscloud-transcribe', slug);
         let names = [];
         try { names = fs.readdirSync(tDir).filter((n) => n.endsWith('.json')).slice(0, 20); } catch { continue; }
         for (const n of names) {
           const raw = readBounded(path.join(tDir, n), 131072);
           if (!raw) continue;
-          try {
-            const parsed = JSON.parse(raw);
-            if (!transcribe[slug]) transcribe[slug] = [];
-            transcribe[slug].push(parsed);
-          } catch {}
+          if (!transcribe[sid]) transcribe[sid] = [];
+          transcribe[sid].push(raw);
         }
       }
     }
@@ -269,9 +280,21 @@ export function parseRemoteFeedPollOutput(stdout, machine) {
 
   const transcribeBySession = new Map();
   if (raw.transcribe && typeof raw.transcribe === "object") {
-    for (const [slug, jobs] of Object.entries(raw.transcribe)) {
-      if (Array.isArray(jobs) && jobs.length > 0) {
-        transcribeBySession.set(slug, jobs);
+    for (const [sid, rawJobs] of Object.entries(raw.transcribe)) {
+      if (!Array.isArray(rawJobs) || rawJobs.length === 0) continue;
+      const parsedJobs = [];
+      const seenJobIds = new Set();
+      for (const entry of rawJobs) {
+        const normalized = typeof entry === "string"
+          ? parseTranscribeJobState(entry)
+          : parseTranscribeJobState(JSON.stringify(entry));
+        if (normalized && !seenJobIds.has(normalized.jobId)) {
+          seenJobIds.add(normalized.jobId);
+          parsedJobs.push(normalized);
+        }
+      }
+      if (parsedJobs.length > 0) {
+        transcribeBySession.set(sid, parsedJobs);
       }
     }
   }
@@ -354,18 +377,25 @@ export function utf8ToBase64(input) {
   return out;
 }
 
+const MAX_SINGLE_ARGV_CHUNK = 48_000;
+
 export function buildRemoteAtomicWriteCommand(
   targetPath,
   content,
-  { requireParentDir = false, maxBytes = 0 } = {},
+  { requireParentDir = false, maxBytes = 0, createOnly = false } = {},
 ) {
   const b64 = utf8ToBase64(content);
+  const chunks = [];
+  for (let i = 0; i < b64.length; i += MAX_SINGLE_ARGV_CHUNK) {
+    chunks.push(b64.slice(i, i + MAX_SINGLE_ARGV_CHUNK));
+  }
+  if (chunks.length === 0) chunks.push("");
   const code = `
 import('node:fs').then(async (fs) => {
   const path = await import('node:path');
   const crypto = await import('node:crypto');
-  const [target, b64, reqParent, maxB] = process.argv.slice(1);
-  const buf = Buffer.from(b64, 'base64');
+  const [target, reqParent, maxB, createOnlyFlag, ...b64Parts] = process.argv.slice(1);
+  const buf = Buffer.from(b64Parts.join(''), 'base64');
   const cap = Number(maxB) || 0;
   if (cap > 0 && buf.length > cap) { console.error('too_large'); process.exit(1); }
   const dir = path.dirname(target);
@@ -376,23 +406,43 @@ import('node:fs').then(async (fs) => {
     if (reqParent === '1') { console.error('no_inbox'); process.exit(1); }
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  let targetExists = false;
   try {
     const tst = fs.lstatSync(target);
     if (tst.isSymbolicLink()) { console.error('unsafe_file'); process.exit(1); }
+    targetExists = true;
   } catch {}
+  if (createOnlyFlag === '1' && targetExists) { console.error('already_exists'); process.exit(1); }
   const tmp = path.join(dir, '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex'));
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
   try {
-    fs.writeFileSync(fd, buf);
-  } finally {
-    fs.closeSync(fd);
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    try {
+      fs.writeFileSync(fd, buf);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try { fs.chmodSync(tmp, 0o600); } catch {}
+    if (createOnlyFlag === '1') {
+      try { fs.lstatSync(target); fs.unlinkSync(tmp); console.error('already_exists'); process.exit(1); } catch {}
+    }
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
   }
-  try { fs.chmodSync(tmp, 0o600); } catch {}
-  fs.renameSync(tmp, target);
 });`.trim();
   return {
     command: "node",
-    args: ["-e", code, "--", String(targetPath), b64, requireParentDir ? "1" : "0", String(maxBytes || 0)],
+    args: [
+      "-e",
+      code,
+      "--",
+      String(targetPath),
+      requireParentDir ? "1" : "0",
+      String(maxBytes || 0),
+      createOnly ? "1" : "0",
+      ...chunks,
+    ],
   };
 }
 
@@ -415,11 +465,46 @@ export function createHostTransport({ machine = null, readTextFile, writeTextFil
     if (!host) {
       return writeTextFile(filePath, text, opts.expected ?? null);
     }
-    const isInbox = Boolean(opts.requireParentDir) || String(filePath).replace(/\\/g, "/").includes("/desktop/inbox/");
+    const normPath = String(filePath).replace(/\\/g, "/");
+    const isInbox = Boolean(opts.requireParentDir) || normPath.includes("/desktop/inbox/");
     const maxBytes = typeof opts.maxBytes === "number" ? opts.maxBytes : (isInbox ? 16384 : 0);
-    const cmd = buildRemoteAtomicWriteCommand(filePath, text, {
+    const createOnly = opts.expected === null;
+    const rawStr = String(text ?? "");
+
+    // On remote Windows targets, CreateProcess caps total command line at 32 KiB; stream large files
+    // via chunked base64 temp-file writes and finalize with an atomic rename.
+    const fullB64 = utf8ToBase64(rawStr);
+    if (isWindowsPath(filePath) && fullB64.length > 20_000) {
+      if (maxBytes > 0 && Math.floor((fullB64.length * 3) / 4) > maxBytes) {
+        throw new Error("too_large");
+      }
+      const chunkLen = 16_000;
+      const tmpTag = `.tmp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+      const tmpPath = slash >= 0 ? `${filePath.slice(0, slash + 1)}${tmpTag}` : tmpTag;
+      const appendCode = `import('node:fs').then((fs)=>{const[p,b,m]=process.argv.slice(1);const buf=Buffer.from(b,'base64');if(m==='init'){fs.writeFileSync(p,buf,{mode:0o600})}else{fs.appendFileSync(p,buf)}});`;
+      try {
+        for (let off = 0; off < fullB64.length; off += chunkLen) {
+          const part = fullB64.slice(off, off + chunkLen);
+          const mode = off === 0 ? "init" : "append";
+          const r = await exec("node", ["-e", appendCode, "--", tmpPath, part, mode], { on: host, timeout: opts.timeout ?? 6000 });
+          if (!r || r.code !== 0) throw new Error((r?.stderr || "").trim() || "remote_chunk_write_failed");
+        }
+        const finishCode = `import('node:fs').then((fs)=>{const[src,dst,co]=process.argv.slice(1);if(co==='1'){try{fs.lstatSync(dst);fs.unlinkSync(src);console.error('already_exists');process.exit(1)}catch{}}fs.renameSync(src,dst)});`;
+        const fin = await exec("node", ["-e", finishCode, "--", tmpPath, filePath, createOnly ? "1" : "0"], { on: host, timeout: opts.timeout ?? 6000 });
+        if (!fin || fin.code !== 0) throw new Error((fin?.stderr || "").trim() || "remote_rename_failed");
+        return null;
+      } catch (err) {
+        const rmCode = `import('node:fs').then((fs)=>{try{fs.unlinkSync(process.argv[1])}catch{}});`;
+        await exec("node", ["-e", rmCode, "--", tmpPath], { on: host, timeout: 2500 }).catch(() => {});
+        throw err;
+      }
+    }
+
+    const cmd = buildRemoteAtomicWriteCommand(filePath, rawStr, {
       requireParentDir: isInbox,
       maxBytes,
+      createOnly,
     });
     const res = await exec(cmd.command, cmd.args, { on: host, timeout: opts.timeout ?? 6000 });
     if (!res || res.code !== 0) {

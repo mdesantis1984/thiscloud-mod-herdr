@@ -188,6 +188,7 @@ import {
   isBinaryNotFoundError,
   isMacHost,
   isWindowsHost,
+  isWindowsPath,
   resolveGentleAiBinaryCandidates,
 } from "./core/platform-exec.js";
 import {
@@ -1006,6 +1007,7 @@ export default class ThiscloudGentlePanel extends View {
       this.planLimitsPopover = {
         planModel: planLimitsPopover.planModel ?? null,
         snapshotPath: planLimitsPopover.snapshotPath ?? null,
+        machine: planLimitsPopover.machine ?? null,
         originId: planLimitsPopover.originId ?? null,
         refreshing: Boolean(planLimitsPopover.refreshing),
       };
@@ -1017,8 +1019,10 @@ export default class ThiscloudGentlePanel extends View {
 
     const effortPopover = props()?.effortPopover ?? null;
     if (effortPopover) {
+      const epMachine = effortPopover.machine ?? effortPopover.snapshot?._machine ?? null;
       this.effortPopover = {
         snapshot: effortPopover.snapshot ?? null,
+        machine: epMachine,
         currentLevel: normalizeEffortLevel(effortPopover.currentLevel ?? effortPopover.snapshot?.model?.effort ?? "medium"),
         thinkingShown: effortPopover.thinkingShown !== false,
         settingsPath: effortPopover.settingsPath ?? null,
@@ -1028,8 +1032,9 @@ export default class ThiscloudGentlePanel extends View {
       this.effortPopover.focus.focus();
       if (!checking() && this.effortPopover.settingsPath) {
         const sp = this.effortPopover.settingsPath;
+        const host = this.getHostTransport(epMachine);
         cx.spawn(async (innerCx) => {
-          const raw = await readTextFile(sp).catch(() => null);
+          const raw = await host.readText(sp).catch(() => null);
           if (raw !== null && this.effortPopover) {
             this.effortPopover.thinkingShown = !readHideThinkingBlock(raw);
             innerCx.notify();
@@ -1041,8 +1046,10 @@ export default class ThiscloudGentlePanel extends View {
 
     const usageModal = props()?.usageModal ?? null;
     if (usageModal) {
-      const modalAgentDir = (usageModal.agentDir ?? `${home()}/.gentle-shell/agent`).replace(/\/+$/, "");
+      const umMachine = usageModal.machine ?? usageModal.activeSnapshot?._machine ?? null;
+      const modalAgentDir = (usageModal.agentDir ?? (umMachine ? "" : `${home()}/.gentle-shell/agent`)).replace(/\/+$/, "");
       const cachedStats =
+        !umMachine &&
         SHARED_FEED_CACHE.localStats &&
         SHARED_FEED_CACHE.localStats.agentDir === modalAgentDir &&
         Date.now() - SHARED_FEED_CACHE.localStats.at < 120_000
@@ -1050,6 +1057,7 @@ export default class ThiscloudGentlePanel extends View {
           : null;
       this.usageModal = {
         tab: usageModal.tab === "stats" ? "stats" : "subscription",
+        machine: umMachine,
         activeSnapshot: usageModal.activeSnapshot ?? null,
         snapshots: Array.isArray(usageModal.snapshots) ? usageModal.snapshots : [],
         agentDir: modalAgentDir,
@@ -1276,6 +1284,7 @@ export default class ThiscloudGentlePanel extends View {
     if (usagePopover) {
       this.usagePopover = {
         snapshot: usagePopover.snapshot ?? null,
+        machine: usagePopover.machine ?? usagePopover.snapshot?._machine ?? null,
         lastUsage: usagePopover.lastUsage ?? null,
       };
       if (!checking()) {
@@ -1316,6 +1325,7 @@ export default class ThiscloudGentlePanel extends View {
       const initialSize = loadJobInspectorSize();
       this.jobInspector = {
         job: inspectJob.job,
+        machine: inspectJob.machine ?? null,
         agentDir: inspectJob.agentDir ?? null,
         sessionId: inspectJob.sessionId ?? null,
         outputText: "",
@@ -1480,6 +1490,7 @@ export default class ThiscloudGentlePanel extends View {
       const descriptionInput = InputState.new({ placeholder: "Descripción en una oración para prompt / codemode" });
       this.mcpInspectorModal = {
         snapshot: inspectMcp.snapshot ?? null,
+        machine: inspectMcp.machine ?? inspectMcp.snapshot?._machine ?? null,
         sessionId: inspectMcp.sessionId ?? inspectMcp.snapshot?.identity?.sessionId ?? null,
         agentDir: inspectMcp.agentDir ?? inspectMcp.snapshot?.identity?.agentDir ?? null,
         serverName: inspectMcp.serverName ?? null,
@@ -1617,7 +1628,8 @@ export default class ThiscloudGentlePanel extends View {
       const resolvedSettingsPage = restoredSettingsPage ?? settingsModal.initialPage ?? DEFAULT_SETTINGS_PAGE;
       saveSettingsReloadPage(resolvedSettingsPage);
       this.settingsModal = {
-        agentDir: settingsModal.agentDir ?? `${home()}/.gentle-shell/agent`,
+        machine: settingsModal.machine ?? settingsModal.snapshot?._machine ?? null,
+        agentDir: settingsModal.agentDir ?? ((settingsModal.machine ?? settingsModal.snapshot?._machine) ? "" : `${home()}/.gentle-shell/agent`),
         cwd: settingsModal.cwd ?? null,
         snapshot: settingsModal.snapshot ?? null,
         activePage: resolvedSettingsPage,
@@ -2117,8 +2129,9 @@ export default class ThiscloudGentlePanel extends View {
     if (!up) return;
     const sessionFile = up.snapshot?.identity?.sessionFile ?? null;
     if (!sessionFile) return;
+    const host = this.getHostTransport(up.machine ?? up.snapshot?._machine ?? null);
     cx.spawn(async (innerCx) => {
-      const jsonlRaw = await readTextFile(sessionFile).catch(() => null);
+      const jsonlRaw = await host.readText(sessionFile).catch(() => null);
       if (!jsonlRaw || !this.usagePopover) return;
       const parsed = parseLastAssistantUsage(jsonlRaw);
       if (parsed) {
@@ -2656,9 +2669,11 @@ export default class ThiscloudGentlePanel extends View {
       if (!active?.snapshotPath) return;
       tCx.spawn(async (innerCx) => {
         try {
-          const raw = await readTextFile(active.snapshotPath).catch(() => null);
+          const host = this.getHostTransport(active.machine ?? null);
+          const raw = await host.readText(active.snapshotPath).catch(() => null);
           const snap = raw ? parseDesktopSnapshot(raw) : null;
           if (snap) {
+            if (active.machine) snap._machine = active.machine;
             active.planModel = buildPlanLimitsPopoverModel(snap);
             active.refreshing = false;
             innerCx.notify();
@@ -2690,9 +2705,10 @@ export default class ThiscloudGentlePanel extends View {
       gap: 10,
       windowBounds: window()?.bounds ?? null,
     });
+    const machine = snapshot?._machine ?? readFocusedContext()?.machine ?? null;
     const sid = snapshot?.identity?.sessionId ?? null;
-    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
-    const snapshotPath = sid ? `${agentDir.replace(/\/+$/, "")}/desktop/sessions/${sid}.json` : null;
+    const agentDir = snapshot?.identity?.agentDir ?? (machine ? "" : `${home()}/.gentle-shell/agent`);
+    const snapshotPath = sid && agentDir ? `${agentDir.replace(/\/+$/, "")}/desktop/sessions/${sid}.json` : null;
 
     if (planModel.isStale) {
       this.handleComposerRefreshPlanUsage(snapshot, planModel.providerId, cx);
@@ -2709,6 +2725,7 @@ export default class ThiscloudGentlePanel extends View {
         planLimitsPopover: {
           planModel,
           snapshotPath,
+          machine,
           originId: this.composerOriginId,
           refreshing: planModel.isStale,
         },
@@ -2737,16 +2754,24 @@ export default class ThiscloudGentlePanel extends View {
   reloadUsageModalSnapshots(cx) {
     const um = this.usageModal;
     if (!um) return;
-    const sessionsDir = `${um.agentDir.replace(/\/+$/, "")}/desktop/sessions`;
+    const host = this.getHostTransport(um.machine ?? um.activeSnapshot?._machine ?? null);
     cx.spawn(async (innerCx) => {
       try {
-        const files = await readdir(sessionsDir).catch(() => []);
-        const jsonFiles = files.filter((f) => f.endsWith(".json")).slice(0, 64);
-        const parsed = [];
-        for (const name of jsonFiles) {
-          const raw = await readTextFile(`${sessionsDir}/${name}`).catch(() => null);
-          const snap = raw ? parseDesktopSnapshot(raw) : null;
-          if (snap) parsed.push(snap);
+        let parsed = [];
+        if (host.isRemote) {
+          const pollCmd = buildRemoteFeedPollCommand({ includeHeavy: false });
+          const res = await host.execCmd(pollCmd.command, pollCmd.args, { timeout: 6500 }).catch(() => null);
+          const polled = res?.code === 0 ? parseRemoteFeedPollOutput(res.stdout, host.machine) : null;
+          if (polled?.ok) parsed = polled.snapshots;
+        } else if (um.agentDir) {
+          const sessionsDir = `${um.agentDir.replace(/\/+$/, "")}/desktop/sessions`;
+          const files = await readdir(sessionsDir).catch(() => []);
+          const jsonFiles = files.filter((f) => f.endsWith(".json")).slice(0, 64);
+          for (const name of jsonFiles) {
+            const raw = await readTextFile(`${sessionsDir}/${name}`).catch(() => null);
+            const snap = raw ? parseDesktopSnapshot(raw) : null;
+            if (snap) parsed.push(snap);
+          }
         }
         if (parsed.length > 0) {
           um.snapshots = parsed;
@@ -2897,7 +2922,7 @@ export default class ThiscloudGentlePanel extends View {
         ? resolveGentleAiBinaryCandidates({
             homeDir: remoteHome,
             channelCommit: channelInfo?.gentleAiCommit ?? null,
-            isWindows: false,
+            isWindows: isWindowsPath(remoteHome),
           })
         : ["gentle-ai"];
       let lastErr = null;
@@ -2978,7 +3003,9 @@ export default class ThiscloudGentlePanel extends View {
     if (checking() || !cx) return;
     const key = `${machine ?? "local"}|${cwd || "__global__"}`;
     const last = this.lastReviewModeSyncAtByCwd?.get(key) ?? 0;
-    if (!force && last > 0 && Date.now() - last < 12_000) return;
+    const remoteHomePending = Boolean(machine && !this.getFeedBucketForMachine(machine)?.homeDir);
+    const ttlMs = remoteHomePending ? 2500 : 12_000;
+    if (!force && last > 0 && Date.now() - last < ttlMs) return;
     if (this.reviewModeLoadingCwds?.has(key)) return;
     this.reviewModeLoadingCwds?.add(key);
     cx.spawn(async (innerCx) => {
@@ -3738,15 +3765,17 @@ export default class ThiscloudGentlePanel extends View {
     sm.reviewLoading = true;
     cx.notify();
     cx.spawn(async (innerCx) => {
-      const baseHome = sm.agentDir.replace(/[\\/]agent[\\/]?$/, "");
-      const configDir = `${baseHome}/gentle-ai`;
-      const launcherPath = `${home()}/.local/bin/gentle-shell`;
+      const host = this.getHostTransport(sm.machine ?? sm.snapshot?._machine ?? null);
+      const baseHome = sm.agentDir ? sm.agentDir.replace(/[\\/]agent[\\/]?$/, "") : "";
+      const configDir = baseHome ? `${baseHome}/gentle-ai` : "";
+      const remoteHome = host.isRemote ? (this.getFeedBucketForMachine(host.machine)?.homeDir || "") : home();
+      const launcherPath = remoteHome ? `${remoteHome.replace(/[\\/]+$/, "")}/.local/bin/gentle-shell` : "gentle-shell";
       let persona = "gentleman";
       const [settingsRaw, modelsRaw, modelsStoreRaw, gentleCfgRaw] = await Promise.all([
-        readTextFile(`${sm.agentDir}/settings.json`).catch(() => null),
-        readTextFile(`${sm.agentDir}/models.json`).catch(() => null),
-        readTextFile(`${sm.agentDir}/models-store.json`).catch(() => null),
-        readTextFile(`${configDir}/config.json`).catch(() => null),
+        sm.agentDir ? host.readText(`${sm.agentDir}/settings.json`).catch(() => null) : Promise.resolve(null),
+        sm.agentDir ? host.readText(`${sm.agentDir}/models.json`).catch(() => null) : Promise.resolve(null),
+        sm.agentDir ? host.readText(`${sm.agentDir}/models-store.json`).catch(() => null) : Promise.resolve(null),
+        configDir ? host.readText(`${configDir}/config.json`).catch(() => null) : Promise.resolve(null),
       ]);
       const health = evaluateGentleShellHealth({
         settingsRaw,
@@ -3764,10 +3793,10 @@ export default class ThiscloudGentlePanel extends View {
       } catch {}
       let reviewState = sm.reviewState;
       try {
-        reviewState = await this.queryGentleAiReviewMode("status", { cwd: sm.cwd });
+        reviewState = await this.queryGentleAiReviewMode("status", { cwd: sm.cwd, machine: sm.machine ?? null });
         sm.reviewState = reviewState;
         sm.reviewError = null;
-        setShared(REVIEW_MODE_SHARED_KEY, { cwd: sm.cwd, scope: "status", state: reviewState, t: Date.now() });
+        setShared(REVIEW_MODE_SHARED_KEY, { cwd: sm.cwd, machine: sm.machine ?? null, scope: "status", state: reviewState, t: Date.now() });
       } catch (err) {
         sm.reviewError = String(err?.message ?? err ?? "No se pudo leer modo de revisión");
       } finally {
@@ -4193,8 +4222,12 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   handleComposerOpenUsageModal(snapshot, tab = "subscription") {
-    const activeSnap = snapshot ?? this.resolveComposerSnapshot(readFocusedContext(), null);
-    const agentDir = activeSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
+    const ctx = readFocusedContext();
+    const activeSnap = snapshot ?? this.resolveComposerSnapshot(ctx, null);
+    const machine = activeSnap?._machine ?? ctx?.machine ?? null;
+    const feedBucket = this.getFeedBucketForMachine(machine);
+    const agentDir = activeSnap?.identity?.agentDir
+      ?? (machine ? (feedBucket.roots?.[0] ?? "") : `${home()}/.gentle-shell/agent`);
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "window",
@@ -4203,8 +4236,9 @@ export default class ThiscloudGentlePanel extends View {
       props: {
         usageModal: {
           tab: tab === "stats" ? "stats" : "subscription",
+          machine,
           activeSnapshot: activeSnap ?? null,
-          snapshots: this.snapshots,
+          snapshots: feedBucket.snapshots,
           agentDir,
         },
       },
@@ -5071,8 +5105,9 @@ export default class ThiscloudGentlePanel extends View {
         ?? snapshot?.model?.effort
         ?? "medium",
     );
-    const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
-    const settingsPath = `${agentDir.replace(/\/+$/, "")}/settings.json`;
+    const machine = snapshot?._machine ?? readFocusedContext()?.machine ?? null;
+    const agentDir = snapshot?.identity?.agentDir ?? (machine ? "" : `${home()}/.gentle-shell/agent`);
+    const settingsPath = agentDir ? `${agentDir.replace(/\/+$/, "")}/settings.json` : null;
     const width = 320;
     const height = 316;
     const at = computeAnchoredPopupAt({
@@ -5095,6 +5130,7 @@ export default class ThiscloudGentlePanel extends View {
       props: {
         effortPopover: {
           snapshot: snapshot ?? null,
+          machine,
           currentLevel,
           thinkingShown: this.composerThinkingShown !== false,
           settingsPath,
@@ -5373,7 +5409,7 @@ export default class ThiscloudGentlePanel extends View {
     if (key !== this.transcribeSessionKey) {
       this.transcribeSessionKey = key;
       this.transcribeJobs = [];
-      this.refreshComposerTranscribeJobs(agentDir, sessionId, cx);
+      this.refreshComposerTranscribeJobs(agentDir, sessionId, cx, snapshot?._machine ?? null);
     }
     const desiredInterval = this.transcribeJobs.some(
       (j) => j.status === "starting" || j.status === "loading_model" || j.status === "transcribing",
@@ -5388,15 +5424,27 @@ export default class ThiscloudGentlePanel extends View {
         if (this._closed) return;
         const curCtx = readFocusedContext();
         const curSnap = this.resolveComposerSnapshot(curCtx, pollCx);
+        const curMachine = curCtx?.machine ?? curSnap?._machine ?? null;
         const curSid = curSnap?.identity?.sessionId ?? null;
-        const curAgentDir = curSnap?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
-        this.refreshComposerTranscribeJobs(curAgentDir, curSid, pollCx);
+        const curAgentDir = curSnap?.identity?.agentDir ?? (curMachine ? "" : `${home()}/.gentle-shell/agent`);
+        this.refreshComposerTranscribeJobs(curAgentDir, curSid, pollCx, curMachine);
       }));
     }
   }
 
-  refreshComposerTranscribeJobs(agentDir, sessionId, cx) {
-    if (!agentDir || !sessionId) return;
+  refreshComposerTranscribeJobs(agentDir, sessionId, cx, machine = null) {
+    if (!sessionId) return;
+    if (machine) {
+      const remoteJobs = this.getFeedBucketForMachine(machine).transcribeBySession?.get(sessionId) ?? [];
+      const prevSig = JSON.stringify(this.transcribeJobs.map((j) => [j.jobId, j.status, j.percent, j.etaSec, j.updatedAt]));
+      const nextSig = JSON.stringify(remoteJobs.map((j) => [j.jobId, j.status, j.percent, j.etaSec, j.updatedAt]));
+      if (prevSig !== nextSig) {
+        this.transcribeJobs = remoteJobs;
+        cx.notify();
+      }
+      return;
+    }
+    if (!agentDir) return;
     const safeSlug = String(sessionId).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
     if (!safeSlug) return;
     const jobsDir = `${agentDir.replace(/\/+$/, "")}/desktop/thiscloud-transcribe/${safeSlug}`;
@@ -6632,6 +6680,7 @@ export default class ThiscloudGentlePanel extends View {
       props: {
         usagePopover: {
           snapshot,
+          machine: snapshot?._machine ?? readFocusedContext()?.machine ?? null,
         },
       },
     });
@@ -7334,7 +7383,7 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await host.writeTextFileCompat(fv.absPath, nextValue, null);
+        await host.writeTextFileCompat(fv.absPath, nextValue, fv.originalText ?? undefined);
         fv.originalText = nextValue;
         fv.dirty = false;
         if (fv.fileKind?.kind === "svg" && !host.isRemote) {
@@ -7981,16 +8030,17 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  resolveSessionCliBin(hintPath = "") {
+  resolveSessionCliBin(hintPath = "", machine = null) {
     const p = typeof hintPath === "string" ? hintPath : "";
     if (p.includes("/.pi/agent/")) return "pi";
-    const firstRoot = this.roots?.[0] ?? "";
+    const roots = machine ? this.getFeedBucketForMachine(machine).roots : this.roots;
+    const firstRoot = roots?.[0] ?? "";
     if (firstRoot.endsWith("/.pi/agent")) return "pi";
     return "gentle-shell";
   }
 
-  handleNewSession(folder) {
-    const argv = buildNewSessionArgv(this.resolveSessionCliBin());
+  handleNewSession(folder, machine = null) {
+    const argv = buildNewSessionArgv(this.resolveSessionCliBin("", machine));
     run("tab.new", {
       ...(folder ? { folder } : {}),
       argv,
@@ -8006,15 +8056,15 @@ export default class ThiscloudGentlePanel extends View {
     });
     const first = matched.find((s) => !s.isActive) ?? matched[0];
     if (first && !first.isActive) {
-      this.handleResumeSession(first, "resume");
+      this.handleResumeSession(first, "resume", sm.machine ?? null);
       closeOverlay(props().overlay);
     }
     cx.notify();
   }
 
-  handleResumeSession(session, mode) {
+  handleResumeSession(session, mode, machine = null) {
     if (!session?.filePath) return;
-    const argv = buildResumeSessionArgv(session.filePath, mode, this.resolveSessionCliBin(session.filePath));
+    const argv = buildResumeSessionArgv(session.filePath, mode, this.resolveSessionCliBin(session.filePath, machine));
     if (!argv) return;
     const tabTitle = (session.displayTitle || session.shortId || "Gentle Shell").slice(0, 48);
     run("tab.new", {
@@ -8025,24 +8075,29 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  async trashSessionFile(session, liveSessionIds) {
+  async trashSessionFile(session, liveSessionIds, machine = null) {
     const guard = canTrashSession(session, liveSessionIds);
     if (!guard.allowed) {
       throw new Error(guard.reason || "Sesión protegida");
     }
-    const trashCmd = buildMoveToTrashCommand(session.filePath, this.getPlatformEnv());
-    const res = await exec(trashCmd.command, trashCmd.args, { timeout: 5000 });
+    const host = this.getHostTransport(machine);
+    const platOpts = host.isRemote
+      ? { isWindows: isWindowsPath(session.filePath), isMac: false }
+      : this.getPlatformEnv();
+    const trashCmd = buildMoveToTrashCommand(session.filePath, platOpts);
+    const res = await host.execCmd(trashCmd.command, trashCmd.args, { timeout: 5000 });
     if (res.code !== 0) {
       throw new Error((res.stderr || "").trim() || "No se pudo mover la sesión a la papelera");
     }
   }
 
-  confirmTrashSession(session, liveSessionIds, cx) {
+  confirmTrashSession(session, liveSessionIds, cx, machine = null) {
     this.confirmingTrashSession = null;
     cx.notify();
+    const hostMachine = machine ?? readFocusedContext()?.machine ?? null;
     cx.spawn(async (cx) => {
       try {
-        await this.trashSessionFile(session, liveSessionIds);
+        await this.trashSessionFile(session, liveSessionIds, hostMachine);
         this.sessionsList = this.sessionsList.filter((s) => s.id !== session.id);
         this.sessionsError = null;
       } catch (err) {
@@ -8060,7 +8115,7 @@ export default class ThiscloudGentlePanel extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await this.trashSessionFile(session, sm.liveSessionIds);
+        await this.trashSessionFile(session, sm.liveSessionIds, sm.machine ?? null);
         sm.sessions = sm.sessions.filter((s) => s.id !== session.id);
         sm.error = null;
       } catch (err) {
@@ -8084,10 +8139,11 @@ export default class ThiscloudGentlePanel extends View {
     sm.renamingSession = null;
     sm.renameError = null;
     cx.notify();
+    const host = this.getHostTransport(sm.machine ?? null);
     cx.spawn(async (cx) => {
       try {
         const appendCmd = buildNodeAppendLineCommand(sess.filePath, JSON.stringify(record));
-        const res = await exec(appendCmd.command, appendCmd.args, { timeout: 4000 });
+        const res = await host.execCmd(appendCmd.command, appendCmd.args, { timeout: 4000 });
         if (res.code !== 0) throw new Error((res.stderr || "").trim() || "No se pudo guardar el nombre");
         sm.sessions = sm.sessions.map((s) =>
           s.id === sess.id
@@ -8244,10 +8300,11 @@ export default class ThiscloudGentlePanel extends View {
     this.renameSessionError = null;
     cx.notify();
 
+    const host = this.getHostTransport(readFocusedContext()?.machine ?? null);
     cx.spawn(async (cx) => {
       try {
         const appendCmd = buildNodeAppendLineCommand(sess.filePath, JSON.stringify(record));
-        const res = await exec(appendCmd.command, appendCmd.args, { timeout: 4000 });
+        const res = await host.execCmd(appendCmd.command, appendCmd.args, { timeout: 4000 });
         if (res.code !== 0) {
           throw new Error((res.stderr || "").trim() || "No se pudo guardar el nombre");
         }
@@ -8283,9 +8340,10 @@ export default class ThiscloudGentlePanel extends View {
 
   openSessionContextMenu(session, event, cx, modalRef = null) {
     if (!session) return;
+    const hostMachine = modalRef ? (modalRef.machine ?? null) : (readFocusedContext()?.machine ?? null);
     const liveIds = modalRef
       ? modalRef.liveSessionIds
-      : new Set(this.snapshots.map((s) => s.identity?.sessionId).filter(Boolean));
+      : new Set(this.getFeedBucketForMachine(hostMachine).snapshots.map((s) => s.identity?.sessionId).filter(Boolean));
     const trashCheck = canTrashSession(session, liveIds);
     const items = [
       { id: "resume", label: "Reanudar en nueva pestaña", disabled: session.isActive },
@@ -8299,8 +8357,8 @@ export default class ThiscloudGentlePanel extends View {
       { id: "trash", label: "Mover a la papelera", danger: true, disabled: !trashCheck.allowed },
     ];
     this.openFilesMenuPopup(items, (item, menuCx) => {
-      if (item.id === "resume") this.handleResumeSession(session, "resume");
-      else if (item.id === "fork") this.handleResumeSession(session, "fork");
+      if (item.id === "resume") this.handleResumeSession(session, "resume", hostMachine);
+      else if (item.id === "fork") this.handleResumeSession(session, "fork", hostMachine);
       else if (item.id === "rename") {
         if (modalRef) {
           modalRef.confirmingTrash = null;
@@ -8383,6 +8441,7 @@ export default class ThiscloudGentlePanel extends View {
       key: "thiscloud-job-inspector",
       props: {
         inspectJob: {
+          machine: snapshot?._machine ?? readFocusedContext()?.machine ?? null,
           agentDir: snapshot?.identity?.agentDir ?? null,
           sessionId: snapshot?.identity?.sessionId ?? null,
           job: {
@@ -8447,6 +8506,7 @@ export default class ThiscloudGentlePanel extends View {
       ji.loading = true;
       cx.notify();
     }
+    const host = this.getHostTransport(ji.machine ?? null);
     cx.spawn(async (innerCx) => {
       try {
         let nextOutputText = null;
@@ -8455,7 +8515,7 @@ export default class ThiscloudGentlePanel extends View {
 
         // Fast direct live stream path when outputPath is already known on silent ticks.
         if (silent && nextOutputPath && (ji.job.source || "gentle-pi") !== "transcribe") {
-          const directRaw = await readTextFile(nextOutputPath).catch(() => null);
+          const directRaw = await host.readText(nextOutputPath).catch(() => null);
           if (typeof directRaw === "string") {
             const clean = directRaw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
             const lines = clean.split("\n");
@@ -8475,7 +8535,7 @@ export default class ThiscloudGentlePanel extends View {
             ji.sessionId,
             "inspect_output",
             { jobId: ji.job.id, source: ji.job.source || "gentle-pi" },
-            { writeTextFile, readTextFile, timeoutMs: 2200, intervalMs: 60, cx: innerCx },
+            { writeTextFile: host.writeTextFileCompat, readTextFile: host.readText, timeoutMs: 2200, intervalMs: 60, cx: innerCx },
           );
           if (this._closed || !this.jobInspector) return;
           if (res.ok && res.result) {
@@ -8492,7 +8552,7 @@ export default class ThiscloudGentlePanel extends View {
               };
             }
           } else if (nextOutputPath) {
-            const fallbackRaw = await readTextFile(nextOutputPath).catch(() => null);
+            const fallbackRaw = await host.readText(nextOutputPath).catch(() => null);
             if (typeof fallbackRaw === "string") {
               nextOutputText = fallbackRaw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
             }
@@ -8505,7 +8565,7 @@ export default class ThiscloudGentlePanel extends View {
         if ((ji.job.source || "gentle-pi") === "transcribe") {
           const safeTrSlug = String(ji.sessionId).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "global";
           const safeJobId = String(ji.job.id).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
-          const trRaw = await readTextFile(`${ji.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-transcribe/${safeTrSlug}/${safeJobId}.json`).catch(() => null);
+          const trRaw = await host.readText(`${ji.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-transcribe/${safeTrSlug}/${safeJobId}.json`).catch(() => null);
           const parsedTr = parseTranscribeJobState(trRaw);
           if (parsedTr && this.jobInspector) {
             const [normalizedTr] = normalizeTranscribeJobs([parsedTr]);
@@ -8516,7 +8576,7 @@ export default class ThiscloudGentlePanel extends View {
           }
         } else {
           const slug = desktopSessionSlug(ji.sessionId);
-          const stateRaw = slug ? await readTextFile(`${ji.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-jobs/${slug}.json`).catch(() => null) : null;
+          const stateRaw = slug ? await host.readText(`${ji.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-jobs/${slug}.json`).catch(() => null) : null;
           const parsedState = parseJobsStateSnapshot(stateRaw);
           const liveMatch = parsedState?.jobs?.find((entry) => entry.id === ji.job.id && entry.source === (ji.job.source || "gentle-pi"));
           if (liveMatch && this.jobInspector) {
@@ -8559,6 +8619,7 @@ export default class ThiscloudGentlePanel extends View {
     ji.actionPending = true;
     ji.actionNotice = null;
     cx.notify();
+    const host = this.getHostTransport(ji.machine ?? null);
     cx.spawn(async (innerCx) => {
       try {
         const res = await dispatchJobsAction(
@@ -8566,7 +8627,7 @@ export default class ThiscloudGentlePanel extends View {
           ji.sessionId,
           kind,
           { jobId: ji.job.id, source: ji.job.source || "gentle-pi" },
-          { writeTextFile, readTextFile, timeoutMs: 3000, intervalMs: 60, cx: innerCx },
+          { writeTextFile: host.writeTextFileCompat, readTextFile: host.readText, timeoutMs: 3000, intervalMs: 60, cx: innerCx },
         );
         if (this._closed || !this.jobInspector) return;
         const labels = {
@@ -8909,8 +8970,13 @@ export default class ThiscloudGentlePanel extends View {
   refreshMcpInspectorState(cx) {
     const modal = this.mcpInspectorModal;
     if (!modal || !modal.agentDir || !modal.sessionId) return;
-    const slug = /^[A-Za-z0-9_-]{1,128}$/.test(modal.sessionId) ? modal.sessionId : null;
-    const cached = SHARED_FEED_CACHE.mcpStates?.get(modal.sessionId) ?? null;
+    const machine = modal.machine ?? modal.snapshot?._machine ?? null;
+    const host = this.getHostTransport(machine);
+    const mcpMap = machine
+      ? this.getFeedBucketForMachine(machine).mcpStates
+      : SHARED_FEED_CACHE.mcpStates;
+    const slug = desktopSessionSlug(modal.sessionId);
+    const cached = mcpMap?.get(modal.sessionId) ?? null;
     if (cached && cached.updatedAt !== modal.mcpState?.updatedAt) {
       modal.mcpState = cached;
       this.syncMcpInspectorInputs(modal);
@@ -8919,11 +8985,11 @@ export default class ThiscloudGentlePanel extends View {
     if (!slug) return;
     const statePath = `${modal.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-mcp/${slug}.json`;
     cx.spawn(async (innerCx) => {
-      const raw = await readTextFile(statePath).catch(() => null);
+      const raw = await host.readText(statePath).catch(() => null);
       const parsed = parseMcpStateSnapshot(raw);
       if (parsed && this.mcpInspectorModal === modal) {
         modal.mcpState = parsed;
-        SHARED_FEED_CACHE.mcpStates.set(parsed.sessionId, parsed);
+        if (mcpMap) mcpMap.set(parsed.sessionId, parsed);
         this.syncMcpInspectorInputs(modal);
         innerCx.notify();
       }
@@ -8932,6 +8998,7 @@ export default class ThiscloudGentlePanel extends View {
 
   openMcpInspectorModal(snapshot, server, companion, mcpState) {
     if (!snapshot) return;
+    const machine = snapshot?._machine ?? readFocusedContext()?.machine ?? null;
     openOverlay({
       mod: "thiscloud-gentle-panel",
       kind: "window",
@@ -8940,11 +9007,12 @@ export default class ThiscloudGentlePanel extends View {
       props: {
         inspectMcp: {
           snapshot,
+          machine,
           sessionId: snapshot.identity?.sessionId ?? null,
           agentDir: snapshot.identity?.agentDir ?? null,
           serverName: server?.name ?? null,
           mcpState: mcpState ?? null,
-          fallbackServers: this.fallbackMcpServers ?? [],
+          fallbackServers: machine ? [] : (this.fallbackMcpServers ?? []),
           companion: companion ?? null,
         },
       },
@@ -9047,21 +9115,33 @@ export default class ThiscloudGentlePanel extends View {
 
     const now = Date.now();
     const includeHeavy = !this.composerMode;
+    if (bucket.inFlight) {
+      if (forceMeta || (includeHeavy && !bucket.hasHeavy)) {
+        bucket.pendingForce = true;
+        bucket.pendingHeavy = Boolean(bucket.pendingHeavy || includeHeavy);
+      }
+      return;
+    }
     if (
       !forceMeta
-      && (bucket.inFlight || (bucket.lastRefreshAt > 0 && now - bucket.lastRefreshAt < 2200 && (!includeHeavy || bucket.hasHeavy)))
+      && bucket.lastRefreshAt > 0
+      && now - bucket.lastRefreshAt < 2200
+      && (!includeHeavy || bucket.hasHeavy)
     ) {
       return;
     }
 
     bucket.inFlight = true;
+    bucket.pendingForce = false;
+    const runHeavy = Boolean(includeHeavy || bucket.pendingHeavy);
+    bucket.pendingHeavy = false;
     const targetTerminal = ctx.terminal ?? null;
     const existingMeta = targetTerminal ? this.terminalMeta.get(targetTerminal) : null;
     const needMeta = Boolean(targetTerminal && (forceMeta || !existingMeta || now - existingMeta.fetchedAt > 3000));
 
     cx.spawn(async (innerCx) => {
       try {
-        const pollCmd = buildRemoteFeedPollCommand({ includeHeavy });
+        const pollCmd = buildRemoteFeedPollCommand({ includeHeavy: runHeavy });
         const [pollRes] = await Promise.all([
           exec(pollCmd.command, pollCmd.args, { on: machine, timeout: 6500 }).catch((err) => ({
             code: 1,
@@ -9079,7 +9159,7 @@ export default class ThiscloudGentlePanel extends View {
           bucket.companions = parsed.companions;
           bucket.extensionStatuses = parsed.extensionStatuses;
           bucket.commandsCatalogs = parsed.commandsCatalogs;
-          if (includeHeavy) {
+          if (runHeavy) {
             bucket.mcpStates = parsed.mcpStates;
             bucket.jobsStates = parsed.jobsStates;
             bucket.transcribeBySession = parsed.transcribeBySession;
@@ -9094,6 +9174,15 @@ export default class ThiscloudGentlePanel extends View {
       } finally {
         bucket.inFlight = false;
         innerCx.notify();
+        if (bucket.pendingForce && !this._closed) {
+          bucket.pendingForce = false;
+          innerCx.timer.after(250, (laterCx) => {
+            const latestCtx = readFocusedContext();
+            if (latestCtx.machine === machine) {
+              this.scheduleRemoteRefresh(latestCtx, laterCx, true);
+            }
+          });
+        }
       }
     });
   }
@@ -10390,6 +10479,7 @@ export default class ThiscloudGentlePanel extends View {
           onConfirmReviewToggle: (scope, nextEnabled, innerCx) => {
             const proxy = {
               cwd: sm.cwd,
+              machine: sm.machine ?? null,
               get state() { return sm.reviewState; },
               set state(v) { sm.reviewState = v; },
               get busy() { return sm.reviewBusy; },
@@ -10686,7 +10776,8 @@ export default class ThiscloudGentlePanel extends View {
       const drawerOpen = Boolean(panelNode && !panelNode.hidden);
       const railShared = shared(RAIL_STATE_SHARED_KEY);
       const activeSection = normalizeRailSection(railShared?.section ?? readSavedRailSection());
-      const badges = buildRailBadges(snapshot, companion, this.fallbackMcpServers, railMcpState, railJobsState, railTranscribeJobs);
+      const railFallbackMcp = ctx.machine ? [] : this.fallbackMcpServers;
+      const badges = buildRailBadges(snapshot, companion, railFallbackMcp, railMcpState, railJobsState, railTranscribeJobs);
       const currentZoom = readHerdrZoom(settings());
       const stackUpdatesState = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
       const stackUpdateRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? null;
@@ -11315,11 +11406,11 @@ export default class ThiscloudGentlePanel extends View {
           this.loadModalSessions(cx);
         },
         onNewSession: () => {
-          this.handleNewSession(sm.cwd);
+          this.handleNewSession(sm.cwd, sm.machine ?? null);
           closeOverlay(props().overlay);
         },
         onResumeSession: (sess, mode) => {
-          this.handleResumeSession(sess, mode);
+          this.handleResumeSession(sess, mode, sm.machine ?? null);
           closeOverlay(props().overlay);
         },
         onStartRename: (sess, cx) => {
@@ -11371,7 +11462,7 @@ export default class ThiscloudGentlePanel extends View {
     const feedBucket = this.getFeedBucketForMachine(ctx.machine);
     const { snapshot } = matchSessionSnapshot(this.buildMatchTarget(ctx, meta), feedBucket.snapshots);
     const companion = snapshot ? feedBucket.companions.get(snapshot.identity.sessionId) ?? null : null;
-    const oddTaskFile = snapshot ? (this.oddFileCache.get(snapshot.identity.sessionId)?.path ?? null) : null;
+    const oddTaskFile = snapshot && !ctx.machine ? (this.oddFileCache.get(snapshot.identity.sessionId)?.path ?? null) : null;
     const activeFilesRoot = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? meta?.cwd ?? ctx.cwd ?? null;
     const expectedFilesKey = activeFilesRoot ? `${ctx.machine ?? "local"}|${activeFilesRoot}` : null;
     if (!checking() && expectedFilesKey && expectedFilesKey !== this.filesKey) {
@@ -11508,7 +11599,7 @@ export default class ThiscloudGentlePanel extends View {
           listScroll: this.sessionsListScroll,
           t,
           onToggle: () => {},
-          onNewSession: () => this.handleNewSession(activeFilesRoot),
+          onNewSession: () => this.handleNewSession(activeFilesRoot, ctx.machine ?? null),
           onOpenModal: () => this.openSessionsModal(activeAgentDir, activeFilesRoot, snapshot?.identity?.sessionId ?? null, ctx.machine ?? null),
           onRefresh: (cx) => this.loadSessionsList(activeAgentDir, activeFilesRoot, this.sessionsScope, cx, ctx.machine ?? null),
           onSetScope: (nextScope, cx) => {
@@ -11521,7 +11612,7 @@ export default class ThiscloudGentlePanel extends View {
             this.sessionsSearchQuery = "";
             cx.notify();
           },
-          onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode),
+          onResumeSession: (sess, mode) => this.handleResumeSession(sess, mode, ctx.machine ?? null),
           onStartRename: (sess, cx) => this.startRenameSession(sess, cx),
           onConfirmRename: (cx) => this.confirmRenameSession(cx),
           onCancelRename: (cx) => {
@@ -11535,7 +11626,7 @@ export default class ThiscloudGentlePanel extends View {
             cx.notify();
           },
           onConfirmTrash: (sess, cx) =>
-            this.confirmTrashSession(sess, new Set(feedBucket.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx),
+            this.confirmTrashSession(sess, new Set(feedBucket.snapshots.map((s) => s.identity?.sessionId).filter(Boolean)), cx, ctx.machine ?? null),
           onCancelTrash: (cx) => {
             this.confirmingTrashSession = null;
             cx.notify();
@@ -11567,8 +11658,8 @@ export default class ThiscloudGentlePanel extends View {
               fonts: liveFonts,
               collapsed: Boolean(this.collapsed?.agents),
               cancellingIds: this.cancellingAgents,
-              liveStepsById: this.agentLiveSteps,
-              historicalTasks: this.historicalTasks,
+              liveStepsById: ctx.machine ? new Map() : this.agentLiveSteps,
+              historicalTasks: ctx.machine ? [] : this.historicalTasks,
               homeDir: feedBucket.homeDir || home(),
               onToggle: (_e, innerCx) => {
                 this.collapsed = { ...(this.collapsed || {}), agents: !this.collapsed?.agents };
@@ -11648,7 +11739,7 @@ export default class ThiscloudGentlePanel extends View {
         const mcpState = snapshot?.identity?.sessionId
           ? (feedBucket.mcpStates?.get(snapshot.identity.sessionId) ?? null)
           : null;
-        cardEl = renderMcpServersCard(companion, this.fallbackMcpServers, t, {
+        cardEl = renderMcpServersCard(companion, ctx.machine ? [] : this.fallbackMcpServers, t, {
           fonts: liveFonts,
           collapsed: false,
           showDisabled: Boolean(this.mcpShowDisabled),

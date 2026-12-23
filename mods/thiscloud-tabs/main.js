@@ -271,7 +271,7 @@ export default class ThiscloudTabs extends View {
         machineFilter: machine,
       }),
     }));
-    const sig = JSON.stringify({
+    const localSig = JSON.stringify({
       activePanel: payload.activePanel,
       gentleShellActive: payload.gentleShellActive,
       composerActive: payload.composerActive,
@@ -280,57 +280,89 @@ export default class ThiscloudTabs extends View {
       panelByTerminal: payload.panelByTerminal,
       composerByTerminal: payload.composerByTerminal,
       cleanSessionScreen: payload.cleanSessionScreen,
-      remote: remotePayloads.map(({ machine, payload: rp }) => ({
-        machine,
-        activePanel: rp.activePanel,
-        composerActive: rp.composerActive,
-        panelByPane: rp.panelByPane,
-        panelByTerminal: rp.panelByTerminal,
-        composerByTerminal: rp.composerByTerminal,
-      })),
     });
-    if (sig === this.lastPanelStateSig) return;
-    this.lastPanelStateSig = sig;
+    const localChanged = localSig !== this.lastPanelStateSig;
+    if (!(this.lastRemotePanelStateSigByMachine instanceof Map)) {
+      this.lastRemotePanelStateSigByMachine = new Map();
+    }
+    if (!(this.remotePanelSyncInFlight instanceof Set)) {
+      this.remotePanelSyncInFlight = new Set();
+    }
+    const dirtyRemotes = [];
+    for (const item of remotePayloads) {
+      const rSig = JSON.stringify({
+        activePanel: item.payload.activePanel,
+        composerActive: item.payload.composerActive,
+        panelByPane: item.payload.panelByPane,
+        panelByTerminal: item.payload.panelByTerminal,
+        composerByTerminal: item.payload.composerByTerminal,
+        cleanSessionScreen: item.payload.cleanSessionScreen,
+      });
+      if (
+        this.lastRemotePanelStateSigByMachine.get(item.machine) !== rSig
+        && !this.remotePanelSyncInFlight.has(item.machine)
+      ) {
+        dirtyRemotes.push({ machine: item.machine, payload: item.payload, sig: rSig });
+      }
+    }
+    if (!localChanged && dirtyRemotes.length === 0) return;
+    if (localChanged) this.lastPanelStateSig = localSig;
 
     const serialized = `${JSON.stringify(payload)}\n`;
     cx.spawn(async () => {
-      const cleanHome = typeof homeDir === "string" ? homeDir.replace(/[\\/]+$/, "") : "";
-      const [rootsOverride, launcherConfig] = await Promise.all([
-        readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
-        cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
-      ]);
-      const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig, appHomeDir);
-      await Promise.all([
-        ...targets.map(async (target) => {
-          const agentRoot = target.replace(/\/desktop\/herdr-panel-state\.json$/, "");
-          let exists = false;
+      const tasks = [];
+      if (localChanged) {
+        tasks.push((async () => {
+          const cleanHome = typeof homeDir === "string" ? homeDir.replace(/[\\/]+$/, "") : "";
+          const [rootsOverride, launcherConfig] = await Promise.all([
+            readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
+            cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
+          ]);
+          const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig, appHomeDir);
+          await Promise.all(
+            targets.map(async (target) => {
+              const agentRoot = target.replace(/\/desktop\/herdr-panel-state\.json$/, "");
+              let exists = false;
+              try {
+                await readdir(agentRoot);
+                exists = true;
+              } catch {
+                exists = false;
+              }
+              if (!exists) return;
+              for (let attempt = 0; attempt < 2; attempt += 1) {
+                let current = null;
+                try {
+                  current = await readTextFile(target);
+                } catch {
+                  current = null;
+                }
+                try {
+                  await writeTextFile(target, serialized, current);
+                  return;
+                } catch {
+                  // Retry once if another writer updated the snapshot concurrently.
+                }
+              }
+            }),
+          );
+        })());
+      }
+      for (const { machine, payload: rp, sig: rSig } of dirtyRemotes) {
+        this.remotePanelSyncInFlight.add(machine);
+        tasks.push((async () => {
           try {
-            await readdir(agentRoot);
-            exists = true;
-          } catch {
-            exists = false;
-          }
-          if (!exists) return;
-          for (let attempt = 0; attempt < 2; attempt += 1) {
-            let current = null;
-            try {
-              current = await readTextFile(target);
-            } catch {
-              current = null;
+            const cmd = buildRemotePanelStateSyncCommand(`${JSON.stringify(rp)}\n`);
+            const res = await exec(cmd.command, cmd.args, { on: machine, timeout: 5000 }).catch(() => null);
+            if (res && res.code === 0) {
+              this.lastRemotePanelStateSigByMachine.set(machine, rSig);
             }
-            try {
-              await writeTextFile(target, serialized, current);
-              return;
-            } catch {
-              // Retry once if another writer updated the snapshot concurrently.
-            }
+          } finally {
+            this.remotePanelSyncInFlight.delete(machine);
           }
-        }),
-        ...remotePayloads.map(async ({ machine, payload: rp }) => {
-          const cmd = buildRemotePanelStateSyncCommand(`${JSON.stringify(rp)}\n`);
-          await exec(cmd.command, cmd.args, { on: machine, timeout: 5000 }).catch(() => {});
-        }),
-      ]);
+        })());
+      }
+      await Promise.all(tasks);
     });
   }
 
