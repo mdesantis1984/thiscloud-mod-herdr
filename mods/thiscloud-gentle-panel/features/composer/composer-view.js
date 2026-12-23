@@ -9,7 +9,7 @@ import { resolveProviderColor, splitQualifiedModel } from "../providers/model-pi
 import { DEFAULT_VOICE_WAVEFORM_STYLE } from "../voice/voice-waveform-model.js";
 import { renderVoiceWaveformStrip } from "../voice/voice-waveform-view.js";
 import { resolveUiFontScaler } from "../settings/typography-model.js";
-import { resolveComposerShellLayout } from "./composer-layout-model.js";
+import { resolveComposerShellLayout, shouldShowComposerAbovePopup } from "./composer-layout-model.js";
 
 function stopMouseDown(_e, cx) {
   cx.stop_propagation();
@@ -934,6 +934,7 @@ export function renderComposerBar(
     onPasteAction,
     onSyncCursorRange,
     composerLayout = null,
+    overlayPopupOpen = false,
   },
 ) {
   const sz = resolveUiFontScaler(fonts);
@@ -963,7 +964,12 @@ export function renderComposerBar(
     escActive ? "ThiscloudComposerEscActive" : "",
   ].filter(Boolean).join(" ");
   const hasTranscriptionBanner = Boolean(transcriptionBanner?.hasVisible);
-  const hasAboveContent = acOpen || hasAttachments || hasTranscriptionBanner;
+  const hasAboveContent = shouldShowComposerAbovePopup({
+    acOpen,
+    hasAttachments,
+    hasTranscriptionBanner,
+    overlayPopupOpen,
+  });
 
   const card = v_flex()
     .id("thiscloud-composer-card")

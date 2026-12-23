@@ -290,3 +290,49 @@ test("TMH-71 QA bugs: hides duplicate Gentle Shell tabbar button when activity-r
   assert.doesNotMatch(friendly, /herdr\.exe/i);
   assert.equal(plat.formatMissingGentleAiError("git error: not a repo"), "git error: not a repo");
 });
+
+test("TMH-71 attach popup z-order: hides above-composer attachment preview while any composer popup overlay is open, and AGENTS.md enforces multiplatform rule", async () => {
+  const { shouldShowComposerAbovePopup } = await import(
+    "../../../mods/thiscloud-gentle-panel/features/composer/composer-layout-model.js"
+  );
+
+  // Attachment preview is visible when no overlay popup is open
+  assert.equal(
+    shouldShowComposerAbovePopup({
+      acOpen: false,
+      hasAttachments: true,
+      hasTranscriptionBanner: false,
+      overlayPopupOpen: false,
+    }),
+    true,
+  );
+
+  // Attachment preview MUST yield (hide) whenever a composer popup overlay (e.g. Adjuntar archivo) is open
+  assert.equal(
+    shouldShowComposerAbovePopup({
+      acOpen: false,
+      hasAttachments: true,
+      hasTranscriptionBanner: true,
+      overlayPopupOpen: true,
+    }),
+    false,
+  );
+
+  const viewSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/features/composer/composer-view.js"),
+    "utf8",
+  );
+  assert.match(viewSrc, /shouldShowComposerAbovePopup/);
+
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  assert.match(mainSrc, /COMPOSER_OVERLAY_POPUP_SHARED_KEY/);
+  assert.match(mainSrc, /overlayPopupOpen/);
+
+  const agentsPath = path.join(REPO_ROOT, "AGENTS.md");
+  if (fs.existsSync(agentsPath)) {
+    const agentsMd = fs.readFileSync(agentsPath, "utf8");
+    assert.match(agentsMd, /multiplataforma/i);
+    assert.match(agentsMd, /Windows/i);
+    assert.match(agentsMd, /macOS/i);
+  }
+});

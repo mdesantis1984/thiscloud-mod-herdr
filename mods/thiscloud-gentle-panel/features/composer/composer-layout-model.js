@@ -9,6 +9,7 @@
 
 export const COMPOSER_LAYOUT_SHARED_KEY = "thiscloud.composerLayoutPrefs.v1";
 export const COMPOSER_LAYOUT_STORAGE_KEY = "thiscloud.composerLayoutPrefs.v1";
+export const COMPOSER_OVERLAY_POPUP_SHARED_KEY = "thiscloud.composer.overlayPopupId.v1";
 
 export const MASCOT_POSITION_OPTIONS = Object.freeze([
   { id: "left", label: "Izquierda", description: "Robot a la izquierda del cuadro de entrada" },
@@ -120,4 +121,20 @@ export function applyComposerPasteText(currentText, selectionRange, clipboardTex
     nextText,
     nextCursor: start + normalizedClip.length,
   };
+}
+
+/**
+ * Determines whether the above-composer floating popup (autocomplete, attachments preview
+ * strip, transcription banner) should be mounted. Yields cleanly whenever any composer
+ * overlay popup (such as `Adjuntar archivo`, model picker, or permissions) is open so
+ * attachment preview cards never overlap interactive menu items.
+ */
+export function shouldShowComposerAbovePopup({
+  acOpen = false,
+  hasAttachments = false,
+  hasTranscriptionBanner = false,
+  overlayPopupOpen = false,
+} = {}) {
+  if (overlayPopupOpen) return false;
+  return Boolean(acOpen || hasAttachments || hasTranscriptionBanner);
 }

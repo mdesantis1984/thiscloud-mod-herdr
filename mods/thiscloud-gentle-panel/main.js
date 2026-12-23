@@ -190,6 +190,7 @@ import {
 } from "./core/platform-exec.js";
 import {
   COMPOSER_LAYOUT_SHARED_KEY,
+  COMPOSER_OVERLAY_POPUP_SHARED_KEY,
   applyComposerPasteText,
   loadComposerLayoutPrefs,
   normalizeComposerLayoutPrefs,
@@ -856,6 +857,9 @@ export default class ThiscloudGentlePanel extends View {
 
   close() {
     this._closed = true;
+    if (this._composerOverlayToken && shared(COMPOSER_OVERLAY_POPUP_SHARED_KEY) === this._composerOverlayToken) {
+      setShared(COMPOSER_OVERLAY_POPUP_SHARED_KEY, null);
+    }
     this.stopVoiceStatePolling();
     this.stopProvidersModalPolling();
     if (this.voice?.errorTimer) {
@@ -938,6 +942,27 @@ export default class ThiscloudGentlePanel extends View {
     this._closed = false;
     this._timers = new Set();
     this.scroll = ScrollHandle.new();
+
+    const initProps = props() ?? {};
+    const isComposerPopupOverlay = Boolean(
+      initProps.permissionsPopover
+        || initProps.attachMenuPopover
+        || initProps.quickMenuPopover
+        || initProps.planLimitsPopover
+        || initProps.effortPopover
+        || initProps.modelPickerPopover
+        || initProps.contextPopover
+        || initProps.usagePopover
+        || initProps.reviewPopover,
+    );
+    if (isComposerPopupOverlay) {
+      this._composerOverlayToken = String(
+        initProps.overlay || `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      );
+      if (!checking()) {
+        setShared(COMPOSER_OVERLAY_POPUP_SHARED_KEY, this._composerOverlayToken);
+      }
+    }
 
     const permissionsPopover = props()?.permissionsPopover ?? null;
     if (permissionsPopover) {
@@ -10549,6 +10574,7 @@ export default class ThiscloudGentlePanel extends View {
         fonts: liveFonts,
         mascot,
         composerLayout: effectiveComposerLayout,
+        overlayPopupOpen: Boolean(shared(COMPOSER_OVERLAY_POPUP_SHARED_KEY)),
         voice: this.voice,
         voiceWaveformStyle: effectiveVoiceWaveStyle,
         voiceWaveformWidth: this.voiceWaveformWidth ?? 620,
