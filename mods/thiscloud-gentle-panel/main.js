@@ -9671,7 +9671,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.9.0",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.10.0",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,

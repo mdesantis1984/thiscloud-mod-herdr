@@ -60,6 +60,32 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.10.0",
+    date: "2026-12-22",
+    dateLabel: "22 dic 2026",
+    title: "Instalador binario multiplataforma, Clean Architecture modular, Jobs en vivo y fixes de UI",
+    modules: [
+      {
+        section: "installer",
+        label: "Instalador Multiplataforma y Clean Architecture",
+        items: [
+          { kind: "added", text: "Instalador binario nativo en Go para Linux, Windows y macOS (`release/`) que detecta e instala/actualiza Herdr oficialmente y deja `thiscloud-herdr` por defecto." },
+          { kind: "changed", text: "Reorganización del repositorio en Clean + Screaming Architecture (`core/`, `shared/`, `shell/`, 13 vertical slices en `features/`, `runtime/`, `presets/`, `tools/` y `tests/`) con guardas arquitectónicas TDD." },
+          { kind: "added", text: "Documentación completa para principiantes (`docs/getting-started.md`), 6 guías en `docs/modules/`, capturas frescas en vivo, `skill/thiscloud-mod-herdr/` actualizada y prompt único copiar-y-pegar." },
+        ],
+      },
+      {
+        section: "agents",
+        label: "Jobs en vivo, Agentes vs Tools, Menús Contextuales y Actualizaciones",
+        items: [
+          { kind: "added", text: "Streaming en vivo en Job Inspector (`● En vivo` cada 500 ms + vista previa en la card), cierre persistente del cartel de actualización completada y botón `Último log` en Changelog." },
+          { kind: "fixed", text: "Corrige recorte de menús contextuales y popovers en todos los mods con auto-flip/viewport clamping por zoom real y scroll garantizado." },
+          { kind: "fixed", text: "Separa tool calls de subagentes reales en Avatar, Activity Rail y card Agents (`2 tools` vs `N running`), eliminando entradas fantasma en `idle`, y corrige salud real de Gentle Shell cuando `models.json` es opcional." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.9.0",
     date: "2026-12-22",
     dateLabel: "22 dic 2026",

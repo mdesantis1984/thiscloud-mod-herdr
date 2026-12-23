@@ -3317,6 +3317,7 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const { SETTINGS_CATEGORIES } = await import("../../../mods/thiscloud-gentle-panel/features/settings/settings-modal-model.js");
 
   const changelogMd = fs.readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
+  assert.match(changelogMd, /## \[0\.10\.0\]/);
   assert.match(changelogMd, /## \[0\.9\.0\]/);
   assert.match(changelogMd, /## \[0\.8\.0\]/);
   assert.match(changelogMd, /## \[0\.7\.0\]/);
@@ -3326,8 +3327,8 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   assert.match(changelogMd, /## \[0\.6\.0\]/);
   assert.match(changelogMd, /## \[0\.5\.0\]/);
   assert.match(changelogMd, /## \[0\.1\.0\]/);
-  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 11, true);
-  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.9.0");
+  assert.equal(THISCLOUD_MOD_CHANGELOG.length >= 12, true);
+  assert.equal(THISCLOUD_MOD_CHANGELOG[0].version, "0.10.0");
   for (const entry of THISCLOUD_MOD_CHANGELOG) {
     assert.equal(typeof entry.title === "string" && entry.title.trim().length > 0, true, `Release ${entry.version} must define a non-empty title`);
   }
@@ -3339,7 +3340,7 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   assert.equal(modVm.releases[0].mark, "running");
   assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Nuevo");
   assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Nuevo");
-  assert.equal(modVm.releases[2].modules[0].items[0].kindLabel, "Quitado");
+  assert.equal(modVm.releases[3].modules[0].items[0].kindLabel, "Quitado");
 
   // GitHub releases parser + newer mark detection
   const parsedReleases = parseGitHubReleasesToChangelog(
