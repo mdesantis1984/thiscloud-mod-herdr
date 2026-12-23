@@ -4,6 +4,13 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.11.1] — 2026-12-23
+
+### Hotfix crítico de actualizaciones y guarda estática `no-undef` (`TMH-73`)
+- **Corrección**: restaura la lectura de `~/.pi/gentle-ai/channel.json` (`const channelInfo = parseChannelStateJson(channelRaw)`) dentro de `checkStackUpdates()` en `mods/thiscloud-gentle-panel/main.js`, eliminando el error `No se pudo consultar GitHub: channelInfo is not defined` y el bucle infinito de actualizaciones (el caché de versiones quedaba congelado tras completar el actualizador).
+- **Corrección**: importa `home` desde `"herdr"` en `mods/thiscloud-sidebar/ui/agents.js` para que la guarda multiplataforma de `readLocalProcessEnv()` nunca dependa de un identificador sin declarar.
+- **Nuevo**: agrega guarda estática repo-wide `no-undef` (AST con `acorn` + `eslint-scope` sobre todos los `.js`/`.mjs` de `mods/`, `extensions/`, `runtime/` y `tools/`, más aserciones explícitas para CI sin dependencias) en `tests/repo/architecture.test.mjs` para impedir que cualquier identificador sin declarar vuelva a pasar pruebas o CI.
+
 ## [0.11.0] — 2026-12-23
 
 ### Paridad completa de conexiones remotas sobre Herdr (`TMH-72`)

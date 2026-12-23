@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { PANEL_FEATURES } from "../../mods/thiscloud-gentle-panel/core/feature-registry.js";
@@ -152,4 +153,73 @@ test("architecture: unidirectional dependency rule — pure *-model.js files nev
       `${rel} violates pure domain rule by importing 'herdr' runtime`,
     );
   }
+});
+
+test("TMH-73: static safety guard — zero undeclared identifiers (no-undef) across mods/, extensions/, runtime/, tools/", () => {
+  // 1. Explicit regression checks that ALWAYS run even in zero-dependency CI environments
+  const panelMainSrc = fs.readFileSync(path.join(REPO_ROOT, "mods/thiscloud-gentle-panel/main.js"), "utf8");
+  const checkStackMatch = panelMainSrc.match(/^  checkStackUpdates\([\s\S]*?\n  \}\n\n  pollStackUpdateRun/m);
+  assert.ok(checkStackMatch, "checkStackUpdates method must exist");
+  assert.match(
+    checkStackMatch[0],
+    /const\s+channelInfo\s*=\s*parseChannelStateJson\(/,
+    "checkStackUpdates must define channelInfo before reading channelInfo.shellCommit / gentleAiCommit / channel",
+  );
+
+  const sidebarAgentsSrc = fs.readFileSync(path.join(REPO_ROOT, "mods/thiscloud-sidebar/ui/agents.js"), "utf8");
+  assert.match(
+    sidebarAgentsSrc,
+    /import\s*\{[\s\S]*?\bhome\b[\s\S]*?\}\s*from\s*["']herdr["']/,
+    "thiscloud-sidebar/ui/agents.js must import home from 'herdr' instead of relying on an undeclared global",
+  );
+
+  // 2. Full AST scope analysis (no-undef) across all JS/MJS modules whenever acorn + eslint-scope are available
+  let acorn = null;
+  let eslintScope = null;
+  for (const base of [REPO_ROOT, "/usr/share/nodejs/"]) {
+    try {
+      const req = createRequire(base.endsWith("/") ? `${base}index.js` : path.join(base, "package.json"));
+      acorn = req("acorn");
+      eslintScope = req("eslint-scope");
+      if (acorn && eslintScope) break;
+    } catch {
+      // Fallback to next resolution root
+    }
+  }
+  if (!acorn || !eslintScope) return;
+
+  const ALLOWED_GLOBALS = new Set([
+    "undefined", "NaN", "Infinity", "globalThis", "console", "Math", "Date", "JSON", "Object", "Array",
+    "String", "Number", "Boolean", "Symbol", "BigInt", "Map", "Set", "WeakMap", "WeakSet", "Promise",
+    "RegExp", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError",
+    "Function", "Proxy", "Reflect", "Intl", "URL", "URLSearchParams", "TextEncoder", "TextDecoder",
+    "Uint8Array", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array",
+    "Float64Array", "ArrayBuffer", "DataView", "SharedArrayBuffer", "Atomics", "Blob", "File", "Response",
+    "Request", "Headers", "fetch", "AbortController", "AbortSignal", "ReadableStream", "WritableStream",
+    "TransformStream", "Event", "EventTarget", "CustomEvent", "structuredClone", "queueMicrotask",
+    "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURI", "decodeURI", "encodeURIComponent",
+    "decodeURIComponent", "escape", "unescape", "eval", "atob", "btoa", "localStorage", "sessionStorage",
+    "setTimeout", "clearTimeout", "setInterval", "clearInterval", "process", "Buffer", "__dirname",
+    "__filename", "require", "module", "exports", "arguments", "crypto", "performance", "navigator",
+    "window", "document", "AbortError", "DOMException", "AggregateError", "FinalizationRegistry", "WeakRef",
+  ]);
+
+  const files = ["mods", "extensions", "runtime", "tools"].flatMap((dir) =>
+    walkFiles(path.join(REPO_ROOT, dir), (_full, name) => /\.(m?js)$/.test(name)),
+  );
+  assert.ok(files.length >= 100, `expected >= 100 JS/MJS modules to scan, got ${files.length}`);
+
+  const undefErrors = [];
+  for (const file of files) {
+    const src = fs.readFileSync(file, "utf8");
+    const ast = acorn.parse(src, { ecmaVersion: "latest", sourceType: "module", locations: true, ranges: true });
+    const scopeManager = eslintScope.analyze(ast, { ecmaVersion: 2024, sourceType: "module", ignoreEval: true });
+    for (const ref of scopeManager.globalScope.through) {
+      const name = ref.identifier.name;
+      if (ALLOWED_GLOBALS.has(name)) continue;
+      const loc = ref.identifier.loc?.start;
+      undefErrors.push(`${path.relative(REPO_ROOT, file)}:${loc?.line ?? "?"}:${loc?.column ?? "?"} undeclared identifier '${name}'`);
+    }
+  }
+  assert.deepEqual(undefErrors, [], `Found undeclared identifiers (no-undef):\n${undefErrors.join("\n")}`);
 });
