@@ -2160,7 +2160,7 @@ test("TMH-19 T1 (S1): moveCaretByLine, caretUntouchedInHistory, parseSessionProm
   assert.match(mainSrc, /thiscloud_composer_up/);
   assert.match(mainSrc, /thiscloud_composer_down/);
   assert.match(mainSrc, /buildThiscloudPromptHistoryPath\(/);
-  assert.match(mainSrc, /writeTextFile\(historyPath,\s*payload,\s*existingRaw\)/);
+  assert.match(mainSrc, /(?:host\.writeTextFileCompat|writeTextFile)\(historyPath,\s*payload,\s*existingRaw\)/);
   assert.match(mainSrc, /buildNodeTailBytesCommand\(sessionFile,\s*786432\)/);
   assert.match(viewSrc, /\.key_context\(composerKeyContext\)/);
   assert.match(viewSrc, /"ThiscloudComposerAcOpen"/);
@@ -2372,7 +2372,7 @@ test("TMH-20 (S6): waitForActionResult uses cx.timer.after (never Herdr-forbidde
   assert.ok(submitMatch, "handleComposerSubmit block not found");
   const submitSrc = submitMatch[0];
   assert.match(submitSrc, /\}\s*catch\s*\{/);
-  assert.match(submitSrc, /dispatchSubmitCommand\(snapshot,\s*finalPrompt,\s*writeTextFile\)/);
+  assert.match(submitSrc, /dispatchSubmitCommand\(snapshot,\s*finalPrompt,\s*(?:host\.writeTextFileCompat|writeTextFile)\)/);
   // Plain text fallback via dispatchSubmitCommand must not be gated exclusively on isSlashOrBang
   assert.doesNotMatch(
     submitSrc,
