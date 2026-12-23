@@ -320,6 +320,7 @@ export function resolveGentleAiBinaryCandidates({ homeDir = "", channelCommit = 
       push(`${cleanHome}/go/bin/gentle-ai.exe`);
       push(`${cleanHome}/.gentle-shell/bin/gentle-ai.exe`);
       push(`${cleanHome}/AppData/Local/Programs/gentle-ai/gentle-ai.exe`);
+      push(`${cleanHome}/AppData/Local/Programs/Gentle Shell/gentle-ai.exe`);
       push(`${cleanHome}/AppData/Local/gentle-ai/gentle-ai.exe`);
     } else {
       push(`${cleanHome}/.local/bin/gentle-ai`);
@@ -350,4 +351,37 @@ export function formatMissingGentleAiError(err) {
     return "gentle-ai no está instalado en este equipo (o no está en el PATH). Instalá Gentle AI para gestionar el modo de revisión desde acá.";
   }
   return raw;
+}
+
+/**
+ * Discovers bundled Windows `gentle-ai.exe` copies documented in `gentle-pi/docs/windows-enterprise-readiness.md`:
+ * - `%LOCALAPPDATA%\gentle-shell\versions\*\node_modules\gentle-pi\.gentle-ai\*\gentle-ai.exe`
+ * - `%USERPROFILE%\.gentle-shell-bundle\versions\*\node_modules\gentle-pi\.gentle-ai\*\gentle-ai.exe`
+ */
+export function buildNodeFindBundledGentleAiCommand(homeDir) {
+  const code = `
+import('node:fs').then(async (fs) => {
+  const path = await import('node:path');
+  const home = process.argv[1];
+  const bases = [
+    path.join(home, 'AppData', 'Local', 'gentle-shell', 'versions'),
+    path.join(home, '.gentle-shell-bundle', 'versions'),
+  ];
+  const hits = [];
+  for (const base of bases) {
+    let vers = [];
+    try { vers = fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse(); } catch { continue; }
+    for (const v of vers.slice(0, 8)) {
+      const gaDir = path.join(base, v, 'node_modules', 'gentle-pi', '.gentle-ai');
+      let subs = [];
+      try { subs = fs.readdirSync(gaDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse(); } catch { continue; }
+      for (const s of subs.slice(0, 8)) {
+        const exe = path.join(gaDir, s, 'gentle-ai.exe');
+        try { if (fs.statSync(exe).isFile()) { hits.push(exe.replace(/\\\\/g, '/')); } } catch {}
+      }
+    }
+  }
+  if (hits.length > 0) process.stdout.write(hits[0]);
+});`.trim();
+  return { command: "node", args: ["-e", code, "--", String(homeDir ?? "")] };
 }

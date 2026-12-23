@@ -3,7 +3,7 @@ import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, Input, InputState, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, exec, knownAgents, keys, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./ui/sidebar.js";
-import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths, shouldHideTabbarPanelButton } from "./domain/panel-state.js";
+import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, buildRemotePanelStateSyncCommand, isGentleShellPane, resolveHerdrPanelStatePaths, shouldHideTabbarPanelButton } from "./domain/panel-state.js";
 import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./ui/typography.js";
 import {
   NEW_MENU_HOMES_SHARED_KEY,
@@ -237,17 +237,40 @@ export default class ThiscloudTabs extends View {
     if (checking()) return;
     const homeDir = home();
     const appHomeDir = appHome();
+    const allSpaces = spaces();
+    const effectivePanes = allPanes ?? panes();
+    const savedMap = savedPanels();
+    const cleanScreen = shared(CLEAN_SESSION_SCREEN_SHARED_KEY) !== false;
     const payload = buildHerdrPanelState({
       activeSpaceId: space?.id ?? null,
       activePanel,
-      spacesList: spaces(),
-      panesList: allPanes ?? panes(),
-      savedPanelsMap: savedPanels(),
+      spacesList: allSpaces,
+      panesList: effectivePanes,
+      savedPanelsMap: savedMap,
       composerActive: Boolean(composerActive),
       railVisible: Boolean(railVisible),
-      cleanSessionScreen: shared(CLEAN_SESSION_SCREEN_SHARED_KEY) !== false,
+      cleanSessionScreen: cleanScreen,
       appHome: appHomeDir,
     });
+    const remoteMachines = [...new Set(
+      (Array.isArray(allSpaces) ? allSpaces : [])
+        .map((s) => (typeof s?.machine === "string" && s.machine.trim() ? s.machine.trim() : null))
+        .filter(Boolean),
+    )];
+    const remotePayloads = remoteMachines.map((machine) => ({
+      machine,
+      payload: buildHerdrPanelState({
+        activeSpaceId: space?.id ?? null,
+        activePanel,
+        spacesList: allSpaces,
+        panesList: effectivePanes,
+        savedPanelsMap: savedMap,
+        composerActive: Boolean(composerActive),
+        railVisible: Boolean(railVisible),
+        cleanSessionScreen: cleanScreen,
+        machineFilter: machine,
+      }),
+    }));
     const sig = JSON.stringify({
       activePanel: payload.activePanel,
       gentleShellActive: payload.gentleShellActive,
@@ -257,20 +280,28 @@ export default class ThiscloudTabs extends View {
       panelByTerminal: payload.panelByTerminal,
       composerByTerminal: payload.composerByTerminal,
       cleanSessionScreen: payload.cleanSessionScreen,
+      remote: remotePayloads.map(({ machine, payload: rp }) => ({
+        machine,
+        activePanel: rp.activePanel,
+        composerActive: rp.composerActive,
+        panelByPane: rp.panelByPane,
+        panelByTerminal: rp.panelByTerminal,
+        composerByTerminal: rp.composerByTerminal,
+      })),
     });
     if (sig === this.lastPanelStateSig) return;
     this.lastPanelStateSig = sig;
 
     const serialized = `${JSON.stringify(payload)}\n`;
     cx.spawn(async () => {
-      const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
+      const cleanHome = typeof homeDir === "string" ? homeDir.replace(/[\\/]+$/, "") : "";
       const [rootsOverride, launcherConfig] = await Promise.all([
         readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
         cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
       ]);
       const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig, appHomeDir);
-      await Promise.all(
-        targets.map(async (target) => {
+      await Promise.all([
+        ...targets.map(async (target) => {
           const agentRoot = target.replace(/\/desktop\/herdr-panel-state\.json$/, "");
           let exists = false;
           try {
@@ -295,7 +326,11 @@ export default class ThiscloudTabs extends View {
             }
           }
         }),
-      );
+        ...remotePayloads.map(async ({ machine, payload: rp }) => {
+          const cmd = buildRemotePanelStateSyncCommand(`${JSON.stringify(rp)}\n`);
+          await exec(cmd.command, cmd.args, { on: machine, timeout: 5000 }).catch(() => {});
+        }),
+      ]);
     });
   }
 

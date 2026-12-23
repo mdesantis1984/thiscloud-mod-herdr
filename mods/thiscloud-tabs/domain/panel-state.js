@@ -134,12 +134,23 @@ export function buildHerdrPanelState({
   railVisible = false,
   cleanSessionScreen = true,
   appHome = null,
+  machineFilter = null,
   updatedAt = new Date().toISOString(),
 } = {}) {
+  const targetMachine = typeof machineFilter === "string" && machineFilter.trim() ? machineFilter.trim() : null;
+  const machinePrefix = targetMachine ? `${targetMachine}/` : null;
+  const stripPrefix = (id) =>
+    machinePrefix && typeof id === "string" && id.startsWith(machinePrefix)
+      ? id.slice(machinePrefix.length)
+      : id;
+
   const tabToSpace = new Map();
+  const spaceMachineById = new Map();
   if (Array.isArray(spacesList)) {
     for (const space of spacesList) {
       if (!space || typeof space.id !== "string") continue;
+      const sm = typeof space.machine === "string" && space.machine.trim() ? space.machine.trim() : null;
+      spaceMachineById.set(space.id, sm);
       const tabs = Array.isArray(space.tabs) ? space.tabs : [];
       for (const tab of tabs) {
         if (tab && typeof tab.id === "string") {
@@ -156,6 +167,12 @@ export function buildHerdrPanelState({
     for (const pane of panesList) {
       if (!pane) continue;
       const ownerSpace = typeof pane.tab === "string" ? tabToSpace.get(pane.tab) : undefined;
+      const paneMachine = ownerSpace
+        ? (spaceMachineById.get(ownerSpace) ?? null)
+        : (typeof pane.pane === "string" && pane.pane.includes("/") ? pane.pane.split("/")[0] : null);
+      if (targetMachine !== null && paneMachine !== targetMachine) continue;
+      if (targetMachine === null && paneMachine !== null) continue;
+
       let resolved = activePanel ?? null;
       if (ownerSpace && ownerSpace === activeSpaceId) {
         resolved = activePanel ?? null;
@@ -166,7 +183,7 @@ export function buildHerdrPanelState({
         resolved = typeof stored === "string" ? stored : null;
       }
       if (typeof pane.pane === "string" && pane.pane) {
-        panelByPane[pane.pane] = resolved;
+        panelByPane[stripPrefix(pane.pane)] = resolved;
       }
       const termId = typeof pane.terminal === "string" && pane.terminal
         ? pane.terminal
@@ -174,25 +191,78 @@ export function buildHerdrPanelState({
           ? pane.shown
           : null;
       if (termId) {
-        panelByTerminal[termId] = resolved;
-        composerByTerminal[termId] = resolved === "gentle-shell" && isGentleShellPane(pane);
+        const cleanTermId = stripPrefix(termId);
+        panelByTerminal[cleanTermId] = resolved;
+        composerByTerminal[cleanTermId] = resolved === "gentle-shell" && isGentleShellPane(pane);
       }
     }
   }
 
   const normalizedPanel = typeof activePanel === "string" && activePanel.trim() ? activePanel.trim() : null;
   const normalizedAppHome = typeof appHome === "string" && appHome.trim() ? appHome.trim() : null;
+  const activeSpaceMachine = activeSpaceId ? (spaceMachineById.get(activeSpaceId) ?? null) : null;
+  const activeMatchesMachine = targetMachine === null ? activeSpaceMachine === null : activeSpaceMachine === targetMachine;
+  const effectiveActivePanel = activeMatchesMachine ? normalizedPanel : (railVisible ? "gentle-shell" : null);
   return {
     schema: HERDR_PANEL_STATE_SCHEMA,
-    ...(normalizedAppHome ? { appHome: normalizedAppHome } : {}),
-    activePanel: normalizedPanel,
-    gentleShellActive: normalizedPanel === "gentle-shell",
-    composerActive: normalizedPanel === "gentle-shell" && Boolean(composerActive),
-    activeSpaceId: typeof activeSpaceId === "string" && activeSpaceId ? activeSpaceId : null,
+    ...(!targetMachine && normalizedAppHome ? { appHome: normalizedAppHome } : {}),
+    activePanel: effectiveActivePanel,
+    gentleShellActive: effectiveActivePanel === "gentle-shell",
+    composerActive: effectiveActivePanel === "gentle-shell" && Boolean(composerActive),
+    activeSpaceId: activeMatchesMachine && typeof activeSpaceId === "string" && activeSpaceId ? stripPrefix(activeSpaceId) : null,
     panelByPane,
     panelByTerminal,
     composerByTerminal,
     cleanSessionScreen: cleanSessionScreen !== false,
     updatedAt,
   };
+}
+
+/**
+ * Builds a shell-free Node command executed via `exec(..., { on: machine })` that writes
+ * `herdr-panel-state.json` atomically into every existing Gentle Shell / Pi agent dir on a
+ * remote machine so `thiscloud-herdr-tui-sync.js` hides the duplicate TUI editor remotely too.
+ */
+export function buildRemotePanelStateSyncCommand(payloadJson) {
+  const b64 = Buffer.from(String(payloadJson ?? ""), "utf8").toString("base64");
+  const code = `
+import('node:fs').then(async (fs) => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+  const content = Buffer.from(process.argv[1], 'base64').toString('utf8');
+  const homeDir = os.homedir();
+  const roots = [path.join(homeDir, '.gentle-shell', 'agent'), path.join(homeDir, '.pi', 'agent')];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(homeDir, '.gentle-shell', 'config.json'), 'utf8'));
+    if (typeof cfg?.home === 'string') roots.push(cfg.home);
+    if (cfg?.provisioned && typeof cfg.provisioned === 'object') {
+      for (const dir of Object.keys(cfg.provisioned)) roots.push(dir);
+    }
+  } catch {}
+  try {
+    for (const ent of fs.readdirSync(homeDir, { withFileTypes: true })) {
+      if (ent.isDirectory() && ent.name.startsWith('.gentle-shell-')) {
+        roots.push(path.join(homeDir, ent.name, 'agent'));
+      }
+    }
+  } catch {}
+  const seen = new Set();
+  for (const r of roots) {
+    if (!r || seen.has(r)) continue;
+    seen.add(r);
+    try { if (!fs.statSync(r).isDirectory()) continue; } catch { continue; }
+    const dir = path.join(r, 'desktop');
+    try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { continue; }
+    const target = path.join(dir, 'herdr-panel-state.json');
+    const tmp = path.join(dir, '.herdr-panel-state-' + process.pid + '-' + crypto.randomBytes(3).toString('hex') + '.tmp');
+    try {
+      fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmp, target);
+    } catch {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+    }
+  }
+});`.trim();
+  return { command: "node", args: ["-e", code, "--", b64] };
 }
