@@ -5,6 +5,7 @@
 | `ci.yml` | Pull requests | Prueba la política de PR y las comprobaciones de documentación, verifica los enlaces locales de Markdown y comprueba los espacios en blanco del parche en `ubuntu-latest` |
 | `ci-push.yml` | Pushes a `main` y `develop` | Ejecuta las mismas verificaciones que `ci.yml` en `ubuntu-latest` |
 | `pr-policy.yml` | Cambios en los metadatos del pull request | Exige el nombre de la rama, un issue aprobado vinculado, una única etiqueta `type:*` y el presupuesto de 1000 líneas en `ubuntu-latest` |
+| `macos-prerelease-verify.yml` | Manual (`workflow_dispatch`) y pull requests que tocan instalador/actualizador | Compila `darwin-arm64`, corre `go test`, `npm run check` y la matriz multi-escenario (`tools/verify-updater-matrix.mjs`) en `macos-15` (Apple Silicon) |
 
 Las acciones externas están fijadas por SHA de commit. Dependabot actualiza esas fijaciones mediante pull requests revisables. Los workflows usan permisos de solo lectura salvo que un trabajo necesite explícitamente permisos de publicación.
 

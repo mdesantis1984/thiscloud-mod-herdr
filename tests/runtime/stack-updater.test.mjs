@@ -2287,3 +2287,35 @@ test("TMH-75 verifier regressions: scrubbed .log on disk, ENOENT not treated as 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("TMH-76 T1: verify-updater-matrix.mjs resolves platform binaries and macos-15 pre-release workflow satisfies security & pinning policy", async () => {
+  const wfPath = new URL("../../.github/workflows/macos-prerelease-verify.yml", import.meta.url);
+  assert.equal(fs.existsSync(wfPath), true, ".github/workflows/macos-prerelease-verify.yml must exist");
+  const wfText = fs.readFileSync(wfPath, "utf8");
+  assert.match(wfText, /runs-on:\s*macos-15/);
+  assert.match(wfText, /workflow_dispatch:/);
+  assert.match(wfText, /pull_request:/);
+  assert.match(wfText, /permissions:\s*\n\s*contents:\s*read/);
+  assert.match(wfText, /persist-credentials:\s*false/);
+  assert.match(wfText, /node tools\/verify-updater-matrix\.mjs/);
+  // Every GitHub Action must be pinned to a full 40-char commit SHA (zizmor / repo policy)
+  const usesLines = wfText.match(/uses:\s*[^\n]+/g) || [];
+  assert.ok(usesLines.length >= 3, "must configure checkout, node, and go actions");
+  for (const line of usesLines) {
+    assert.match(line, /@[0-9a-f]{40}\b/, `action must be SHA-pinned: ${line}`);
+  }
+
+  const matrixMod = await import("../../tools/verify-updater-matrix.mjs");
+  assert.equal(typeof matrixMod.resolveDefaultBinaryPath, "function");
+  assert.equal(typeof matrixMod.runUpdaterMatrixVerification, "function");
+
+  assert.ok(
+    matrixMod.resolveDefaultBinaryPath("/repo", "darwin", "arm64").endsWith("thiscloud-mod-herdr-installer-darwin-arm64"),
+  );
+  assert.ok(
+    matrixMod.resolveDefaultBinaryPath("/repo", "linux", "x64").endsWith("thiscloud-mod-herdr-installer-linux-amd64"),
+  );
+  assert.ok(
+    matrixMod.resolveDefaultBinaryPath("/repo", "win32", "x64").endsWith("thiscloud-mod-herdr-installer-windows-amd64.exe"),
+  );
+});
