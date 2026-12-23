@@ -10,11 +10,11 @@
  *   - Installs or updates either profile (`--profile pi` / `--profile gentle`),
  *     updates `Thiscloud Mod Herdr` (`--update-mod`), or emits unified version tracking (`--status --json`).
  */
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildUpdaterEnv, execCommandSync, resolveHerdrAppBinary } from "./herdr-stack-updater.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const PI_NPM_PKG = "@earendil-works/pi-coding-agent";
@@ -81,7 +81,10 @@ export function parseBootstrapArgs(argv, env = process.env, homeDir = os.homedir
 
 function probeCmd(bin, args = ["--version"]) {
   try {
-    const out = execFileSync(bin, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 }).trim();
+    const resolvedBin = bin === "herdr-app"
+      ? resolveHerdrAppBinary({ env: buildUpdaterEnv() })
+      : bin;
+    const out = execCommandSync(resolvedBin, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 }).trim();
     return { installed: true, version: out.split(/\r?\n/)[0] || "installed" };
   } catch {
     return { installed: false, version: null };
@@ -90,7 +93,7 @@ function probeCmd(bin, args = ["--version"]) {
 
 export function probeGitPullReadiness(repoRoot) {
   try {
-    const upstream = execFileSync("git", ["-C", repoRoot, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
+    const upstream = execCommandSync("git", ["-C", repoRoot, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
@@ -100,7 +103,7 @@ export function probeGitPullReadiness(repoRoot) {
     return { ready: false, reason: "no_upstream" };
   }
   try {
-    const dirty = execFileSync("git", ["-C", repoRoot, "status", "--porcelain"], {
+    const dirty = execCommandSync("git", ["-C", repoRoot, "status", "--porcelain"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
@@ -152,15 +155,19 @@ export function readInstalledModInfo(targetDir, repoRoot = REPO_ROOT) {
   };
 }
 
-export function resolveActiveGentleAiBinary(homeDir = os.homedir()) {
+export function resolveActiveGentleAiBinary(homeDir = os.homedir(), platform = process.platform) {
+  const isWin = platform === "win32";
   try {
     const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
     if (fs.existsSync(channelPath)) {
       const ch = JSON.parse(fs.readFileSync(channelPath, "utf8"));
       const commit = typeof ch?.gentleAiCommit === "string" ? ch.gentleAiCommit.trim().toLowerCase() : "";
       if (/^[0-9a-f]{40}$/.test(commit)) {
-        const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, "gentle-ai");
-        if (fs.existsSync(candidate)) return candidate;
+        const names = isWin ? ["gentle-ai.exe", "gentle-ai"] : ["gentle-ai"];
+        for (const name of names) {
+          const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, name);
+          if (fs.existsSync(candidate)) return candidate;
+        }
       }
     }
   } catch {
@@ -329,7 +336,7 @@ export function runBootstrap(opts) {
       }
     }
     console.log(`\n==> ${step.label}`);
-    execFileSync(step.bin, step.args, { stdio: "inherit" });
+    execCommandSync(step.bin, step.args, { stdio: "inherit" });
   }
   if (!opts.dryRun) {
     console.log("\nInstalación / actualización finalizada. Reiniciá o recargá las sesiones inactivas.");

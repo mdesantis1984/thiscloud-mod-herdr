@@ -529,3 +529,47 @@ export function createHostTransport({ machine = null, readTextFile, writeTextFil
     execCmd,
   };
 }
+
+/**
+ * Resolves the Herdr command needed to launch a local-host CLI tool tab
+ * (bootstrap installer, offline voice setup, local `gh auth login`) so it NEVER
+ * accidentally executes local host paths inside a remote SSH space.
+ */
+export function resolveLocalHostTabAction({
+  spaces = [],
+  activeSpaceId = null,
+  name = "",
+  argv = [],
+  fallbackFolder = "",
+} = {}) {
+  const list = Array.isArray(spaces) ? spaces : [];
+  const isLocalSpace = (s) => Boolean(s && s.id && !s.machine);
+  const activeSpace = activeSpaceId ? list.find((s) => s?.id === activeSpaceId) : null;
+  const targetLocalSpace = isLocalSpace(activeSpace)
+    ? activeSpace
+    : list.find(isLocalSpace) ?? null;
+
+  if (targetLocalSpace) {
+    return {
+      command: "tab.new",
+      args: {
+        space: targetLocalSpace.id,
+        name,
+        argv,
+        focus: true,
+      },
+      openedInLocalSpace: true,
+      createdSpace: false,
+    };
+  }
+  return {
+    command: "space.new",
+    args: {
+      name: name || "Local",
+      folder: fallbackFolder || ".",
+      argv,
+    },
+    openedInLocalSpace: true,
+    createdSpace: true,
+  };
+}

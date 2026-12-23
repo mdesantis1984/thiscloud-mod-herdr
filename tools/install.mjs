@@ -470,6 +470,11 @@ function install(target, agentDirs, dryRun) {
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "herdr-bootstrap.mjs"),
     },
     {
+      kind: "file",
+      src: path.join(REPO_ROOT, "runtime", "setup-voice.mjs"),
+      dest: path.join(target, "mods", "thiscloud-gentle-panel", "setup-voice.mjs"),
+    },
+    {
       kind: "dir",
       src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-transcribe"),
       dest: path.join(target, "mods", "thiscloud-gentle-panel", "transcribe"),

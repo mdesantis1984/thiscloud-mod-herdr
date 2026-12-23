@@ -50,21 +50,94 @@ const STALE_RUN_MAX_AGE_MS = 15 * 60 * 1000;
 const BRIDGE_FEED_SCHEMA = "thiscloud.bridge-feed/v1";
 const URL_IN_LINE_RE = /(https?:\/\/[^\s"'<>]+)/i;
 
+function getEnvCICaseInsensitive(env, key) {
+  if (!env || typeof env !== "object") return undefined;
+  const target = key.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === target && v !== undefined && v !== "") return String(v);
+  }
+  return undefined;
+}
+
+function quoteWinCmdArg(arg) {
+  const str = String(arg ?? "");
+  return `"${str.replace(/"/g, '""').replace(/%/g, "%%")}"`;
+}
+
+function prepareWinShimInvocation(bin, args, env = process.env, platform = process.platform) {
+  const safeArgs = Array.isArray(args) ? args : [];
+  if (platform === "win32" && typeof bin === "string" && /\.(cmd|bat)$/i.test(bin)) {
+    const comSpec = getEnvCICaseInsensitive(env, "ComSpec") || getEnvCICaseInsensitive(process.env, "ComSpec") || "cmd.exe";
+    const cmdLine = [bin, ...safeArgs].map(quoteWinCmdArg).join(" ");
+    return { cmd: comSpec, args: ["/d", "/s", "/c", `"${cmdLine}"`], windowsVerbatimArguments: true };
+  }
+  return { cmd: bin, args: safeArgs, windowsVerbatimArguments: false };
+}
+
+function findExecutableInPathDirs(binName, env = process.env, homeDir = os.homedir(), platform = process.platform, fsImpl = fs) {
+  const name = String(binName ?? "").trim();
+  if (!name) return null;
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path;
+  const sep = isWin ? ";" : ":";
+  const pathEntries = Object.entries(env || {})
+    .filter(([k]) => k.toLowerCase() === "path")
+    .flatMap(([, v]) => String(v || "").split(sep))
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const extraDirs = isWin
+    ? [
+        pathMod.join(getEnvCICaseInsensitive(env, "APPDATA") || pathMod.join(homeDir, "AppData", "Roaming"), "npm"),
+        pathMod.join(getEnvCICaseInsensitive(env, "LOCALAPPDATA") || pathMod.join(homeDir, "AppData", "Local"), "pnpm"),
+        pathMod.join(getEnvCICaseInsensitive(env, "LOCALAPPDATA") || pathMod.join(homeDir, "AppData", "Local"), "gentle-shell", "bin"),
+        pathMod.join(homeDir, ".local", "bin"),
+        pathMod.join(homeDir, "scoop", "shims"),
+        "C:\\Program Files\\nodejs",
+      ]
+    : [
+        pathMod.join(homeDir, ".local", "bin"),
+        ...(platform === "darwin" ? ["/opt/homebrew/bin"] : []),
+        "/usr/local/bin",
+        "/usr/bin",
+      ];
+  const dirs = [...new Set([...pathEntries, ...extraDirs])];
+  const rawExts = isWin
+    ? String(getEnvCICaseInsensitive(env, "PATHEXT") || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  const exts = isWin && pathMod.extname(name).length === 0
+    ? [...new Set([...rawExts.map((e) => e.toLowerCase()), ...rawExts])]
+    : [""];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = pathMod.join(dir, `${name}${ext}`);
+      try {
+        if (fsImpl.existsSync(candidate) && (typeof fsImpl.statSync !== "function" || fsImpl.statSync(candidate).isFile())) {
+          return candidate;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
 export function resolveGentlePiRoots(env = process.env) {
   const candidates = [];
   if (typeof env.GENTLE_PI_ROOT === "string" && env.GENTLE_PI_ROOT.trim()) {
     candidates.push(env.GENTLE_PI_ROOT.trim());
   }
-  try {
-    const found = execFileSync("which", ["gentle-shell"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (found) {
-      const real = fs.realpathSync(found);
-      candidates.push(path.dirname(path.dirname(real)));
-    }
-  } catch {
-    // Fallback to well-known locations below.
-  }
   const homeDir = os.homedir();
+  const foundGentle = findExecutableInPathDirs("gentle-shell", env, homeDir, process.platform, fs);
+  if (foundGentle) {
+    try {
+      const real = fs.realpathSync(foundGentle);
+      candidates.push(path.dirname(path.dirname(real)));
+      candidates.push(path.join(path.dirname(real), "node_modules", "gentle-pi"));
+    } catch {
+      // ignore
+    }
+  }
   const binFallbacks = [
     path.join(homeDir, ".local", "bin", "gentle-shell"),
     "/usr/local/bin/gentle-shell",
@@ -79,7 +152,9 @@ export function resolveGentlePiRoots(env = process.env) {
       // Ignore unreadable symlink.
     }
   }
+  const appData = getEnvCICaseInsensitive(env, "APPDATA") || path.join(homeDir, "AppData", "Roaming");
   candidates.push(
+    path.join(appData, "npm", "node_modules", "gentle-pi"),
     path.join(homeDir, ".local", "lib", "node_modules", "gentle-pi"),
     "/usr/local/lib/node_modules/gentle-pi",
   );
@@ -101,21 +176,24 @@ export function resolveGentlePiRoots(env = process.env) {
   if (typeof env.PI_PACKAGE_ROOT === "string" && env.PI_PACKAGE_ROOT.trim()) {
     standalonePiCandidates.push(env.PI_PACKAGE_ROOT.trim());
   }
-  try {
-    const foundPi = execFileSync("which", ["pi"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (foundPi) {
-      let cur = path.dirname(fs.realpathSync(foundPi));
+  const foundPi = findExecutableInPathDirs("pi", env, homeDir, process.platform, fs);
+  if (foundPi) {
+    try {
+      const realPi = fs.realpathSync(foundPi);
+      standalonePiCandidates.push(path.join(path.dirname(realPi), "node_modules", "@earendil-works", "pi-coding-agent"));
+      let cur = path.dirname(realPi);
       for (let i = 0; i < 4; i += 1) {
         standalonePiCandidates.push(cur);
         const parent = path.dirname(cur);
         if (parent === cur) break;
         cur = parent;
       }
+    } catch {
+      // Ignore unreadable symlink.
     }
-  } catch {
-    // Ignore when `pi` is not on PATH.
   }
   standalonePiCandidates.push(
+    path.join(appData, "npm", "node_modules", "@earendil-works", "pi-coding-agent"),
     path.join(homeDir, ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent"),
     "/usr/local/lib/node_modules/@earendil-works/pi-coding-agent",
     "/usr/lib/node_modules/@earendil-works/pi-coding-agent",
@@ -523,8 +601,7 @@ function normalizeOptionalCwd(rawCwd, fsImpl = fs) {
 
 export function resolveCliBinary(binName, env = process.env, homeDir = os.homedir(), deps = {}, extraCandidates = []) {
   const fsImpl = deps.fs ?? fs;
-  const whichFn = deps.whichFn ?? ((bin, execEnv) =>
-    execFileSync("which", [bin], { encoding: "utf8", env: execEnv, stdio: ["ignore", "pipe", "ignore"] }).trim());
+  const platform = deps.platform ?? process.platform;
   for (const rawCandidate of extraCandidates) {
     if (typeof rawCandidate !== "string" || !rawCandidate.trim()) continue;
     const candidate = rawCandidate.trim();
@@ -534,32 +611,23 @@ export function resolveCliBinary(binName, env = process.env, homeDir = os.homedi
       // Ignore unreadable candidate.
     }
   }
-  const localBin = path.join(homeDir, ".local", "bin");
-  const currentPath = String(env?.PATH || "");
-  const enrichedPath = currentPath.split(path.delimiter).includes(localBin)
-    ? currentPath
-    : [localBin, currentPath].filter(Boolean).join(path.delimiter);
-  try {
-    const found = whichFn(binName, { ...(env || {}), PATH: enrichedPath });
-    if (typeof found === "string" && found.trim() && fsImpl.existsSync(found.trim())) {
-      return found.trim();
-    }
-  } catch {
-    // Fall back to standard locations below.
-  }
-  const fallbacks = [
-    path.join(homeDir, ".local", "bin", binName),
-    `/usr/local/bin/${binName}`,
-    `/usr/bin/${binName}`,
-  ];
-  for (const candidate of fallbacks) {
+  if (typeof deps.whichFn === "function") {
+    const localBin = path.join(homeDir, ".local", "bin");
+    const currentPath = String(getEnvCICaseInsensitive(env, "PATH") || "");
+    const sep = platform === "win32" ? ";" : ":";
+    const enrichedPath = currentPath.split(sep).includes(localBin)
+      ? currentPath
+      : [localBin, currentPath].filter(Boolean).join(sep);
     try {
-      if (fsImpl.existsSync(candidate)) return candidate;
+      const found = deps.whichFn(binName, { ...(env || {}), PATH: enrichedPath });
+      if (typeof found === "string" && found.trim() && fsImpl.existsSync(found.trim())) {
+        return found.trim();
+      }
     } catch {
-      // Ignore unreadable path.
+      // Fall back to cross-platform path scan below.
     }
   }
-  return null;
+  return findExecutableInPathDirs(binName, env, homeDir, platform, fsImpl);
 }
 
 export function resolveAgyBinary(env = process.env, homeDir = os.homedir(), deps = {}) {
@@ -852,11 +920,14 @@ export function parseCodexLoginStatusOutput(stdout, stderr, exitCode) {
 
 function defaultRunCliCommand(bin, args, { cwd = undefined, env = process.env, timeout = AGY_STATUS_TIMEOUT_MS } = {}) {
   try {
-    const stdout = execFileSync(bin, args, {
+    const inv = prepareWinShimInvocation(bin, args, env, process.platform);
+    const stdout = execFileSync(inv.cmd, inv.args, {
       encoding: "utf8",
       timeout,
       cwd,
       env,
+      windowsHide: true,
+      ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: ["ignore", "pipe", "pipe"],
     });
     return { code: 0, stdout, stderr: "" };
@@ -1175,10 +1246,15 @@ export async function runCliBridgeLoginFlow(agentDir, runId, providerId, deps = 
     const exitResult = await new Promise((resolve) => {
       let lastErrorLine = "";
       try {
-        child = spawnFn(cliBin, desc.loginArgs, {
+        const inv = deps.spawnFn
+          ? { cmd: cliBin, args: desc.loginArgs, windowsVerbatimArguments: false }
+          : prepareWinShimInvocation(cliBin, desc.loginArgs, env, process.platform);
+        child = spawnFn(inv.cmd, inv.args, {
           env,
           cwd,
           detached: true,
+          windowsHide: true,
+          ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           stdio: ["ignore", "pipe", "pipe"],
         });
       } catch (err) {

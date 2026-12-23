@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Interactive/scriptable bootstrap for the bundled offline voice engine
 // (`thiscloud-herdr-voice`: PvRecorder + Parakeet TDT 0.6B v3 int8 on CPU).
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { execCommandSync } from "./herdr-stack-updater.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const PVRECORDER_PKG = "@picovoice/pvrecorder-node";
@@ -52,7 +52,7 @@ export function parseSetupVoiceArgs(argv, env = process.env, homeDir = os.homedi
 
 function commandExists(bin) {
   try {
-    execFileSync(bin, ["--version"], { stdio: "ignore" });
+    execCommandSync(bin, ["--version"], { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -60,7 +60,14 @@ function commandExists(bin) {
 }
 
 function runCmd(bin, args, opts = {}) {
-  execFileSync(bin, args, { stdio: "inherit", ...opts });
+  execCommandSync(bin, args, { stdio: "inherit", ...opts });
+}
+
+export function resolveVenvPythonPath(parakeetHome, platform = process.platform) {
+  if (platform === "win32") {
+    return path.win32.join(parakeetHome, ".venv", "Scripts", "python.exe");
+  }
+  return path.posix.join(parakeetHome, ".venv", "bin", "python");
 }
 
 export function isParakeetModelReady(parakeetHome) {
@@ -69,10 +76,10 @@ export function isParakeetModelReady(parakeetHome) {
 }
 
 export function isParakeetVenvReady(parakeetHome) {
-  const py = path.join(parakeetHome, ".venv", "bin", "python");
+  const py = resolveVenvPythonPath(parakeetHome, process.platform);
   if (!fs.existsSync(py)) return false;
   try {
-    execFileSync(py, ["-c", "import sherpa_onnx, numpy"], { stdio: "ignore" });
+    execCommandSync(py, ["-c", "import sherpa_onnx, numpy"], { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -93,6 +100,9 @@ export function runVoiceSetup(opts) {
   const voiceSrcDir = path.join(REPO_ROOT, "extensions", "thiscloud-herdr-voice");
 
   if (!fs.existsSync(path.join(voiceDataDir, "controller.mjs"))) {
+    if (!fs.existsSync(voiceSrcDir)) {
+      throw new Error(`No se encontró el runtime de voz en ${voiceDataDir} ni en ${voiceSrcDir}. Reinstalá Thiscloud Mod Herdr primero.`);
+    }
     if (opts.dryRun) {
       console.log(`[dry-run] copy ${voiceSrcDir} -> ${voiceDataDir}`);
     } else {
@@ -147,7 +157,7 @@ export function runVoiceSetup(opts) {
   }
 
   const venvDir = path.join(opts.parakeetHome, ".venv");
-  const venvPy = path.join(venvDir, "bin", "python");
+  const venvPy = resolveVenvPythonPath(opts.parakeetHome, process.platform);
   const modelsDir = path.join(opts.parakeetHome, "models");
   const finalModelDir = path.join(modelsDir, "parakeet-tdt-0.6b-v3-int8");
 
@@ -163,8 +173,9 @@ export function runVoiceSetup(opts) {
       runCmd("uv", ["venv", "--python", "3.12", venvDir]);
       runCmd("uv", ["pip", "install", "--python", venvPy, "sherpa-onnx", "numpy"]);
     } else {
-      console.log(`Creating Parakeet venv with python3 in ${venvDir}...`);
-      runCmd("python3", ["-m", "venv", venvDir]);
+      const pyBin = process.platform === "win32" && commandExists("python") ? "python" : "python3";
+      console.log(`Creating Parakeet venv with ${pyBin} in ${venvDir}...`);
+      runCmd(pyBin, ["-m", "venv", venvDir]);
       runCmd(venvPy, ["-m", "pip", "install", "--upgrade", "pip", "sherpa-onnx", "numpy"]);
     }
   }

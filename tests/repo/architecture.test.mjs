@@ -223,3 +223,26 @@ test("TMH-73: static safety guard — zero undeclared identifiers (no-undef) acr
   }
   assert.deepEqual(undefErrors, [], `Found undeclared identifiers (no-undef):\n${undefErrors.join("\n")}`);
 });
+
+test("TMH-77 S4: repo-wide static guard bans raw `which` and bare Windows-.cmd execFileSync in runtime/, mods/, and extensions/", () => {
+  const files = ["mods", "extensions", "runtime"].flatMap((dir) =>
+    walkFiles(path.join(REPO_ROOT, dir), (_full, name) => /\.(m?js)$/.test(name)),
+  );
+  const violations = [];
+  const rawWhichRe = /\b(?:execFileSync|spawnSync|execFile)\s*\(\s*["']which["']/;
+  const bareCmdShimRe = /\bexecFileSync\s*\(\s*["'](?:npm|pnpm|gentle-shell|pi)["']/;
+  for (const file of files) {
+    const rel = path.relative(REPO_ROOT, file);
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (rawWhichRe.test(line)) {
+        violations.push(`${rel}:${i + 1} raw \`which\` invocation breaks Windows (use resolveExecutableInEnvPath / resolveCliBinary)`);
+      }
+      if (bareCmdShimRe.test(line)) {
+        violations.push(`${rel}:${i + 1} bare execFileSync on .cmd shim breaks Windows (use execCommandSync)`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `Found non-Windows-safe subprocess calls:\n${violations.join("\n")}`);
+});
