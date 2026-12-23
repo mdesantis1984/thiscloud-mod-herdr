@@ -38,7 +38,7 @@ The native installer automatically checks whether **Herdr Desktop** is installed
      .\thiscloud-mod-herdr-installer-windows-amd64.exe --dry-run
      .\thiscloud-mod-herdr-installer-windows-amd64.exe
      ```
-   - Optional flags: `--skip-herdr-check` (install mod only), `--no-default` (keep current layout), `--target <dir>`, `--agent-dir <dir>` (repeatable), `--version`.
+   - Optional flags: `--skip-herdr` (install mod only), `--force-herdr` (force Herdr reinstall), `--no-default` (keep current layout), `--target <dir>`, `--agent-dir <dir>` (repeatable), `--version`.
 
 ## Developer / source-checkout install path
 

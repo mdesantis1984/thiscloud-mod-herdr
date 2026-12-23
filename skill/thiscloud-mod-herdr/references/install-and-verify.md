@@ -32,7 +32,8 @@ Get-FileHash .\thiscloud-mod-herdr-installer-windows-amd64.exe -Algorithm SHA256
 | Flag | Purpose |
 | --- | --- |
 | `--dry-run` | Preview all planned actions without modifying files or installing Herdr. |
-| `--skip-herdr-check` | Skip checking/installing/updating Herdr Desktop and only install the mod. |
+| `--skip-herdr` | Skip checking/installing/updating Herdr Desktop and only install the mod. |
+| `--force-herdr` | Force reinstalling Herdr Desktop even if already up to date. |
 | `--no-default` | Install the mod without changing Herdr's active default layout. |
 | `--target <dir>` | Custom Herdr configuration directory (e.g. for an isolated test sandbox). |
 | `--agent-dir <dir>` | Explicit Pi/Gentle Shell agent directory (repeatable). |
