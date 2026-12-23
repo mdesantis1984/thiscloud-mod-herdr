@@ -60,6 +60,23 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.11.2",
+    date: "2026-12-23",
+    dateLabel: "23 dic 2026",
+    title: "Actualizador multiplataforma Windows, /reload seguro y fin del bucle de caché",
+    modules: [
+      {
+        section: "updates",
+        label: "Actualizaciones Multiplataforma y Caché",
+        items: [
+          { kind: "fixed", text: "Backup SQLite de Engram 100 % multiplataforma con `node:sqlite` (`VACUUM INTO` + `PRAGMA integrity_check;`) cuando falta `sqlite3` en `PATH` (Windows), reemplazo seguro de `engram.exe` en uso (`.old` + rollback), reinicio condicional vía `engram` CLI + `fetch()` `/health` y heartbeat de progreso en vivo." },
+          { kind: "fixed", text: "Elimina falsos bucles por caché CDN de 60 s de GitHub (`--expect-shell-sha`/`--expect-ai-sha` con reintento y exit `75`), invalida `_resolvedGentleAiBin` viejo frente a `channel.json`, serializa el guardado de `githubApiCache` compactando `/compare/` y resuelve el tag semver real de Engram." },
+          { kind: "added", text: "Recarga segura automática al finalizar actualizaciones: envía `/reload` vía `hc` solo a sesiones `idle`/`done` sin interrumpir sesiones `working`." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.11.1",
     date: "2026-12-23",
     dateLabel: "23 dic 2026",
@@ -611,7 +628,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.1") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.2") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

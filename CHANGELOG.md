@@ -4,6 +4,15 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.11.2] — 2026-12-23
+
+### Actualizador multiplataforma Windows, `/reload` seguro y fin del bucle de caché (`TMH-74`)
+- **Corrección (Windows)**: reemplaza la dependencia obligatoria del CLI externo `sqlite3` en `engram-backup` por respaldo atómico nativo vía `node:sqlite` (`VACUUM INTO` + `PRAGMA integrity_check;` con `busy_timeout` y fallback WAL) cuando `sqlite3` no está en `PATH`.
+- **Corrección (Windows)**: reemplazo seguro de `engram.exe` en ejecución (`replaceBinarySafely` con renombrado `.old`/`.old.<pid>.<ts>` + rollback ante fallo), gestión condicional del daemon vía `engram ps`/`stop`/`restart`/`run -d` (sin iniciar un daemon si no corría ni llamar a `systemctl`) y healthcheck con `fetch()` nativo de Node.
+- **Corrección (Windows / Progreso)**: enriquece `buildUpdaterEnv()` con rutas estándar de Windows (`%APPDATA%\npm`, `%LOCALAPPDATA%\pnpm`, `%LOCALAPPDATA%\gentle-shell\bin`, `Go\bin`, `nodejs`), agrega reintentos NTFS en `writeAtomicJson()` y emite heartbeat de progreso en vivo para etapas silenciosas largas (`gentle-shell upgrade --channel main`).
+- **Corrección (Bucle y cachés)**: pasa SHAs esperados (`--expect-shell-sha`, `--expect-ai-sha`) con reintento/diagnóstico ante el desfase CDN de 60 s de GitHub (aceptando commits aún más nuevos en `main`), invalida `_resolvedGentleAiBin` viejo frente a `channel.json` (`prioritizeGentleAiCandidates()`), elimina la carrera lost-update en `fetchGithubApi()`, compacta payloads `/compare/` en `github-client-model.js` y resuelve el tag semver base real de Engram vía `git ls-remote --tags --refs`.
+- **Nuevo**: `finalize-versions` ejecuta la recarga no destructiva post-update (`hc ls --json` → `hc send <addr> "/reload"` solo en sesiones `idle`/`done`, omitiendo `working`).
+
 ## [0.11.1] — 2026-12-23
 
 ### Hotfix crítico de actualizaciones y guarda estática `no-undef` (`TMH-73`)
