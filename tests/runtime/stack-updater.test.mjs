@@ -1603,3 +1603,719 @@ test("TMH-74 verifier regressions: newer-than-UI commit succeeds, locked .old us
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("TMH-75 S1/S2: adaptive strategy resolver, SHA-256 verification, URL trust guard, and multi-OS herdr-app discovery", async () => {
+  const crypto = await import("node:crypto");
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof mod.resolveThiscloudModReleaseAssetName, "function");
+  assert.equal(typeof mod.parseSha256SumsText, "function");
+  assert.equal(typeof mod.verifyFileSha256, "function");
+  assert.equal(typeof mod.validateModReleaseUrl, "function");
+  assert.equal(typeof mod.resolveThiscloudModUpdateStrategy, "function");
+  assert.equal(typeof mod.resolveHerdrAppBinary, "function");
+
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("win32", "x64"), "thiscloud-mod-herdr-installer-windows-amd64.exe");
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("linux", "x64"), "thiscloud-mod-herdr-installer-linux-amd64");
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("linux", "arm64"), "thiscloud-mod-herdr-installer-linux-arm64");
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("darwin", "arm64"), "thiscloud-mod-herdr-installer-darwin-arm64");
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("darwin", "x64"), "thiscloud-mod-herdr-installer-darwin-amd64");
+  assert.equal(mod.resolveThiscloudModReleaseAssetName("win32", "arm64"), null);
+
+  const sums = mod.parseSha256SumsText(
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  thiscloud-mod-herdr-installer-windows-amd64.exe\n"
+      + "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *thiscloud-mod-herdr-installer-linux-amd64\n",
+  );
+  assert.equal(
+    sums.get("thiscloud-mod-herdr-installer-windows-amd64.exe"),
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  );
+  assert.equal(
+    sums.get("thiscloud-mod-herdr-installer-linux-amd64"),
+    "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  );
+
+  // URL trust guard (SSRF protection)
+  assert.equal(mod.validateModReleaseUrl("https://api.github.com/repos/mdesantis1984/thiscloud-mod-herdr/releases/latest").ok, true);
+  assert.equal(mod.validateModReleaseUrl("https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/download/v0.11.2/SHA256SUMS.txt").ok, true);
+  assert.equal(mod.validateModReleaseUrl("http://127.0.0.1:18080/releases/latest").ok, true);
+  assert.equal(mod.validateModReleaseUrl("https://evil.example.com/payload.exe").ok, false);
+  assert.equal(mod.validateModReleaseUrl("http://github.com/downgrade").ok, false);
+
+  // Strategy selection for end user installed via native installer (no repoRoot)
+  const stratEndUser = mod.resolveThiscloudModUpdateStrategy({
+    repoRoot: null,
+    manifest: { installedBy: "thiscloud-mod-herdr-installer", version: "0.11.2" },
+    platform: "win32",
+    arch: "x64",
+    fsImpl: { existsSync: () => false },
+  });
+  assert.equal(stratEndUser.strategy, "github-release-binary");
+  assert.equal(stratEndUser.assetName, "thiscloud-mod-herdr-installer-windows-amd64.exe");
+
+  // Strategy selection when developer moved/deleted repoRoot
+  const stratMovedRepo = mod.resolveThiscloudModUpdateStrategy({
+    repoRoot: "C:\\deleted\\repo",
+    manifest: { repoRoot: "C:\\deleted\\repo", version: "0.11.2" },
+    platform: "win32",
+    arch: "x64",
+    fsImpl: { existsSync: () => false },
+  });
+  assert.equal(stratMovedRepo.strategy, "github-release-binary");
+  assert.match(stratMovedRepo.reason, /no existe|github/i);
+
+  // Strategy selection for exotic arch without prebuilt binary -> source archive
+  const stratArm = mod.resolveThiscloudModUpdateStrategy({
+    repoRoot: null,
+    manifest: { installedBy: "thiscloud-mod-herdr-installer" },
+    platform: "win32",
+    arch: "arm64",
+    fsImpl: { existsSync: () => false },
+  });
+  assert.equal(stratArm.strategy, "github-release-archive");
+
+  // SHA-256 verification on real temp file
+  const dir = makeTempWorkspace("herdr-upd-sha-");
+  try {
+    const sample = path.join(dir, "sample.bin");
+    const content = Buffer.from("thiscloud-mod-binary-payload");
+    fs.writeFileSync(sample, content);
+    const expected = crypto.createHash("sha256").update(content).digest("hex");
+    const okRes = mod.verifyFileSha256(sample, expected);
+    assert.equal(okRes.ok, true);
+    const badRes = mod.verifyFileSha256(sample, "0".repeat(64));
+    assert.equal(badRes.ok, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Multi-OS herdr-app binary resolution outside PATH
+  const macHerdr = "/Applications/Herdr.app/Contents/MacOS/herdr-app";
+  const resolvedMac = mod.resolveHerdrAppBinary({
+    homeDir: "/Users/tester",
+    env: { PATH: "/usr/bin" },
+    platform: "darwin",
+    fsImpl: {
+      existsSync: (p) => p === macHerdr,
+      statSync: (p) => ({ isFile: () => p === macHerdr }),
+    },
+  });
+  assert.equal(resolvedMac, macHerdr);
+
+  // Multi-OS buildUpdaterEnv includes Windows Scoop/Git/WindowsApps & macOS Homebrew/Herdr.app
+  const winExtra = new Set([
+    "C:\\Users\\pabeliz\\scoop\\shims",
+    "C:\\Program Files\\Git\\cmd",
+    "C:\\ProgramData\\chocolatey\\bin",
+  ]);
+  const winEnv = buildUpdaterEnv(
+    { Path: "C:\\Windows\\System32" },
+    "C:\\Users\\pabeliz",
+    { existsSync: (p) => winExtra.has(p), statSync: (p) => ({ isDirectory: () => winExtra.has(p) }), readFileSync: () => "" },
+    "win32",
+  );
+  assert.match(winEnv.Path, /scoop\\shims/);
+  assert.match(winEnv.Path, /Git\\cmd/);
+  assert.match(winEnv.Path, /chocolatey\\bin/);
+
+  const macExtra = new Set(["/opt/homebrew/bin", "/Applications/Herdr.app/Contents/MacOS"]);
+  const macEnv = buildUpdaterEnv(
+    { PATH: "/usr/bin" },
+    "/Users/tester",
+    { existsSync: (p) => macExtra.has(p), statSync: (p) => ({ isDirectory: () => macExtra.has(p) }), readFileSync: () => "" },
+    "darwin",
+  );
+  assert.match(macEnv.PATH, /\/opt\/homebrew\/bin/);
+  assert.match(macEnv.PATH, /Herdr\.app\/Contents\/MacOS/);
+});
+
+test("TMH-75 S1/S3: end-user without repoRoot updates via verified GitHub Release binary, checks all 3 mods, and writes full diagnostic trace", async () => {
+  const crypto = await import("node:crypto");
+  const dir = makeTempWorkspace("herdr-upd-enduser-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const targetDir = path.join(homeDir, ".config", "herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(targetDir, { recursive: true });
+    // Exactly what native Go installer writes on Windows/Linux/macOS: NO repoRoot!
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({
+        name: "thiscloud-mod-herdr",
+        version: "0.11.2",
+        commit: "78b1ea7",
+        installedBy: "thiscloud-mod-herdr-installer",
+        target: targetDir,
+      }),
+    );
+
+    const binaryBytes = Buffer.from("#!/bin/sh\necho 'installed v0.11.3'\n");
+    const binarySha = crypto.createHash("sha256").update(binaryBytes).digest("hex");
+    const assetName = "thiscloud-mod-herdr-installer-windows-amd64.exe";
+    const releasePayload = {
+      tag_name: "v0.11.3",
+      tarball_url: "http://127.0.0.1:19999/tarball.tar.gz",
+      assets: [
+        { name: assetName, browser_download_url: `http://127.0.0.1:19999/download/${assetName}` },
+        { name: "SHA256SUMS.txt", browser_download_url: "http://127.0.0.1:19999/download/SHA256SUMS.txt" },
+      ],
+    };
+
+    const fetchFn = async (url) => {
+      if (url.endsWith("/releases/latest")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify(releasePayload), json: async () => releasePayload };
+      }
+      if (url.endsWith("/SHA256SUMS.txt")) {
+        return { ok: true, status: 200, text: async () => `${binarySha}  ${assetName}\n` };
+      }
+      if (url.endsWith(`/${assetName}`)) {
+        return { ok: true, status: 200, arrayBuffer: async () => binaryBytes.buffer.slice(binaryBytes.byteOffset, binaryBytes.byteOffset + binaryBytes.byteLength) };
+      }
+      return { ok: false, status: 404, text: async () => "not found" };
+    };
+
+    const calls = [];
+    const res = await runStackUpdate(
+      {
+        scope: "thiscloud-mod",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        targetDir,
+        extraHomes: [],
+        modReleaseApiUrl: "http://127.0.0.1:19999/releases/latest",
+      },
+      {
+        platform: "win32",
+        arch: "x64",
+        sleep: async () => {},
+        fetchFn,
+        execCmd: async (cmd, args = [], opts = {}) => {
+          calls.push([cmd, ...args]);
+          if (cmd.endsWith(assetName)) {
+            assert.equal(args.includes("--skip-herdr"), true);
+            // Default targetDir (~/.config/herdr-app) MUST omit --target so installer auto-discovers all Pi homes!
+            assert.equal(args.includes("--target"), false);
+            assert.equal(opts.env?.HERDR_APP_HOME, targetDir);
+            fs.writeFileSync(
+              path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+              JSON.stringify({
+                name: "thiscloud-mod-herdr",
+                version: "0.11.3",
+                commit: "abc1234",
+                installedBy: "thiscloud-mod-herdr-installer",
+                target: targetDir,
+              }),
+            );
+            opts.onOutput?.("[2/3] Thiscloud Mod Herdr v0.11.3 instalado\n");
+            return { code: 0, stdout: "[2/3] Thiscloud Mod Herdr v0.11.3 instalado\n", stderr: "" };
+          }
+          if (cmd.includes("herdr-app") && args[0] === "check") {
+            opts.onOutput?.(`check passed: ${args[1]}\n`);
+            return { code: 0, stdout: `check passed: ${args[1]}\n`, stderr: "" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true, `expected ok run, got: ${JSON.stringify(res.state.failedSteps)}`);
+    assert.equal(res.state.afterVersions?.thiscloudModVersion, "0.11.3");
+
+    // Must check all 3 mods (panel, tabs, sidebar)
+    const checkedMods = calls.filter(([c, a]) => String(c).includes("herdr-app") && a === "check").map(([, , p]) => path.basename(p));
+    assert.deepEqual(checkedMods, ["thiscloud-gentle-panel", "thiscloud-tabs", "thiscloud-sidebar"]);
+
+    // Log MUST contain diagnostic header, strategy, command trace, step statuses, and footer
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.match(logText, /DIAGNOSTIC HEADER/);
+    assert.match(logText, /strategy=github-release-binary/);
+    assert.match(logText, /SHA-256/i);
+    assert.match(logText, /\[CMD\]/);
+    assert.match(logText, /\[OK\]/);
+    assert.match(logText, /RUN SUMMARY/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-75 S1/S3: SHA-256 mismatch rejects binary without executing it and writes complete failure & skip trace to .log", async () => {
+  const dir = makeTempWorkspace("herdr-upd-badsha-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const targetDir = path.join(homeDir, ".config", "herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.2", installedBy: "thiscloud-mod-herdr-installer" }),
+    );
+
+    const binaryBytes = Buffer.from("tampered-binary");
+    const assetName = "thiscloud-mod-herdr-installer-linux-amd64";
+    const fetchFn = async (url) => {
+      if (url.endsWith("/releases/latest")) {
+        const payload = {
+          tag_name: "v0.11.3",
+          assets: [
+            { name: assetName, browser_download_url: `http://127.0.0.1:19998/${assetName}` },
+            { name: "SHA256SUMS.txt", browser_download_url: "http://127.0.0.1:19998/SHA256SUMS.txt" },
+          ],
+        };
+        return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload };
+      }
+      if (url.endsWith("/SHA256SUMS.txt")) {
+        return { ok: true, status: 200, text: async () => `${"a".repeat(64)}  ${assetName}\n` };
+      }
+      return { ok: true, status: 200, arrayBuffer: async () => binaryBytes.buffer.slice(binaryBytes.byteOffset, binaryBytes.byteOffset + binaryBytes.byteLength) };
+    };
+
+    let executedTampered = false;
+    const res = await runStackUpdate(
+      {
+        scope: "thiscloud-mod",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        targetDir,
+        extraHomes: [],
+        modReleaseApiUrl: "http://127.0.0.1:19998/releases/latest",
+      },
+      {
+        platform: "linux",
+        arch: "x64",
+        sleep: async () => {},
+        fetchFn,
+        execCmd: async (cmd) => {
+          if (cmd.includes(assetName)) executedTampered = true;
+          return { code: 127, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, false);
+    assert.equal(executedTampered, false, "tampered binary must NEVER be executed");
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.match(logText, /\[FAILED\]/);
+    assert.match(logText, /\[ERROR\].*SHA-256/i);
+    assert.match(logText, /\[SKIPPED\].*mod-herdr-check/i);
+    assert.match(logText, /RUN SUMMARY/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-75 S1/S3: offline / rate-limited GitHub release failure writes actionable diagnostic trace to .log (never blank)", async () => {
+  const dir = makeTempWorkspace("herdr-upd-offline-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const targetDir = path.join(homeDir, ".config", "herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.2", repoRoot: path.join(dir, "deleted-repo") }),
+    );
+
+    const res = await runStackUpdate(
+      {
+        scope: "thiscloud-mod",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        targetDir,
+        extraHomes: [],
+        modReleaseApiUrl: "http://127.0.0.1:19997/releases/latest",
+      },
+      {
+        platform: "win32",
+        arch: "x64",
+        sleep: async () => {},
+        fetchFn: async () => ({ ok: false, status: 403, text: async () => "API rate limit exceeded" }),
+        execCmd: async () => ({ code: 1, stdout: "", stderr: "rate limit" }),
+      },
+    );
+
+    assert.equal(res.ok, false);
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.match(logText, /DIAGNOSTIC HEADER/);
+    assert.match(logText, /deleted-repo/);
+    assert.match(logText, /403|rate limit/i);
+    assert.match(logText, /\[FAILED\]/);
+    assert.match(logText, /\[SKIPPED\]/);
+    assert.match(logText, /RUN SUMMARY/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-75 S2: engram-build emits actionable diagnostic when Go toolchain is missing on end-user host", async () => {
+  const dir = makeTempWorkspace("herdr-upd-nogo-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    const fakeBin = path.join(dir, "engram");
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(fakeBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+    const res = await runStackUpdate(
+      { scope: "engram", homeDir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        platform: "linux",
+        arch: "x64",
+        sleep: async () => {},
+        execCmd: async (cmd, args = []) => {
+          if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
+          if (cmd === "which" && args[0] === "go") return { code: 1, stdout: "", stderr: "" };
+          if (cmd === "which" && args[0] === "git") return { code: 0, stdout: "/usr/bin/git\n", stderr: "" };
+          if (cmd === "which") return { code: 1, stdout: "", stderr: "" };
+          if (cmd === "engram") return { code: 0, stdout: "engram 3.9.0\n", stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, false);
+    const buildStep = res.state.steps.find((s) => s.id === "engram-build");
+    assert.equal(buildStep?.status, "failed");
+    assert.match(buildStep?.errorSnippet || "", /Go.*PATH|go\.dev/i);
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.match(logText, /\[ERROR\].*Go/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-75 S1: architecture without prebuilt binary falls back to github-release-archive tarball + tools/install.mjs", async () => {
+  const dir = makeTempWorkspace("herdr-upd-archive-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const customTarget = path.join(dir, "custom-herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(customTarget, { recursive: true });
+    fs.writeFileSync(
+      path.join(customTarget, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.2", installedBy: "thiscloud-mod-herdr-installer" }),
+    );
+
+    const fetchFn = async (url) => {
+      if (url.endsWith("/releases/latest")) {
+        const payload = {
+          tag_name: "v0.11.3",
+          tarball_url: "http://127.0.0.1:19996/v0.11.3.tar.gz",
+          assets: [],
+        };
+        return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload };
+      }
+      const bytes = Buffer.from("mock-tarball-bytes");
+      return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+    };
+
+    const calls = [];
+    const res = await runStackUpdate(
+      {
+        scope: "thiscloud-mod",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        targetDir: customTarget,
+        extraHomes: [],
+        modReleaseApiUrl: "http://127.0.0.1:19996/releases/latest",
+      },
+      {
+        platform: "win32",
+        arch: "arm64",
+        sleep: async () => {},
+        fetchFn,
+        execCmd: async (cmd, args = [], opts = {}) => {
+          calls.push([cmd, ...args]);
+          if (cmd === "tar" && args[0] === "-xzf") {
+            const dest = args[args.indexOf("-C") + 1];
+            const inner = path.join(dest, "thiscloud-mod-herdr-0.11.3", "tools");
+            fs.mkdirSync(inner, { recursive: true });
+            fs.writeFileSync(path.join(inner, "install.mjs"), "// extracted stub\n");
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === process.execPath && args[0]?.endsWith("install.mjs")) {
+            assert.equal(args.includes("--target"), true, "custom target must pass --target");
+            fs.writeFileSync(
+              path.join(customTarget, ".thiscloud-mod-herdr-manifest.json"),
+              JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.3", commit: "fed9876" }),
+            );
+            opts.onOutput?.("installed from archive\n");
+            return { code: 0, stdout: "installed from archive\n", stderr: "" };
+          }
+          if (String(cmd).includes("herdr-app") && args[0] === "check") return { code: 0, stdout: "ok\n", stderr: "" };
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true, `expected ok archive fallback, got: ${JSON.stringify(res.state.failedSteps)}`);
+    assert.equal(res.state.modUpdateStrategy, "github-release-archive");
+    assert.equal(res.state.afterVersions?.thiscloudModVersion, "0.11.3");
+    assert.equal(calls.some(([c, a]) => c === "tar" && a === "-xzf"), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-75 S3: Settings UI exposes one-click diagnostic log copy and handles Windows log paths in openStackUpdateLog", () => {
+  const viewSrc = fs.readFileSync(
+    new URL("../../mods/thiscloud-gentle-panel/features/settings/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /settings-updates-copy-log-btn/);
+  assert.match(viewSrc, /onCopyUpdateLog/);
+  assert.match(mainSrc, /copyStackUpdateLog\(/);
+  assert.match(mainSrc, /onCopyUpdateLog:/);
+  // openStackUpdateLog must handle Windows backslash separators (`C:\Users\...\stack-update.log`)
+  const openFnMatch = mainSrc.match(/openStackUpdateLog\([\s\S]{0,400}/);
+  assert.ok(openFnMatch, "openStackUpdateLog must exist");
+  assert.match(openFnMatch[0], /lastIndexOf\("\\\\"\)|dirnameOfPath|\[\\\\\/\]/);
+});
+
+test("TMH-75 S6 (WinBoat catch): mod-herdr-check falls back to static ESM verification on headless display errors, but still fails on real JS errors", async () => {
+  const crypto = await import("node:crypto");
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof mod.isHeadlessHerdrCheckFailure, "function");
+  assert.equal(mod.isHeadlessHerdrCheckFailure("cannot open windows while headless\ncheck failed: C:\\x"), true);
+  assert.equal(mod.isHeadlessHerdrCheckFailure("ReferenceError: foo is not defined"), false);
+
+  const dir = makeTempWorkspace("herdr-upd-headless-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const targetDir = path.join(homeDir, ".config", "herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    for (const m of ["thiscloud-gentle-panel", "thiscloud-tabs", "thiscloud-sidebar"]) {
+      fs.mkdirSync(path.join(targetDir, "mods", m), { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "mods", m, "main.js"), "export default { init() {}, render() { return null; } };\n");
+    }
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.2", installedBy: "thiscloud-mod-herdr-installer" }),
+    );
+
+    const binaryBytes = Buffer.from("ok-bin");
+    const binarySha = crypto.createHash("sha256").update(binaryBytes).digest("hex");
+    const assetName = "thiscloud-mod-herdr-installer-windows-amd64.exe";
+    const fetchFn = async (url) => {
+      if (url.endsWith("/releases/latest")) {
+        const payload = {
+          tag_name: "v0.11.3",
+          assets: [
+            { name: assetName, browser_download_url: `http://127.0.0.1:19995/${assetName}` },
+            { name: "SHA256SUMS.txt", browser_download_url: "http://127.0.0.1:19995/SHA256SUMS.txt" },
+          ],
+        };
+        return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload };
+      }
+      if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, status: 200, text: async () => `${binarySha}  ${assetName}\n` };
+      return { ok: true, status: 200, arrayBuffer: async () => binaryBytes.buffer.slice(binaryBytes.byteOffset, binaryBytes.byteOffset + binaryBytes.byteLength) };
+    };
+
+    const nodeCheckCalls = [];
+    const res = await runStackUpdate(
+      {
+        scope: "thiscloud-mod",
+        homeDir,
+        tmpDir: dir,
+        logDir,
+        stateFile,
+        targetDir,
+        extraHomes: [],
+        modReleaseApiUrl: "http://127.0.0.1:19995/releases/latest",
+      },
+      {
+        platform: "win32",
+        arch: "x64",
+        sleep: async () => {},
+        fetchFn,
+        execCmd: async (cmd, args = []) => {
+          if (String(cmd).endsWith(assetName)) return { code: 0, stdout: "ok\n", stderr: "" };
+          if (String(cmd).includes("herdr-app") && args[0] === "check") {
+            return { code: 1, stdout: "", stderr: "cannot open windows while headless\ncheck failed: panel\n" };
+          }
+          if (cmd === process.execPath && args[0] === "--check") {
+            nodeCheckCalls.push(path.basename(path.dirname(args[1])));
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+
+    assert.equal(res.ok, true, `headless fallback must succeed, got: ${JSON.stringify(res.state.failedSteps)}`);
+    assert.deepEqual(nodeCheckCalls, ["thiscloud-gentle-panel", "thiscloud-tabs", "thiscloud-sidebar"]);
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.match(logText, /headless/i);
+    assert.match(logText, /node --check|validación estática/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-75 verifier regressions: scrubbed .log on disk, ENOENT not treated as headless, tracedExecCmd across all scopes, RUN SUMMARY sessions, and Windows Path+PATH merge", async () => {
+  const mod = await import("../../runtime/herdr-stack-updater.mjs");
+
+  // Defect #2: ENOENT from herdr-app check (e.g. missing imported JS file) must NOT be misclassified as headless.
+  assert.equal(
+    mod.isHeadlessHerdrCheckFailure("check failed: Error: ENOENT: no such file or directory, open '.../missing.js'"),
+    false,
+    "ENOENT inside herdr-app check output must NOT trigger headless fallback",
+  );
+
+  // Defect #4: buildUpdaterEnv must keep both Path and PATH entries on Windows even when extraEntries is empty,
+  // and always use ':' for POSIX platforms.
+  const winMerged = mod.buildUpdaterEnv(
+    { Path: "C:\\Tools\\A", PATH: "C:\\Tools\\B" },
+    "C:\\Users\\tester",
+    { existsSync: () => false, statSync: () => ({ isDirectory: () => false }) },
+    "win32",
+  );
+  const winPathKeys = Object.keys(winMerged).filter((k) => k.toLowerCase() === "path");
+  assert.equal(winPathKeys.length, 1, "must collapse duplicate Windows Path/PATH keys");
+  assert.ok(winMerged[winPathKeys[0]].includes("C:\\Tools\\A"), "must preserve primary Path entry");
+  assert.ok(winMerged[winPathKeys[0]].includes("C:\\Tools\\B"), "must preserve secondary PATH entry when extraEntries is empty");
+
+  const posixEnv = mod.buildUpdaterEnv(
+    { PATH: "/usr/bin" },
+    "/Users/tester",
+    { existsSync: (p) => p === "/opt/homebrew/bin", statSync: () => ({ isDirectory: () => true }) },
+    "darwin",
+  );
+  assert.equal(posixEnv.PATH, "/usr/bin:/opt/homebrew/bin");
+
+  const dir = makeTempWorkspace("herdr-upd-verifier-");
+  try {
+    const homeDir = path.join(dir, "home");
+    const targetDir = path.join(homeDir, ".config", "herdr-app");
+    const logDir = path.join(homeDir, ".gentle-shell", "update-logs");
+    const stateFile = path.join(logDir, "current-run.json");
+    fs.mkdirSync(path.join(homeDir, ".gentle-shell", "agent"), { recursive: true });
+    for (const m of ["thiscloud-gentle-panel", "thiscloud-tabs", "thiscloud-sidebar"]) {
+      fs.mkdirSync(path.join(targetDir, "mods", m), { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "mods", m, "main.js"), "export default { init() {}, render() { return null; } };\n");
+    }
+
+    // Defect #1 & #3: non-mod scope (`gentle-shell`) must scrub secrets written to .log on disk,
+    // emit [CMD]/[CMD END] traces, and report reloaded/skipped sessions in RUN SUMMARY.
+    const res = await runStackUpdate(
+      { scope: "gentle-shell", homeDir, tmpDir: dir, logDir, stateFile, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args = [], opts = {}) => {
+          if (cmd === "gentle-shell" && args[0] === "--version") {
+            return { code: 0, stdout: '{"gentleShell":"5.4.0-main.aaaa111","pi":"1.11.0"}\n', stderr: "" };
+          }
+          if (cmd === "gentle-shell" && args[0] === "upgrade") {
+            // Stream a secret split across chunks + ANSI escapes
+            opts.onOutput?.("\u001b[31mAuthorization: Bearer superSecret");
+            opts.onOutput?.("Token987654321 token=my_secret_val\n");
+            return { code: 0, stdout: "ok\n", stderr: "" };
+          }
+          if (cmd === "hc" && args[0] === "ls") {
+            return {
+              code: 0,
+              stdout: JSON.stringify({
+                terminals: [
+                  { address: "t1", agent: "gentle-shell", status: "idle" },
+                  { address: "t2", agent: "gentle-shell", status: "working" },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          if (cmd === "hc" && args[0] === "send") return { code: 0, stdout: "ok\n", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.ok, true);
+    const logText = fs.readFileSync(res.state.logPath, "utf8");
+    assert.equal(logText.includes("superSecretToken987654321"), false, "raw Bearer secret must NEVER be written to .log on disk");
+    assert.equal(logText.includes("my_secret_val"), false, "raw token= value must NEVER be written to .log on disk");
+    assert.equal(logText.includes("\u001b["), false, "ANSI escape codes must be stripped from .log on disk");
+    assert.match(logText, /Bearer \[redacted\]/);
+    assert.match(logText, /token=\[redacted\]/);
+    assert.match(logText, /\[CMD\] gentle-shell upgrade --channel main/);
+    assert.match(logText, /\[CMD END\] exit=0/);
+    assert.match(logText, /\[CMD\] hc ls --json/);
+    assert.match(logText, /sessions=reloaded:t1 skippedWorking:t2/);
+
+    // Defect #2 end-to-end: ENOENT from herdr-app check must fail mod-herdr-check (not pass via node --check).
+    const repoDir = path.join(dir, "repo");
+    fs.mkdirSync(path.join(repoDir, "tools"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "tools", "install.mjs"), "// mock installer\n");
+    fs.writeFileSync(
+      path.join(targetDir, ".thiscloud-mod-herdr-manifest.json"),
+      JSON.stringify({ name: "thiscloud-mod-herdr", version: "0.11.2", repoRoot: repoDir }),
+    );
+    const resEnoent = await runStackUpdate(
+      { scope: "thiscloud-mod", homeDir, tmpDir: dir, logDir, stateFile, targetDir, repoRoot: repoDir, extraHomes: [] },
+      {
+        sleep: async () => {},
+        execCmd: async (cmd, args = []) => {
+          if (cmd === process.execPath && String(args[0] || "").endsWith("install.mjs")) return { code: 0, stdout: "installed\n", stderr: "" };
+          if (String(cmd).includes("herdr-app") && args[0] === "check") {
+            return { code: 1, stdout: "", stderr: "check failed: ENOENT: no such file or directory, open '.../missing.js'\n" };
+          }
+          if (cmd === "hc") return { code: 127, stdout: "", stderr: "" };
+          return { code: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(resEnoent.ok, false, "mod-herdr-check must FAIL when herdr-app check reports ENOENT");
+    assert.equal(resEnoent.state.steps.find((s) => s.id === "mod-herdr-check")?.status, "failed");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-76 T1: verify-updater-matrix.mjs resolves platform binaries and macos-15 pre-release workflow satisfies security & pinning policy", async () => {
+  const wfPath = new URL("../../.github/workflows/macos-prerelease-verify.yml", import.meta.url);
+  assert.equal(fs.existsSync(wfPath), true, ".github/workflows/macos-prerelease-verify.yml must exist");
+  const wfText = fs.readFileSync(wfPath, "utf8");
+  assert.match(wfText, /runs-on:\s*macos-15/);
+  assert.match(wfText, /workflow_dispatch:/);
+  assert.match(wfText, /pull_request:/);
+  assert.match(wfText, /permissions:\s*\n\s*contents:\s*read/);
+  assert.match(wfText, /persist-credentials:\s*false/);
+  assert.match(wfText, /node tools\/verify-updater-matrix\.mjs/);
+  // Every GitHub Action must be pinned to a full 40-char commit SHA (zizmor / repo policy)
+  const usesLines = wfText.match(/uses:\s*[^\n]+/g) || [];
+  assert.ok(usesLines.length >= 3, "must configure checkout, node, and go actions");
+  for (const line of usesLines) {
+    assert.match(line, /@[0-9a-f]{40}\b/, `action must be SHA-pinned: ${line}`);
+  }
+
+  const matrixMod = await import("../../tools/verify-updater-matrix.mjs");
+  assert.equal(typeof matrixMod.resolveDefaultBinaryPath, "function");
+  assert.equal(typeof matrixMod.runUpdaterMatrixVerification, "function");
+
+  assert.ok(
+    matrixMod.resolveDefaultBinaryPath("/repo", "darwin", "arm64").endsWith("thiscloud-mod-herdr-installer-darwin-arm64"),
+  );
+  assert.ok(
+    matrixMod.resolveDefaultBinaryPath("/repo", "linux", "x64").endsWith("thiscloud-mod-herdr-installer-linux-amd64"),
+  );
+  assert.ok(
+    matrixMod.resolveDefaultBinaryPath("/repo", "win32", "x64").endsWith("thiscloud-mod-herdr-installer-windows-amd64.exe"),
+  );
+});

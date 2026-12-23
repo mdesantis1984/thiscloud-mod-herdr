@@ -1352,6 +1352,9 @@ test("TMH-41: sandbox herdr-panel-state isolation blocks real-home writes and fo
 
   assert.equal(isTempSandboxPath(path.join(tmpBase, "herdr-sandbox-test", "herdr-app")), true);
   assert.equal(isTempSandboxPath(path.join(varTmpBase, "herdr-sandbox", "herdr-app")), true);
+  assert.equal(isTempSandboxPath("/var/folders/ab/cdef1234/T/herdr-sandbox-1/herdr-app"), true);
+  assert.equal(isTempSandboxPath("/private/var/folders/ab/cdef1234/T/herdr-sandbox-1/herdr-app"), true);
+  assert.equal(isTempSandboxPath("C:\\Users\\tester\\AppData\\Local\\Temp\\herdr-sandbox-1\\herdr-app"), true);
   assert.equal(isTempSandboxPath("/home/user/.config/herdr-app"), false);
 
   const launcherCfg = JSON.stringify({

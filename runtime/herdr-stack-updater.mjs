@@ -23,7 +23,21 @@ export const STACK_UPDATE_REPOS = Object.freeze({
   gentleShell: "Gentleman-Programming/gentle-shell",
   gentleAi: "Gentleman-Programming/gentle-ai",
   engram: "Gentleman-Programming/engram",
+  thiscloudMod: "mdesantis1984/thiscloud-mod-herdr",
 });
+export const THISCLOUD_MOD_RELEASES_API_URL = `https://api.github.com/repos/${STACK_UPDATE_REPOS.thiscloudMod}/releases/latest`;
+const TRUSTED_MOD_RELEASE_HOSTS = new Set([
+  "api.github.com",
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "codeload.github.com",
+]);
+const THISCLOUD_MOD_CHECK_DIRS = Object.freeze([
+  "thiscloud-gentle-panel",
+  "thiscloud-tabs",
+  "thiscloud-sidebar",
+]);
 
 const STALE_LOCK_MS = 30 * 60 * 1000;
 const MAX_RECENT_LOG_LINES = 200;
@@ -1201,6 +1215,218 @@ function expandHomePrefix(rawPath, homeDir) {
  * Without `$PNPM_HOME/bin` in PATH, `pnpm list -g` exits 1 and causes
  * `gentle-shell update` to fail with `ownership listing failed`.
  */
+export function resolveThiscloudModReleaseAssetName(platform = process.platform, arch = process.arch) {
+  if (platform === "win32" && arch === "x64") return "thiscloud-mod-herdr-installer-windows-amd64.exe";
+  if (platform === "linux" && arch === "x64") return "thiscloud-mod-herdr-installer-linux-amd64";
+  if (platform === "linux" && arch === "arm64") return "thiscloud-mod-herdr-installer-linux-arm64";
+  if (platform === "darwin" && arch === "arm64") return "thiscloud-mod-herdr-installer-darwin-arm64";
+  if (platform === "darwin" && arch === "x64") return "thiscloud-mod-herdr-installer-darwin-amd64";
+  return null;
+}
+
+export function parseSha256SumsText(text) {
+  const map = new Map();
+  if (typeof text !== "string" || !text.trim()) return map;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line);
+    if (!match) continue;
+    const sha = match[1].toLowerCase();
+    const rawName = match[2].trim();
+    const baseName = rawName.split(/[\\/]/).pop() || rawName;
+    map.set(rawName, sha);
+    map.set(baseName, sha);
+  }
+  return map;
+}
+
+export function verifyFileSha256(filePath, expectedSha256, fsImpl = fs) {
+  const expected = typeof expectedSha256 === "string" ? expectedSha256.trim().toLowerCase() : "";
+  if (!/^[0-9a-f]{64}$/.test(expected)) {
+    return { ok: false, actual: null, expected, error: "SHA-256 esperado inválido o ausente." };
+  }
+  try {
+    const buf = fsImpl.readFileSync(filePath);
+    const actual = crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();
+    const aBuf = Buffer.from(actual, "hex");
+    const eBuf = Buffer.from(expected, "hex");
+    const ok = aBuf.length === eBuf.length && crypto.timingSafeEqual(aBuf, eBuf);
+    return { ok, actual, expected };
+  } catch (err) {
+    return {
+      ok: false,
+      actual: null,
+      expected,
+      error: scrubLogLine(err instanceof Error ? err.message : String(err)),
+    };
+  }
+}
+
+export function validateModReleaseUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return { ok: false, reason: "URL vacía" };
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, reason: `URL malformada: ${rawUrl}` };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  if (parsed.protocol === "https:" && (TRUSTED_MOD_RELEASE_HOSTS.has(host) || isLoopback)) {
+    return { ok: true, url: parsed.toString(), isLoopback };
+  }
+  if (parsed.protocol === "http:" && isLoopback) {
+    return { ok: true, url: parsed.toString(), isLoopback: true };
+  }
+  return {
+    ok: false,
+    reason: `Host/protocolo no confiable (${parsed.protocol}//${host}); solo se permite GitHub HTTPS o loopback de pruebas.`,
+  };
+}
+
+export function resolveThiscloudModUpdateStrategy({
+  repoRoot = null,
+  manifest = null,
+  platform = process.platform,
+  arch = process.arch,
+  fsImpl = fs,
+} = {}) {
+  const pathMod = platform === "win32" ? path.win32 : path;
+  const candidateRepo =
+    (typeof repoRoot === "string" && repoRoot.trim() ? repoRoot.trim() : null)
+    || (typeof manifest?.repoRoot === "string" && manifest.repoRoot.trim() ? manifest.repoRoot.trim() : null);
+
+  if (candidateRepo && fsImpl.existsSync(candidateRepo)) {
+    const primaryInstall = pathMod.join(candidateRepo, "tools", "install.mjs");
+    const legacyInstall = pathMod.join(candidateRepo, "scripts", "install.mjs");
+    const installScript = fsImpl.existsSync(primaryInstall)
+      ? primaryInstall
+      : (fsImpl.existsSync(legacyInstall) ? legacyInstall : null);
+    if (installScript) {
+      return {
+        strategy: "local-repo",
+        reason: `Repositorio local válido encontrado en ${candidateRepo}`,
+        repoRoot: candidateRepo,
+        installScript,
+        assetName: null,
+      };
+    }
+  }
+
+  const assetName = resolveThiscloudModReleaseAssetName(platform, arch);
+  const installedBy = typeof manifest?.installedBy === "string" && manifest.installedBy.trim()
+    ? manifest.installedBy.trim()
+    : null;
+  let fallbackCause;
+  if (candidateRepo && !fsImpl.existsSync(candidateRepo)) {
+    fallbackCause = `repoRoot del manifiesto (${candidateRepo}) ya no existe en disco; cambiando a GitHub Releases`;
+  } else if (candidateRepo) {
+    fallbackCause = `repoRoot (${candidateRepo}) no contiene tools/install.mjs; cambiando a GitHub Releases`;
+  } else if (installedBy) {
+    fallbackCause = `instalación por ${installedBy} sin repo local; usando GitHub Releases`;
+  } else {
+    fallbackCause = "sin repositorio local configurado; usando GitHub Releases";
+  }
+
+  if (assetName) {
+    return {
+      strategy: "github-release-binary",
+      reason: fallbackCause,
+      repoRoot: null,
+      installScript: null,
+      assetName,
+    };
+  }
+
+  return {
+    strategy: "github-release-archive",
+    reason: `${fallbackCause} (sin binario precompilado para ${platform}/${arch}; usando archivo fuente del release)`,
+    repoRoot: null,
+    installScript: null,
+    assetName: null,
+  };
+}
+
+function resolveExecutableInEnvPath(binName, env, platform = process.platform, fsImpl = fs) {
+  const name = String(binName ?? "").trim();
+  if (!name) return null;
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path;
+  const sep = isWin ? ";" : ":";
+  const pathVal = getEnvCI(env, "PATH") || "";
+  const dirs = String(pathVal).split(sep).filter(Boolean);
+  const pathext = isWin
+    ? String(getEnvCI(env, "PATHEXT") || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  const hasExt = isWin && pathMod.extname(name).length > 0;
+  const exts = hasExt ? [""] : pathext;
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = pathMod.join(dir, `${name}${ext}`);
+      try {
+        if (fsImpl.existsSync(candidate) && fsImpl.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
+const HEADLESS_HERDR_CHECK_ERROR_RE =
+  /(?:cannot open windows while headless|failed to open display|no wayland display|cannot open display|could not connect to display)/i;
+
+export function isHeadlessHerdrCheckFailure(outputText) {
+  if (typeof outputText !== "string" || !outputText.trim()) return false;
+  return HEADLESS_HERDR_CHECK_ERROR_RE.test(outputText);
+}
+
+export function resolveHerdrAppBinary({
+  homeDir = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+  fsImpl = fs,
+} = {}) {
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path;
+  const binName = isWin ? "herdr-app.exe" : "herdr-app";
+  const fromPath = resolveExecutableInEnvPath(binName, env, platform, fsImpl);
+  if (fromPath) return fromPath;
+
+  const candidates = [];
+  if (isWin) {
+    const localAppData = getEnvCI(env, "LOCALAPPDATA");
+    if (localAppData) candidates.push(pathMod.join(localAppData, "Programs", "herdr-app", "herdr-app.exe"));
+    if (homeDir) candidates.push(pathMod.join(homeDir, "AppData", "Local", "Programs", "herdr-app", "herdr-app.exe"));
+  } else if (platform === "darwin") {
+    if (homeDir) candidates.push(pathMod.join(homeDir, "Applications", "Herdr.app", "Contents", "MacOS", "herdr-app"));
+    candidates.push("/Applications/Herdr.app/Contents/MacOS/herdr-app");
+    if (homeDir) candidates.push(pathMod.join(homeDir, ".local", "bin", "herdr-app"));
+    candidates.push("/opt/homebrew/bin/herdr-app", "/usr/local/bin/herdr-app");
+  } else {
+    if (homeDir) {
+      candidates.push(
+        pathMod.join(homeDir, ".local", "bin", "herdr-app"),
+        pathMod.join(homeDir, ".local", "share", "herdr-app", "herdr-app"),
+      );
+    }
+    candidates.push("/usr/local/bin/herdr-app", "/usr/bin/herdr-app");
+  }
+  for (const cand of candidates) {
+    try {
+      if (fsImpl.existsSync(cand) && fsImpl.statSync(cand).isFile()) return cand;
+    } catch {
+      // continue
+    }
+  }
+  return binName;
+}
+
 export function buildUpdaterEnv(
   baseEnv = process.env,
   homeDir = os.homedir(),
@@ -1210,7 +1436,7 @@ export function buildUpdaterEnv(
   const env = { ...(baseEnv || {}) };
   const isWin = platform === "win32";
   const pathMod = isWin ? path.win32 : path;
-  const sep = isWin ? ";" : path.delimiter;
+  const sep = isWin ? ";" : ":";
   const pathKeys = Object.keys(env).filter((k) => k.toLowerCase() === "path");
   const pathKey = pathKeys[0] || (isWin ? "Path" : "PATH");
   const currentEntries = pathKeys
@@ -1234,6 +1460,14 @@ export function buildUpdaterEnv(
   };
 
   const candidates = [];
+  try {
+    const nodeBinDir = process.execPath ? pathMod.dirname(process.execPath) : "";
+    if (nodeBinDir && ((isWin && /^[a-zA-Z]:[\\/]/.test(nodeBinDir)) || (!isWin && nodeBinDir.startsWith("/")))) {
+      candidates.push(nodeBinDir);
+    }
+  } catch {
+    // ignore
+  }
 
   if (isWin) {
     const appData = getEnvCI(env, "APPDATA") || pathMod.join(homeDir, "AppData", "Roaming");
@@ -1252,6 +1486,13 @@ export function buildUpdaterEnv(
       pathMod.join(localAppData, "gentle-shell", "bin"),
       pathMod.join(homeDir, ".gentle-shell", "bin"),
       pathMod.join(homeDir, ".local", "bin"),
+      pathMod.join(homeDir, "scoop", "shims"),
+      "C:\\ProgramData\\chocolatey\\bin",
+      "C:\\Program Files\\Git\\cmd",
+      "C:\\Program Files\\Git\\bin",
+      pathMod.join(localAppData, "Microsoft", "WindowsApps"),
+      pathMod.join(homeDir, ".volta", "bin"),
+      pathMod.join(homeDir, ".bun", "bin"),
       pathMod.join(homeDir, "go", "bin"),
       pathMod.join(homeDir, ".cargo", "bin"),
       pathMod.join(localAppData, "Programs", "gentle-ai"),
@@ -1291,15 +1532,28 @@ export function buildUpdaterEnv(
       candidates.push(pathMod.join(defaultPnpmHome, "bin"), defaultPnpmHome);
     }
 
+    if (platform === "darwin") {
+      candidates.push(
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        pathMod.join(homeDir, "Applications", "Herdr.app", "Contents", "MacOS"),
+        "/Applications/Herdr.app/Contents/MacOS",
+      );
+    }
+
     candidates.push(
       pathMod.join(homeDir, "Library", "pnpm"),
       pathMod.join(homeDir, ".local", "bin"),
+      pathMod.join(homeDir, ".local", "share", "mise", "shims"),
+      pathMod.join(homeDir, ".asdf", "shims"),
+      pathMod.join(homeDir, ".nix-profile", "bin"),
       pathMod.join(homeDir, ".npm-global", "bin"),
       pathMod.join(homeDir, ".volta", "bin"),
       pathMod.join(homeDir, ".bun", "bin"),
       pathMod.join(homeDir, "go", "bin"),
       pathMod.join(homeDir, ".cargo", "bin"),
       "/usr/local/go/bin",
+      "/snap/bin",
     );
   }
 
@@ -1311,29 +1565,40 @@ export function buildUpdaterEnv(
     extraEntries.push(dir);
   }
 
-  if (extraEntries.length > 0) {
+  if (extraEntries.length > 0 || (isWin && pathKeys.length > 1)) {
     env[pathKey] = [...currentEntries, ...extraEntries].join(sep);
   }
   return env;
+}
+
+function readModManifestSafe(targetDir) {
+  const manifestPath = targetDir ? path.join(targetDir, ".thiscloud-mod-herdr-manifest.json") : null;
+  if (!manifestPath) return { path: null, exists: false, parsed: null, error: null };
+  try {
+    if (!fs.existsSync(manifestPath)) return { path: manifestPath, exists: false, parsed: null, error: null };
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    return { path: manifestPath, exists: true, parsed, error: null };
+  } catch (err) {
+    return {
+      path: manifestPath,
+      exists: true,
+      parsed: null,
+      error: scrubLogLine(err instanceof Error ? err.message : String(err)),
+    };
+  }
 }
 
 async function probeThiscloudModVersion(execCmd, targetDir, repoRoot) {
   let version = null;
   let commit = null;
   let resolvedRepo = repoRoot || null;
-  if (targetDir) {
-    try {
-      const manifestPath = path.join(targetDir, ".thiscloud-mod-herdr-manifest.json");
-      if (fs.existsSync(manifestPath)) {
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-        if (typeof manifest?.version === "string" && manifest.version.trim()) version = manifest.version.trim();
-        if (typeof manifest?.commit === "string" && manifest.commit.trim()) commit = manifest.commit.trim();
-        if (!resolvedRepo && typeof manifest?.repoRoot === "string" && manifest.repoRoot.trim()) {
-          resolvedRepo = manifest.repoRoot.trim();
-        }
-      }
-    } catch {
-      // Ignore unreadable manifest cleanly.
+  const manifestInfo = readModManifestSafe(targetDir);
+  if (manifestInfo.parsed) {
+    const manifest = manifestInfo.parsed;
+    if (typeof manifest?.version === "string" && manifest.version.trim()) version = manifest.version.trim();
+    if (typeof manifest?.commit === "string" && manifest.commit.trim()) commit = manifest.commit.trim();
+    if (!resolvedRepo && typeof manifest?.repoRoot === "string" && manifest.repoRoot.trim()) {
+      resolvedRepo = manifest.repoRoot.trim();
     }
   }
   if (!version && resolvedRepo) {
@@ -1347,12 +1612,167 @@ async function probeThiscloudModVersion(execCmd, targetDir, repoRoot) {
       // Ignore unreadable package.json cleanly.
     }
   }
-  if (!commit && resolvedRepo) {
+  if (!commit && resolvedRepo && fs.existsSync(resolvedRepo)) {
     const rev = await execCmd("git", ["-C", resolvedRepo, "rev-parse", "--short", "HEAD"]);
     if (rev.code === 0 && rev.stdout.trim()) commit = rev.stdout.trim().split(/\r?\n/)[0];
   }
   const label = version ? `${version}${commit ? ` · ${commit}` : ""}` : commit || null;
-  return { version, commit, label, repoRoot: resolvedRepo };
+  return { version, commit, label, repoRoot: resolvedRepo, manifestInfo };
+}
+
+async function fetchReleaseJsonAdaptive(apiUrl, { fetchFn, execCmd, appendLog }) {
+  const urlCheck = validateModReleaseUrl(apiUrl);
+  if (!urlCheck.ok) {
+    return { ok: false, error: `URL de release rechazada: ${urlCheck.reason}` };
+  }
+  const cleanUrl = urlCheck.url;
+  const attempts = [];
+
+  // 1. Prefer authenticated `gh api` for official GitHub API (avoids 60 req/h anonymous NAT rate limits)
+  if (!urlCheck.isLoopback && cleanUrl.startsWith("https://api.github.com/")) {
+    const endpoint = cleanUrl.slice("https://api.github.com/".length);
+    const ghRes = await execCmd("gh", ["api", "-H", "Accept: application/vnd.github+json", endpoint], { timeoutMs: 15_000 }).catch(() => null);
+    if (ghRes?.code === 0 && ghRes.stdout?.trim().startsWith("{")) {
+      try {
+        const data = JSON.parse(ghRes.stdout);
+        appendLog?.(`[NET] Release JSON obtenido via gh api (${endpoint})\n`);
+        return { ok: true, data, source: "gh" };
+      } catch {
+        attempts.push("gh api: JSON inválido");
+      }
+    } else if (ghRes) {
+      attempts.push(`gh api exit=${ghRes.code}`);
+    }
+  }
+
+  // 2. Native Node fetch
+  if (typeof fetchFn === "function") {
+    try {
+      const resp = await fetchFn(cleanUrl, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "thiscloud-mod-herdr-updater",
+        },
+        signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(20_000) : undefined,
+      });
+      if (resp?.ok) {
+        const raw = typeof resp.text === "function" ? await resp.text() : JSON.stringify(await resp.json());
+        const data = JSON.parse(raw);
+        appendLog?.(`[NET] Release JSON obtenido via fetch (${cleanUrl}, HTTP ${resp.status ?? 200})\n`);
+        return { ok: true, data, source: "fetch" };
+      }
+      const errBody = typeof resp?.text === "function" ? scrubLogLine(await resp.text().catch(() => "")).slice(0, 160) : "";
+      attempts.push(`fetch HTTP ${resp?.status ?? "?"}${errBody ? `: ${errBody}` : ""}`);
+    } catch (err) {
+      attempts.push(`fetch error: ${scrubLogLine(err instanceof Error ? err.message : String(err))}`);
+    }
+  }
+
+  // 3. curl fallback (respects enterprise ~/.curlrc & proxies)
+  const curlRes = await execCmd(
+    "curl",
+    ["-fsSL", "-m", "20", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: thiscloud-mod-herdr-updater", cleanUrl],
+    { timeoutMs: 25_000 },
+  ).catch(() => null);
+  if (curlRes?.code === 0 && curlRes.stdout?.trim().startsWith("{")) {
+    try {
+      const data = JSON.parse(curlRes.stdout);
+      appendLog?.(`[NET] Release JSON obtenido via curl (${cleanUrl})\n`);
+      return { ok: true, data, source: "curl" };
+    } catch {
+      attempts.push("curl: JSON inválido");
+    }
+  } else if (curlRes) {
+    attempts.push(`curl exit=${curlRes.code}: ${extractErrorSnippet(curlRes.stderr, curlRes.stdout)}`);
+  }
+
+  return {
+    ok: false,
+    error: `No se pudo consultar ${cleanUrl} (${attempts.join(" ; ") || "sin transporte disponible"}).`,
+  };
+}
+
+async function downloadReleaseFileAdaptive(rawUrl, destPath, { fetchFn, execCmd, appendLog, asText = false }) {
+  const urlCheck = validateModReleaseUrl(rawUrl);
+  if (!urlCheck.ok) {
+    return { ok: false, error: `URL de descarga rechazada: ${urlCheck.reason}` };
+  }
+  const cleanUrl = urlCheck.url;
+  const attempts = [];
+
+  if (typeof fetchFn === "function") {
+    try {
+      const resp = await fetchFn(cleanUrl, {
+        headers: { "User-Agent": "thiscloud-mod-herdr-updater" },
+        redirect: "follow",
+        signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(120_000) : undefined,
+      });
+      if (resp?.ok) {
+        if (asText) {
+          const text = typeof resp.text === "function" ? await resp.text() : Buffer.from(await resp.arrayBuffer()).toString("utf8");
+          if (destPath) fs.writeFileSync(destPath, text, "utf8");
+          appendLog?.(`[NET] Descargado texto via fetch: ${cleanUrl} (${Buffer.byteLength(text, "utf8")} bytes)\n`);
+          return { ok: true, text, bytes: Buffer.byteLength(text, "utf8") };
+        }
+        const buf = Buffer.from(await resp.arrayBuffer());
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, buf);
+        appendLog?.(`[NET] Descargado archivo via fetch: ${cleanUrl} -> ${destPath} (${buf.length} bytes)\n`);
+        return { ok: true, bytes: buf.length };
+      }
+      const errBody = typeof resp?.text === "function" ? scrubLogLine(await resp.text().catch(() => "")).slice(0, 140) : "";
+      attempts.push(`fetch HTTP ${resp?.status ?? "?"}${errBody ? `: ${errBody}` : ""}`);
+    } catch (err) {
+      attempts.push(`fetch error: ${scrubLogLine(err instanceof Error ? err.message : String(err))}`);
+    }
+  }
+
+  if (destPath) {
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    const curlRes = await execCmd(
+      "curl",
+      ["-fsSL", "-m", "120", "-H", "User-Agent: thiscloud-mod-herdr-updater", "-o", destPath, cleanUrl],
+      { timeoutMs: 130_000 },
+    ).catch(() => null);
+    if (curlRes?.code === 0 && fs.existsSync(destPath)) {
+      const stat = fs.statSync(destPath);
+      const text = asText ? fs.readFileSync(destPath, "utf8") : undefined;
+      appendLog?.(`[NET] Descargado archivo via curl: ${cleanUrl} -> ${destPath} (${stat.size} bytes)\n`);
+      return { ok: true, text, bytes: stat.size };
+    }
+    if (curlRes) {
+      attempts.push(`curl exit=${curlRes.code}: ${extractErrorSnippet(curlRes.stderr, curlRes.stdout)}`);
+    }
+  }
+
+  return {
+    ok: false,
+    error: `Falló la descarga de ${cleanUrl} (${attempts.join(" ; ") || "sin transporte disponible"}).`,
+  };
+}
+
+function findInstallScriptRecursive(rootDir, maxDepth = 3) {
+  const queue = [{ dir: rootDir, depth: 0 }];
+  while (queue.length > 0) {
+    const { dir, depth } = queue.shift();
+    for (const rel of [path.join("tools", "install.mjs"), path.join("scripts", "install.mjs")]) {
+      const cand = path.join(dir, rel);
+      if (fs.existsSync(cand)) return cand;
+    }
+    if (depth >= maxDepth) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules") {
+        queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -1370,12 +1790,14 @@ export async function runStackUpdate(
     prefetchedNotes = null,
     repoRoot = null,
     targetDir = null,
+    modReleaseApiUrl = null,
     expectShellSha = null,
     expectGentleAiSha = null,
   } = {},
   deps = {},
 ) {
   const effectivePlatform = deps.platform ?? process.platform;
+  const effectiveArch = deps.arch ?? process.arch;
   const rawExecCmd = deps.execCmd ?? defaultSpawnCommand;
   const updaterEnv = buildUpdaterEnv(deps.baseEnv ?? process.env, homeDir, fs, effectivePlatform);
   const execCmd = (cmd, args = [], opts = {}) =>
@@ -1383,6 +1805,11 @@ export async function runStackUpdate(
   const pidAliveFn = deps.isProcessAlive ?? isProcessAlive;
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const fetchFn = deps.fetchFn ?? (!deps.execCmd && typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+  const effectiveModReleaseApiUrl =
+    (typeof modReleaseApiUrl === "string" && modReleaseApiUrl.trim() ? modReleaseApiUrl.trim() : null)
+    || (typeof updaterEnv.THISCLOUD_MOD_RELEASES_API_URL === "string" && updaterEnv.THISCLOUD_MOD_RELEASES_API_URL.trim()
+      ? updaterEnv.THISCLOUD_MOD_RELEASES_API_URL.trim()
+      : THISCLOUD_MOD_RELEASES_API_URL);
   const heartbeatIntervalMs = typeof deps.heartbeatIntervalMs === "number" && deps.heartbeatIntervalMs > 0
     ? deps.heartbeatIntervalMs
     : 15_000;
@@ -1520,35 +1947,61 @@ export async function runStackUpdate(
   };
 
   let lastLogWriteAt = Date.now();
+  const writeScrubbedLineToFd = (rawLine) => {
+    if (logFd === null) return;
+    try {
+      fs.writeSync(logFd, `${scrubLogLine(rawLine)}\n`);
+    } catch {
+      // Ignore write failures.
+    }
+  };
+  const flushPendingLogFragment = () => {
+    if (!pendingLogFragment) return;
+    const tail = pendingLogFragment;
+    pendingLogFragment = "";
+    writeScrubbedLineToFd(tail);
+    pushRecentLine(tail);
+  };
   const appendLog = (text) => {
     if (!text) return;
     lastLogWriteAt = Date.now();
-    if (logFd !== null) {
-      try {
-        fs.writeSync(logFd, text);
-      } catch {
-        // Ignore write failures.
-      }
-    }
     const combined = `${pendingLogFragment}${text}`;
     const parts = combined.split(/\r?\n/);
     pendingLogFragment = parts.pop() ?? "";
     for (const raw of parts) {
+      writeScrubbedLineToFd(raw);
       pushRecentLine(raw);
     }
     flushState(false);
   };
 
   const findStep = (id) => state.steps.find((s) => s.id === id);
+  const nowIso = () => new Date().toISOString();
+  const runStartMs = Date.now();
+
+  const tracedExecCmd = async (cmd, args = [], opts = {}) => {
+    const cmdStart = Date.now();
+    const safeCmd = scrubLogLine([cmd, ...(args || [])].join(" "));
+    const cwdSuffix = opts?.cwd ? ` (cwd=${opts.cwd})` : "";
+    appendLog(`[${nowIso()}] [CMD] ${safeCmd}${cwdSuffix}\n`);
+    const res = await execCmd(cmd, args, opts);
+    const durMs = Math.max(0, Date.now() - cmdStart);
+    appendLog(`[${nowIso()}] [CMD END] exit=${res?.code ?? "?"} (${durMs}ms)\n`);
+    if (res && res.code !== 0 && !opts?.onOutput) {
+      const snippet = extractErrorSnippet(res.stderr, res.stdout);
+      if (snippet) appendLog(`[${nowIso()}] [CMD ERR] ${snippet}\n`);
+    }
+    return res;
+  };
 
   const runStep = async (id, fn) => {
     const step = findStep(id);
     if (!step) return { ok: true };
     step.status = "running";
-    step.startedAt = new Date().toISOString();
+    step.startedAt = nowIso();
     state.currentStepId = step.id;
     state.currentStepLabel = step.label;
-    appendLog(`\n===== ${step.label} =====\n`);
+    appendLog(`\n===== ${step.label} =====\n[${step.startedAt}] [START] ${step.id}\n`);
     flushState(true);
 
     const startMs = Date.now();
@@ -1565,30 +2018,39 @@ export async function runStackUpdate(
     }
     try {
       const outcome = await fn(step);
-      step.endedAt = new Date().toISOString();
+      flushPendingLogFragment();
+      step.endedAt = nowIso();
       step.durationMs = Math.max(0, Date.now() - startMs);
       step.exitCode = typeof outcome?.exitCode === "number" ? outcome.exitCode : (outcome?.ok === false ? 1 : 0);
       if (outcome?.skipped) {
         step.status = "skipped";
         step.summary = outcome.summary || "Omitido";
+        appendLog(`[${step.endedAt}] [SKIPPED] ${step.id} (${step.durationMs}ms) — ${step.summary}\n`);
       } else if (outcome?.ok === false || step.exitCode !== 0) {
         step.status = "failed";
         step.summary = outcome?.summary || `Falló (exit ${step.exitCode})`;
         step.errorSnippet = outcome?.errorSnippet || "Error durante la ejecución de esta etapa.";
+        appendLog(`[${step.endedAt}] [FAILED] ${step.id} (exit=${step.exitCode}, ${step.durationMs}ms) — ${step.summary}\n`);
+        appendLog(`[${step.endedAt}] [ERROR] ${step.errorSnippet}\n`);
+        if (outcome?.hint) {
+          appendLog(`[${step.endedAt}] [HINT] ${scrubLogLine(outcome.hint)}\n`);
+        }
       } else {
         step.status = "ok";
         step.summary = outcome?.summary || "Completado";
+        appendLog(`[${step.endedAt}] [OK] ${step.id} (${step.durationMs}ms) — ${step.summary}\n`);
       }
       flushState(true);
       return { ok: step.status === "ok" || step.status === "skipped", status: step.status };
     } catch (err) {
-      step.endedAt = new Date().toISOString();
+      step.endedAt = nowIso();
       step.durationMs = Math.max(0, Date.now() - startMs);
       step.exitCode = 1;
       step.status = "failed";
       step.summary = "Error inesperado";
       step.errorSnippet = scrubLogLine(err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR_SNIPPET_CHARS);
-      appendLog(`ERROR: ${step.errorSnippet}\n`);
+      appendLog(`[${step.endedAt}] [FAILED] ${step.id} (exit=1, ${step.durationMs}ms) — ${step.summary}\n`);
+      appendLog(`[${step.endedAt}] [ERROR] ${step.errorSnippet}\n`);
       flushState(true);
       return { ok: false, status: "failed" };
     } finally {
@@ -1605,112 +2067,399 @@ export async function runStackUpdate(
     step.status = "skipped";
     step.summary = reason;
     step.exitCode = 0;
+    step.endedAt = nowIso();
+    appendLog(`\n===== ${step.label} =====\n[${step.endedAt}] [SKIPPED] ${step.id} — ${reason}\n`);
     flushState(true);
   };
 
   appendLog(`Log: ${logPath}\n`);
   let resolvedModRepo = repoRoot || null;
+  let modManifestInfo = readModManifestSafe(resolvedTargetDir);
+  let modStrategy = null;
   if (normalizedScope === "thiscloud-mod") {
     const beforeMod = await probeThiscloudModVersion(execCmd, resolvedTargetDir, resolvedModRepo);
     resolvedModRepo = beforeMod.repoRoot;
+    modManifestInfo = beforeMod.manifestInfo;
+    modStrategy = resolveThiscloudModUpdateStrategy({
+      repoRoot: resolvedModRepo,
+      manifest: modManifestInfo.parsed,
+      platform: effectivePlatform,
+      arch: effectiveArch,
+    });
     state.beforeVersions = {
       thiscloudMod: beforeMod.label,
       thiscloudModVersion: beforeMod.version,
       thiscloudModCommit: beforeMod.commit,
     };
+    state.modUpdateStrategy = modStrategy.strategy;
   } else {
     state.beforeVersions = await probeInstalledVersions(execCmd, homeDir);
   }
+
+  // Always emit a structured, secret-scrubbed diagnostic header so every support log is self-contained.
+  const toolchainProbeNames = ["node", "git", "gh", "curl", "herdr-app", "hc", "gentle-shell", "gentle-ai", "pi", "engram", "go", "sqlite3", "npm", "pnpm"];
+  const toolchainSummary = toolchainProbeNames
+    .map((bin) => {
+      const resolved = bin === "herdr-app"
+        ? resolveHerdrAppBinary({ homeDir, env: updaterEnv, platform: effectivePlatform })
+        : resolveExecutableInEnvPath(bin, updaterEnv, effectivePlatform);
+      return `${bin}=${resolved && resolved !== bin && resolved !== `${bin}.exe` ? resolved : (resolved && fs.existsSync(resolved) ? resolved : "not-in-path")}`;
+    })
+    .join(" | ");
+  const manifestSummary = modManifestInfo.exists
+    ? (modManifestInfo.parsed
+      ? `present (version=${modManifestInfo.parsed.version ?? "?"} commit=${modManifestInfo.parsed.commit ?? "?"} installedBy=${modManifestInfo.parsed.installedBy ?? "?"} repoRoot=${modManifestInfo.parsed.repoRoot ?? "none"})`
+      : `unreadable (${modManifestInfo.error || "parse error"})`)
+    : "absent";
+  appendLog(
+    [
+      "===== DIAGNOSTIC HEADER =====",
+      `runId=${runId} scope=${normalizedScope} startedAt=${state.startedAt}`,
+      `os=${effectivePlatform}/${effectiveArch} release=${os.release()} node=${process.version}`,
+      `homeDir=${homeDir} targetDir=${resolvedTargetDir} HERDR_APP_HOME=${updaterEnv.HERDR_APP_HOME || "(unset)"}`,
+      `manifest=${modManifestInfo.path || "(none)"} -> ${manifestSummary}`,
+      `extraHomes=${homes.length > 0 ? homes.join(", ") : "(none)"} vanillaPiHome=${vanillaPiHome || "(none)"}`,
+      `toolchain: ${toolchainSummary}`,
+      ...(modStrategy
+        ? [`modUpdateStrategy: strategy=${modStrategy.strategy} asset=${modStrategy.assetName || "source-archive"} reason=${modStrategy.reason} releaseApi=${effectiveModReleaseApiUrl}`]
+        : []),
+      "=============================",
+      "",
+    ].join("\n"),
+  );
   flushState(true);
 
   // --- THISCLOUD MOD STEPS ---
   if (findStep("mod-git-sync")) {
-    await runStep("mod-git-sync", async () => {
-      if (!resolvedModRepo || !fs.existsSync(resolvedModRepo)) {
+    let modWorkDir = null;
+    let preparedInstallerPath = null;
+    let preparedInstallScript = modStrategy?.installScript ?? null;
+    let preparedStrategy = modStrategy?.strategy ?? "local-repo";
+
+    const syncRes = await runStep("mod-git-sync", async (step) => {
+      if (preparedStrategy === "local-repo") {
+        appendLog(`Repositorio local: ${resolvedModRepo}\n`);
+        if (!fs.existsSync(path.join(resolvedModRepo, ".git"))) {
+          appendLog("Sin carpeta .git; se instalará directamente desde la copia local.\n");
+          return { ok: true, skipped: true, summary: "Sin Git · instalando desde copia local" };
+        }
+        const inside = await tracedExecCmd("git", ["-C", resolvedModRepo, "rev-parse", "--is-inside-work-tree"]);
+        if (inside.code !== 0 || inside.stdout.trim() !== "true") {
+          appendLog("El directorio no es un worktree Git válido; se omite git pull.\n");
+          return { ok: true, skipped: true, summary: "No es worktree Git · copia local" };
+        }
+        const branchRes = await tracedExecCmd("git", ["-C", resolvedModRepo, "rev-parse", "--abbrev-ref", "HEAD"]);
+        const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
+        const upstreamRes = await tracedExecCmd("git", ["-C", resolvedModRepo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+        if (upstreamRes.code !== 0 || !upstreamRes.stdout.trim()) {
+          appendLog(`Rama actual «${branch}» sin rama de rastreo (upstream). Se omite git pull y se instala el estado local actual.\n`);
+          return { ok: true, skipped: true, summary: `Rama local ${branch} sin upstream · copia local` };
+        }
+        const upstream = upstreamRes.stdout.trim();
+        const dirtyRes = await tracedExecCmd("git", ["-C", resolvedModRepo, "status", "--porcelain"]);
+        if (dirtyRes.code === 0 && dirtyRes.stdout.trim()) {
+          appendLog(`Hay cambios locales sin commitear en «${branch}». Se omite git pull y se instala el estado local actual.\n`);
+          return { ok: true, skipped: true, summary: `Cambios locales en ${branch} · copia local` };
+        }
+        appendLog(`Sincronizando ${branch} desde ${upstream} (git pull --ff-only)…\n`);
+        const pullRes = await tracedExecCmd("git", ["-C", resolvedModRepo, "pull", "--ff-only"], { onOutput: appendLog });
+        if (pullRes.code !== 0) {
+          return {
+            ok: false,
+            exitCode: pullRes.code,
+            errorSnippet: extractErrorSnippet(pullRes.stderr, pullRes.stdout),
+          };
+        }
+        return { ok: true, summary: `Sincronizado (${branch} ← ${upstream})` };
+      }
+
+      // Universal end-user path (no local git repo required): official GitHub Releases
+      step.label = "Thiscloud Mod: descargar y verificar release oficial";
+      appendLog(`Modo adaptativo: ${preparedStrategy} (${modStrategy.reason})\n`);
+      const relRes = await fetchReleaseJsonAdaptive(effectiveModReleaseApiUrl, {
+        fetchFn,
+        execCmd: tracedExecCmd,
+        appendLog,
+      });
+      if (!relRes.ok || !relRes.data) {
         return {
           ok: false,
           exitCode: 1,
-          summary: "Repositorio local no encontrado",
-          errorSnippet: "No se encontró el repositorio local de Thiscloud Mod Herdr en el manifiesto.",
+          summary: "No se pudo consultar el release en GitHub",
+          errorSnippet: relRes.error || "Error consultando GitHub Releases.",
+          hint: "Verificá conectividad a internet o autenticá `gh auth login` si estás detrás de una NAT corporativa con rate-limit.",
         };
       }
-      appendLog(`Repositorio local: ${resolvedModRepo}\n`);
-      if (!fs.existsSync(path.join(resolvedModRepo, ".git"))) {
-        appendLog("Sin carpeta .git; se instalará directamente desde la copia local.\n");
-        return { ok: true, skipped: true, summary: "Sin Git · instalando desde copia local" };
+      const release = relRes.data;
+      const tagName = typeof release.tag_name === "string" && release.tag_name.trim() ? release.tag_name.trim() : "latest";
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      modWorkDir = path.join(tmpDir, `thiscloud-mod-release-${process.pid}-${Date.now()}`);
+      fs.mkdirSync(modWorkDir, { recursive: true, mode: 0o700 });
+
+      const wantedAsset = modStrategy.assetName
+        ? assets.find((a) => a && typeof a.name === "string" && a.name === modStrategy.assetName)
+        : null;
+      const sumsAsset = assets.find((a) => a && typeof a.name === "string" && a.name === "SHA256SUMS.txt");
+
+      if (preparedStrategy === "github-release-binary" && wantedAsset && wantedAsset.browser_download_url) {
+        if (!sumsAsset || !sumsAsset.browser_download_url) {
+          return {
+            ok: false,
+            exitCode: 1,
+            summary: "SHA256SUMS.txt ausente en el release",
+            errorSnippet: `El release ${tagName} no incluye SHA256SUMS.txt; se rechaza ejecutar binarios sin verificación criptográfica.`,
+          };
+        }
+        const sumsPath = path.join(modWorkDir, "SHA256SUMS.txt");
+        const sumsDl = await downloadReleaseFileAdaptive(sumsAsset.browser_download_url, sumsPath, {
+          fetchFn,
+          execCmd: tracedExecCmd,
+          appendLog,
+          asText: true,
+        });
+        if (!sumsDl.ok) {
+          return {
+            ok: false,
+            exitCode: 1,
+            summary: "Falló la descarga de SHA256SUMS.txt",
+            errorSnippet: sumsDl.error,
+          };
+        }
+        const sumsMap = parseSha256SumsText(sumsDl.text || "");
+        const expectedSha = sumsMap.get(wantedAsset.name);
+        if (!expectedSha) {
+          return {
+            ok: false,
+            exitCode: 1,
+            summary: "Checksum ausente para el binario",
+            errorSnippet: `SHA256SUMS.txt de ${tagName} no contiene entrada para ${wantedAsset.name}.`,
+          };
+        }
+
+        const binDest = path.join(modWorkDir, wantedAsset.name);
+        const binDl = await downloadReleaseFileAdaptive(wantedAsset.browser_download_url, binDest, {
+          fetchFn,
+          execCmd: tracedExecCmd,
+          appendLog,
+        });
+        if (!binDl.ok) {
+          return {
+            ok: false,
+            exitCode: 1,
+            summary: `Falló la descarga de ${wantedAsset.name}`,
+            errorSnippet: binDl.error,
+          };
+        }
+
+        const shaRes = verifyFileSha256(binDest, expectedSha);
+        if (!shaRes.ok) {
+          try {
+            fs.rmSync(binDest, { force: true });
+          } catch {
+            // ignore
+          }
+          return {
+            ok: false,
+            exitCode: 1,
+            summary: "Verificación SHA-256 fallida",
+            errorSnippet: `SHA-256 inválido para ${wantedAsset.name} (esperado ${shaRes.expected}, obtenido ${shaRes.actual || "error"}). Binario eliminado y NO ejecutado.`,
+            hint: "Reintentá la descarga o verificá si un proxy/antivirus alteró el ejecutable.",
+          };
+        }
+        if (effectivePlatform !== "win32") {
+          try {
+            fs.chmodSync(binDest, 0o755);
+          } catch {
+            // best-effort
+          }
+        }
+        appendLog(`Verificación SHA-256 OK para ${wantedAsset.name}: ${shaRes.actual}\n`);
+        preparedInstallerPath = binDest;
+        return { ok: true, summary: `Release ${tagName} descargado y verificado (SHA-256 OK)` };
       }
-      const inside = await execCmd("git", ["-C", resolvedModRepo, "rev-parse", "--is-inside-work-tree"]);
-      if (inside.code !== 0 || inside.stdout.trim() !== "true") {
-        appendLog("El directorio no es un worktree Git válido; se omite git pull.\n");
-        return { ok: true, skipped: true, summary: "No es worktree Git · copia local" };
-      }
-      const branchRes = await execCmd("git", ["-C", resolvedModRepo, "rev-parse", "--abbrev-ref", "HEAD"]);
-      const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
-      const upstreamRes = await execCmd("git", ["-C", resolvedModRepo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-      if (upstreamRes.code !== 0 || !upstreamRes.stdout.trim()) {
-        appendLog(`Rama actual «${branch}» sin rama de rastreo (upstream). Se omite git pull y se instala el estado local actual.\n`);
-        return { ok: true, skipped: true, summary: `Rama local ${branch} sin upstream · copia local` };
-      }
-      const upstream = upstreamRes.stdout.trim();
-      const dirtyRes = await execCmd("git", ["-C", resolvedModRepo, "status", "--porcelain"]);
-      if (dirtyRes.code === 0 && dirtyRes.stdout.trim()) {
-        appendLog(`Hay cambios locales sin commitear en «${branch}». Se omite git pull y se instala el estado local actual.\n`);
-        return { ok: true, skipped: true, summary: `Cambios locales en ${branch} · copia local` };
-      }
-      appendLog(`Sincronizando ${branch} desde ${upstream} (git pull --ff-only)…\n`);
-      const pullRes = await execCmd("git", ["-C", resolvedModRepo, "pull", "--ff-only"], { onOutput: appendLog });
-      if (pullRes.code !== 0) {
+
+      // Fallback: source archive (`tarball_url`) for architectures without a prebuilt native binary
+      preparedStrategy = "github-release-archive";
+      state.modUpdateStrategy = preparedStrategy;
+      const tarballUrl = typeof release.tarball_url === "string" && release.tarball_url.trim() ? release.tarball_url.trim() : null;
+      if (!tarballUrl) {
         return {
           ok: false,
-          exitCode: pullRes.code,
-          errorSnippet: extractErrorSnippet(pullRes.stderr, pullRes.stdout),
+          exitCode: 1,
+          summary: "Release sin binario ni paquete fuente compatible",
+          errorSnippet: `El release ${tagName} no ofrece binario para ${effectivePlatform}/${effectiveArch} ni tarball_url.`,
         };
       }
-      return { ok: true, summary: `Sincronizado (${branch} ← ${upstream})` };
+      const archivePath = path.join(modWorkDir, "release.tar.gz");
+      const extractDir = path.join(modWorkDir, "src");
+      fs.mkdirSync(extractDir, { recursive: true });
+      const arcDl = await downloadReleaseFileAdaptive(tarballUrl, archivePath, {
+        fetchFn,
+        execCmd: tracedExecCmd,
+        appendLog,
+      });
+      if (!arcDl.ok) {
+        return {
+          ok: false,
+          exitCode: 1,
+          summary: "Falló la descarga del paquete fuente",
+          errorSnippet: arcDl.error,
+        };
+      }
+      const tarRes = await tracedExecCmd("tar", ["-xzf", archivePath, "-C", extractDir], { onOutput: appendLog });
+      if (tarRes.code !== 0) {
+        return {
+          ok: false,
+          exitCode: tarRes.code,
+          summary: "Falló la extracción del paquete fuente",
+          errorSnippet: extractErrorSnippet(tarRes.stderr, tarRes.stdout),
+        };
+      }
+      const script = findInstallScriptRecursive(extractDir);
+      if (!script) {
+        return {
+          ok: false,
+          exitCode: 1,
+          summary: "tools/install.mjs no encontrado en el paquete fuente",
+          errorSnippet: `No se encontró tools/install.mjs dentro del archivo extraído de ${tagName}.`,
+        };
+      }
+      preparedInstallScript = script;
+      return { ok: true, summary: `Paquete fuente ${tagName} descargado y extraído` };
     });
 
-    const installRes = await runStep("mod-install", async () => {
-      if (!resolvedModRepo) {
-        return {
-          ok: false,
-          exitCode: 1,
-          errorSnippet: "No se pudo resolver el repositorio de Thiscloud Mod Herdr.",
-        };
+    let installRes = { ok: false };
+    try {
+      if (!syncRes.ok) {
+        skipStep("mod-install", "Omitido: falló la obtención/verificación del release o repositorio");
+      } else {
+        installRes = await runStep("mod-install", async () => {
+          const defaultTargetDir = updaterEnv.HERDR_APP_HOME || path.join(homeDir, ".config", "herdr-app");
+          const isCustomTarget = path.resolve(resolvedTargetDir).toLowerCase() !== path.resolve(defaultTargetDir).toLowerCase();
+          const installEnv = { HERDR_APP_HOME: resolvedTargetDir };
+          const explicitAgentArgs = [];
+          if (isCustomTarget && Array.isArray(extraHomes)) {
+            for (const h of extraHomes) {
+              if (typeof h === "string" && h.trim()) {
+                explicitAgentArgs.push("--agent-dir", h.trim());
+              }
+            }
+          }
+
+          if (preparedStrategy === "github-release-binary" && preparedInstallerPath) {
+            appendLog(`Ejecutando instalador oficial verificado en ${resolvedTargetDir} (customTarget=${isCustomTarget})…\n`);
+            const args = ["--skip-herdr"];
+            if (isCustomTarget) args.push("--target", resolvedTargetDir);
+            args.push(...explicitAgentArgs);
+            const res = await tracedExecCmd(preparedInstallerPath, args, {
+              env: installEnv,
+              timeoutMs: 5 * 60_000,
+              onOutput: appendLog,
+            });
+            if (res.code !== 0) {
+              return {
+                ok: false,
+                exitCode: res.code,
+                errorSnippet: extractErrorSnippet(res.stderr, res.stdout),
+              };
+            }
+            return { ok: true, summary: "Layout, temas, mods y extensiones instalados (instalador oficial)" };
+          }
+
+          if (!preparedInstallScript || !fs.existsSync(preparedInstallScript)) {
+            return {
+              ok: false,
+              exitCode: 1,
+              errorSnippet: "No se pudo resolver tools/install.mjs para instalar Thiscloud Mod Herdr.",
+            };
+          }
+          appendLog(`Instalando Thiscloud Mod en ${resolvedTargetDir} via ${preparedInstallScript} (customTarget=${isCustomTarget})…\n`);
+          const scriptArgs = [preparedInstallScript];
+          if (isCustomTarget) scriptArgs.push("--target", resolvedTargetDir);
+          scriptArgs.push(...explicitAgentArgs);
+          const res = await tracedExecCmd(process.execPath, scriptArgs, {
+            env: installEnv,
+            timeoutMs: 5 * 60_000,
+            onOutput: appendLog,
+          });
+          if (res.code !== 0) {
+            return { ok: false, exitCode: res.code, errorSnippet: extractErrorSnippet(res.stderr, res.stdout) };
+          }
+          return { ok: true, summary: "Layout, temas, mods y extensiones instalados" };
+        });
       }
-      const primaryInstall = path.join(resolvedModRepo, "tools", "install.mjs");
-      const legacyInstall = path.join(resolvedModRepo, "scripts", "install.mjs");
-      const installScript = fs.existsSync(primaryInstall) ? primaryInstall : legacyInstall;
-      if (!fs.existsSync(installScript)) {
-        return {
-          ok: false,
-          exitCode: 1,
-          errorSnippet: `No se encontró tools/install.mjs en ${resolvedModRepo}.`,
-        };
+    } finally {
+      if (modWorkDir) {
+        try {
+          fs.rmSync(modWorkDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort temp cleanup.
+        }
       }
-      appendLog(`Instalando Thiscloud Mod en ${resolvedTargetDir}…\n`);
-      const res = await execCmd(process.execPath, [installScript, "--target", resolvedTargetDir], { onOutput: appendLog });
-      if (res.code !== 0) {
-        return { ok: false, exitCode: res.code, errorSnippet: extractErrorSnippet(res.stderr, res.stdout) };
-      }
-      return { ok: true, summary: "Layout, temas, mods y extensiones instalados" };
-    });
+    }
 
     if (!installRes.ok) {
       skipStep("mod-herdr-check", "Omitido: falló la instalación del mod");
     } else {
       await runStep("mod-herdr-check", async () => {
-        const panelDir = path.join(resolvedTargetDir, "mods", "thiscloud-gentle-panel");
-        const tabsDir = path.join(resolvedTargetDir, "mods", "thiscloud-tabs");
+        const herdrBin = resolveHerdrAppBinary({
+          homeDir,
+          env: updaterEnv,
+          platform: effectivePlatform,
+        });
         const checkEnv = { HERDR_APP_HOME: resolvedTargetDir };
-        const p1 = await execCmd("herdr-app", ["check", panelDir], { env: checkEnv, onOutput: appendLog });
-        if (p1.code !== 0) {
-          return { ok: false, exitCode: p1.code, errorSnippet: extractErrorSnippet(p1.stderr, p1.stdout) };
+        const checked = [];
+        let headlessFallbackReason = null;
+        for (const modName of THISCLOUD_MOD_CHECK_DIRS) {
+          const modDir = path.join(resolvedTargetDir, "mods", modName);
+          const checkRes = await tracedExecCmd(herdrBin, ["check", modDir], { env: checkEnv, onOutput: appendLog });
+          if (checkRes.code !== 0) {
+            const combinedOut = `${checkRes.stderr || ""}\n${checkRes.stdout || ""}`;
+            if (checkRes.code === 127 || isHeadlessHerdrCheckFailure(combinedOut)) {
+              headlessFallbackReason = extractErrorSnippet(checkRes.stderr, checkRes.stdout);
+              break;
+            }
+            return {
+              ok: false,
+              exitCode: checkRes.code,
+              summary: `Falló herdr-app check en ${modName}`,
+              errorSnippet: extractErrorSnippet(checkRes.stderr, checkRes.stdout),
+            };
+          }
+          checked.push(modName);
         }
-        const p2 = await execCmd("herdr-app", ["check", tabsDir], { env: checkEnv, onOutput: appendLog });
-        if (p2.code !== 0) {
-          return { ok: false, exitCode: p2.code, errorSnippet: extractErrorSnippet(p2.stderr, p2.stdout) };
+        if (headlessFallbackReason) {
+          appendLog(
+            `AVISO: herdr-app check no disponible en entorno headless (${headlessFallbackReason}); ejecutando validación estática ESM (node --check) e integridad en los 3 mods…\n`,
+          );
+          const staticChecked = [];
+          for (const modName of THISCLOUD_MOD_CHECK_DIRS) {
+            const entryFile = path.join(resolvedTargetDir, "mods", modName, "main.js");
+            if (!fs.existsSync(entryFile)) {
+              return {
+                ok: false,
+                exitCode: 1,
+                summary: `Falta main.js en ${modName}`,
+                errorSnippet: `No se encontró ${entryFile} tras la instalación.`,
+              };
+            }
+            const synRes = await tracedExecCmd(process.execPath, ["--check", entryFile], { onOutput: appendLog });
+            if (synRes.code !== 0) {
+              return {
+                ok: false,
+                exitCode: synRes.code,
+                summary: `Error de sintaxis en ${modName}`,
+                errorSnippet: extractErrorSnippet(synRes.stderr, synRes.stdout),
+              };
+            }
+            staticChecked.push(modName);
+          }
+          return {
+            ok: true,
+            summary: `${staticChecked.join(", ")} validados (validación estática ESM · entorno headless)`,
+          };
         }
-        return { ok: true, summary: "thiscloud-gentle-panel y thiscloud-tabs validados" };
+        return { ok: true, summary: `${checked.join(", ")} validados` };
       });
     }
   }
@@ -1746,7 +2495,7 @@ export async function runStackUpdate(
         }
         const backupDb = path.join(backupDir, "engram.db");
         return backupAndVerifySqliteDb(dbPath, backupDb, {
-          execCmd,
+          execCmd: tracedExecCmd,
           onOutput: appendLog,
           sqliteModuleLoader: deps.sqliteModuleLoader,
         });
@@ -1774,27 +2523,47 @@ export async function runStackUpdate(
         skipStep("engram-restart", "Omitido: no se compiló Engram");
       } else {
         const buildRes = await runStep("engram-build", async () => {
+          const whichGo = await tracedExecCmd("which", ["go"]);
+          if (whichGo.code !== 0) {
+            return {
+              ok: false,
+              exitCode: 1,
+              summary: "Go no encontrado en PATH",
+              errorSnippet: "No se encontró el compilador Go en PATH para compilar Engram main (instalá Go desde https://go.dev/dl/ o actualizá Engram desde GitHub Releases).",
+              hint: "En Windows podés instalar Go con `winget install GoLang.Go` y reabrir Herdr.",
+            };
+          }
+          const whichGit = await tracedExecCmd("which", ["git"]);
+          if (whichGit.code !== 0) {
+            return {
+              ok: false,
+              exitCode: 1,
+              summary: "Git no encontrado en PATH",
+              errorSnippet: "No se encontró Git en PATH para clonar Engram main (instalá Git desde https://git-scm.com/).",
+              hint: "En Windows podés instalar Git con `winget install Git.Git` y reabrir Herdr.",
+            };
+          }
           const srcDir = path.join(tmpDir, "engram-main-src");
           const outBin = path.join(
             tmpDir,
             `engram-main-${process.pid}${effectivePlatform === "win32" ? ".exe" : ""}`,
           );
           if (fs.existsSync(path.join(srcDir, ".git"))) {
-            const fetchRes = await execCmd("git", ["-C", srcDir, "fetch", "--depth=1", "origin", "main"], { onOutput: appendLog });
+            const fetchRes = await tracedExecCmd("git", ["-C", srcDir, "fetch", "--depth=1", "origin", "main"], { onOutput: appendLog });
             if (fetchRes.code !== 0) {
               return { ok: false, exitCode: fetchRes.code, errorSnippet: extractErrorSnippet(fetchRes.stderr, fetchRes.stdout) };
             }
-            const coRes = await execCmd("git", ["-C", srcDir, "checkout", "-q", "main"], { onOutput: appendLog });
+            const coRes = await tracedExecCmd("git", ["-C", srcDir, "checkout", "-q", "main"], { onOutput: appendLog });
             if (coRes.code !== 0) {
               return { ok: false, exitCode: coRes.code, errorSnippet: extractErrorSnippet(coRes.stderr, coRes.stdout) };
             }
-            const rstRes = await execCmd("git", ["-C", srcDir, "reset", "--hard", "origin/main"], { onOutput: appendLog });
+            const rstRes = await tracedExecCmd("git", ["-C", srcDir, "reset", "--hard", "origin/main"], { onOutput: appendLog });
             if (rstRes.code !== 0) {
               return { ok: false, exitCode: rstRes.code, errorSnippet: extractErrorSnippet(rstRes.stderr, rstRes.stdout) };
             }
           } else {
             fs.rmSync(srcDir, { recursive: true, force: true });
-            const cloneRes = await execCmd(
+            const cloneRes = await tracedExecCmd(
               "git",
               ["clone", "--depth=1", "--branch", "main", `https://github.com/${STACK_UPDATE_REPOS.engram}`, srcDir],
               { onOutput: appendLog },
@@ -1804,17 +2573,17 @@ export async function runStackUpdate(
             }
           }
 
-          const shaRes = await execCmd("git", ["-C", srcDir, "rev-parse", "--short=7", "HEAD"]);
+          const shaRes = await tracedExecCmd("git", ["-C", srcDir, "rev-parse", "--short=7", "HEAD"]);
           const sha = shaRes.code === 0 ? shaRes.stdout.trim() : "main";
-          const tagRes = await execCmd("git", ["-C", srcDir, "describe", "--tags", "--abbrev=0"]);
+          const tagRes = await tracedExecCmd("git", ["-C", srcDir, "describe", "--tags", "--abbrev=0"]);
           let baseVer = tagRes.code === 0 ? tagRes.stdout.trim().replace(/^v/, "") : "";
           if (!baseVer) {
-            const lsRemoteTags = await execCmd("git", ["-C", srcDir, "ls-remote", "--tags", "--refs", "origin"]);
+            const lsRemoteTags = await tracedExecCmd("git", ["-C", srcDir, "ls-remote", "--tags", "--refs", "origin"]);
             baseVer = (lsRemoteTags.code === 0 ? parseLatestSemverTagFromLsRemote(lsRemoteTags.stdout) : null) || "3.9.0";
           }
           const ver = `${baseVer}-main.${sha}`;
 
-          const goRes = await execCmd(
+          const goRes = await tracedExecCmd(
             "go",
             ["build", "-trimpath", "-ldflags", `-s -w -X main.version=${ver}`, "-o", outBin, "./cmd/engram"],
             { cwd: srcDir, env: { GOTOOLCHAIN: "auto" }, onOutput: appendLog },
@@ -1823,13 +2592,13 @@ export async function runStackUpdate(
             return { ok: false, exitCode: goRes.code, errorSnippet: extractErrorSnippet(goRes.stderr, goRes.stdout) };
           }
 
-          const verCheck = await execCmd(outBin, ["--version"], { onOutput: appendLog });
+          const verCheck = await tracedExecCmd(outBin, ["--version"], { onOutput: appendLog });
           if (verCheck.code !== 0) {
             return { ok: false, exitCode: verCheck.code, errorSnippet: extractErrorSnippet(verCheck.stderr, verCheck.stdout) };
           }
 
           if (effectivePlatform === "win32") {
-            const psRes = await execCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
+            const psRes = await tracedExecCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
             const psOut = `${psRes?.stdout ?? ""} ${psRes?.stderr ?? ""}`.toLowerCase();
             engramDaemonWasRunning = Boolean(
               (psRes?.code === 0 && /\brunning\b/.test(psOut) && !/\bnot running\b/.test(psOut))
@@ -1837,7 +2606,7 @@ export async function runStackUpdate(
             );
             if (engramDaemonWasRunning) {
               appendLog("Deteniendo daemon HTTP de Engram en Windows antes de reemplazar el binario…\n");
-              await execCmd(engramReal, ["stop"], { timeoutMs: 8000, onOutput: appendLog }).catch(() => null);
+              await tracedExecCmd(engramReal, ["stop"], { timeoutMs: 8000, onOutput: appendLog }).catch(() => null);
             }
           }
 
@@ -1863,9 +2632,9 @@ export async function runStackUpdate(
             };
 
             if (effectivePlatform === "linux") {
-              const unitCheck = await execCmd("systemctl", ["--user", "list-unit-files", "engram-serve.service"]);
+              const unitCheck = await tracedExecCmd("systemctl", ["--user", "list-unit-files", "engram-serve.service"]);
               if (unitCheck.code === 0 && unitCheck.stdout.includes("engram-serve.service")) {
-                const restartRes = await execCmd("systemctl", ["--user", "restart", "engram-serve.service"], { onOutput: appendLog });
+                const restartRes = await tracedExecCmd("systemctl", ["--user", "restart", "engram-serve.service"], { onOutput: appendLog });
                 if (restartRes.code !== 0) {
                   return { ok: false, exitCode: restartRes.code, errorSnippet: extractErrorSnippet(restartRes.stderr, restartRes.stdout) };
                 }
@@ -1884,7 +2653,7 @@ export async function runStackUpdate(
             // On non-systemd hosts (Windows, macOS, Linux without engram-serve.service),
             // only restart the HTTP daemon if one was already active (never spawn one unexpectedly for stdio-only MCP users).
             if (!engramDaemonWasRunning) {
-              const psRes = await execCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
+              const psRes = await tracedExecCmd(engramReal, ["ps"], { timeoutMs: 5000 }).catch(() => null);
               const psOut = `${psRes?.stdout ?? ""} ${psRes?.stderr ?? ""}`.toLowerCase();
               engramDaemonWasRunning = Boolean(
                 psRes?.code === 0 && /\brunning\b/.test(psOut) && !/\bnot running\b/.test(psOut),
@@ -1894,9 +2663,9 @@ export async function runStackUpdate(
               return { ok: true, skipped: true, summary: "Sin daemon HTTP local de Engram activo" };
             }
 
-            const restartRes = await execCmd(engramReal, ["restart"], { timeoutMs: 15_000, onOutput: appendLog });
+            const restartRes = await tracedExecCmd(engramReal, ["restart"], { timeoutMs: 15_000, onOutput: appendLog });
             if (restartRes.code !== 0) {
-              const runRes = await execCmd(engramReal, ["run", "-d"], { timeoutMs: 15_000, onOutput: appendLog });
+              const runRes = await tracedExecCmd(engramReal, ["run", "-d"], { timeoutMs: 15_000, onOutput: appendLog });
               if (runRes.code !== 0) {
                 return { ok: false, exitCode: runRes.code, errorSnippet: extractErrorSnippet(runRes.stderr, runRes.stdout) };
               }
@@ -1919,7 +2688,7 @@ export async function runStackUpdate(
   // --- EXTENSIONS-ONLY STEPS (`pi update --extensions` / `gentle-shell update --extensions`) ---
   if (findStep("home-default-extensions")) {
     await runStep("home-default-extensions", async () => {
-      const extRes = await execCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
+      const extRes = await tracedExecCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
       const updated = parseUpdatedPackagesFromOutput(extRes.stdout, "principal");
       state.packagesUpdated.push(...updated);
       if (extRes.code !== 0) {
@@ -1938,7 +2707,7 @@ export async function runStackUpdate(
         if (!step.homePath || !fs.existsSync(step.homePath)) {
           return { ok: true, skipped: true, summary: "Directorio del home no existe" };
         }
-        const extRes = await execCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
+        const extRes = await tracedExecCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
         const updated = parseUpdatedPackagesFromOutput(extRes.stdout, step.homeLabel || "extra");
         state.packagesUpdated.push(...updated);
         if (extRes.code !== 0) {
@@ -1959,7 +2728,7 @@ export async function runStackUpdate(
         if (!piStep.homePath || !fs.existsSync(piStep.homePath)) {
           return { ok: true, skipped: true, summary: "Home Pi no existe" };
         }
-        const extRes = await execCmd("pi", ["update", "--extensions"], {
+        const extRes = await tracedExecCmd("pi", ["update", "--extensions"], {
           env: { PI_CODING_AGENT_DIR: piStep.homePath },
           onOutput: appendLog,
         });
@@ -1994,7 +2763,7 @@ export async function runStackUpdate(
             ? "Ejecutando gentle-shell upgrade --channel main (compila Gentle AI y empaqueta Gentle Shell si hubo cambios)…\n"
             : `Reintentando gentle-shell upgrade --channel main (intento ${attempt}/${cdnMaxRetries})…\n`,
         );
-        res = await execCmd("gentle-shell", ["upgrade", "--channel", "main"], {
+        res = await tracedExecCmd("gentle-shell", ["upgrade", "--channel", "main"], {
           timeoutMs: 20 * 60_000,
           onOutput: appendLog,
         });
@@ -2036,7 +2805,7 @@ export async function runStackUpdate(
     });
 
     await runStep("gentle-shell-update", async () => {
-      const res = await execCmd("gentle-shell", ["update"], { onOutput: appendLog });
+      const res = await tracedExecCmd("gentle-shell", ["update"], { onOutput: appendLog });
       if (res.code !== 0) {
         return { ok: false, exitCode: res.code, errorSnippet: extractErrorSnippet(res.stderr, res.stdout) };
       }
@@ -2044,8 +2813,8 @@ export async function runStackUpdate(
     });
 
     await runStep("home-default-setup", async () => {
-      const setupRes = await execCmd("gentle-shell", ["--isolated", "setup"], { onOutput: appendLog });
-      const extRes = await execCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
+      const setupRes = await tracedExecCmd("gentle-shell", ["--isolated", "setup"], { onOutput: appendLog });
+      const extRes = await tracedExecCmd("gentle-shell", ["--isolated", "update", "--extensions"], { onOutput: appendLog });
       state.packagesUpdated.push(...parseUpdatedPackagesFromOutput(extRes.stdout, "principal"));
       if (setupRes.code !== 0) {
         return { ok: false, exitCode: setupRes.code, errorSnippet: extractErrorSnippet(setupRes.stderr, setupRes.stdout) };
@@ -2061,8 +2830,8 @@ export async function runStackUpdate(
         if (!step.homePath || !fs.existsSync(step.homePath)) {
           return { ok: true, skipped: true, summary: "Directorio del home no existe" };
         }
-        const setupRes = await execCmd("gentle-shell", ["--home", step.homePath, "setup"], { onOutput: appendLog });
-        const extRes = await execCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
+        const setupRes = await tracedExecCmd("gentle-shell", ["--home", step.homePath, "setup"], { onOutput: appendLog });
+        const extRes = await tracedExecCmd("gentle-shell", ["--home", step.homePath, "update", "--extensions"], { onOutput: appendLog });
         state.packagesUpdated.push(...parseUpdatedPackagesFromOutput(extRes.stdout, step.homeLabel || "extra"));
         if (setupRes.code !== 0) {
           return { ok: false, exitCode: setupRes.code, errorSnippet: extractErrorSnippet(setupRes.stderr, setupRes.stdout) };
@@ -2077,12 +2846,12 @@ export async function runStackUpdate(
     await runStep("gentle-ai-sync", async () => {
       const gentleAiBin = resolveActiveGentleAiBinary(homeDir);
       if (gentleAiBin === "gentle-ai") {
-        const whichAi = await execCmd("which", ["gentle-ai"]);
+        const whichAi = await tracedExecCmd("which", ["gentle-ai"]);
         if (whichAi.code !== 0) {
           return { ok: true, skipped: true, summary: "gentle-ai no encontrado en PATH" };
         }
       }
-      const syncRes = await execCmd(gentleAiBin, ["sync"], { onOutput: appendLog });
+      const syncRes = await tracedExecCmd(gentleAiBin, ["sync"], { onOutput: appendLog });
       if (syncRes.code !== 0) {
         return { ok: false, exitCode: syncRes.code, errorSnippet: extractErrorSnippet(syncRes.stderr, syncRes.stdout) };
       }
@@ -2103,12 +2872,12 @@ export async function runStackUpdate(
     let reloadSuffix = "";
     if (normalizedScope !== "engram") {
       try {
-        const lsRes = await execCmd("hc", ["ls", "--json"], { timeoutMs: 5000 });
+        const lsRes = await tracedExecCmd("hc", ["ls", "--json"], { timeoutMs: 5000 });
         if (lsRes.code === 0 && lsRes.stdout) {
           const { eligible, skippedWorking } = parseHcSessionsForSafeReload(lsRes.stdout);
           const reloaded = [];
           for (const sess of eligible) {
-            const sendRes = await execCmd("hc", ["send", sess.address, "/reload"], { timeoutMs: 5000 }).catch(() => null);
+            const sendRes = await tracedExecCmd("hc", ["send", sess.address, "/reload"], { timeoutMs: 5000 }).catch(() => null);
             if (sendRes?.code === 0) {
               reloaded.push(sess.address);
               appendLog(`Recargada sesión ${sess.address} (${sess.status}): /reload enviado.\n`);
@@ -2179,9 +2948,30 @@ export async function runStackUpdate(
   });
 
   state.status = deriveFinalRunStatus(state.steps);
-  state.finishedAt = new Date().toISOString();
+  state.finishedAt = nowIso();
   state.currentStepId = null;
   state.currentStepLabel = null;
+  const totalDurationMs = Math.max(0, Date.now() - runStartMs);
+  const failedList = state.steps.filter((s) => s.status === "failed");
+  const skippedList = state.steps.filter((s) => s.status === "skipped");
+  const sessReloaded = state.sessionsReloaded?.reloaded || [];
+  const sessSkipped = state.sessionsReloaded?.skippedWorking || [];
+  appendLog(
+    [
+      "",
+      "===== RUN SUMMARY =====",
+      `status=${state.status} exitCode=${state.status === "completed" ? 0 : 1} duration=${totalDurationMs}ms`,
+      `before=${JSON.stringify(state.beforeVersions || {})}`,
+      `after=${JSON.stringify(state.afterVersions || {})}`,
+      `sessions=reloaded:${sessReloaded.length > 0 ? sessReloaded.join(",") : "none"} skippedWorking:${sessSkipped.length > 0 ? sessSkipped.join(",") : "none"}`,
+      `failedSteps=${failedList.length > 0 ? failedList.map((s) => `${s.id}(exit=${s.exitCode}): ${s.errorSnippet || s.summary}`).join(" | ") : "none"}`,
+      `skippedSteps=${skippedList.length > 0 ? skippedList.map((s) => `${s.id}: ${s.summary}`).join(" | ") : "none"}`,
+      `logPath=${logPath}`,
+      "=======================",
+      "",
+    ].join("\n"),
+  );
+  flushPendingLogFragment();
   clearPendingFlushTimer();
   flushState(true);
   if (logFd !== null) {
@@ -2210,6 +3000,7 @@ function parseCliArgs(argv) {
     notesFile: null,
     repoRoot: null,
     targetDir: null,
+    modReleaseApiUrl: null,
     expectShellSha: null,
     expectGentleAiSha: null,
     extraHomes: [],
@@ -2224,6 +3015,7 @@ function parseCliArgs(argv) {
     else if (arg === "--notes-file") opts.notesFile = argv[++i] || null;
     else if (arg === "--repo-root") opts.repoRoot = argv[++i] || null;
     else if (arg === "--target") opts.targetDir = argv[++i] || null;
+    else if (arg === "--mod-release-api-url") opts.modReleaseApiUrl = argv[++i] || null;
     else if (arg === "--expect-shell-sha") opts.expectShellSha = argv[++i] || null;
     else if (arg === "--expect-ai-sha") opts.expectGentleAiSha = argv[++i] || null;
     else if (arg === "--extra-home") {
@@ -2259,6 +3051,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     logDir: cli.logDir,
     repoRoot: cli.repoRoot,
     targetDir: cli.targetDir,
+    modReleaseApiUrl: cli.modReleaseApiUrl,
     expectShellSha: cli.expectShellSha,
     expectGentleAiSha: cli.expectGentleAiSha,
     extraHomes: cli.hasExplicitHomes ? cli.extraHomes : null,

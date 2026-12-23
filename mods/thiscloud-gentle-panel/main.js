@@ -4112,7 +4112,7 @@ export default class ThiscloudGentlePanel extends View {
 
   openStackUpdateLog(logPath) {
     if (!logPath || typeof logPath !== "string") return;
-    const dirIdx = logPath.lastIndexOf("/");
+    const dirIdx = Math.max(logPath.lastIndexOf("/"), logPath.lastIndexOf("\\"));
     const dir = dirIdx > 0 ? logPath.slice(0, dirIdx) : `${home()}/.gentle-shell/update-logs`;
     const file = basenameOfPath(logPath);
     openOverlay({
@@ -4132,6 +4132,31 @@ export default class ThiscloudGentlePanel extends View {
           readOnlyLog: true,
         },
       },
+    });
+  }
+
+  copyStackUpdateLog(logPath, fallbackLines, cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const fallbackText = Array.isArray(fallbackLines) ? fallbackLines.join("\n") : "";
+    cx.spawn(async (innerCx) => {
+      let text = null;
+      if (typeof logPath === "string" && logPath.trim()) {
+        text = await readTextFile(logPath.trim()).catch(() => null);
+      }
+      const payload = (typeof text === "string" && text.trim()) ? text : fallbackText;
+      if (!payload) return;
+      innerCx.write_to_clipboard(payload);
+      if (this.settingsModal === sm) {
+        sm.updateLogCopied = true;
+        innerCx.notify();
+        innerCx.timer.after(2200, (laterCx) => {
+          if (this.settingsModal === sm && sm.updateLogCopied) {
+            sm.updateLogCopied = false;
+            laterCx.notify();
+          }
+        });
+      }
     });
   }
 
@@ -10198,7 +10223,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.2",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.3",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
@@ -10444,6 +10469,7 @@ export default class ThiscloudGentlePanel extends View {
             }
           },
           onOpenUpdateLog: (logPath) => this.openStackUpdateLog(logPath),
+          onCopyUpdateLog: (logPath, fallbackLines, innerCx) => this.copyStackUpdateLog(logPath, fallbackLines, innerCx),
           onToggleUpdateLog: (innerCx) => {
             const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
             const current = sm.stackUpdateLogExpanded === null
