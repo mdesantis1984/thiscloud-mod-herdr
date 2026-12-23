@@ -14,7 +14,7 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Linux Windows macOS" src="https://img.shields.io/badge/installer-Linux_%7C_Windows_%7C_macOS-2496ED">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.11.2"><img alt="Release v0.11.2" src="https://img.shields.io/badge/release-v0.11.2-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.11.3"><img alt="Release v0.11.3" src="https://img.shields.io/badge/release-v0.11.3-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell and vanilla Pi" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_vanilla_Pi-6a1b9a">
@@ -30,7 +30,7 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
 
 ### Option 1 — Cross-platform native binary installer (recommended, zero dependencies)
 
-No Node.js or Go required. Download the binary for your OS from [GitHub Releases (`v0.11.2`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
+No Node.js or Go required. Download the binary for your OS from [GitHub Releases (`v0.11.3`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
 
 | Operating System | Official Binary |
 | --- | --- |
@@ -196,10 +196,10 @@ npm run build:release  # Optional: builds binaries into release/{linux,windows,m
 
 Cleanly reversible uninstall: `node tools/install.mjs --uninstall`.
 
-## Project status (`v0.11.2`)
+## Project status (`v0.11.3`)
 
 | Dimension | Status |
 | --- | --- |
 | **Implemented** | Cross-platform Go binary installer, native Windows/Linux/macOS execution without `sh` or external `sqlite3` (native `node:sqlite` backup, safe Windows `engram.exe` swap, live heartbeat, and non-destructive `/reload`), full remote hosts parity over Herdr `{ on: machine }` with strict per-machine isolation and remote TUI sync, customizable Composer layout & `Ctrl+V` paste, Clean Architecture vertical-slice layout with TDD guards, subagents vs tool calls separation, auto-clamped context menus, live streaming Jobs with PGID control, cache-free MCP reconnect, and provider-agnostic integrations. |
-| **Verified** | `npm run check` (`266` offline tests + AST `no-undef` guard + `docs:check`), `go test ./...`, isolated binary E2E verification, `herdr-app check` on all 3 mods, independent verifications, and live `Xvfb` screenshots. |
+| **Verified** | `npm run check` (`276` offline tests + AST `no-undef` guard + `docs:check`), `go test ./...`, multi-scenario matrix on Linux sandbox, real Windows 11 (WinBoat) and macOS Apple Silicon (`macos-15`), `herdr-app check` on all 3 mods, independent verifications, and LabSecurity gate. |
 | **License & Credits** | [MIT License](LICENSE). Based on [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) and built for [Herdr](https://herdr.dev) (Apache-2.0). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CHANGELOG.md](CHANGELOG.md). |

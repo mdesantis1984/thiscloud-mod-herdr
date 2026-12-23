@@ -175,7 +175,7 @@ test("buildJobControlNotice produces explicit agent-facing notices with caveats 
   assert.match(rerunNotice, /job-7/);
 });
 
-test("thiscloud-herdr-jobs tracks real detached Linux child PGID, pauses (SIGSTOP), resumes (SIGCONT), cancels safely, and notifies agent", async () => {
+test("thiscloud-herdr-jobs tracks real detached Linux child PGID, pauses (SIGSTOP), resumes (SIGCONT), cancels safely, and notifies agent", { skip: process.platform !== "linux" ? "Requires Linux /proc/<pid>/stat" : false }, async () => {
   await withTempDir(async (tmp) => {
     const agentDir = path.join(tmp, "agent");
     const sessionId = "sess-jobs-e2e";
@@ -374,7 +374,7 @@ async function waitForProcState(pid, predicate, timeoutMs = 400) {
   return last;
 }
 
-test("transcribe runner supports pause, resume, cancel and output reading on real detached worker", async () => {
+test("transcribe runner supports pause, resume, cancel and output reading on real detached worker", { skip: process.platform !== "linux" ? "Requires Linux /proc/<pid>/stat" : false }, async () => {
   await withTempDir(async (tmp) => {
     const agentDir = path.join(tmp, "agent");
     const sessionId = "sess-tr-1";
@@ -647,14 +647,16 @@ mod.atomic_write_json(sys.argv[2], {"jobId": "tr_guard", "status": "transcribing
       assert.equal(afterPy.unitName, "thiscloud-transcribe-tr_guard");
       assert.equal(afterPy.paused, true);
       assert.equal(Number.isInteger(afterPy.workerPid) && afterPy.workerPid > 1, true);
-      assert.match(String(afterPy.workerStartTimeJiffies), /^\d+$/);
+      if (process.platform === "linux") {
+        assert.match(String(afterPy.workerStartTimeJiffies), /^\d+$/);
+      }
     } finally {
       killChildHard(child);
     }
   });
 });
 
-test("TMH-66 T1: jobs extension sets PYTHONUNBUFFERED=1 without overriding explicit env, retries delayed PGID capture, and emits live lastOutputLine", async () => {
+test("TMH-66 T1: jobs extension sets PYTHONUNBUFFERED=1 without overriding explicit env, retries delayed PGID capture, and emits live lastOutputLine", { skip: process.platform !== "linux" ? "Requires Linux /proc/<pid>/stat" : false }, async () => {
   await withTempDir(async (tmp) => {
     const agentDir = path.join(tmp, "agent");
     const sessionId = "sess-live-1";

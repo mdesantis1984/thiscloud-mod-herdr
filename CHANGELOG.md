@@ -4,6 +4,15 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.11.3] — 2026-12-23
+
+### Actualizador adaptativo multiusuario, trazabilidad completa y validación nativa multi-OS (`TMH-75`, `TMH-76`)
+- **Nuevo (Actualizador adaptativo)**: `runtime/herdr-stack-updater.mjs` ya no depende de un repositorio Git local ni de configuración de desarrollador: resuelve automáticamente `checkout local` → **binario oficial de GitHub Releases** verificado con `SHA256SUMS.txt` (`crypto.timingSafeEqual`, borrando y abortando ante mismatch) → fallback a `tarball_url` + `tools/install.mjs` para arquitecturas sin binario precompilado. Preserva `discoverAgentDirs()` multi-home al instalar en el directorio estándar de Herdr.
+- **Nuevo (Trazabilidad diagnóstica segura)**: cada `stack-update-*.log` escribe `DIAGNOSTIC HEADER` (OS/arch, Node, manifiesto, homes, binarios en PATH y estrategia), trazas `[CMD]`/`[CMD END]` en todos los scopes, resultados `[OK]`/`[FAILED]`/`[SKIPPED]` + `[HINT]`, `RUN SUMMARY` con sesiones recargadas/omitidas y redacción automática de secretos/ANSI antes de persistir a disco.
+- **Nuevo (UI de Configuración)**: agrega botón de un clic **Copiar log** (`settings-updates-copy-log-btn`) y corrige la resolución de rutas Windows con `\` en `openStackUpdateLog`.
+- **Corrección (Windows / Headless)**: endurece `installer/mod_install.go` con reintentos/backoff ante locks transitorios NTFS/antivirus/file-watcher y agrega validación estática ESM (`node --check`) de respaldo cuando `herdr-app check` corre en entornos headless sin servidor gráfico (manteniendo fallo estricto ante errores reales de JS o `ENOENT`).
+- **Nuevo (CI pre-release macOS Apple Silicon)**: agrega matriz reusable `tools/verify-updater-matrix.mjs` (6 escenarios aislados M0–M5) y workflow `.github/workflows/macos-prerelease-verify.yml` en `macos-15` (ARM64) validado antes de publicar.
+
 ## [0.11.2] — 2026-12-23
 
 ### Actualizador multiplataforma Windows, `/reload` seguro y fin del bucle de caché (`TMH-74`)

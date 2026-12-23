@@ -70,6 +70,46 @@ func defaultHerdrTargetDir(homeDir string) string {
 	return filepath.Join(homeDir, ".config", "herdr-app")
 }
 
+var windowsLockBackoffMs = []int{40, 120, 250, 500, 1000}
+
+func renameFileWithRetry(src, dest string, renameFn func(string, string) error, sleepMs func(int)) error {
+	if renameFn == nil {
+		renameFn = os.Rename
+	}
+	if sleepMs == nil {
+		sleepMs = func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }
+	}
+	var lastErr error
+	for attempt := 0; attempt <= len(windowsLockBackoffMs); attempt++ {
+		err := renameFn(src, dest)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt == len(windowsLockBackoffMs) {
+			break
+		}
+		sleepMs(windowsLockBackoffMs[attempt])
+	}
+	return lastErr
+}
+
+func removeAllWithRetry(target string) error {
+	var lastErr error
+	for attempt := 0; attempt <= len(windowsLockBackoffMs); attempt++ {
+		err := os.RemoveAll(target)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt == len(windowsLockBackoffMs) {
+			break
+		}
+		time.Sleep(time.Duration(windowsLockBackoffMs[attempt]) * time.Millisecond)
+	}
+	return lastErr
+}
+
 func writeFileAtomic(dest string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
@@ -93,7 +133,7 @@ func writeFileAtomic(dest string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	_ = os.Chmod(tmpPath, perm)
-	if err := os.Rename(tmpPath, dest); err != nil {
+	if err := renameFileWithRetry(tmpPath, dest, os.Rename, nil); err != nil {
 		return err
 	}
 	cleanup = false
@@ -133,11 +173,11 @@ func copyEmbeddedTree(srcFS fs.FS, srcRoot, destRoot string, preserveNodeModules
 					if entry.Name() == "node_modules" {
 						continue
 					}
-					_ = os.RemoveAll(filepath.Join(destRoot, entry.Name()))
+					_ = removeAllWithRetry(filepath.Join(destRoot, entry.Name()))
 				}
 			}
 		} else {
-			_ = os.RemoveAll(destRoot)
+			_ = removeAllWithRetry(destRoot)
 			if err := os.MkdirAll(destRoot, 0o755); err != nil {
 				return err
 			}
@@ -407,6 +447,15 @@ func installModFromFS(srcFS fs.FS, root string, opts modInstallOptions) (modInst
 	if len(agentDirs) == 0 && !opts.CustomTarget {
 		agentDirs = discoverAgentDirs(homeDir, targetDir)
 	}
+	logStep := func(format string, args ...any) {
+		if opts.Out != nil {
+			_, _ = fmt.Fprintf(opts.Out, format+"\n", args...)
+		}
+	}
+	logStep("  installer: version=%s commit=%s target=%s customTarget=%v agentDirs=%d", version, commit, targetDir, opts.CustomTarget, len(agentDirs))
+	for _, ad := range agentDirs {
+		logStep("  installer: agentDir=%s", ad)
+	}
 
 	// 1. Install layouts
 	layouts, err := listJSONFiles(srcFS, path.Join(root, "presets", "layouts"))
@@ -549,6 +598,7 @@ func installModFromFS(srcFS fs.FS, root string, opts modInstallOptions) (modInst
 		if err := writeFileAtomic(filepath.Join(targetDir, manifestFileName), append(data, '\n'), 0o644); err != nil {
 			return modInstallResult{}, err
 		}
+		logStep("  installer: layouts=%d themes=%d mods=%d extensions=%d manifest=ok", len(layouts), len(themes), len(modDirs), len(agentDirs))
 	}
 
 	return modInstallResult{
