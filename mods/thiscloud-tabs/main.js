@@ -2,9 +2,9 @@ import { readdir } from "fs/promises";
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, Input, InputState, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, exec, knownAgents, keys, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths } from "./panel-state.js";
-import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./typography.js";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./ui/sidebar.js";
+import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths } from "./domain/panel-state.js";
+import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./ui/typography.js";
 import {
   NEW_MENU_HOMES_SHARED_KEY,
   collectCandidateHomePaths,
@@ -15,7 +15,7 @@ import {
   mergeNewMenuAgents,
   upsertCustomHomeInRootsJson,
   removeCustomHomeFromRootsJson,
-} from "./new-menu-model.js";
+} from "./domain/new-menu-model.js";
 
 const KNOWN_AGENTS_SHARED_KEY = "new-menu.agents";
 

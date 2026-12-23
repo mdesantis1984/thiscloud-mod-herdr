@@ -4,6 +4,25 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.10.0] — 2026-12-22
+
+### Instalador nativo multiplataforma en Go (`TMH-68`)
+- **Nuevo**: instalador binario autocontenido sin dependencias en `installer/` (`npm run build:release`) para **Linux (`amd64`/`arm64`)**, **Windows (`amd64`)** y **macOS (`arm64`)** con `release/SHA256SUMS.txt`.
+- **Nuevo**: detección automática de Herdr Desktop contra `https://releases.herdr.dev/app/latest.json` (allowlist HTTPS + TLS 1.2+): instala o actualiza Herdr mediante su instalador oficial cuando falta o está viejo, despliega el mod completo y activa el layout `thiscloud-herdr` por defecto.
+
+### Arquitectura limpia modular, capturas frescas y documentación accesible (`TMH-70`)
+- **Cambio**: limpieza total del repositorio (elimina 10 carpetas fantasma vacías en `mods/`, copias duplicadas de `gpui-kit.d.ts` y basura local) y reorganización en **Clean + Screaming Architecture**:
+  - `mods/thiscloud-gentle-panel/` separado en `core/` (con `feature-registry.js`), `shared/ui/`, `shell/` y 13 *vertical slices* en `features/`.
+  - `mods/thiscloud-sidebar/` y `mods/thiscloud-tabs/` separados en `domain/` y `ui/`.
+  - `scripts/` separado por responsabilidad en `runtime/`, `tools/` y `tests/` (incluyendo `tests/repo/architecture.test.mjs` con guardas de dependencia unidireccional), y `layouts/` + `themes/` agrupados bajo `presets/`.
+- **Nuevo**: capturas en vivo actualizadas en `Xvfb`, guía desde cero para usuarios sin experiencia (`docs/getting-started.md` + `.en.md`), 6 guías detalladas por módulo en `docs/modules/`, `README.md` / `README.en.md` reescritos con **recuadro copiar-y-pegar de prompt único** y `skill/thiscloud-mod-herdr/` actualizada al instalador binario.
+
+### Streaming de Jobs, Agentes vs Tools, Menús Contextuales y Actualizaciones (`TMH-65`–`TMH-67`, `TMH-69`)
+- **Nuevo**: cierre persistente multi-sesión del banner de actualización completada (`current-run.json` CAS `dismissedAt`) y botón **`Último log`** en `Novedades y changelog` (`TMH-65`).
+- **Nuevo**: streaming en vivo de salida en **Job Inspector** (`500 ms` + indicador `● En vivo` + vista previa en la card Jobs + `PYTHONUNBUFFERED=1`), diagnóstico real de salud en **General → Gentle Shell** (`models.json` opcional) y desacople agnóstico de bridges/proveedores (`TMH-66`).
+- **Corrección**: fix sistémico de recorte de menús contextuales y popovers anclados en todos los mods (`computeContextMenuHeight`, auto-flip/viewport clamping con `readHerdrZoom(settings())` y scroll garantizado en `Files`, `AgentContextMenu` y `SpaceContextMenu`) (`TMH-67`).
+- **Corrección**: separa claramente **tool calls** (`kind: "tool"`) de **subagentes reales** (`kind: "subagent"`) en el Avatar del composer (`count: 0` para tools), Activity Rail y card `Agents` (`2 tools` / `N running · M tools` + limpieza automática de entradas fantasma en `idle`) (`TMH-69`).
+
 ## [0.9.0] — 2026-12-22
 
 ### Panel de Jobs hexagonal, Inspector flotante y Aviso al Agente (`TMH-64`)

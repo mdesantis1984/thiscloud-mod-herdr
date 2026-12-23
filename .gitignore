@@ -62,3 +62,11 @@ opencode.jsonc
 mods/**/gpui-kit.d.ts
 mods/**/jsconfig.json
 mods/**/attachments/
+
+# Staging temporal y binarios compilados del instalador Go (generados por npm run build:release)
+installer/payload/*
+!installer/payload/.gitkeep
+release/linux/
+release/windows/
+release/mac/
+release/SHA256SUMS.txt
