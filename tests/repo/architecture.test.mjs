@@ -84,7 +84,7 @@ test("architecture: thiscloud-gentle-panel uses core/, shared/ui/, shell/, and v
     );
   }
 
-  for (const requiredDir of ["core", "core/types", "shared/ui", "shell", "features", "icons"]) {
+  for (const requiredDir of ["core", "shared/ui", "shell", "features", "icons"]) {
     assert.equal(
       fs.existsSync(path.join(panelRoot, requiredDir)),
       true,
@@ -92,12 +92,13 @@ test("architecture: thiscloud-gentle-panel uses core/, shared/ui/, shell/, and v
     );
   }
 
-  // Single gpui-kit.d.ts source of truth
-  const dtsFiles = walkFiles(panelRoot, (_full, name) => name === "gpui-kit.d.ts");
-  assert.deepEqual(
-    dtsFiles.map((f) => path.relative(panelRoot, f)),
-    ["core/types/gpui-kit.d.ts"],
-    "gpui-kit.d.ts must exist once under core/types/",
+  // Optional local gpui-kit.d.ts (gitignored) must never be duplicated across subdirs
+  const dtsFiles = walkFiles(panelRoot, (_full, name) => name === "gpui-kit.d.ts").map((f) =>
+    path.relative(panelRoot, f),
+  );
+  assert.ok(
+    dtsFiles.length === 0 || (dtsFiles.length === 1 && dtsFiles[0] === "core/types/gpui-kit.d.ts"),
+    `gpui-kit.d.ts must only exist once under core/types/ if present, found: ${dtsFiles.join(", ")}`,
   );
 
   // Declarative feature registry matches actual vertical slices 1:1
