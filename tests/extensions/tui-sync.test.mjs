@@ -1925,3 +1925,114 @@ test("TMH-56: auto-scroll supervisor respects manual scroll-up, returns to botto
   const mainSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
   assert.match(mainSrc, /run\("terminal\.scroll",\s*\{\s*to:\s*"bottom",\s*terminal\s*\}\)/);
 });
+
+test("TMH-78 S3: buildMultimodalUserContent supports inline data, falls back from unreadable path to data, and fails loudly when all requested images fail", () => {
+  const fakePng = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const b64 = fakePng.toString("base64");
+
+  // 1. Inline data only (no local path — remote session contract)
+  const inlineOnly = buildMultimodalUserContent({
+    schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+    id: "sub_inline",
+    sessionId: "sess-r1",
+    text: "que ves en la imagen?",
+    images: [{ id: "Imagen 1", name: "portapapeles.png", data: b64, mimeType: "image/png" }],
+  });
+  assert.equal(inlineOnly.ok, true);
+  assert.equal(inlineOnly.imageCount, 1);
+  assert.equal(inlineOnly.content[1].data, b64);
+  assert.equal(inlineOnly.content[1].mimeType, "image/png");
+
+  // 2. Unreadable local Windows path + inline data -> must fall back to inline data
+  const pathFallback = buildMultimodalUserContent({
+    schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+    id: "sub_fallback",
+    sessionId: "sess-r1",
+    text: "que ves en la imagen?",
+    images: [{ id: "Imagen 1", path: "C:/Users/nonexistent/clip.png", data: b64, mimeType: "image/png" }],
+  });
+  assert.equal(pathFallback.ok, true);
+  assert.equal(pathFallback.imageCount, 1);
+  assert.equal(pathFallback.content[1].data, b64);
+
+  // 3. Non-empty images array where ALL images are unreadable -> MUST fail loudly (never ok: true with imageCount: 0)
+  const unreadable = buildMultimodalUserContent({
+    schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+    id: "sub_missing",
+    sessionId: "sess-r1",
+    text: "Adjuntos:\n- [Imagen 1] portapapeles.png\n\nque ves?",
+    images: [{ id: "Imagen 1", path: "C:/Users/nonexistent/clip.png", mimeType: "image/png" }],
+  });
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.error, "images_unreadable");
+
+  // 4. processComposerSubmitFile must NOT invoke sendUserMessage when images are unreadable and must write error receipt
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tmh78-unreadable-"));
+  try {
+    const inboxFile = path.join(tmp, "sub_bad.json");
+    const outboxDir = path.join(tmp, "outbox");
+    fs.writeFileSync(
+      inboxFile,
+      JSON.stringify({
+        schema: THISCLOUD_COMPOSER_SUBMIT_SCHEMA,
+        id: "sub_bad",
+        sessionId: "sess-r1",
+        text: "que ves?",
+        images: [{ id: "Imagen 1", path: "/nonexistent/remote-path.png", mimeType: "image/png" }],
+      }),
+      "utf8",
+    );
+    let sent = 0;
+    const receipt = processComposerSubmitFile(inboxFile, outboxDir, "sess-r1", () => {
+      sent += 1;
+    });
+    assert.equal(receipt.ok, false);
+    assert.equal(receipt.error, "images_unreadable");
+    assert.equal(sent, 0, "must never deliver text-only when requested images could not be loaded");
+    const saved = JSON.parse(fs.readFileSync(path.join(outboxDir, "sub_bad.json"), "utf8"));
+    assert.equal(saved.ok, false);
+    assert.equal(saved.error, "images_unreadable");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TMH-78 S4: sweepStaleComposerDirs preserves empty inbox/outbox dirs of sibling live sessions and removes dead/orphaned ones", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tmh78-sweep-live-"));
+  try {
+    const sessionsDir = path.join(tmp, "sessions");
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionsDir, "sibling-live.json"),
+      JSON.stringify({ identity: { sessionId: "sibling-live", pid: process.pid } }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(sessionsDir, "sibling-dead.json"),
+      JSON.stringify({ identity: { sessionId: "sibling-dead", pid: 99999999 } }),
+      "utf8",
+    );
+
+    for (const slug of ["active-sess", "sibling-live", "sibling-dead", "orphan-none"]) {
+      fs.mkdirSync(path.join(tmp, "thiscloud-inbox", slug), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "thiscloud-outbox", slug), { recursive: true });
+    }
+
+    const removed = sweepStaleComposerDirs(tmp, "active-sess");
+    assert.equal(removed, 4, "must remove only dead + orphaned empty dirs (2 inbox + 2 outbox)");
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "active-sess")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "sibling-live")), true, "live sibling inbox must NEVER be deleted");
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-outbox", "sibling-live")), true, "live sibling outbox must NEVER be deleted");
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "sibling-dead")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "thiscloud-inbox", "orphan-none")), false);
+
+    // Self-heal seam in drainComposerInbox
+    const extSrc = fs.readFileSync(new URL("../../extensions/thiscloud-herdr-tui-sync.js", import.meta.url), "utf8");
+    assert.match(extSrc, /err\?\.code === "ENOENT"/, "drainComposerInbox must detect deleted activeInboxDir and self-heal");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
