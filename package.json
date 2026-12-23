@@ -1,6 +1,6 @@
 {
   "name": "thiscloud-mod-herdr",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "description": "Thiscloud Shell para Herdr: mod de Herdr con la marca y los temas de Thiscloud, basado en Gentle Shell.",
   "license": "MIT",
@@ -18,7 +18,7 @@
     "docs:check": "node tools/check-docs.mjs",
     "install:herdr": "node tools/install.mjs",
     "setup:voice": "node runtime/setup-voice.mjs",
-    "test": "node --test tests/repo/architecture.test.mjs tests/repo/pr-policy.test.mjs tests/repo/docs.test.mjs tests/mods/gentle-panel/panel.test.mjs tests/mods/gentle-panel/composer.test.mjs tests/mods/tabs/tabs-new-menu.test.mjs tests/mods/sidebar/sidebar.test.mjs tests/extensions/tui-sync.test.mjs tests/extensions/mcp.test.mjs tests/extensions/jobs.test.mjs tests/extensions/voice.test.mjs tests/runtime/stack-updater.test.mjs tests/runtime/install.test.mjs",
+    "test": "node --test tests/repo/architecture.test.mjs tests/repo/pr-policy.test.mjs tests/repo/docs.test.mjs tests/mods/gentle-panel/panel.test.mjs tests/mods/gentle-panel/composer.test.mjs tests/mods/gentle-panel/multiplatform-and-layout.test.mjs tests/mods/gentle-panel/remote-host-transport.test.mjs tests/mods/tabs/tabs-new-menu.test.mjs tests/mods/sidebar/sidebar.test.mjs tests/extensions/tui-sync.test.mjs tests/extensions/mcp.test.mjs tests/extensions/jobs.test.mjs tests/extensions/voice.test.mjs tests/runtime/stack-updater.test.mjs tests/runtime/install.test.mjs",
     "check": "npm run test && npm run docs:check"
   }
 }

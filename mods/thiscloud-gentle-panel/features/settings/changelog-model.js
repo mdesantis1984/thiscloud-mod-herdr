@@ -60,6 +60,32 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.11.0",
+    date: "2026-12-23",
+    dateLabel: "23 dic 2026",
+    title: "Paridad completa de conexiones remotas, soporte nativo Windows y diseño del Composer",
+    modules: [
+      {
+        section: "remote",
+        label: "Conexiones remotas sobre Herdr ({ on: machine })",
+        items: [
+          { kind: "added", text: "Transporte hexagonal local/remoto con polling batched en un solo RPC, escrituras atómicas `0600` QuickJS-safe con chunking `>96 KiB` y aislamiento estricto por máquina (sin fugas de modelos ni sesiones locales)." },
+          { kind: "added", text: "Paridad completa en espacios remotos para Composer, selector de modelos/perfiles, Modo de revisión, Files, Diff Inspector, File Viewer, Sessions, Usage, Settings, Job Inspector y MCP Inspector." },
+          { kind: "added", text: "Sincronización remota de `herdr-panel-state.json` en `thiscloud-tabs` para ocultar el editor TUI duplicado también en servidores SSH." },
+        ],
+      },
+      {
+        section: "composer",
+        label: "Soporte nativo Windows y Composer personalizable",
+        items: [
+          { kind: "added", text: "Ejecución 100 % multiplataforma sin `sh` ni comandos Unix en Windows/Linux/macOS (actualizador, Files, menú `+`, papelera y descubrimiento automático de `gentle-ai.exe` bundled)." },
+          { kind: "added", text: "Pegado `Ctrl+V`/`Cmd+V` de texto e imágenes en el Composer y nueva sección **Apariencia → Composer y diseño** (mostrar/ocultar robot, posición izquierda/derecha y ancho del input)." },
+          { kind: "fixed", text: "Quita el botón duplicado «Gentle Shell» en la barra superior cuando está el Activity Rail y evita superposición del preview de adjuntos sobre popups del Composer." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.10.0",
     date: "2026-12-22",
     dateLabel: "22 dic 2026",
@@ -569,7 +595,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.10.0") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.0") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

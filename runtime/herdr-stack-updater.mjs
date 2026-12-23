@@ -265,7 +265,7 @@ export function buildPlannedSteps({ scope = "all", extraHomes = [], vanillaPiHom
       { id: "home-default-extensions", label: "Home principal: actualizar extensiones Pi", component: "extensions" },
     ];
     const safeHomes = Array.isArray(extraHomes)
-      ? extraHomes.filter((h) => typeof h === "string" && h.trim().startsWith("/"))
+      ? extraHomes.filter((h) => isAbsoluteCrossPlatformPath(h))
       : [];
     safeHomes.forEach((homePath, idx) => {
       const label = friendlyHomeLabel(homePath);
@@ -277,7 +277,7 @@ export function buildPlannedSteps({ scope = "all", extraHomes = [], vanillaPiHom
         homeLabel: label,
       });
     });
-    if (typeof vanillaPiHome === "string" && vanillaPiHome.trim().startsWith("/")) {
+    if (isAbsoluteCrossPlatformPath(vanillaPiHome)) {
       steps.push({
         id: "home-pi-extensions",
         label: "Home pi: actualizar extensiones Pi",
@@ -321,7 +321,7 @@ export function buildPlannedSteps({ scope = "all", extraHomes = [], vanillaPiHom
       { id: "home-default-setup", label: "Home principal: setup y extensiones", component: "extensions" },
     );
     const safeHomes = Array.isArray(extraHomes)
-      ? extraHomes.filter((h) => typeof h === "string" && h.trim().startsWith("/"))
+      ? extraHomes.filter((h) => isAbsoluteCrossPlatformPath(h))
       : [];
     safeHomes.forEach((homePath, idx) => {
       const label = friendlyHomeLabel(homePath);
@@ -353,10 +353,16 @@ export function buildPlannedSteps({ scope = "all", extraHomes = [], vanillaPiHom
   }));
 }
 
+function isAbsoluteCrossPlatformPath(p) {
+  if (typeof p !== "string") return false;
+  const t = p.trim();
+  return t.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(t) || /^\\\\[^\\]+\\[^\\]+/.test(t);
+}
+
 function friendlyHomeLabel(dirPath) {
-  const norm = String(dirPath || "").replace(/\/+$/, "");
+  const norm = String(dirPath || "").replace(/[\\/]+$/, "");
   if (norm.includes(".gentle-shell-work")) return "work";
-  const parts = norm.split("/").filter(Boolean);
+  const parts = norm.split(/[\\/]/).filter(Boolean);
   const last = parts[parts.length - 1] || "extra";
   if (last === "agent" && parts.length >= 2) return parts[parts.length - 2].replace(/^\./, "");
   return last;
@@ -375,8 +381,58 @@ function writeAtomicJson(filePath, payload) {
   fs.renameSync(tmp, filePath);
 }
 
+function resolveWindowsExecutable(binName, env) {
+  const name = String(binName ?? "").trim();
+  if (!name) return null;
+  if (fs.existsSync(name)) return name;
+  const pathVal = env?.PATH || env?.Path || process.env.PATH || process.env.Path || "";
+  const dirs = pathVal.split(path.delimiter).filter(Boolean);
+  const pathext = (env?.PATHEXT || process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
+    .split(";")
+    .filter(Boolean);
+  const hasExt = path.extname(name).length > 0;
+  const exts = hasExt ? [""] : pathext;
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${name}${ext}`);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
+function quoteWindowsCmdToken(arg) {
+  const str = String(arg ?? "");
+  const escaped = str.replace(/"/g, '""').replace(/%/g, "%%");
+  return `"${escaped}"`;
+}
+
 function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = {}) {
   return new Promise((resolve) => {
+    const effectiveEnv = env || process.env;
+    if (process.platform === "win32" && cmd === "which" && Array.isArray(args) && args.length > 0) {
+      const resolved = resolveWindowsExecutable(args[0], effectiveEnv);
+      resolve(resolved ? { code: 0, stdout: `${resolved}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" });
+      return;
+    }
+    let spawnCmd = cmd;
+    let spawnArgs = args;
+    let windowsVerbatimArguments = false;
+    if (process.platform === "win32") {
+      const resolved = resolveWindowsExecutable(cmd, effectiveEnv);
+      if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
+        spawnCmd = effectiveEnv.ComSpec || process.env.ComSpec || "cmd.exe";
+        const cmdLine = [resolved, ...(args || [])].map(quoteWindowsCmdToken).join(" ");
+        spawnArgs = ["/d", "/s", "/c", `"${cmdLine}"`];
+        windowsVerbatimArguments = true;
+      } else if (resolved) {
+        spawnCmd = resolved;
+      }
+    }
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -392,10 +448,12 @@ function defaultSpawnCommand(cmd, args, { cwd, env, onOutput, timeoutMs = 0 } = 
       resolve(res);
     };
     try {
-      child = spawn(cmd, args, {
+      child = spawn(spawnCmd, spawnArgs, {
         cwd: cwd || undefined,
-        env: env || process.env,
+        env: effectiveEnv,
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -459,8 +517,13 @@ export function resolveActiveGentleAiBinary(homeDir) {
       const ch = JSON.parse(fs.readFileSync(channelPath, "utf8"));
       const commit = typeof ch?.gentleAiCommit === "string" ? ch.gentleAiCommit.trim().toLowerCase() : "";
       if (/^[0-9a-f]{40}$/.test(commit)) {
-        const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, "gentle-ai");
+        const binName = process.platform === "win32" ? "gentle-ai.exe" : "gentle-ai";
+        const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, binName);
         if (fs.existsSync(candidate)) return candidate;
+        if (binName !== "gentle-ai") {
+          const fallback = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, "gentle-ai");
+          if (fs.existsSync(fallback)) return fallback;
+        }
       }
     }
   } catch {
@@ -842,7 +905,8 @@ function expandHomePrefix(rawPath, homeDir) {
 export function buildUpdaterEnv(baseEnv = process.env, homeDir = os.homedir(), fsImpl = fs) {
   const env = { ...(baseEnv || {}) };
   const sep = path.delimiter;
-  const currentEntries = String(env.PATH || "")
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") || "PATH";
+  const currentEntries = String(env[pathKey] || "")
     .split(sep)
     .map((p) => p.trim())
     .filter(Boolean);
@@ -908,7 +972,7 @@ export function buildUpdaterEnv(baseEnv = process.env, homeDir = os.homedir(), f
   }
 
   if (extraEntries.length > 0) {
-    env.PATH = [...currentEntries, ...extraEntries].join(sep);
+    env[pathKey] = [...currentEntries, ...extraEntries].join(sep);
   }
   return env;
 }
@@ -1348,7 +1412,10 @@ export async function runStackUpdate(
       } else {
         const buildRes = await runStep("engram-build", async () => {
           const srcDir = path.join(tmpDir, "engram-main-src");
-          const outBin = path.join(tmpDir, `engram-main-${process.pid}`);
+          const outBin = path.join(
+            tmpDir,
+            `engram-main-${process.pid}${process.platform === "win32" ? ".exe" : ""}`,
+          );
           if (fs.existsSync(path.join(srcDir, ".git"))) {
             const fetchRes = await execCmd("git", ["-C", srcDir, "fetch", "--depth=1", "origin", "main"], { onOutput: appendLog });
             if (fetchRes.code !== 0) {

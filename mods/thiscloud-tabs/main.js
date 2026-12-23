@@ -3,7 +3,7 @@ import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, Input, InputState, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, exec, knownAgents, keys, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./ui/sidebar.js";
-import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths } from "./domain/panel-state.js";
+import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, buildRemotePanelStateSyncCommand, isGentleShellPane, resolveHerdrPanelStatePaths, shouldHideTabbarPanelButton } from "./domain/panel-state.js";
 import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./ui/typography.js";
 import {
   NEW_MENU_HOMES_SHARED_KEY,
@@ -237,18 +237,41 @@ export default class ThiscloudTabs extends View {
     if (checking()) return;
     const homeDir = home();
     const appHomeDir = appHome();
+    const allSpaces = spaces();
+    const effectivePanes = allPanes ?? panes();
+    const savedMap = savedPanels();
+    const cleanScreen = shared(CLEAN_SESSION_SCREEN_SHARED_KEY) !== false;
     const payload = buildHerdrPanelState({
       activeSpaceId: space?.id ?? null,
       activePanel,
-      spacesList: spaces(),
-      panesList: allPanes ?? panes(),
-      savedPanelsMap: savedPanels(),
+      spacesList: allSpaces,
+      panesList: effectivePanes,
+      savedPanelsMap: savedMap,
       composerActive: Boolean(composerActive),
       railVisible: Boolean(railVisible),
-      cleanSessionScreen: shared(CLEAN_SESSION_SCREEN_SHARED_KEY) !== false,
+      cleanSessionScreen: cleanScreen,
       appHome: appHomeDir,
     });
-    const sig = JSON.stringify({
+    const remoteMachines = [...new Set(
+      (Array.isArray(allSpaces) ? allSpaces : [])
+        .map((s) => (typeof s?.machine === "string" && s.machine.trim() ? s.machine.trim() : null))
+        .filter(Boolean),
+    )];
+    const remotePayloads = remoteMachines.map((machine) => ({
+      machine,
+      payload: buildHerdrPanelState({
+        activeSpaceId: space?.id ?? null,
+        activePanel,
+        spacesList: allSpaces,
+        panesList: effectivePanes,
+        savedPanelsMap: savedMap,
+        composerActive: Boolean(composerActive),
+        railVisible: Boolean(railVisible),
+        cleanSessionScreen: cleanScreen,
+        machineFilter: machine,
+      }),
+    }));
+    const localSig = JSON.stringify({
       activePanel: payload.activePanel,
       gentleShellActive: payload.gentleShellActive,
       composerActive: payload.composerActive,
@@ -258,44 +281,88 @@ export default class ThiscloudTabs extends View {
       composerByTerminal: payload.composerByTerminal,
       cleanSessionScreen: payload.cleanSessionScreen,
     });
-    if (sig === this.lastPanelStateSig) return;
-    this.lastPanelStateSig = sig;
+    const localChanged = localSig !== this.lastPanelStateSig;
+    if (!(this.lastRemotePanelStateSigByMachine instanceof Map)) {
+      this.lastRemotePanelStateSigByMachine = new Map();
+    }
+    if (!(this.remotePanelSyncInFlight instanceof Set)) {
+      this.remotePanelSyncInFlight = new Set();
+    }
+    const dirtyRemotes = [];
+    for (const item of remotePayloads) {
+      const rSig = JSON.stringify({
+        activePanel: item.payload.activePanel,
+        composerActive: item.payload.composerActive,
+        panelByPane: item.payload.panelByPane,
+        panelByTerminal: item.payload.panelByTerminal,
+        composerByTerminal: item.payload.composerByTerminal,
+        cleanSessionScreen: item.payload.cleanSessionScreen,
+      });
+      if (
+        this.lastRemotePanelStateSigByMachine.get(item.machine) !== rSig
+        && !this.remotePanelSyncInFlight.has(item.machine)
+      ) {
+        dirtyRemotes.push({ machine: item.machine, payload: item.payload, sig: rSig });
+      }
+    }
+    if (!localChanged && dirtyRemotes.length === 0) return;
+    if (localChanged) this.lastPanelStateSig = localSig;
 
     const serialized = `${JSON.stringify(payload)}\n`;
     cx.spawn(async () => {
-      const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
-      const [rootsOverride, launcherConfig] = await Promise.all([
-        readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
-        cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
-      ]);
-      const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig, appHomeDir);
-      await Promise.all(
-        targets.map(async (target) => {
-          const agentRoot = target.replace(/\/desktop\/herdr-panel-state\.json$/, "");
-          let exists = false;
+      const tasks = [];
+      if (localChanged) {
+        tasks.push((async () => {
+          const cleanHome = typeof homeDir === "string" ? homeDir.replace(/[\\/]+$/, "") : "";
+          const [rootsOverride, launcherConfig] = await Promise.all([
+            readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
+            cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
+          ]);
+          const targets = resolveHerdrPanelStatePaths(homeDir, rootsOverride, launcherConfig, appHomeDir);
+          await Promise.all(
+            targets.map(async (target) => {
+              const agentRoot = target.replace(/\/desktop\/herdr-panel-state\.json$/, "");
+              let exists = false;
+              try {
+                await readdir(agentRoot);
+                exists = true;
+              } catch {
+                exists = false;
+              }
+              if (!exists) return;
+              for (let attempt = 0; attempt < 2; attempt += 1) {
+                let current = null;
+                try {
+                  current = await readTextFile(target);
+                } catch {
+                  current = null;
+                }
+                try {
+                  await writeTextFile(target, serialized, current);
+                  return;
+                } catch {
+                  // Retry once if another writer updated the snapshot concurrently.
+                }
+              }
+            }),
+          );
+        })());
+      }
+      for (const { machine, payload: rp, sig: rSig } of dirtyRemotes) {
+        this.remotePanelSyncInFlight.add(machine);
+        tasks.push((async () => {
           try {
-            await readdir(agentRoot);
-            exists = true;
-          } catch {
-            exists = false;
-          }
-          if (!exists) return;
-          for (let attempt = 0; attempt < 2; attempt += 1) {
-            let current = null;
-            try {
-              current = await readTextFile(target);
-            } catch {
-              current = null;
+            const cmd = buildRemotePanelStateSyncCommand(`${JSON.stringify(rp)}\n`);
+            const res = await exec(cmd.command, cmd.args, { on: machine, timeout: 5000 }).catch(() => null);
+            if (res && res.code === 0) {
+              this.lastRemotePanelStateSigByMachine.set(machine, rSig);
             }
-            try {
-              await writeTextFile(target, serialized, current);
-              return;
-            } catch {
-              // Retry once if another writer updated the snapshot concurrently.
-            }
+          } finally {
+            this.remotePanelSyncInFlight.delete(machine);
           }
-        }),
-      );
+        })());
+      }
+      await Promise.all(tasks);
     });
   }
 
@@ -409,7 +476,8 @@ export default class ThiscloudTabs extends View {
     );
 
     const wrapperCandidates = [...new Set(candidates.flatMap((c) => buildWrapperCandidates(c)))];
-    const probe = buildWrapperProbeCommand(wrapperCandidates);
+    const isWindowsHost = /^[a-zA-Z]:[\\/]/.test(String(cleanHome ?? "")) || window()?.platform === "windows";
+    const probe = buildWrapperProbeCommand(wrapperCandidates, { isWindows: isWindowsHost });
     let probeRes = null;
     try {
       probeRes = await exec(probe.command, probe.args, { timeout: 3000 });
@@ -928,7 +996,7 @@ export default class ThiscloudTabs extends View {
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
     const enabled = resolveEnabledPanels();
-    const activePanels = PANEL_DEFS.filter(p => enabled.includes(p.id));
+    const activePanels = PANEL_DEFS.filter(p => enabled.includes(p.id) && !shouldHideTabbarPanelButton(root, p.id));
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
