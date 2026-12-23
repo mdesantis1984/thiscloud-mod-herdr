@@ -2,81 +2,133 @@
 
 [Inicio](../README.md) · [Documentación](README.md) · [English](architecture.en.md)
 
-Este documento describe cómo se comunican los mods de Herdr, las extensiones de Pi (tanto en Gentle Shell Pi como en Pi puro), el motor de voz offline y el bridge opcional de Antigravity CLI, sin modificar binarios de terceros.
+Este documento explica cómo está organizado el repositorio en **Clean + Screaming Architecture**, cómo crecen los módulos de forma orgánica sin inflar archivos gigantes y cómo se comunican el instalador binario, Herdr Desktop, las extensiones de Pi/Gentle Shell y el motor de voz offline sin modificar binarios de terceros.
 
-## Vista de componentes
+## 1. Arquitectura de carpetas (Clean + Screaming)
+
+El árbol del repositorio refleja directamente las responsabilidades del sistema:
+
+```text
+Thiscloud Mod Herdr/
+├── installer/                     # Binario Go multiplataforma (Linux / Windows / macOS)
+├── mods/                          # Solo los 3 mods activos de Herdr (QuickJS ESM)
+│   ├── thiscloud-gentle-panel/
+│   │   ├── main.js                # Wiring principal del panel, composer y modales
+│   │   ├── core/                  # Dominio base: feed, actions, matcher, geometry, feature-registry, types
+│   │   ├── shared/ui/             # Primitivas UI compartidas e íconos oficiales de marca
+│   │   ├── shell/                 # Activity Rail y menú rápido
+│   │   ├── icons/                 # Kit gráfico SVG/PNG oficial (brands/, mascot/, ui/)
+│   │   └── features/              # 13 vertical slices autocontenidos
+│   │       ├── agents/            # Card Agents + Inspector de hilos
+│   │       ├── changes/           # Card Changes + parser + Diff Inspector
+│   │       ├── composer/          # Composer, autocomplete, attachments, history, mascot, effort, permissions
+│   │       ├── files/             # Card Files + operaciones + File Viewer
+│   │       ├── integrations/      # Card Integrations (agnóstica por proveedor)
+│   │       ├── jobs/              # Card Jobs + Job Inspector streaming + controles PGID
+│   │       ├── mcp/               # Card MCP + reconexión sin caché + Inspector
+│   │       ├── providers/         # Proveedores, Bridges CLI, Model Picker y Perfiles
+│   │       ├── sessions/          # Historial y cambio de sesiones
+│   │       ├── settings/          # Configuración, 9 temas, tipografía, actualizaciones y Changelog
+│   │       ├── stats/             # Estadísticas, límites de plan y modal de Uso
+│   │       ├── todos/             # Card To Do sincronizada con la sesión
+│   │       └── voice/             # Voz offline F8, ondas, reemplazos y transcripción
+│   ├── thiscloud-sidebar/         # domain/ + ui/ + icons/
+│   └── thiscloud-tabs/            # domain/ + ui/ + SVGs
+├── extensions/                    # Extensiones Pi / Gentle Shell (tui-sync, mcp, jobs, transcribe, voice)
+├── runtime/                       # Helpers Node empaquetados dentro del mod instalado
+├── presets/                       # Artefactos declarativos de Herdr (layouts/ y themes/)
+├── tests/                         # Suite completa espejando cada capa (mods/, extensions/, runtime/, repo/)
+├── tools/                         # Automatización de desarrollo, CI, release y validación documental
+├── release/                       # Binarios compilados (gitignored) + README de descarga
+├── skill/thiscloud-mod-herdr/     # Skill portable para agentes IA
+└── docs/                          # Documentación bilingüe + guías por módulo + capturas Xvfb
+```
+
+## 2. Crecimiento modular y exponencial orgánico
+
+Cada módulo nuevo sigue 4 reglas mecánicas verificadas automáticamente en CI por [`tests/repo/architecture.test.mjs`](../tests/repo/architecture.test.mjs):
+
+1. **Dependencia unidireccional estricta**: dentro de cada vertical slice (`features/<nombre>/`), los archivos puros `*-model.js` **nunca** importan `*-view.js` ni el runtime `"herdr"`. Toda lógica de negocio se prueba offline en milisegundos con Node.
+2. **Registro declarativo (`core/feature-registry.js`)**: cada carpeta dentro de `features/` debe existir 1:1 en `PANEL_FEATURES` con su contrato (`id`, `dir`, `kind`, `summary`).
+3. **Contratos agnósticos por puertos**: los puentes de IA (`claude-bridge`, `codex`, `agy-cli`, OpenAI, etc.) y extensiones hablan mediante esquemas versionados (`gentle-shell.desktop-feed/v1`, `thiscloud.bridge-feed/v1`, `thiscloud.jobs-state/v1`, `thiscloud.mcp-state/v1`), sin acoplarse a un único proveedor.
+4. **Higiene automática en CI**: la suite falla si aparecen carpetas vacías en `mods/`, archivos basura del sistema (`.directory`, `.DS_Store`), copias duplicadas de `gpui-kit.d.ts` o enlaces rotos en Markdown.
+
+## 3. Vista de componentes y flujo de datos
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#6e7781", "textColor": "#1f2328", "edgeLabelBackground": "#ffffff"}}}%%
 flowchart TB
+  subgraph INSTALL["Instalador nativo Go (Linux / Windows / macOS)"]
+    BIN["Binario instalador"]
+    HERDR_REL["releases.herdr.dev"]
+  end
+
   subgraph HERDR["Herdr Desktop (~/.config/herdr-app)"]
-    TABS["mods/thiscloud-tabs<br/>Pestañas + herdr-panel-state/v1"]:::client
-    PANEL["mods/thiscloud-gentle-panel<br/>Composer GPUI + Rail + Modales"]:::client
-    VDATA["data/thiscloud-herdr-voice<br/>Runtime JS/Python ASR"]:::bridge
+    SIDEBAR["thiscloud-sidebar"]
+    TABS["thiscloud-tabs"]
+    PANEL["thiscloud-gentle-panel"]
+    VDATA["data/thiscloud-herdr-voice"]
   end
 
-  subgraph AGENTS["Homes Pi descubiertos (~/.gentle-shell/* o ~/.pi/agent)"]
-    SYNC["thiscloud-herdr-tui-sync.js<br/>TUI sync + fallback desktop-feed/v1"]:::bridge
-    MCP["thiscloud-herdr-mcp.js<br/>Catálogo + toggles MCP por sesión"]:::bridge
-    TRANS["thiscloud-herdr-transcribe/<br/>faster-whisper aislado"]:::bridge
+  subgraph AGENTS["Homes descubiertos (~/.gentle-shell/* o ~/.pi/agent)"]
+    SYNC["thiscloud-herdr-tui-sync.js"]
+    MCP["thiscloud-herdr-mcp.js"]
+    JOBS["thiscloud-herdr-jobs.js"]
+    TRANS["thiscloud-herdr-transcribe"]
   end
 
-  subgraph IPC["Contratos locales en disco (permisos 0600)"]
-    FEED["desktop/sessions/*.json<br/>gentle-shell.desktop-feed/v1"]:::data
-    BRIDGE["desktop/bridge/*.json<br/>thiscloud.bridge-feed/v1"]:::data
-    OUTBOX["desktop/actions/*<br/>send_prompt / abort / set_model"]:::data
+  subgraph IPC["Contratos locales en disco (0600)"]
+    FEED["desktop-feed/v1"]
+    BRIDGE["bridge-feed/v1"]
+    JSTATE["jobs-state/v1 y mcp-state/v1"]
+    OUTBOX["desktop/actions"]
   end
+
+  BIN -.->|verifica o actualiza| HERDR_REL
+  BIN -->|instala mods y presets| HERDR
+  BIN -->|instala extensiones| AGENTS
 
   TABS --> FEED
+  SIDEBAR --> FEED
   PANEL <--> FEED
   PANEL <--> BRIDGE
+  PANEL <--> JSTATE
   PANEL --> OUTBOX
   OUTBOX --> SYNC
+  OUTBOX --> JOBS
   SYNC <--> FEED
-  MCP <--> FEED
+  MCP <--> JSTATE
+  JOBS <--> JSTATE
   PANEL <--> VDATA
   PANEL --> TRANS
 
-  classDef client fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b
-  classDef bridge fill:#ecfdf5,stroke:#059669,color:#064e3b
-  classDef data fill:#f3f4f6,stroke:#4b5563,color:#111827
+  classDef client fill:#9ec5fe,stroke:#2f6fcb,color:#0b1f3a
+  classDef service fill:#cbb8f5,stroke:#6f42c1,color:#24103f
+  classDef data fill:#8fd6c4,stroke:#1a7f64,color:#06261f
+  classDef provider fill:#ffd88a,stroke:#b7791f,color:#3a2600
+
+  class BIN,SIDEBAR,TABS,PANEL client
+  class SYNC,MCP,JOBS,TRANS,VDATA service
+  class FEED,BRIDGE,JSTATE,OUTBOX data
+  class HERDR_REL provider
 ```
 
-## Compatibilidad dual: Gentle Shell Pi vs Pi puro
+## 4. Compatibilidad dual: Gentle Shell Pi vs Pi puro
 
 | Capa | Bajo Gentle Shell Pi | Bajo Pi puro (`~/.pi/agent`) |
 | --- | --- | --- |
-| **Feed de sesión** | Lo publica `gentle-desktop-feed`. El fallback de `thiscloud-herdr-tui-sync.js` permanece 100 % dormido (`GENTLE_SHELL_HOME` o snapshot nativo presente). | `thiscloud-herdr-tui-sync.js` emite `gentle-shell.desktop-feed/v1` atómico (`0600`) con modelo, contexto, uso, actividad y comandos, y lo borra al cerrar. |
-| **Despacho desde composer** | Cola `desktop/actions/` (`send_prompt`, `abort`, `set_model`, `set_thinking`, `submit_command`). | Mismo contrato en `desktop/actions/`, procesado por `thiscloud-herdr-tui-sync.js`. |
-| **Proveedores y modelos** | Resuelve `ModelRuntime` desde `gentle-pi` y expone `auth.json` + bridges CLI opcionales. | `providers-helper.mjs` resuelve `@earendil-works/pi-coding-agent` standalone (global o `which pi`) y omite `provider-configs.mjs` sin fallar. |
-| **Sesiones** | Relanza/crea pestañas con `gentle-shell` y lee sesiones `>1 MiB` con fallback `head`/`tail`. | Detecta rutas bajo `/.pi/agent/` y usa el binario `pi` automáticamente. |
+| **Feed de sesión** | Lo publica `gentle-desktop-feed`. El fallback de `thiscloud-herdr-tui-sync.js` permanece dormido. | `thiscloud-herdr-tui-sync.js` emite `gentle-shell.desktop-feed/v1` atómico (`0600`) y lo limpia al salir. |
+| **Despacho desde composer** | Cola `desktop/actions/` (`send_prompt`, `abort`, `set_model`, `set_thinking`, `submit_command`). | Mismo contrato procesado por `thiscloud-herdr-tui-sync.js`. |
+| **Jobs en vivo** | `thiscloud-herdr-jobs.js` enlaza jobs con su `PGID` (pausa `SIGSTOP`, reanudación `SIGCONT`, cancelación y aviso al agente). | Mismo contrato de jobs y soporte de transcripción `faster-whisper`. |
+| **Proveedores y bridges** | Descubre `ModelRuntime`, `auth.json` y bridges CLI opcionales de forma agnóstica. | `features/providers/providers-helper.mjs` resuelve `@earendil-works/pi-coding-agent` standalone. |
 | **Pantallas exclusivas de Gentle** | `Perfiles`, `Modo de revisión` y `Actualizaciones` activos. | Degradan con mensajes claros cuando `gentle-shell` o `gentle-ai` no existen. |
 
-## Motor de dictado de voz y transcripción
+## 5. Invariantes técnicos de Herdr / GPUI / QuickJS
 
-1. **Dictado en vivo (`F8` / micrófono)**:
-   - `scripts/install.mjs` despliega `extensions/thiscloud-herdr-voice/` en `~/.config/herdr-app/data/thiscloud-herdr-voice/` preservando `node_modules/` entre actualizaciones (cero archivos temporales dentro de `mods/` para no disparar hot-reload de Herdr).
-   - `scripts/herdr-voice-bridge.mjs` prioriza el runtime embebido con `@picovoice/pvrecorder-node@1.2.9` listo y conserva fallback a instalaciones previas declaradas en `settings.json`.
-   - En Linux con `systemd --user`, cada toma se lanza fuera del cgroup de Herdr mediante `systemd-run --user --scope --quiet --collect --slice=pi-voice.slice`.
-   - Cadena automática de motores (`PI_VOICE_ENGINE=auto`): `Parakeet TDT 0.6B v3 int8` en CPU (`sherpa-onnx`, 0 MB VRAM) → `Whisper NPU` → `Moonshine CPU`. `scripts/setup-voice.mjs` (`npm run setup:voice`) automatiza PvRecorder y el modelo Parakeet; `scripts/test-herdr-voice.mjs` valida los módulos JS y Python del motor de forma 100 % offline.
-2. **Transcripción de adjuntos (`Audio` / `Video`)**:
-   - `extensions/thiscloud-herdr-transcribe/runner.mjs` ejecuta `herdr-transcribe.py` con `faster-whisper` vía `uv run`, incluyendo ruedas CUDA únicamente cuando detecta GPU NVIDIA en Linux `x86_64` y usando CPU en macOS/ARM64/Linux sin GPU.
-
-## Integración opcional con Antigravity CLI (`pi-bridge-cli-agy`)
-
-`Thiscloud Mod Herdr` no depende de `pi-bridge-cli-agy` ni manipula tokens de terceros. Cuando detecta el binario oficial `agy` o un ítem `agy-account` en `thiscloud.bridge-feed/v1`:
-
-- Muestra la sección **Bridges CLI** en `Proveedores` (separada de Suscripciones y Claves de API).
-- Invoca únicamente `agy login --status`, `agy login` y `agy logout`, sin escribir ni leer secretos en `auth.json`.
-- En la card `INTEGRATIONS`, si `agy-account` llega en estado `degraded`, ofrece el botón rápido **Iniciar sesión**.
-
-## Invariantes técnicos de Herdr / GPUI
-
-- **Cero mutación de terceros**: nunca se editan archivos de `herdr-app`, `herdr-core`, `gentle-pi` ni `pi-bridge-cli-agy`.
-- **Guardia `checking()`**: toda vista protege efectos secundarios en `init()` para que `herdr-app check` sea determinista y sin mutaciones.
-- **Sin `setTimeout` en QuickJS**: los mods usan `cx.timer.after` / `cx.timer.every`.
-- **Predicados `key_context`**: combinador descendiente `>` (`ThiscloudComposerInput > Input`) con contextos dinámicos (`ThiscloudComposerAcOpen`, `ThiscloudComposerEscActive`) para no interceptar otros inputs del workspace.
-- **Persistencia CAS y límite `1 MiB`**: actualizaciones sobre archivos existentes mediante `readTextFile → merge → writeTextFile(path, payload, expected)` y lectura acotada para historiales `.jsonl` grandes.
-- **Tipografía escalable en vivo**: todas las vistas de `thiscloud-gentle-panel` y `thiscloud-tabs` consumen `shared("thiscloud.typographyPrefs.v1")` y escalan sus textos mediante `resolveUiFontScaler` (`typography-model.js` / `thiscloud-tabs/typography.js`), con un guard estático en `scripts/test-gentle-composer.mjs` que impide literales `.text_size(<número>)` fijos.
-- **Telemetría forward-compatible**: `feed.js` acepta versiones menores `v1.<minor>` y preserva campos aditivos (`statuses`, `integrations`); To Do y el rail usan `progress.open` como fuente de verdad tolerante a nuevos estados terminales (como `dropped`), y todos los `matchSessionSnapshot` en `main.js` aplican `excludeTerminalPids` vía `buildMatchTarget()`.
-- **Menú `+` multi-home genérico**: `mods/thiscloud-tabs/` (`new-menu-model.js` + `main.js`) reemplaza el popup `+` sin mutar `mods/new-menu` de Herdr, autodetecta todos los homes existentes de Gentle Shell/Pi (`~/.gentle-shell/config.json`, hermanos `~/.gentle-shell*`/`~/.pi*` y `<appHome>/gentle-shell-roots.json`), lanza en 1 clic vía wrapper de shell o `--home` directo y permite agregar/quitar homes personalizados con persistencia CAS sincronizada con `feed.js` y `panel-state.js`.
+- **Cero mutación de terceros**: nunca se modifican binarios o paquetes de `herdr-app`, `herdr-core`, `gentle-pi` ni `pi`.
+- **Aislamiento de memoria de voz**: en Linux con `systemd --user`, `voice_server.py` corre en `pi-voice.slice` fuera del cgroup de Herdr.
+- **Guardia `checking()`**: toda vista protege efectos secundarios en `init()` para que `herdr-app check` sea determinista.
+- **Cero archivos temporales en `mods/`**: todos los adjuntos, caches y runtime de voz viven bajo `~/.config/herdr-app/data/`.
+- **Sin `setTimeout` en QuickJS**: todos los temporizadores usan `cx.timer.after` / `cx.timer.every`.
+- **Predicados `key_context` con `>`**: combinador descendiente (`ThiscloudComposerInput > Input`) con contextos dinámicos para no secuestrar otros inputs.
+- **Menús contextuales y popovers con clamping**: `core/overlay-geometry.js` ajusta por zoom real (`readHerdrZoom(settings())`), invierte hacia arriba y habilita scroll si el menú excede el viewport.

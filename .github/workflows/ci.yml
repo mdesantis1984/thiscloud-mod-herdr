@@ -27,6 +27,6 @@ jobs:
       - name: Ejecutar todas las suites de pruebas
         run: npm run test
       - name: Verificar los enlaces locales de la documentación
-        run: node scripts/check-docs.mjs
+        run: node tools/check-docs.mjs
       - name: Comprobar los espacios en blanco del parche
         run: git diff --check

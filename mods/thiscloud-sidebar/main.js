@@ -14,10 +14,10 @@ import {
   theme,
   window,
 } from "herdr";
-import { AgentList, groupedBySpace } from "./agents.js";
-import { AgentContextMenu } from "./agent-menu.js";
-import { SpaceContextMenu } from "./space-menu.js";
-import { SpaceList } from "./spaces.js";
+import { AgentList, groupedBySpace } from "./ui/agents.js";
+import { AgentContextMenu } from "./ui/agent-menu.js";
+import { SpaceContextMenu } from "./ui/space-menu.js";
+import { SpaceList } from "./ui/spaces.js";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   SIDEBAR,
@@ -26,13 +26,13 @@ import {
   rememberWidth,
   sidebarMode,
   toggleSidebar,
-} from "./sidebar.js";
+} from "./ui/sidebar.js";
 import {
   HIDE_INACTIVE_SHARED_KEY,
   HIDE_INACTIVE_STORAGE_KEY,
   readHideInactivePreference,
-} from "./spaces-filter-model.js";
-import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveSidebarTypography } from "./typography.js";
+} from "./domain/spaces-filter-model.js";
+import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveSidebarTypography } from "./ui/typography.js";
 
 const chromeIcon = (name, size = 15) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 const localIcon = (name, size = 14) => svg(`mods/thiscloud-sidebar/icons/${name}.svg`).size(size).flex_none();

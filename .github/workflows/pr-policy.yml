@@ -23,4 +23,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-        run: node scripts/validate-pr-policy.mjs
+        run: |
+          if [ -f tools/validate-pr-policy.mjs ]; then
+            node tools/validate-pr-policy.mjs
+          else
+            node scripts/validate-pr-policy.mjs
+          fi
