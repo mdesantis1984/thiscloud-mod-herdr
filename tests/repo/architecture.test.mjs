@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { PANEL_FEATURES } from "../../mods/thiscloud-gentle-panel/core/feature-registry.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 
@@ -102,7 +103,6 @@ test("architecture: thiscloud-gentle-panel uses core/, shared/ui/, shell/, and v
   // Declarative feature registry matches actual vertical slices 1:1
   const registryPath = path.join(panelRoot, "core/feature-registry.js");
   assert.equal(fs.existsSync(registryPath), true, "core/feature-registry.js must exist");
-  const { PANEL_FEATURES } = await import(registryPath);
   assert.ok(Array.isArray(PANEL_FEATURES) && PANEL_FEATURES.length >= 13);
 
   const actualFeatureDirs = fs

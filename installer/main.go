@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -132,8 +131,13 @@ func verifyAndActivateInHerdr(herdrBin, targetDir string, setDefault bool) {
 	checkOK := true
 	for _, mod := range modDirs {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		cmd := exec.CommandContext(ctx, herdrBin, "check", filepath.Join(targetDir, "mods", mod))
-		cmd.Env = baseEnv
+		cmd, err := newHerdrCommand(ctx, herdrBin, baseEnv, "check", filepath.Join(targetDir, "mods", mod))
+		if err != nil {
+			cancel()
+			checkOK = false
+			fmt.Fprintf(os.Stderr, "      Advertencia: binario herdr-app inválido: %v\n", err)
+			continue
+		}
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
@@ -147,12 +151,11 @@ func verifyAndActivateInHerdr(herdrBin, targetDir string, setDefault bool) {
 
 	if setDefault {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		statusCmd := exec.CommandContext(ctx, herdrBin, "status")
-		statusCmd.Env = baseEnv
-		if err := statusCmd.Run(); err == nil {
-			switchCmd := exec.CommandContext(ctx, herdrBin, "do", "layout.switch", "--name", defaultLayoutName)
-			switchCmd.Env = baseEnv
-			_ = switchCmd.Run()
+		statusCmd, err := newHerdrCommand(ctx, herdrBin, baseEnv, "status")
+		if err == nil && statusCmd.Run() == nil {
+			if switchCmd, swErr := newHerdrCommand(ctx, herdrBin, baseEnv, "do", "layout.switch", "--name", defaultLayoutName); swErr == nil {
+				_ = switchCmd.Run()
+			}
 		}
 		cancel()
 	}

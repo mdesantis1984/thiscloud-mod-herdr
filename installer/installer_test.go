@@ -262,3 +262,21 @@ func TestHerdrAutoDetectInstallUpgradeSkipInSandbox(t *testing.T) {
 		t.Fatalf("Scenario 3: got action=%q hits=%d, want up_to_date & 2", res3.Action, installHits)
 	}
 }
+
+func TestValidateHerdrBinaryPath(t *testing.T) {
+	if _, err := validateHerdrBinaryPath("relative/herdr-app"); err == nil {
+		t.Fatal("expected relative path to fail")
+	}
+	if _, err := validateHerdrBinaryPath("/bin/sh"); err == nil {
+		t.Fatal("expected non-herdr binary basename to fail")
+	}
+	tmp := t.TempDir()
+	fakeBin := filepath.Join(tmp, herdrBinaryName())
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	clean, err := validateHerdrBinaryPath(fakeBin)
+	if err != nil || clean != fakeBin {
+		t.Fatalf("expected valid herdr binary path, got (%q, %v)", clean, err)
+	}
+}

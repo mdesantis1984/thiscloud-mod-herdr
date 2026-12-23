@@ -193,6 +193,47 @@ func findHerdrBinary(homeDir, pathEnv string) string {
 	return ""
 }
 
+func herdrBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "herdr-app.exe"
+	}
+	return "herdr-app"
+}
+
+func validateHerdrBinaryPath(binPath string) (string, error) {
+	clean := filepath.Clean(strings.TrimSpace(binPath))
+	if clean == "" || !filepath.IsAbs(clean) {
+		return "", fmt.Errorf("invalid herdr binary path: must be absolute")
+	}
+	if filepath.Base(clean) != herdrBinaryName() {
+		return "", fmt.Errorf("unexpected herdr binary name: %s", filepath.Base(clean))
+	}
+	st, err := os.Stat(clean)
+	if err != nil || st.IsDir() {
+		return "", fmt.Errorf("herdr binary not accessible: %s", clean)
+	}
+	return clean, nil
+}
+
+func newHerdrCommand(ctx context.Context, binPath string, extraEnv []string, args ...string) (*exec.Cmd, error) {
+	cleanBin, err := validateHerdrBinaryPath(binPath)
+	if err != nil {
+		return nil, err
+	}
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "herdr-app.exe", args...)
+	} else {
+		cmd = exec.CommandContext(ctx, "herdr-app", args...)
+	}
+	cmd.Path = cleanBin
+	cmd.Err = nil
+	if len(extraEnv) > 0 {
+		cmd.Env = extraEnv
+	}
+	return cmd, nil
+}
+
 func probeInstalledHerdr(homeDir, pathEnv string) (binPath string, version string) {
 	binPath = findHerdrBinary(homeDir, pathEnv)
 	if binPath == "" {
@@ -200,7 +241,10 @@ func probeInstalledHerdr(homeDir, pathEnv string) (binPath string, version strin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binPath, "--version")
+	cmd, err := newHerdrCommand(ctx, binPath, nil, "--version")
+	if err != nil {
+		return binPath, ""
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return binPath, ""
