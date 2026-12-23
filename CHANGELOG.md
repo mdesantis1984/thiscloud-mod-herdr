@@ -4,6 +4,20 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.11.0] — 2026-12-23
+
+### Paridad completa de conexiones remotas sobre Herdr (`TMH-72`)
+- **Nuevo**: transporte hexagonal local/remoto (`mods/thiscloud-gentle-panel/core/host-transport.js`) sobre `{ on: machine }` nativo de Herdr (`herdr.d.ts` + `hc`) con polling batched en un solo RPC, filtrado de PIDs muertos y symlinks (`lstatSync`), escrituras atómicas `0600` (`O_CREAT | O_EXCL`) con `utf8ToBase64` puro compatible con QuickJS (sin `Buffer`), soporte `createOnly` (`expected === null`) y chunking base64 (POSIX multi-argv `48 KiB` + Windows remoto streaming) para archivos `>96 KiB` sin `E2BIG`.
+- **Nuevo**: aislamiento estricto por máquina (`SHARED_FEED_CACHE.remoteByMachine`, `fetchTerminalMeta` para `<machine>/<tX>`, `stripMachinePrefix`, `collectOtherTerminalPids` filtrado por máquina y coalescing `bucket.pendingForce`), eliminando fugas de modelos, perfiles, MCP, tareas o popovers locales hacia espacios remotos.
+- **Nuevo**: paridad remota completa en Composer (envío, stop, modelo, effort, permisos, historial, `@files`), selector de modelos/perfiles, Modo de revisión (`gentle-ai` remoto), Files, Changes/Diff Inspector, File Viewer, Sessions (listar/renombrar/papelera), Usage, Settings, Job Inspector y MCP Inspector.
+- **Nuevo**: sincronización remota de `herdr-panel-state.json` en `mods/thiscloud-tabs/` (con expansión `~/`, `lstatSync`, escritura `0600` atómica, dedup por máquina y reintento ante fallos transitorios) para ocultar el editor TUI duplicado también en servidores remotos.
+
+### Soporte nativo multiplataforma Windows y personalización del Composer (`TMH-71`)
+- **Nuevo**: ejecución 100 % multiplataforma (Linux, Windows y macOS) vía `core/platform-exec.js` sin `sh` ni utilidades Unix (`files-ops.js`, `herdr-stack-updater.mjs`, `new-menu-model.js`, `panel-state.js` y descubrimiento de `gentle-ai.exe` bundled en `%LOCALAPPDATA%\gentle-shell\versions\...` con ordenamiento semver numérico).
+- **Nuevo**: pegado nativo `Ctrl+V` / `Cmd+V` en el Composer (`thiscloud_composer_paste`) con soporte de texto e imágenes en Windows/Linux/macOS y personalización del robot y diseño del Composer en **Configuración → Apariencia → Composer y diseño** (ocultar/mostrar robot, posición izquierda/derecha y ancho compacto/centrado/ancho completo).
+- **Corrección**: elimina el botón duplicado «Gentle Shell» en la barra superior cuando existe el Activity Rail y evita que el preview flotante de adjuntos se superponga sobre los popups del composer (`COMPOSER_OVERLAY_POPUP_SHARED_KEY`).
+- **Pruebas**: suite ampliada a `257` pruebas offline en `15` suites + `docs:check` + `go test ./...`, dos verificaciones independientes en verde y gate LabSecurity PASS.
+
 ## [0.10.0] — 2026-12-22
 
 ### Instalador nativo multiplataforma en Go (`TMH-68`)

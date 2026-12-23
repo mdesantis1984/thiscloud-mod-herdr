@@ -14,7 +14,7 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-334155"></a>
   <img alt="Plataformas Linux Windows macOS" src="https://img.shields.io/badge/instalador-Linux_%7C_Windows_%7C_macOS-2496ED">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.10.0"><img alt="Release v0.10.0" src="https://img.shields.io/badge/release-v0.10.0-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.11.0"><img alt="Release v0.11.0" src="https://img.shields.io/badge/release-v0.11.0-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell y Pi puro" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Pi_puro-6a1b9a">
@@ -30,7 +30,7 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
 
 ### Opción 1 — Instalador automático multiplataforma (recomendado, sin dependencias)
 
-No necesitás instalar Go ni Node.js. Descargá el ejecutable de tu sistema desde [GitHub Releases (`v0.10.0`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
+No necesitás instalar Go ni Node.js. Descargá el ejecutable de tu sistema desde [GitHub Releases (`v0.11.0`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
 
 | Sistema operativo | Binario oficial |
 | --- | --- |
@@ -202,10 +202,10 @@ npm run build:release  # Opcional: genera binarios en release/{linux,windows,mac
 
 Para desinstalar de forma 100 % reversible: `node tools/install.mjs --uninstall`.
 
-## Estado del proyecto (`v0.10.0`)
+## Estado del proyecto (`v0.11.0`)
 
 | Dimensión | Estado |
 | --- | --- |
-| **Implementado** | Instalador nativo multiplataforma en Go, arquitectura limpia modular con vertical slices y guardas TDD, separación tool calls vs subagentes, menús contextuales con auto-clamping, Jobs en vivo con control `PGID`, MCP sin caché, integraciones agnósticas y documentación completa por módulo. |
-| **Verificado** | `npm run check` (`246+` tests offline + guardas de arquitectura + `docs:check`), `go test ./...`, pruebas E2E aisladas del binario, `herdr-app check` en los 3 mods y capturas en vivo en `Xvfb`. |
+| **Implementado** | Instalador nativo multiplataforma en Go, soporte nativo Windows/Linux/macOS sin `sh`, paridad completa de hosts remotos sobre `{ on: machine }` con aislamiento por máquina y sync TUI remoto, personalización del Composer (robot/posición/ancho) + pegado `Ctrl+V`, arquitectura limpia modular, separación tool calls vs subagentes, menús contextuales con auto-clamping, Jobs en vivo con control `PGID`, MCP sin caché e integraciones agnósticas. |
+| **Verificado** | `npm run check` (`257` tests offline + guardas de arquitectura + `docs:check`), `go test ./...`, pruebas E2E aisladas del binario, `herdr-app check` en los 3 mods, verificaciones independientes y capturas en vivo en `Xvfb`. |
 | **Licencia y créditos** | Licencia [MIT](LICENSE). Basado en [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) y diseñado para [Herdr](https://herdr.dev) (Apache-2.0). Ver [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) y [CHANGELOG.md](CHANGELOG.md). |
