@@ -24,8 +24,11 @@ export function shouldHideTabbarPanelButton(layoutRoot, panelId) {
 
 export function isTempSandboxPath(dirPath) {
   if (typeof dirPath !== "string") return false;
-  const trimmed = dirPath.trim();
-  return /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(trimmed);
+  const trimmed = dirPath.trim().replace(/\\/g, "/");
+  return (
+    /^\/(?:private\/)?(?:tmp|var\/tmp|var\/folders\/[^/]+\/[^/]+\/T)(?:\/|$)/.test(trimmed)
+    || /^[a-zA-Z]:\/(?:Users\/[^/]+\/AppData\/Local\/Temp|Windows\/Temp)(?:\/|$)/i.test(trimmed)
+  );
 }
 
 /**

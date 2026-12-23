@@ -1284,7 +1284,12 @@ export function parseHerdrPanelState(raw) {
 }
 
 function isTempSandboxPath(dirPath) {
-  return typeof dirPath === "string" && /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(dirPath.trim());
+  if (typeof dirPath !== "string") return false;
+  const trimmed = dirPath.trim().replace(/\\/g, "/");
+  return (
+    /^\/(?:private\/)?(?:tmp|var\/tmp|var\/folders\/[^/]+\/[^/]+\/T)(?:\/|$)/.test(trimmed)
+    || /^[a-zA-Z]:\/(?:Users\/[^/]+\/AppData\/Local\/Temp|Windows\/Temp)(?:\/|$)/i.test(trimmed)
+  );
 }
 
 /**
