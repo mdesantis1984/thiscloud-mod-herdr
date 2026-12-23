@@ -2068,3 +2068,22 @@ test("TMH-75 S1: architecture without prebuilt binary falls back to github-relea
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("TMH-75 S3: Settings UI exposes one-click diagnostic log copy and handles Windows log paths in openStackUpdateLog", () => {
+  const viewSrc = fs.readFileSync(
+    new URL("../../mods/thiscloud-gentle-panel/features/settings/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(viewSrc, /settings-updates-copy-log-btn/);
+  assert.match(viewSrc, /onCopyUpdateLog/);
+  assert.match(mainSrc, /copyStackUpdateLog\(/);
+  assert.match(mainSrc, /onCopyUpdateLog:/);
+  // openStackUpdateLog must handle Windows backslash separators (`C:\Users\...\stack-update.log`)
+  const openFnMatch = mainSrc.match(/openStackUpdateLog\([\s\S]{0,400}/);
+  assert.ok(openFnMatch, "openStackUpdateLog must exist");
+  assert.match(openFnMatch[0], /lastIndexOf\("\\\\"\)|dirnameOfPath|\[\\\\\/\]/);
+});

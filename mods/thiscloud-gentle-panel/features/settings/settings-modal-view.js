@@ -1788,10 +1788,10 @@ function renderRunStepRow(step, t, fonts) {
 
 function renderStackUpdateProgressCard(
   runVm,
-  { logExpanded = false, updateLogScroll = null, updateLogFollowEof = true, modalWidth = 820 },
+  { logExpanded = false, updateLogScroll = null, updateLogFollowEof = true, updateLogCopied = false, modalWidth = 820 },
   t,
   fonts,
-  { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
+  { onRetryStackUpgrade, onOpenUpdateLog, onCopyUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
 ) {
   const toneColor = resolveToneColor(runVm.tone, t);
   const sz = resolveUiFontScaler(fonts);
@@ -2221,6 +2221,18 @@ function renderStackUpdateProgressCard(
           ),
         )
         .child(div().flex_1())
+        .when(Boolean(runVm.logPath || runVm.recentLogLines.length > 0), (row) =>
+          row.child(
+            renderGentlePillButton(
+              {
+                id: "settings-updates-copy-log-btn",
+                label: updateLogCopied ? "Log copiado ✓" : "Copiar log",
+                onClick: (_e, cx) => onCopyUpdateLog?.(runVm.logPath, runVm.recentLogLines, cx),
+              },
+              t,
+            ),
+          ),
+        )
         .when(Boolean(runVm.logPath), (row) =>
           row.child(
             renderGentlePillButton(
@@ -2324,6 +2336,7 @@ function renderStackUpdatesPage(
     stackUpdateLogExpanded = null,
     updateLogScroll = null,
     updateLogFollowEof = true,
+    updateLogCopied = false,
     githubAuth = null,
     modalWidth = 820,
   },
@@ -2336,6 +2349,7 @@ function renderStackUpdatesPage(
     onCancelStackUpgrade,
     onRetryStackUpgrade,
     onOpenUpdateLog,
+    onCopyUpdateLog,
     onToggleUpdateLog,
     onToggleUpdateLogFollowEof,
     onDismissUpdateRun,
@@ -2402,10 +2416,10 @@ function renderStackUpdatesPage(
       col.child(
         renderStackUpdateProgressCard(
           runVm,
-          { logExpanded, updateLogScroll, updateLogFollowEof, modalWidth },
+          { logExpanded, updateLogScroll, updateLogFollowEof, updateLogCopied, modalWidth },
           t,
           fonts,
-          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
+          { onRetryStackUpgrade, onOpenUpdateLog, onCopyUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
         ),
       ),
     )
@@ -2734,6 +2748,7 @@ function renderHerdrAndModUpdatesPage(
     stackUpdateLogExpanded = null,
     updateLogScroll = null,
     updateLogFollowEof = true,
+    updateLogCopied = false,
     modalWidth = 820,
   },
   t,
@@ -2745,6 +2760,7 @@ function renderHerdrAndModUpdatesPage(
     onOpenChangelog,
     onRetryStackUpgrade,
     onOpenUpdateLog,
+    onCopyUpdateLog,
     onToggleUpdateLog,
     onToggleUpdateLogFollowEof,
     onDismissUpdateRun,
@@ -2822,10 +2838,10 @@ function renderHerdrAndModUpdatesPage(
       col.child(
         renderStackUpdateProgressCard(
           modRunVm,
-          { logExpanded, updateLogScroll, updateLogFollowEof, modalWidth },
+          { logExpanded, updateLogScroll, updateLogFollowEof, updateLogCopied, modalWidth },
           t,
           fonts,
-          { onRetryStackUpgrade, onOpenUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
+          { onRetryStackUpgrade, onOpenUpdateLog, onCopyUpdateLog, onToggleUpdateLog, onToggleUpdateLogFollowEof, onDismissUpdateRun },
         ),
       ),
     )
@@ -3861,6 +3877,7 @@ export function renderSettingsModal(
     onCancelStackUpgrade,
     onRetryStackUpgrade,
     onOpenUpdateLog,
+    onCopyUpdateLog,
     onToggleUpdateLog,
     onToggleUpdateLogFollowEof,
     onDismissUpdateRun,
@@ -4015,6 +4032,7 @@ export function renderSettingsModal(
         stackUpdateLogExpanded: state?.stackUpdateLogExpanded ?? null,
         updateLogScroll: state?.updateLogScroll ?? null,
         updateLogFollowEof: state?.updateLogFollowEof !== false,
+        updateLogCopied: Boolean(state?.updateLogCopied),
         githubAuth: state?.githubAuth ?? null,
         modalWidth: state?.width ?? 820,
       },
@@ -4027,6 +4045,7 @@ export function renderSettingsModal(
         onCancelStackUpgrade,
         onRetryStackUpgrade,
         onOpenUpdateLog,
+        onCopyUpdateLog,
         onToggleUpdateLog,
         onToggleUpdateLogFollowEof,
         onDismissUpdateRun,
@@ -4046,6 +4065,7 @@ export function renderSettingsModal(
         stackUpdateLogExpanded: state?.stackUpdateLogExpanded ?? null,
         updateLogScroll: state?.updateLogScroll ?? null,
         updateLogFollowEof: state?.updateLogFollowEof !== false,
+        updateLogCopied: Boolean(state?.updateLogCopied),
         modalWidth: state?.width ?? 820,
       },
       t,
@@ -4057,6 +4077,7 @@ export function renderSettingsModal(
         onOpenChangelog,
         onRetryStackUpgrade,
         onOpenUpdateLog,
+        onCopyUpdateLog,
         onToggleUpdateLog,
         onToggleUpdateLogFollowEof,
         onDismissUpdateRun,
