@@ -53,6 +53,7 @@ function stagePayload() {
     "runtime/herdr-voice-bridge.mjs",
     "runtime/herdr-stack-updater.mjs",
     "runtime/bootstrap.mjs",
+    "runtime/setup-voice.mjs",
   ];
   for (const rel of files) {
     const src = path.join(REPO_ROOT, rel);

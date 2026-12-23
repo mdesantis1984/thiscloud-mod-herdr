@@ -60,6 +60,23 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.11.4",
+    date: "2026-12-23",
+    dateLabel: "23 dic 2026",
+    title: "Fix sistémico Windows (.cmd/which/bootstrap/voz/proveedores) y pestañas locales",
+    modules: [
+      {
+        section: "updates",
+        label: "Compatibilidad Windows y Espacios Remotos",
+        items: [
+          { kind: "fixed", text: "Ejecución nativa de shims `.cmd`/`.exe` en `herdr-bootstrap.mjs`, `setup-voice.mjs` y `providers-helper.mjs` (con escape endurecido `cmd.exe /d /s /c`, cero `which`, detección de `gentle-ai.exe` bundled y `.venv\\Scripts\\python.exe`), eliminando falsos negativos «No detectado» y `spawnSync npm ENOENT` en Windows." },
+          { kind: "fixed", text: "Las acciones locales de Configuración (instalar perfil, configurar voz offline, iniciar sesión en GitHub) ahora abren siempre en un espacio local (`space` + `folder` local o `space.new` con `machine: \"\"`) incluso cuando se disparan desde un espacio SSH remoto." },
+          { kind: "added", text: "Empaquetado de `setup-voice.mjs` en todos los instaladores y nueva guarda estática repo-wide en `architecture.test.mjs` que impide regresiones de `which` o `execFileSync` desnudo en Windows." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.11.3",
     date: "2026-12-23",
     dateLabel: "23 dic 2026",
@@ -646,7 +663,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.3") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.4") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

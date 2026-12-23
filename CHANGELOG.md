@@ -4,6 +4,14 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.11.4] — 2026-12-23
+
+### Fix sistémico Windows (`.cmd`/`which`/bootstrap/voz/proveedores) y pestañas locales desde espacios remotos (`TMH-77`)
+- **Corrección (Windows `.cmd`/`.exe`)**: agrega el ejecutor multiplataforma `prepareCrossPlatformSpawn` / `execCommandSync` en `runtime/herdr-stack-updater.mjs` (resolución `Path`/`PATHEXT`, escape endurecido `cmd.exe /d /s /c` contra `\r`/`\n`/`\0`, barras finales y expansión `%VAR%`) y lo adopta en `runtime/bootstrap.mjs` y `runtime/setup-voice.mjs`. Elimina los falsos negativos *«No detectado en esta máquina»* en **Integraciones → Instalación y módulos** y el error `spawnSync npm ENOENT` al instalar perfiles en Windows; suma detección de `gentle-ai.exe` en instalaciones bundled (`%LOCALAPPDATA%\gentle-shell\versions\...`) y `.venv\Scripts\python.exe` en Windows.
+- **Corrección (Proveedores en Windows)**: elimina por completo las llamadas a `which` en `mods/thiscloud-gentle-panel/features/providers/providers-helper.mjs`, agrega resolución multiplataforma de binarios y `node_modules` globales de Windows (`%APPDATA%\npm`, `%LOCALAPPDATA%\pnpm`, `%LOCALAPPDATA%\gentle-shell\bin`) y envuelve shims `.cmd`/`.bat` tanto en `execFileSync` como en `spawn` interactivo.
+- **Corrección (Espacios remotos + Voz)**: agrega `resolveLocalHostTabAction()` en `mods/thiscloud-gentle-panel/core/host-transport.js` para que las acciones locales de Configuración (**Instalar perfil**, **Configurar voz offline**, **Iniciar sesión en GitHub**) abran siempre en un espacio local (`tab.new` con `space` + `folder` local, o `space.new` con `machine: ""`), evitando enviar rutas Windows locales a servidores Linux remotos. Empaqueta `runtime/setup-voice.mjs` en `tools/install.mjs`, `tools/build-release.mjs` e `installer/mod_install.go`.
+- **Nuevo (Guarda estática)**: `tests/repo/architecture.test.mjs` prohíbe `which` y `execFileSync` desnudo sobre `npm`/`pnpm`/`gentle-shell`/`pi` en `runtime/`, `mods/` y `extensions/`.
+
 ## [0.11.3] — 2026-12-23
 
 ### Actualizador adaptativo multiusuario, trazabilidad completa y validación nativa multi-OS (`TMH-75`, `TMH-76`)

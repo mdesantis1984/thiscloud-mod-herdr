@@ -10,11 +10,11 @@
  *   - Installs or updates either profile (`--profile pi` / `--profile gentle`),
  *     updates `Thiscloud Mod Herdr` (`--update-mod`), or emits unified version tracking (`--status --json`).
  */
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildUpdaterEnv, execCommandSync, resolveHerdrAppBinary } from "./herdr-stack-updater.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const PI_NPM_PKG = "@earendil-works/pi-coding-agent";
@@ -81,7 +81,10 @@ export function parseBootstrapArgs(argv, env = process.env, homeDir = os.homedir
 
 function probeCmd(bin, args = ["--version"]) {
   try {
-    const out = execFileSync(bin, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 }).trim();
+    const resolvedBin = bin === "herdr-app"
+      ? resolveHerdrAppBinary({ env: buildUpdaterEnv() })
+      : bin;
+    const out = execCommandSync(resolvedBin, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 }).trim();
     return { installed: true, version: out.split(/\r?\n/)[0] || "installed" };
   } catch {
     return { installed: false, version: null };
@@ -90,7 +93,7 @@ function probeCmd(bin, args = ["--version"]) {
 
 export function probeGitPullReadiness(repoRoot) {
   try {
-    const upstream = execFileSync("git", ["-C", repoRoot, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
+    const upstream = execCommandSync("git", ["-C", repoRoot, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
@@ -100,7 +103,7 @@ export function probeGitPullReadiness(repoRoot) {
     return { ready: false, reason: "no_upstream" };
   }
   try {
-    const dirty = execFileSync("git", ["-C", repoRoot, "status", "--porcelain"], {
+    const dirty = execCommandSync("git", ["-C", repoRoot, "status", "--porcelain"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
@@ -152,15 +155,64 @@ export function readInstalledModInfo(targetDir, repoRoot = REPO_ROOT) {
   };
 }
 
-export function resolveActiveGentleAiBinary(homeDir = os.homedir()) {
+function compareVersionNamesDesc(a, b) {
+  const pa = String(a).replace(/^v/i, "").split(/[^0-9]+/).filter(Boolean).map(Number);
+  const pb = String(b).replace(/^v/i, "").split(/[^0-9]+/).filter(Boolean).map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pb[i] || 0) - (pa[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return String(b).localeCompare(String(a));
+}
+
+export function resolveActiveGentleAiBinary(
+  homeDir = os.homedir(),
+  platform = process.platform,
+  env = process.env,
+) {
+  const isWin = platform === "win32";
+  const binNames = isWin ? ["gentle-ai.exe", "gentle-ai"] : ["gentle-ai"];
   try {
     const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
     if (fs.existsSync(channelPath)) {
       const ch = JSON.parse(fs.readFileSync(channelPath, "utf8"));
       const commit = typeof ch?.gentleAiCommit === "string" ? ch.gentleAiCommit.trim().toLowerCase() : "";
       if (/^[0-9a-f]{40}$/.test(commit)) {
-        const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, "gentle-ai");
-        if (fs.existsSync(candidate)) return candidate;
+        for (const name of binNames) {
+          const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, name);
+          if (fs.existsSync(candidate)) return candidate;
+        }
+      }
+    }
+  } catch {
+    // Fall through to bundled Gentle Shell scan and PATH.
+  }
+
+  // Scan bundled Gentle Shell installations (especially Windows `%LOCALAPPDATA%\gentle-shell\versions\...`)
+  try {
+    const localAppData = Object.entries(env || {}).find(([k]) => k.toLowerCase() === "localappdata")?.[1]
+      || path.join(homeDir, "AppData", "Local");
+    const bundleRoots = [
+      path.join(localAppData, "gentle-shell", "versions"),
+      path.join(homeDir, ".gentle-shell-bundle", "versions"),
+    ];
+    for (const versionsRoot of bundleRoots) {
+      if (!fs.existsSync(versionsRoot)) continue;
+      const versionDirs = fs
+        .readdirSync(versionsRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort(compareVersionNamesDesc);
+      for (const ver of versionDirs) {
+        const aiRoot = path.join(versionsRoot, ver, "node_modules", "gentle-pi", ".gentle-ai");
+        if (!fs.existsSync(aiRoot)) continue;
+        for (const archDir of fs.readdirSync(aiRoot, { withFileTypes: true }).filter((d) => d.isDirectory())) {
+          for (const name of binNames) {
+            const candidate = path.join(aiRoot, archDir.name, name);
+            if (fs.existsSync(candidate)) return candidate;
+          }
+        }
       }
     }
   } catch {
@@ -329,7 +381,7 @@ export function runBootstrap(opts) {
       }
     }
     console.log(`\n==> ${step.label}`);
-    execFileSync(step.bin, step.args, { stdio: "inherit" });
+    execCommandSync(step.bin, step.args, { stdio: "inherit" });
   }
   if (!opts.dryRun) {
     console.log("\nInstalación / actualización finalizada. Reiniciá o recargá las sesiones inactivas.");
