@@ -66,7 +66,7 @@ export function buildInboxActionPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !actionId.trim()) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/inbox/${slug}/${actionId.trim()}.json`;
 }
 
@@ -74,7 +74,7 @@ export function buildOutboxActionPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !actionId.trim()) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/outbox/${slug}/${actionId.trim()}.json`;
 }
 
@@ -289,7 +289,7 @@ export function buildThiscloudInboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-inbox/${slug}/${actionId.trim()}.json`;
 }
 
@@ -297,7 +297,7 @@ export function buildThiscloudOutboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-outbox/${slug}/${actionId.trim()}.json`;
 }
 
@@ -305,7 +305,7 @@ export function buildThiscloudModelsCatalogPath(agentDir, sessionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-models/${slug}.json`;
 }
 
@@ -313,7 +313,7 @@ export function buildThiscloudCommandsCatalogPath(agentDir, sessionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-commands/${slug}.json`;
 }
 
@@ -321,7 +321,7 @@ export function buildThiscloudPromptHistoryPath(agentDir, sessionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-history/${slug}.json`;
 }
 
@@ -383,14 +383,22 @@ export function buildMultimodalSubmitAction(
   const cleanText = typeof text === "string" ? text.trim() : "";
   const cleanImages = Array.isArray(images)
     ? images
-        .filter((img) => img && typeof img === "object" && typeof img.path === "string" && img.path.trim())
+        .filter((img) => {
+          if (!img || typeof img !== "object") return false;
+          const hasPath = typeof img.path === "string" && img.path.trim().length > 0;
+          const hasData = typeof img.data === "string" && img.data.trim().length > 0;
+          return hasPath || hasData;
+        })
         .slice(0, 12)
-        .map((img) => ({
-          id: typeof img.id === "string" ? img.id : undefined,
-          name: typeof img.name === "string" ? img.name : undefined,
-          path: img.path.trim(),
-          mimeType: typeof img.mimeType === "string" ? img.mimeType : undefined,
-        }))
+        .map((img) => {
+          const entry = {};
+          if (typeof img.id === "string" && img.id) entry.id = img.id;
+          if (typeof img.name === "string" && img.name) entry.name = img.name;
+          if (typeof img.path === "string" && img.path.trim()) entry.path = img.path.trim();
+          if (typeof img.data === "string" && img.data.trim()) entry.data = img.data.trim();
+          if (typeof img.mimeType === "string" && img.mimeType.trim()) entry.mimeType = img.mimeType.trim();
+          return entry;
+        })
     : [];
   if (!cleanText && cleanImages.length === 0) return null;
   if (typeof actionId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(actionId)) return null;
@@ -821,7 +829,7 @@ export function buildMcpInboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-mcp-inbox/${slug}/${actionId.trim()}.json`;
 }
 
@@ -829,7 +837,7 @@ export function buildMcpOutboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-mcp-outbox/${slug}/${actionId.trim()}.json`;
 }
 
@@ -944,7 +952,7 @@ export function buildJobsInboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-jobs-inbox/${slug}/${actionId.trim()}.json`;
 }
 
@@ -952,7 +960,7 @@ export function buildJobsOutboxPath(agentDir, sessionId, actionId) {
   if (typeof agentDir !== "string" || !agentDir.trim()) return null;
   const slug = desktopSessionSlug(sessionId);
   if (!slug || typeof actionId !== "string" || !SAFE_ACTION_ID_PATTERN.test(actionId.trim())) return null;
-  const cleanDir = agentDir.replace(/\/+$/, "");
+  const cleanDir = agentDir.replace(/[\\/]+$/, "");
   return `${cleanDir}/desktop/thiscloud-jobs-outbox/${slug}/${actionId.trim()}.json`;
 }
 

@@ -52,6 +52,7 @@ import {
   dispatchThiscloudSetThinkingLevel,
   buildOutboxActionPath,
   buildSetPermissionModeAction,
+  buildThiscloudInboxPath,
   buildThiscloudOutboxPath,
   buildThiscloudSetPermissionAction,
   dispatchMultimodalPrompt,
@@ -4442,4 +4443,48 @@ test("TMH-69: mascot-model never reports tool calls as parallel subagent count a
   );
   assert.equal(ghostToolsIdle.active, false);
   assert.equal(ghostToolsIdle.count, 0);
+});
+
+test("TMH-78 S2/S5: buildMultimodalSubmitAction supports inline base64 data, Windows trailing backslash paths, and main.js blocks silent image-stripping fallback", () => {
+  // 1. Inline base64 data without local path (remote sessions)
+  const remoteAction = buildMultimodalSubmitAction(
+    "sess-remote",
+    "que ves en la imagen?",
+    [{ id: "Imagen 1", name: "portapapeles.png", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+    "2026-12-23T19:00:00Z",
+    "act_img_r1",
+    "steer",
+  );
+  assert.ok(remoteAction, "buildMultimodalSubmitAction must accept inline base64 data without local path");
+  assert.equal(remoteAction.images.length, 1);
+  assert.equal(remoteAction.images[0].data, "iVBORw0KGgo=");
+  assert.equal("path" in remoteAction.images[0], false, "remote base64 image must omit local path for legacy v0.11.x remote compatibility");
+
+  // 2. Windows trailing backslash normalization in buildThiscloud*Path helpers
+  const winAgentDir = "C:\\Users\\pabeliz\\.gentle-shell\\agent\\";
+  assert.equal(
+    buildThiscloudInboxPath(winAgentDir, "sess-1", "act_1"),
+    "C:\\Users\\pabeliz\\.gentle-shell\\agent/desktop/thiscloud-inbox/sess-1/act_1.json",
+  );
+  assert.equal(
+    buildThiscloudOutboxPath(winAgentDir, "sess-1", "act_1"),
+    "C:\\Users\\pabeliz\\.gentle-shell\\agent/desktop/thiscloud-outbox/sess-1/act_1.json",
+  );
+  assert.equal(
+    buildThiscloudModelsCatalogPath(winAgentDir, "sess-1"),
+    "C:\\Users\\pabeliz\\.gentle-shell\\agent/desktop/thiscloud-models/sess-1.json",
+  );
+  assert.equal(
+    buildThiscloudCommandsCatalogPath(winAgentDir, "sess-1"),
+    "C:\\Users\\pabeliz\\.gentle-shell\\agent/desktop/thiscloud-commands/sess-1.json",
+  );
+  assert.equal(
+    buildThiscloudPromptHistoryPath(winAgentDir, "sess-1"),
+    "C:\\Users\\pabeliz\\.gentle-shell\\agent/desktop/thiscloud-history/sess-1.json",
+  );
+
+  // 3. main.js must inline base64 images when host.isRemote and NEVER fall back to text-only when payload.hasImages is true
+  const mainSrc = fs.readFileSync(new URL("../../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /buildLocalImagesToBase64Command/, "main.js must encode local images to base64 for remote sessions");
+  assert.match(mainSrc, /!payload\.hasImages/, "main.js must guard text-only fallbacks so images are never silently stripped");
 });

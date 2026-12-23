@@ -471,32 +471,40 @@ export function createHostTransport({ machine = null, readTextFile, writeTextFil
     const createOnly = opts.expected === null;
     const rawStr = String(text ?? "");
 
-    // On remote Windows targets, CreateProcess caps total command line at 32 KiB; stream large files
-    // via chunked base64 temp-file writes and finalize with an atomic rename.
+    // Stream large payloads (> 20 KiB base64) across chunked temp-file writes + atomic rename
+    // on ALL remote platforms (Windows 32 KiB CreateProcess cap AND Linux/macOS ARG_MAX/SSH frame limits).
     const fullB64 = utf8ToBase64(rawStr);
-    if (isWindowsPath(filePath) && fullB64.length > 20_000) {
-      if (maxBytes > 0 && Math.floor((fullB64.length * 3) / 4) > maxBytes) {
+    if (fullB64.length > 20_000) {
+      const pad = fullB64.endsWith("==") ? 2 : (fullB64.endsWith("=") ? 1 : 0);
+      const byteLen = Math.floor((fullB64.length * 3) / 4) - pad;
+      if (maxBytes > 0 && byteLen > maxBytes) {
         throw new Error("too_large");
       }
-      const chunkLen = 16_000;
-      const tmpTag = `.tmp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const chunkLen = isWindowsPath(filePath) ? 16_000 : 48_000;
+      const randA = Math.random().toString(36).slice(2, 10);
+      const randB = Math.random().toString(36).slice(2, 10);
+      const tmpTag = `.tmp-${Date.now().toString(36)}-${randA}${randB}`;
       const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
       const tmpPath = slash >= 0 ? `${filePath.slice(0, slash + 1)}${tmpTag}` : tmpTag;
-      const appendCode = `import('node:fs').then((fs)=>{const[p,b,m]=process.argv.slice(1);const buf=Buffer.from(b,'base64');if(m==='init'){fs.writeFileSync(p,buf,{mode:0o600})}else{fs.appendFileSync(p,buf)}});`;
+      const appendCode = `import('node:fs').then(async(fs)=>{const path=await import('node:path');const[p,b,m,rp]=process.argv.slice(1);const buf=Buffer.from(b,'base64');if(m==='init'){const dir=path.dirname(p);try{const dst=fs.lstatSync(dir);if(dst.isSymbolicLink()||!dst.isDirectory()){console.error('unsafe_file');process.exit(1)}}catch{if(rp==='1'){console.error('no_inbox');process.exit(1)}fs.mkdirSync(dir,{recursive:true,mode:0o700})}const fd=fs.openSync(p,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);try{fs.writeFileSync(fd,buf)}finally{fs.closeSync(fd)}try{fs.chmodSync(p,0o600)}catch{}}else{const st=fs.lstatSync(p);if(st.isSymbolicLink()||!st.isFile()){console.error('unsafe_file');process.exit(1)}fs.appendFileSync(p,buf)}});`;
+      let initCreated = false;
       try {
         for (let off = 0; off < fullB64.length; off += chunkLen) {
           const part = fullB64.slice(off, off + chunkLen);
           const mode = off === 0 ? "init" : "append";
-          const r = await exec("node", ["-e", appendCode, "--", tmpPath, part, mode], { on: host, timeout: opts.timeout ?? 6000 });
+          const r = await exec("node", ["-e", appendCode, "--", tmpPath, part, mode, isInbox ? "1" : "0"], { on: host, timeout: opts.timeout ?? 8000 });
           if (!r || r.code !== 0) throw new Error((r?.stderr || "").trim() || "remote_chunk_write_failed");
+          if (off === 0) initCreated = true;
         }
-        const finishCode = `import('node:fs').then((fs)=>{const[src,dst,co]=process.argv.slice(1);if(co==='1'){try{fs.lstatSync(dst);fs.unlinkSync(src);console.error('already_exists');process.exit(1)}catch{}}fs.renameSync(src,dst)});`;
-        const fin = await exec("node", ["-e", finishCode, "--", tmpPath, filePath, createOnly ? "1" : "0"], { on: host, timeout: opts.timeout ?? 6000 });
+        const finishCode = `import('node:fs').then((fs)=>{const[src,dst,co]=process.argv.slice(1);const sst=fs.lstatSync(src);if(sst.isSymbolicLink()||!sst.isFile()){console.error('unsafe_file');process.exit(1)}let exists=false;let dstIsSym=false;try{const st=fs.lstatSync(dst);dstIsSym=st.isSymbolicLink();exists=true}catch{}if(dstIsSym){try{fs.unlinkSync(src)}catch{}console.error('unsafe_file');process.exit(1)}if(co==='1'&&exists){try{fs.unlinkSync(src)}catch{}console.error('already_exists');process.exit(1)}fs.renameSync(src,dst)});`;
+        const fin = await exec("node", ["-e", finishCode, "--", tmpPath, filePath, createOnly ? "1" : "0"], { on: host, timeout: opts.timeout ?? 8000 });
         if (!fin || fin.code !== 0) throw new Error((fin?.stderr || "").trim() || "remote_rename_failed");
         return null;
       } catch (err) {
-        const rmCode = `import('node:fs').then((fs)=>{try{fs.unlinkSync(process.argv[1])}catch{}});`;
-        await exec("node", ["-e", rmCode, "--", tmpPath], { on: host, timeout: 2500 }).catch(() => {});
+        if (initCreated) {
+          const rmCode = `import('node:fs').then((fs)=>{try{fs.unlinkSync(process.argv[1])}catch{}});`;
+          await exec("node", ["-e", rmCode, "--", tmpPath], { on: host, timeout: 2500 }).catch(() => {});
+        }
         throw err;
       }
     }

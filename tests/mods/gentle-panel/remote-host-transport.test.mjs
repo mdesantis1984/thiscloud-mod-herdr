@@ -336,3 +336,111 @@ test("TMH-72 S4: bundled Windows gentle-ai.exe paths from windows-enterprise-rea
     fs.rmSync(fakeLocalAppData, { recursive: true, force: true });
   }
 });
+
+test("TMH-78 S1: buildLocalImagesToBase64Command encodes local images cross-platform without leaking local paths", async () => {
+  const plat = await import("../../../mods/thiscloud-gentle-panel/core/platform-exec.js");
+  assert.equal(typeof plat.buildLocalImagesToBase64Command, "function");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tmh78-local-img-"));
+  try {
+    const pngPath = path.join(tmpDir, "clip.png");
+    const fakePng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    fs.writeFileSync(pngPath, fakePng);
+    const missingPath = path.join(tmpDir, "missing.png");
+
+    const cmd = plat.buildLocalImagesToBase64Command([
+      { id: "Imagen 1", name: "portapapeles.png", path: pngPath, mimeType: "image/png" },
+      { id: "Imagen 2", name: "missing.png", path: missingPath, mimeType: "image/png" },
+    ]);
+    assert.equal(cmd.command, "node");
+    const stdout = execFileSync(cmd.command, cmd.args, { encoding: "utf8" });
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.images.length, 1);
+    assert.equal(parsed.images[0].id, "Imagen 1");
+    assert.equal(parsed.images[0].name, "portapapeles.png");
+    assert.equal(parsed.images[0].mimeType, "image/png");
+    assert.equal(parsed.images[0].data, fakePng.toString("base64"));
+    assert.equal("path" in parsed.images[0], false, "encoded remote image must omit unreachable local path");
+    assert.equal(parsed.failed.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TMH-78 S1: createHostTransport streams large (> 20 KiB base64) payloads via chunked atomic writes on POSIX remotes too", async () => {
+  const mod = await import("../../../mods/thiscloud-gentle-panel/core/host-transport.js");
+  const fakeRemote = fs.mkdtempSync(path.join(os.tmpdir(), "tmh78-remote-posix-"));
+  try {
+    const inboxDir = path.join(fakeRemote, ".gentle-shell", "agent", "desktop", "thiscloud-inbox", "sess-remote-1");
+    fs.mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
+    const targetFile = path.join(inboxDir, "act_large_img.json");
+    const largePayload = JSON.stringify({
+      schema: "thiscloud.composer-submit/v1",
+      id: "act_large_img",
+      sessionId: "sess-remote-1",
+      text: "que ves en la imagen?",
+      images: [{ id: "Imagen 1", name: "portapapeles.png", mimeType: "image/png", data: "A".repeat(120_000) }],
+    });
+
+    const execCalls = [];
+    const transport = mod.createHostTransport({
+      machine: "debian-server",
+      readTextFile: async () => "",
+      writeTextFile: async () => {
+        throw new Error("local writeTextFile must not be used for remote machine");
+      },
+      exec: async (cmd, args, opts) => {
+        execCalls.push({ cmd, args, opts });
+        const stdout = execFileSync(cmd, args, { encoding: "utf8" });
+        return { code: 0, stdout, stderr: "" };
+      },
+    });
+
+    await transport.writeTextFileCompat(targetFile, largePayload, null);
+    assert.ok(
+      execCalls.length >= 3,
+      `large POSIX remote payload must stream across chunked temp writes + atomic rename, got ${execCalls.length} exec calls`,
+    );
+    assert.equal(fs.readFileSync(targetFile, "utf8"), largePayload);
+    const mode = fs.statSync(targetFile).mode & 0o777;
+    assert.equal(mode, 0o600, "chunked remote file must be 0600");
+
+    // createOnly must still reject overwriting an existing target file on chunked POSIX writes
+    await assert.rejects(
+      () => transport.writeTextFileCompat(targetFile, largePayload, null),
+      /already_exists|remote_rename_failed/i,
+    );
+
+    // Exact maxBytes (16384 bytes -> padded base64 ending in ==) must NOT falsely trigger too_large
+    const exact16k = "B".repeat(16384);
+    const exactTarget = path.join(inboxDir, "act_exact_16k.json");
+    await transport.writeTextAtomic(exactTarget, exact16k, { maxBytes: 16384, expected: null });
+    assert.equal(fs.readFileSync(exactTarget, "utf8").length, 16384);
+    await assert.rejects(
+      () => transport.writeTextAtomic(path.join(inboxDir, "act_over_16k.json"), `${exact16k}!`, { maxBytes: 16384, expected: null }),
+      /too_large/,
+    );
+
+    // Symlink target must be rejected with unsafe_file on chunked write
+    const symTarget = path.join(inboxDir, "act_symlink.json");
+    fs.symlinkSync(exactTarget, symTarget);
+    await assert.rejects(
+      () => transport.writeTextAtomic(symTarget, largePayload, { expected: undefined }),
+      /unsafe_file|remote_rename_failed/i,
+    );
+
+    // Missing parent dir with requireParentDir=true must fail with no_inbox and not create dir
+    const missingDirFile = path.join(fakeRemote, ".gentle-shell", "agent", "desktop", "inbox", "missing-sess", "act_big.json");
+    await assert.rejects(
+      () => transport.writeTextAtomic(missingDirFile, exact16k, { requireParentDir: true, maxBytes: 16384, expected: null }),
+      /no_inbox|remote_chunk_write_failed/i,
+    );
+    assert.equal(fs.existsSync(path.dirname(missingDirFile)), false);
+  } finally {
+    fs.rmSync(fakeRemote, { recursive: true, force: true });
+  }
+});

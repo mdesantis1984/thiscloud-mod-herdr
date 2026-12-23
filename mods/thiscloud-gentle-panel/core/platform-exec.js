@@ -452,3 +452,80 @@ import('node:fs').then(async (fs) => {
 });`.trim();
   return { command: "node", args: ["-e", code, "--", String(homeDir ?? "")] };
 }
+
+const DEFAULT_MAX_LOCAL_IMAGE_BYTES = 12 * 1024 * 1024;
+
+/**
+ * Encodes local image files (clipboard PNGs or attached images) into base64 payloads
+ * via a zero-shell local Node invocation so remote SSH sessions receive real image bytes
+ * without relying on unreachable local filesystem paths.
+ */
+export function buildLocalImagesToBase64Command(images = [], { maxBytes = DEFAULT_MAX_LOCAL_IMAGE_BYTES } = {}) {
+  const specs = Array.isArray(images)
+    ? images
+        .filter((img) => img && typeof img === "object" && typeof img.path === "string" && img.path.trim())
+        .slice(0, 12)
+        .map((img) => ({
+          id: typeof img.id === "string" ? img.id : undefined,
+          name: typeof img.name === "string" ? img.name : undefined,
+          path: img.path.trim(),
+          mimeType: typeof img.mimeType === "string" ? img.mimeType : undefined,
+        }))
+    : [];
+  const cap = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+    ? Math.floor(Number(maxBytes))
+    : DEFAULT_MAX_LOCAL_IMAGE_BYTES;
+  const code = `
+import('node:fs').then(async (fs) => {
+  const path = await import('node:path');
+  const specs = JSON.parse(process.argv[1] || '[]');
+  const maxB = Number(process.argv[2]) || ${DEFAULT_MAX_LOCAL_IMAGE_BYTES};
+  const allowed = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+  const detectMime = (buf, fp, explicit) => {
+    if (Buffer.isBuffer(buf) && buf.length >= 12) {
+      if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+      if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+      if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+      if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return 'image/webp';
+    }
+    const cleanExp = typeof explicit === 'string' ? explicit.trim().toLowerCase() : '';
+    if (allowed.has(cleanExp)) return cleanExp;
+    const ext = path.extname(String(fp || '')).toLowerCase();
+    if (ext === '.png') return 'image/png';
+    if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+    if (ext === '.webp') return 'image/webp';
+    if (ext === '.gif') return 'image/gif';
+    return null;
+  };
+  const encoded = [];
+  const failed = [];
+  for (const item of specs) {
+    try {
+      const target = path.resolve(item.path);
+      const st = fs.statSync(target);
+      if (!st.isFile() || st.size <= 0) {
+        failed.push({ id: item.id, name: item.name, reason: 'empty_or_not_file' });
+        continue;
+      }
+      if (st.size > maxB) {
+        failed.push({ id: item.id, name: item.name, reason: 'too_large' });
+        continue;
+      }
+      const buf = fs.readFileSync(target);
+      const mimeType = detectMime(buf, target, item.mimeType);
+      if (!mimeType) {
+        failed.push({ id: item.id, name: item.name, reason: 'unsupported_mime' });
+        continue;
+      }
+      const entry = { mimeType, data: buf.toString('base64'), bytes: buf.length };
+      if (item.id) entry.id = item.id;
+      if (item.name) entry.name = item.name;
+      encoded.push(entry);
+    } catch (err) {
+      failed.push({ id: item.id, name: item.name, reason: String(err && err.code ? err.code : 'read_failed') });
+    }
+  }
+  process.stdout.write(JSON.stringify({ ok: encoded.length > 0, images: encoded, failed }));
+});`.trim();
+  return { command: "node", args: ["-e", code, "--", JSON.stringify(specs), String(cap)] };
+}
