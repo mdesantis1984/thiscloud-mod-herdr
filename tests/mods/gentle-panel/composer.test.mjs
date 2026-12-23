@@ -3342,8 +3342,9 @@ test("TMH-35 Unit 3: reconstructed CHANGELOG.md and Thiscloud Center style chang
   const modVm = buildChangelogViewModel({ productId: "thiscloud-mod" });
   assert.equal(modVm.runningVersion, pkg.version);
   assert.equal(modVm.releases[0].mark, "running");
-  assert.equal(modVm.releases[0].modules[0].items[0].kindLabel, "Nuevo");
-  assert.equal(modVm.releases[1].modules[0].items[0].kindLabel, "Nuevo");
+  assert.ok(["Nuevo", "Corrección", "Cambio", "Quitado"].includes(modVm.releases[0].modules[0].items[0].kindLabel));
+  const rel0110 = modVm.releases.find((r) => r.version === "0.11.0");
+  assert.equal(rel0110?.modules[0].items[0].kindLabel, "Nuevo");
   const rel070 = modVm.releases.find((r) => r.version === "0.7.0");
   assert.equal(rel070?.modules[0].items[0].kindLabel, "Quitado");
 

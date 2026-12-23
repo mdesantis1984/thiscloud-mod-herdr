@@ -14,7 +14,7 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Linux Windows macOS" src="https://img.shields.io/badge/installer-Linux_%7C_Windows_%7C_macOS-2496ED">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.11.0"><img alt="Release v0.11.0" src="https://img.shields.io/badge/release-v0.11.0-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.11.1"><img alt="Release v0.11.1" src="https://img.shields.io/badge/release-v0.11.1-455a64"></a>
 </p>
 <p align="center">
   <img alt="Gentle Shell and vanilla Pi" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_vanilla_Pi-6a1b9a">
@@ -30,7 +30,7 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
 
 ### Option 1 — Cross-platform native binary installer (recommended, zero dependencies)
 
-No Node.js or Go required. Download the binary for your OS from [GitHub Releases (`v0.11.0`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
+No Node.js or Go required. Download the binary for your OS from [GitHub Releases (`v0.11.1`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
 
 | Operating System | Official Binary |
 | --- | --- |
@@ -196,7 +196,7 @@ npm run build:release  # Optional: builds binaries into release/{linux,windows,m
 
 Cleanly reversible uninstall: `node tools/install.mjs --uninstall`.
 
-## Project status (`v0.11.0`)
+## Project status (`v0.11.1`)
 
 | Dimension | Status |
 | --- | --- |

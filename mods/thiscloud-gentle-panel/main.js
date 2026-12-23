@@ -3896,6 +3896,7 @@ export default class ThiscloudGentlePanel extends View {
           this.execGentleAi(["--version"], { timeout: 4000 }).catch(() => null);
         const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
         const [
+          channelRaw,
           shellVerRes,
           gentleAiVerRes,
           engramVerRes,
@@ -3904,6 +3905,7 @@ export default class ThiscloudGentlePanel extends View {
           latestEngramSha,
           extCheckRes,
         ] = await Promise.all([
+          readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null),
           exec("gentle-shell", ["--version", "--json"], { timeout: 5000 }).catch(() => null),
           probeGentleAiVersion(),
           exec("engram", ["--version"], { timeout: 4000 }).catch(() => null),
@@ -3913,6 +3915,7 @@ export default class ThiscloudGentlePanel extends View {
           exec("node", [updaterScript, "--check-extensions"], { timeout: 20_000 }).catch(() => null),
         ]);
 
+        const channelInfo = parseChannelStateJson(channelRaw);
         const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
         const gentleAiInfo = gentleAiVerRes?.code === 0 ? parseCliVersionLine(gentleAiVerRes.stdout, "gentle-ai") : null;
         const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
@@ -10185,7 +10188,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.0",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.1",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,

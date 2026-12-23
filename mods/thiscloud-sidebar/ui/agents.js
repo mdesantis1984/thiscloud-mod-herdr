@@ -6,6 +6,7 @@ import {
   exec,
   focused,
   hc,
+  home,
   knownAgents,
   layoutOptions,
   openOverlay,
