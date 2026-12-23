@@ -295,3 +295,59 @@ export function buildMoveToTrashCommand(absTarget, { isWindows = false, isMac = 
   }
   return { command: "gio", args: ["trash", "--", String(absTarget)] };
 }
+
+/**
+ * Returns ordered candidate binary paths for `gentle-ai` across Windows, macOS,
+ * and Linux so GUI desktop hosts (`herdr.exe` / `herdr-app`) still find `gentle-ai`
+ * even when it lives in `~/.pi/gentle-ai/main/...`, `~/.local/bin`, or `~/go/bin`
+ * outside the GUI launcher's default `PATH`.
+ */
+export function resolveGentleAiBinaryCandidates({ homeDir = "", channelCommit = null, isWindows = false } = {}) {
+  const cleanHome = normalizeCrossPlatformPath(homeDir);
+  const binName = isWindows ? "gentle-ai.exe" : "gentle-ai";
+  const out = [];
+  const push = (p) => {
+    if (p && !out.includes(p)) out.push(p);
+  };
+  const sha = typeof channelCommit === "string" ? channelCommit.trim().toLowerCase() : "";
+  if (cleanHome && /^[0-9a-f]{40}$/.test(sha)) {
+    push(`${cleanHome}/.pi/gentle-ai/main/gentle-ai/${sha}/${binName}`);
+    if (isWindows) push(`${cleanHome}/.pi/gentle-ai/main/gentle-ai/${sha}/gentle-ai`);
+  }
+  if (cleanHome) {
+    if (isWindows) {
+      push(`${cleanHome}/.local/bin/gentle-ai.exe`);
+      push(`${cleanHome}/go/bin/gentle-ai.exe`);
+      push(`${cleanHome}/.gentle-shell/bin/gentle-ai.exe`);
+      push(`${cleanHome}/AppData/Local/Programs/gentle-ai/gentle-ai.exe`);
+      push(`${cleanHome}/AppData/Local/gentle-ai/gentle-ai.exe`);
+    } else {
+      push(`${cleanHome}/.local/bin/gentle-ai`);
+      push(`${cleanHome}/go/bin/gentle-ai`);
+      push(`${cleanHome}/.gentle-shell/bin/gentle-ai`);
+      push("/usr/local/bin/gentle-ai");
+      push("/opt/homebrew/bin/gentle-ai");
+    }
+  }
+  push("gentle-ai");
+  return out;
+}
+
+export function isBinaryNotFoundError(err) {
+  const msg = String(err?.message ?? err ?? "").toLowerCase();
+  return (
+    msg.includes("program not found")
+    || msg.includes("enoent")
+    || msg.includes("no such file or directory")
+    || msg.includes("cannot find the file")
+  );
+}
+
+export function formatMissingGentleAiError(err) {
+  const raw = String(err?.message ?? err ?? "").trim();
+  if (!raw) return "No se pudo consultar gentle-ai.";
+  if (isBinaryNotFoundError(raw) && raw.toLowerCase().includes("gentle-ai")) {
+    return "gentle-ai no está instalado en este equipo (o no está en el PATH). Instalá Gentle AI para gestionar el modo de revisión desde acá.";
+  }
+  return raw;
+}

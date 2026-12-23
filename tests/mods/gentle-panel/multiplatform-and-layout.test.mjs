@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 
 import { resolveRoots } from "../../../mods/thiscloud-gentle-panel/core/feed.js";
 import { matchSessionSnapshot, normalizePath } from "../../../mods/thiscloud-gentle-panel/core/matcher.js";
-import { resolveHerdrPanelStatePaths } from "../../../mods/thiscloud-tabs/domain/panel-state.js";
+import { resolveHerdrPanelStatePaths, shouldHideTabbarPanelButton } from "../../../mods/thiscloud-tabs/domain/panel-state.js";
 import { buildAgentHomesCatalog, buildWrapperProbeCommand, expandHomePath } from "../../../mods/thiscloud-tabs/domain/new-menu-model.js";
 import { SETTINGS_CATEGORIES } from "../../../mods/thiscloud-gentle-panel/features/settings/settings-modal-model.js";
 import { buildPlannedSteps, buildUpdaterEnv } from "../../../runtime/herdr-stack-updater.mjs";
@@ -247,4 +247,46 @@ test("TMH-71 verifier regressions: PowerShell trash syntax, POSIX backslash path
   const winEnv = buildUpdaterEnv({ Path: "C:\\Windows\\System32" }, "C:\\Users\\juan", fakeFs);
   assert.ok(winEnv.Path.includes("C:\\Windows\\System32"), "existing Windows Path entries must be preserved");
   assert.equal(winEnv.PATH, undefined, "must update existing Path key instead of creating duplicate PATH");
+});
+
+test("TMH-71 QA bugs: hides duplicate Gentle Shell tabbar button when activity-rail exists and resolves gentle-ai cross-platform", async () => {
+  // 1. Duplicate top-right "Gentle Shell" button must be hidden when layout already has `activity-rail`
+  const layoutWithRail = {
+    id: "root",
+    children: [{ id: "panel" }, { id: "activity-rail" }],
+  };
+  const layoutWithoutRail = {
+    id: "root",
+    children: [{ id: "panel" }],
+  };
+  assert.equal(shouldHideTabbarPanelButton(layoutWithRail, "gentle-shell"), true);
+  assert.equal(shouldHideTabbarPanelButton(layoutWithoutRail, "gentle-shell"), false);
+  assert.equal(shouldHideTabbarPanelButton(layoutWithRail, "other-panel"), false);
+
+  // 2. Cross-platform gentle-ai binary candidate resolution (Windows .exe + channel.json + user bins)
+  const plat = await import("../../../mods/thiscloud-gentle-panel/core/platform-exec.js");
+  const commit = "a".repeat(40);
+  const winCands = plat.resolveGentleAiBinaryCandidates({
+    homeDir: "C:\\Users\\juan",
+    channelCommit: commit,
+    isWindows: true,
+  });
+  assert.equal(winCands[0], `C:/Users/juan/.pi/gentle-ai/main/gentle-ai/${commit}/gentle-ai.exe`);
+  assert.ok(winCands.some((c) => c.endsWith("/go/bin/gentle-ai.exe")));
+  assert.ok(winCands.includes("gentle-ai"));
+
+  const linuxCands = plat.resolveGentleAiBinaryCandidates({
+    homeDir: "/home/juan",
+    channelCommit: commit,
+    isWindows: false,
+  });
+  assert.equal(linuxCands[0], `/home/juan/.pi/gentle-ai/main/gentle-ai/${commit}/gentle-ai`);
+  assert.ok(linuxCands.includes("/home/juan/.local/bin/gentle-ai"));
+  assert.ok(linuxCands.includes("gentle-ai"));
+
+  // 3. Friendly error formatter replaces raw "`herdr.exe`: cannot run gentle-ai: program not found"
+  const friendly = plat.formatMissingGentleAiError("`herdr.exe`: cannot run gentle-ai: program not found");
+  assert.match(friendly, /gentle-ai no está instalado/i);
+  assert.doesNotMatch(friendly, /herdr\.exe/i);
+  assert.equal(plat.formatMissingGentleAiError("git error: not a repo"), "git error: not a repo");
 });

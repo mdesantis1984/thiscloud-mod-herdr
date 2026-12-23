@@ -3,7 +3,7 @@ import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, Input, InputState, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, exec, knownAgents, keys, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./ui/sidebar.js";
-import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths } from "./domain/panel-state.js";
+import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, isGentleShellPane, resolveHerdrPanelStatePaths, shouldHideTabbarPanelButton } from "./domain/panel-state.js";
 import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./ui/typography.js";
 import {
   NEW_MENU_HOMES_SHARED_KEY,
@@ -929,7 +929,7 @@ export default class ThiscloudTabs extends View {
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
     const enabled = resolveEnabledPanels();
-    const activePanels = PANEL_DEFS.filter(p => enabled.includes(p.id));
+    const activePanels = PANEL_DEFS.filter(p => enabled.includes(p.id) && !shouldHideTabbarPanelButton(root, p.id));
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;

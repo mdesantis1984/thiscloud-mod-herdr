@@ -1,6 +1,27 @@
 export const HERDR_PANEL_STATE_SCHEMA = "thiscloud.herdr-panel-state/v1";
 export const CLEAN_SESSION_SCREEN_SHARED_KEY = "thiscloud.session.cleanScreen.v1";
 
+function hasLayoutNodeId(node, targetId) {
+  if (!node || typeof node !== "object") return false;
+  if (node.id === targetId) return true;
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      if (hasLayoutNodeId(child, targetId)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Hides the legacy top-right "Gentle Shell" panel toggle button in `thiscloud-tabs`
+ * when the layout already renders the permanent right `activity-rail` (whose top
+ * button performs the exact same drawer toggle), eliminating the duplicate control.
+ */
+export function shouldHideTabbarPanelButton(layoutRoot, panelId) {
+  if (panelId !== "gentle-shell") return false;
+  return hasLayoutNodeId(layoutRoot, "activity-rail");
+}
+
 export function isTempSandboxPath(dirPath) {
   if (typeof dirPath !== "string") return false;
   const trimmed = dirPath.trim();

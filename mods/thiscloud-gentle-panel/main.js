@@ -181,9 +181,12 @@ import {
   buildNodeStageImageCommand,
   buildNodeTailBytesCommand,
   buildOpenExternalCommand,
+  formatMissingGentleAiError,
   isAbsoluteCrossPlatformPath,
+  isBinaryNotFoundError,
   isMacHost,
   isWindowsHost,
+  resolveGentleAiBinaryCandidates,
 } from "./core/platform-exec.js";
 import {
   COMPOSER_LAYOUT_SHARED_KEY,
@@ -2770,9 +2773,37 @@ export default class ThiscloudGentlePanel extends View {
     return resolveGentleFontStack(hostFonts, prefs);
   }
 
+  async execGentleAi(args, opts = {}) {
+    const channelRaw = await readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null);
+    const channelInfo = parseChannelStateJson(channelRaw);
+    const candidates = resolveGentleAiBinaryCandidates({
+      homeDir: home(),
+      channelCommit: channelInfo?.gentleAiCommit ?? null,
+      isWindows: this.getPlatformEnv().isWindows,
+    });
+    if (this._resolvedGentleAiBin && candidates.includes(this._resolvedGentleAiBin)) {
+      candidates.splice(candidates.indexOf(this._resolvedGentleAiBin), 1);
+      candidates.unshift(this._resolvedGentleAiBin);
+    }
+    let lastErr = null;
+    for (const bin of candidates) {
+      try {
+        const res = await exec(bin, args, opts);
+        this._resolvedGentleAiBin = bin;
+        return res;
+      } catch (err) {
+        lastErr = err;
+        if (!isBinaryNotFoundError(err)) {
+          throw err;
+        }
+      }
+    }
+    throw new Error(formatMissingGentleAiError(lastErr));
+  }
+
   async queryGentleAiReviewMode(operation, { cwd = null, scope = null } = {}) {
     const args = buildReviewModeCliArgs(operation, { cwd, scope });
-    const res = await exec("gentle-ai", args, {
+    const res = await this.execGentleAi(args, {
       ...(cwd ? { cwd } : {}),
       timeout: 15_000,
     });
@@ -3657,18 +3688,8 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       try {
         const authStatus = await this.probeGithubAuthStatus(innerCx);
-        const channelRaw = await readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null);
-        const channelInfo = parseChannelStateJson(channelRaw);
-        const channelGentleAiBin = channelInfo.gentleAiCommit && /^[0-9a-f]{40}$/i.test(channelInfo.gentleAiCommit)
-          ? `${home()}/.pi/gentle-ai/main/gentle-ai/${channelInfo.gentleAiCommit}/gentle-ai`
-          : null;
-        const probeGentleAiVersion = async () => {
-          if (channelGentleAiBin) {
-            const mainRes = await exec(channelGentleAiBin, ["--version"], { timeout: 4000 }).catch(() => null);
-            if (mainRes?.code === 0 && mainRes.stdout) return mainRes;
-          }
-          return exec("gentle-ai", ["--version"], { timeout: 4000 }).catch(() => null);
-        };
+        const probeGentleAiVersion = () =>
+          this.execGentleAi(["--version"], { timeout: 4000 }).catch(() => null);
         const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
         const [
           shellVerRes,
