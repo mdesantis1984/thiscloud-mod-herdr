@@ -4,6 +4,14 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.11.6] — 2026-12-27
+
+### Sonda cross-platform para `gentle-shell` autocontenido, UI honesta de actualizaciones y selector de modelos multi-home (`TMH-79`)
+- **Nuevo (`--probe-versions` y `gentle-shell` autocontenido)**: agrega `probeLocalStackVersions`, `resolveBundledGentleAiBinary`, `resolveGentleAiBinaryWithSource` y `resolveBundledEngramBinary` en `runtime/herdr-stack-updater.mjs` (con `pathMod` `win32`/POSIX, soporte de shims `.cmd` en Windows, detección de `gentle-ai` y `engram` embebidos dentro de `gentle-pi/.gentle-ai/v*/` y `%LOCALAPPDATA%\gentle-shell\versions\...`, y resolución de ruta real de `Lanzador`). `checkStackUpdates` en `mods/thiscloud-gentle-panel/main.js` reemplaza `exec("gentle-shell")` crudo por `--probe-versions`, invalida cachés pre-`TMH-79` y actualiza `Lanzador` en vivo.
+- **Corrección (UI honesta y cero redundancias)**: `stack-updates-model.js` y `settings-modal-view.js` distinguen `Incluido en Gentle Shell` de `sin verificar`, nunca muestran badge verde `Al día` ni *«Todo el stack está actualizado»* cuando `Gentle Shell` no pudo verificarse (`hasUnverifiedCore`), y en **Integraciones → Instalación y módulos** marcan `Pi standalone` como `Incluido` cuando `gentle-shell` ya está instalado.
+- **Corrección (Cero `which` y aislamiento de tests)**: elimina todos los `which` restantes en `runtime/herdr-stack-updater.mjs`, agrega aislamiento fail-closed en `resolveRuntimeBin` y `gentle-ai-sync`, y refuerza la guarda estática en `tests/repo/architecture.test.mjs`.
+- **Corrección (Multi-home en extensiones y modelos/bridges CLI)**: `resolveAgentDir` / `resolveDefaultAgentDir` en `thiscloud-herdr-tui-sync.js`, `thiscloud-herdr-mcp.js` y `thiscloud-herdr-jobs.js` prioriza `PI_CODING_AGENT_DIR` → directorio padre de `import.meta.url` (`<agentDir>/extensions/...`, ignorando checkouts de repo) → fallback, evitando cruces entre `~/.pi/agent` y `~/.gentle-shell/agent`; `tui-sync` refresca `thiscloud-models/<slug>.json` en `resources_discover` y en diferido (`600ms`/`2500ms`) para bridges CLI (`Codex CLI`, etc.); se filtra el centinela `unknown/unknown` como `"Sin modelo"` en `composer-model.js`, `model-picker-model.js` y `settings-modal-model.js`; y `handleComposerPickModel` muestra un aviso claro ante cualquier fallo de `set_model`.
+
 ## [0.11.5] — 2026-12-23
 
 ### Imágenes multimodales en sesiones remotas y blindaje de `thiscloud-inbox` multi-sesión (`TMH-78`)
