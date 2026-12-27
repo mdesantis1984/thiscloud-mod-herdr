@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   buildTranscribeJobPaths,
@@ -60,13 +61,35 @@ function desktopSessionSlug(sessionId) {
   return createHash("sha256").update(trimmed).digest("hex");
 }
 
-function resolveDefaultAgentDir(env = process.env) {
+function resolveAgentDirFromModuleUrl(moduleUrl, fsImpl = fs) {
+  if (typeof moduleUrl !== "string" || !moduleUrl.startsWith("file:")) return null;
+  try {
+    const filePath = fileURLToPath(moduleUrl);
+    const extDir = path.dirname(filePath);
+    if (path.basename(extDir).toLowerCase() !== "extensions") return null;
+    const parentDir = path.dirname(extDir);
+    if (!parentDir || parentDir === extDir) return null;
+    if (
+      fsImpl.existsSync(path.join(parentDir, "package.json"))
+      && fsImpl.existsSync(path.join(parentDir, "mods"))
+    ) {
+      return null;
+    }
+    return parentDir;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveDefaultAgentDir(env = process.env, fsImpl = fs, homeDir = os.homedir(), moduleUrl = import.meta.url) {
   const explicit = typeof env?.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
   if (explicit) return path.resolve(explicit);
-  const gentleDir = path.join(os.homedir(), ".gentle-shell", "agent");
-  const vanillaDir = path.join(os.homedir(), ".pi", "agent");
-  if (fs.existsSync(gentleDir)) return gentleDir;
-  if (fs.existsSync(vanillaDir)) return vanillaDir;
+  const fromModule = resolveAgentDirFromModuleUrl(moduleUrl, fsImpl);
+  if (fromModule) return fromModule;
+  const gentleDir = path.join(homeDir, ".gentle-shell", "agent");
+  const vanillaDir = path.join(homeDir, ".pi", "agent");
+  if (fsImpl.existsSync(gentleDir)) return gentleDir;
+  if (fsImpl.existsSync(vanillaDir)) return vanillaDir;
   return gentleDir;
 }
 

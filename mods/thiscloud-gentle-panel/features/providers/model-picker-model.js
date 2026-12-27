@@ -49,11 +49,17 @@ export function formatContextWindowBadge(contextWindow) {
   return String(Math.round(n));
 }
 
+export function isSentinelUnknownModel(provider, id) {
+  const p = typeof provider === "string" ? provider.trim().toLowerCase() : "";
+  const m = typeof id === "string" ? id.trim().toLowerCase() : "";
+  return p === "unknown" || m === "unknown";
+}
+
 export function normalizeModelEntry(raw) {
   if (!raw || typeof raw !== "object") return null;
   const provider = typeof raw.provider === "string" ? raw.provider.trim() : "";
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
-  if (!provider || !id) return null;
+  if (!provider || !id || isSentinelUnknownModel(provider, id)) return null;
   const name = typeof raw.name === "string" && raw.name.trim()
     ? raw.name.trim()
     : formatFriendlyModelName(id);
@@ -89,12 +95,15 @@ export function parseModelsCatalog(raw) {
     seen.add(norm.qualifiedId);
     models.push(norm);
   }
-  const current = parsed.current && typeof parsed.current === "object"
+  const rawCurrent = parsed.current && typeof parsed.current === "object"
     ? {
         provider: typeof parsed.current.provider === "string" ? parsed.current.provider.trim() : "",
         id: typeof parsed.current.id === "string" ? parsed.current.id.trim() : "",
         name: typeof parsed.current.name === "string" ? parsed.current.name.trim() : "",
       }
+    : null;
+  const current = rawCurrent && !isSentinelUnknownModel(rawCurrent.provider, rawCurrent.id)
+    ? rawCurrent
     : null;
   return {
     sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : "",
@@ -117,7 +126,8 @@ export function buildFallbackModelsCatalog(snapshot, profilesDoc = null) {
     const key = `${provider}/${id}`;
     if (seen.has(key)) return;
     seen.add(key);
-    models.push(normalizeModelEntry({ provider, id, contextWindow, reasoning }));
+    const norm = normalizeModelEntry({ provider, id, contextWindow, reasoning });
+    if (norm) models.push(norm);
   };
 
   const snapProvider = typeof snapshot?.model?.provider === "string" ? snapshot.model.provider.trim() : "";

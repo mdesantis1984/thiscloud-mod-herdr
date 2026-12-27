@@ -182,8 +182,10 @@ function parseJsonObjectLenient(raw) {
 function formatModelPair(provider, modelId) {
   const cleanProvider = typeof provider === "string" ? provider.trim() : "";
   const cleanModel = typeof modelId === "string" ? modelId.trim() : "";
-  if (cleanProvider && cleanModel) return `${cleanProvider} / ${cleanModel}`;
-  return cleanModel || cleanProvider || "";
+  const safeProvider = cleanProvider.toLowerCase() === "unknown" ? "" : cleanProvider;
+  const safeModel = cleanModel.toLowerCase() === "unknown" ? "" : cleanModel;
+  if (safeProvider && safeModel) return `${safeProvider} / ${safeModel}`;
+  return safeModel || safeProvider || "";
 }
 
 /**
