@@ -2658,18 +2658,26 @@ function renderStackUpdatesPage(
           .justify_between()
           .rounded(12)
           .border(1)
-          .border_color(t.border)
+          .border_color(vm.hasUnverifiedCore ? warnColor : t.border)
           .bg(t.surface ?? t.chrome)
           .child(
             h_flex()
               .items_center()
               .gap(8)
-              .child(svg("mods/thiscloud-gentle-panel/icons/check.svg").size(15).text_color(doneColor))
+              .child(
+                svg(vm.hasUnverifiedCore ? "mods/thiscloud-gentle-panel/icons/shield.svg" : "mods/thiscloud-gentle-panel/icons/check.svg")
+                  .size(15)
+                  .text_color(vm.hasUnverifiedCore ? warnColor : doneColor),
+              )
               .child(
                 div()
                   .text_size(sz(12.5))
                   .text_color(t.foreground)
-                  .child("Todo el stack (Gentle Shell, Gentle AI, Engram y Extensiones Pi) está actualizado."),
+                  .child(
+                    vm.hasUnverifiedCore
+                      ? "No se pudo leer la versión local de Gentle Shell. Revisá que gentle-shell esté en el PATH o reinstalá el perfil."
+                      : "Todo el stack (Gentle Shell, Gentle AI, Engram y Extensiones Pi) está actualizado.",
+                  ),
               ),
           )
           .child(
@@ -2699,9 +2707,11 @@ function renderStackUpdatesPage(
               ? { label: "Buscando…", tone: "muted" }
               : vm.hasUpdates
                 ? { label: `${vm.updateCount} disponible${vm.updateCount === 1 ? "" : "s"}`, tone: "accent" }
-                : vm.checkedAt
-                  ? { label: "Al día", tone: "done" }
-                  : { label: "Sin revisar", tone: "muted" },
+                : vm.hasUnverifiedCore && vm.checkedAt
+                  ? { label: "Sin verificar", tone: "warning" }
+                  : vm.checkedAt
+                    ? { label: "Al día", tone: "done" }
+                    : { label: "Sin revisar", tone: "muted" },
           children: [
             ...vm.rows.map((row, idx) => renderGentleKeyValueRow({ ...row, first: idx === 0 }, t, fonts)),
             h_flex()
@@ -3078,16 +3088,20 @@ function renderIntegrationsInstallPage(
               {
                 id: "settings-module-pi-standalone",
                 icon: resolveBrandIcon("pi")?.path ?? "mods/thiscloud-gentle-panel/icons/brands/pi.png",
-                iconTone: piInstalled ? "done" : "muted",
+                iconTone: piInstalled || gentleInstalled ? "done" : "muted",
                 title: "Pi standalone",
                 subtitle: "Runtime oficial de Pi en ~/.pi/agent sin requerir Gentle Shell",
                 detail: piInstalled
                   ? `pi ${versionInventory?.pi?.version ?? "instalado"}`
-                  : "Opcional — no instalado",
+                  : gentleInstalled
+                    ? "Incluido dentro de Gentle Shell (no hace falta instalarlo aparte)"
+                    : "Opcional — no instalado",
                 badge: piInstalled
                   ? { label: "Instalado", tone: "done" }
-                  : { label: "Opcional", tone: "muted" },
-                action: piInstalled
+                  : gentleInstalled
+                    ? { label: "Incluido", tone: "done" }
+                    : { label: "Opcional", tone: "muted" },
+                action: piInstalled || gentleInstalled
                   ? null
                   : renderGentlePillButton(
                       {

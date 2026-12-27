@@ -247,9 +247,30 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
   const gentleAiComp = compareCommitSha(s.gentleAiCommit ?? extractMainShaFromVersion(gentleAiVersion), s.latestGentleAiSha);
   const engramComp = compareCommitSha(s.engramCommit ?? extractMainShaFromVersion(engramVersion), s.latestEngramSha);
 
+  const gentleAiSource = typeof s.gentleAiSource === "string" ? s.gentleAiSource : null;
   const shellDesc = describeComponentStatus(shellComp, shellVersion);
-  const gentleAiDesc = describeComponentStatus(gentleAiComp, gentleAiVersion);
+  let gentleAiDesc = describeComponentStatus(gentleAiComp, gentleAiVersion);
+  if (gentleAiComp.status === "unknown") {
+    if (gentleAiSource === "bundled" && gentleAiVersion) {
+      gentleAiDesc = {
+        text: `${gentleAiVersion} (incluido en Gentle Shell)`,
+        tone: "done",
+        badge: "Incluido",
+      };
+    } else if (gentleAiSource === "missing" && shellVersion) {
+      gentleAiDesc = {
+        text: "incluido en Gentle Shell (opcional aparte)",
+        tone: "muted",
+        badge: "Incluido",
+      };
+    }
+  }
   const engramDesc = describeComponentStatus(engramComp, engramVersion);
+
+  const shellUnverified = !Boolean(shellVersion || shellComp.installedShort);
+  const hasUnverifiedCore = shellUnverified;
+  const unverifiedComponents = [];
+  if (shellUnverified) unverifiedComponents.push("Gentle Shell");
 
   const extensionUpdates = Array.isArray(s.extensionUpdates)
     ? s.extensionUpdates
@@ -345,7 +366,9 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
     { label: "Última revisión", value: formatUtcTimestamp(s.checkedAt), mono: true },
   ];
 
-  let headline = "Todo el stack está al día en main";
+  let headline = hasUnverifiedCore
+    ? "No se pudo verificar Gentle Shell localmente"
+    : "Todo el stack está al día en main";
   if (onlyExtensionsOutdated) {
     if (extensionUpdates.length === 1) {
       const u = extensionUpdates[0];
@@ -379,7 +402,9 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
       ? `Actualizando (${runState.percent ?? 0}%): ${runState.currentStepLabel || "en curso"} — Clic para ver progreso`
       : hasUpdates
         ? `Actualizaciones disponibles (${updateCount}): ${outdated.map((o) => `${o.label} ${o.latestShort}`).join(" · ")} — Clic para abrir Configuración → Actualizaciones`
-        : "Stack y extensiones al día",
+        : hasUnverifiedCore
+          ? "No se pudo verificar Gentle Shell localmente"
+          : "Stack y extensiones al día",
   };
 
   const hasRemoteData = Boolean(s.latestShellSha || s.latestGentleAiSha || s.latestEngramSha);
@@ -391,6 +416,9 @@ export function buildStackUpdatesViewModel(state = null, { checking = false, err
     error: error ? String(error) : null,
     checkedAt: s.checkedAt ?? null,
     hasRemoteData,
+    shellUnverified,
+    hasUnverifiedCore,
+    unverifiedComponents,
     updateCount,
     hasUpdates,
     hasShellOrAiUpdate,

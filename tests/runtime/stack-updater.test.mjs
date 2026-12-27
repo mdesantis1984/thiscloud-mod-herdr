@@ -266,7 +266,17 @@ test("runStackUpdate executes full happy path, writes 0600 atomic JSON, parses p
 
     const res = await runStackUpdate(
       { scope: "all", homeDir, tmpDir: workTmp, logDir, stateFile },
-      { execCmd, sleep: async () => {} },
+      {
+        execCmd,
+        sleep: async () => {},
+        resolveBinary: (bin) => {
+          if (bin === "engram") return fakeEngramBin;
+          if (bin === "sqlite3") return "/usr/bin/sqlite3";
+          if (bin === "gentle-ai") return "/usr/bin/gentle-ai";
+          if (bin === "go" || bin === "git") return `/usr/bin/${bin}`;
+          return "";
+        },
+      },
     );
 
     assert.equal(res.ok, true);
@@ -318,7 +328,15 @@ test("runStackUpdate handles partial failure cleanly (backup fails -> skips buil
 
     const res = await runStackUpdate(
       { scope: "all", homeDir, tmpDir: workTmp, logDir, stateFile, extraHomes: [] },
-      { execCmd, sleep: async () => {} },
+      {
+        execCmd,
+        sleep: async () => {},
+        resolveBinary: (bin) => {
+          if (bin === "engram") return fakeBin;
+          if (bin === "sqlite3") return "/usr/bin/sqlite3";
+          return "";
+        },
+      },
     );
 
     assert.equal(res.ok, false);
@@ -1134,6 +1152,11 @@ test("TMH-74 S4: engram-build resolves real latest semver tag from git ls-remote
       {
         sleep: async () => {},
         fetchFn: async () => ({ ok: true, status: 200 }),
+        resolveBinary: (bin) => {
+          if (bin === "engram") return fakeBin;
+          if (bin === "go" || bin === "git") return `/usr/bin/${bin}`;
+          return "";
+        },
         execCmd: async (cmd, args = []) => {
           if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
           if (cmd === "git" && args[0] === "clone") {
@@ -1191,6 +1214,12 @@ test("TMH-74 S5: engram-backup uses native node:sqlite VACUUM INTO + integrity_c
         platform: "win32",
         sleep: async () => {},
         fetchFn: async () => ({ ok: true, status: 200 }),
+        resolveBinary: (bin) => {
+          if (bin === "engram") return fakeBin;
+          if (bin === "sqlite3") return "";
+          if (bin === "go" || bin === "git") return `/mock/${bin}`;
+          return "";
+        },
         execCmd: async (cmd, args = []) => {
           if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
           if (cmd === "which" && args[0] === "sqlite3") return { code: 1, stdout: "", stderr: "" };
@@ -1287,6 +1316,11 @@ test("TMH-74 S6: Windows engram binary swap handles locked .exe via .old rename,
       {
         platform: "win32",
         sleep: async () => {},
+        resolveBinary: (bin) => {
+          if (bin === "engram") return fakeBin;
+          if (bin === "go" || bin === "git") return `/mock/${bin}`;
+          return "";
+        },
         fetchFn: async (url) => {
           fetchHits += 1;
           assert.equal(url, "http://127.0.0.1:7437/health");
@@ -1577,6 +1611,11 @@ test("TMH-74 verifier regressions: newer-than-UI commit succeeds, locked .old us
         platform: "win32",
         sleep: async () => {},
         fetchFn: async () => ({ ok: false, status: 503 }),
+        resolveBinary: (bin) => {
+          if (bin === "engram") return fakeBin;
+          if (bin === "go" || bin === "git") return `/mock/${bin}`;
+          return "";
+        },
         execCmd: async (cmd, args = []) => {
           calls.push([cmd, ...args].join(" "));
           if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
@@ -1971,6 +2010,11 @@ test("TMH-75 S2: engram-build emits actionable diagnostic when Go toolchain is m
         platform: "linux",
         arch: "x64",
         sleep: async () => {},
+        resolveBinary: (bin) => {
+          if (bin === "engram") return fakeBin;
+          if (bin === "git") return "/usr/bin/git";
+          return "";
+        },
         execCmd: async (cmd, args = []) => {
           if (cmd === "which" && args[0] === "engram") return { code: 0, stdout: `${fakeBin}\n`, stderr: "" };
           if (cmd === "which" && args[0] === "go") return { code: 1, stdout: "", stderr: "" };
@@ -2318,4 +2362,172 @@ test("TMH-76 T1: verify-updater-matrix.mjs resolves platform binaries and macos-
   assert.ok(
     matrixMod.resolveDefaultBinaryPath("/repo", "win32", "x64").endsWith("thiscloud-mod-herdr-installer-windows-amd64.exe"),
   );
+});
+
+test("TMH-79 S1/S2: probeLocalStackVersions discovers bundled gentle-ai & Windows .cmd launcher, and stack-updates-model never lies with green Al dia when Gentle Shell is unverified", async () => {
+  const updaterMod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof updaterMod.probeLocalStackVersions, "function", "herdr-stack-updater.mjs must export probeLocalStackVersions");
+  assert.equal(typeof updaterMod.resolveBundledGentleAiBinary, "function", "herdr-stack-updater.mjs must export resolveBundledGentleAiBinary");
+
+  const tmpHome = makeTempWorkspace("tmh79-probe-home-");
+  try {
+    // Simulate self-contained gentle-shell with bundled gentle-ai under .local/lib/node_modules/gentle-pi/.gentle-ai/v5.4.0/
+    const bundledAiDir = path.join(tmpHome, ".local", "lib", "node_modules", "gentle-pi", ".gentle-ai", "v5.4.0");
+    const bundledAiBin = path.join(bundledAiDir, "gentle-ai");
+    const binDir = path.join(tmpHome, ".local", "bin");
+    const shellBin = path.join(binDir, "gentle-shell");
+    fs.mkdirSync(bundledAiDir, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(bundledAiBin, "#!/bin/sh\necho gentle-ai v5.4.0\n", { mode: 0o755 });
+    fs.writeFileSync(shellBin, "#!/bin/sh\n", { mode: 0o755 });
+
+    const foundBundled = updaterMod.resolveBundledGentleAiBinary(tmpHome, { PATH: binDir }, "linux");
+    assert.equal(foundBundled, bundledAiBin, "must discover bundled gentle-ai inside gentle-pi/.gentle-ai/");
+
+    const probe = await updaterMod.probeLocalStackVersions({
+      homeDir: tmpHome,
+      env: { PATH: binDir },
+      platform: "linux",
+      execCmd: async (cmd, args) => {
+        if (String(cmd).includes("gentle-shell") && args.includes("--json")) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              schema: "gentle-shell.version/v1",
+              gentleShell: "5.6.0-main.1fdb69f489d0",
+              pi: "1.12.0",
+              home: { mode: "isolated", dir: path.join(tmpHome, ".gentle-shell", "agent") },
+            }),
+            stderr: "",
+          };
+        }
+        if (String(cmd) === bundledAiBin) {
+          return { code: 0, stdout: "gentle-ai 5.4.0\n", stderr: "" };
+        }
+        return { code: 1, stdout: "", stderr: "" };
+      },
+    });
+
+    assert.equal(probe.schema, "thiscloud.stack-probe/v1");
+    assert.equal(probe.gentleShell, "5.6.0-main.1fdb69f489d0");
+    assert.equal(probe.pi, "1.12.0");
+    assert.equal(probe.gentleAi, "5.4.0");
+    assert.equal(probe.launcherPath, shellBin);
+    assert.equal(probe.sources.gentleShell, "path");
+    assert.equal(probe.sources.gentleAi, "bundled");
+    assert.equal(probe.sources.engram, "missing");
+
+    // S2: When Gentle Shell is unverified (null version + null commit), VM MUST flag shellUnverified/hasUnverifiedCore and NEVER claim "Todo el stack está al día"
+    const vmUnverified = buildStackUpdatesViewModel({
+      channel: "main",
+      gentleShellVersion: null,
+      gentleAiVersion: null,
+      engramVersion: "3.9.0",
+      latestShellSha: "a".repeat(40),
+      latestGentleAiSha: "b".repeat(40),
+      latestEngramSha: "0308b9c1afc1" + "0".repeat(28),
+      extensionUpdates: [],
+      extensionCheckedCount: 2,
+      checkedAt: Date.now(),
+    });
+    assert.equal(vmUnverified.shellUnverified, true);
+    assert.equal(vmUnverified.hasUnverifiedCore, true);
+    assert.doesNotMatch(vmUnverified.headline, /Todo el stack está al día/i);
+
+    // S2: When Gentle Shell IS verified and gentle-ai is bundled or missing (optional standalone), VM treats stack cleanly without alarming "sin verificar" on Gentle AI
+    const vmBundled = buildStackUpdatesViewModel({
+      channel: "main",
+      gentleShellVersion: "5.6.0-main.1fdb69f489d0",
+      piVersion: "1.12.0",
+      gentleAiVersion: "5.4.0",
+      gentleAiSource: "bundled",
+      engramVersion: "3.9.0",
+      shellCommit: "1fdb69f489d0",
+      latestShellSha: "1fdb69f489d0" + "0".repeat(28),
+      latestGentleAiSha: "b".repeat(40),
+      latestEngramSha: "0308b9c1afc1" + "0".repeat(28),
+      extensionUpdates: [],
+      extensionCheckedCount: 2,
+      checkedAt: Date.now(),
+    });
+    assert.equal(vmBundled.shellUnverified, false);
+    assert.equal(vmBundled.hasUnverifiedCore, false);
+    const aiRow = vmBundled.rows.find((r) => r.label === "Gentle AI");
+    assert.match(aiRow.value, /incluido en Gentle Shell/i);
+    assert.equal(aiRow.badge?.label, "Incluido");
+
+    const vmMissingAiWithShell = buildStackUpdatesViewModel({
+      channel: "main",
+      gentleShellVersion: "5.6.0-main.1fdb69f489d0",
+      piVersion: "1.12.0",
+      gentleAiVersion: null,
+      gentleAiSource: "missing",
+      shellCommit: "1fdb69f489d0",
+      latestShellSha: "1fdb69f489d0" + "0".repeat(28),
+      checkedAt: Date.now(),
+    });
+    const aiRowOptional = vmMissingAiWithShell.rows.find((r) => r.label === "Gentle AI");
+    assert.match(aiRowOptional.value, /incluido en Gentle Shell|opcional/i);
+    assert.notEqual(aiRowOptional.value, "sin verificar");
+
+    // S2 UI view check: settings-modal-view.js must check hasUnverifiedCore before showing Al día and mark Pi standalone as included when gentleInstalled
+    const viewSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/features/settings/settings-modal-view.js", import.meta.url), "utf8");
+    assert.match(viewSrc, /hasUnverifiedCore/, "settings-modal-view.js must guard green Al día badge/banner against unverified Gentle Shell");
+    assert.match(viewSrc, /Incluido dentro de Gentle Shell/i, "Integrations view must explain Pi is already included inside Gentle Shell");
+
+    // S1 Windows simulation (`win32` pathMod + `.cmd` shim + `Path` + `LOCALAPPDATA` bundled `gentle-ai.exe`)
+    const fakeWinFiles = new Set([
+      "C:\\Users\\sislo\\AppData\\Roaming\\npm\\gentle-shell.cmd",
+      "C:\\Users\\sislo\\AppData\\Local\\gentle-shell\\versions\\5.6.0\\node_modules\\gentle-pi\\.gentle-ai\\v5.4.0\\gentle-ai.exe",
+    ]);
+    const fakeWinDirs = new Map([
+      ["C:\\Users\\sislo\\AppData\\Roaming\\npm", []],
+      ["C:\\Users\\sislo\\AppData\\Local\\gentle-shell\\versions", ["5.6.0"]],
+      ["C:\\Users\\sislo\\AppData\\Local\\gentle-shell\\versions\\5.6.0\\node_modules\\gentle-pi\\.gentle-ai", ["v5.4.0"]],
+    ]);
+    const fakeWinFs = {
+      existsSync: (p) => fakeWinFiles.has(p) || fakeWinDirs.has(p),
+      statSync: (p) => {
+        if (fakeWinFiles.has(p)) return { isFile: () => true, isDirectory: () => false };
+        if (fakeWinDirs.has(p)) return { isFile: () => false, isDirectory: () => true };
+        throw new Error(`ENOENT: ${p}`);
+      },
+      readdirSync: (p) => {
+        const list = fakeWinDirs.get(p);
+        if (!list) throw new Error(`ENOENT: ${p}`);
+        return list.map((name) => ({ name, isDirectory: () => true }));
+      },
+      realpathSync: (p) => p,
+      readFileSync: () => { throw new Error("ENOENT"); },
+    };
+    const winEnv = {
+      Path: "C:\\Windows\\System32",
+      PATHEXT: ".COM;.EXE;.BAT;.CMD",
+      APPDATA: "C:\\Users\\sislo\\AppData\\Roaming",
+      LOCALAPPDATA: "C:\\Users\\sislo\\AppData\\Local",
+    };
+    const winProbe = await updaterMod.probeLocalStackVersions({
+      homeDir: "C:\\Users\\sislo",
+      env: winEnv,
+      platform: "win32",
+      fsImpl: fakeWinFs,
+      execCmd: async (cmd, args) => {
+        if (String(cmd).endsWith("gentle-shell.cmd") && args.includes("--json")) {
+          return { code: 0, stdout: '{"gentleShell":"5.6.0-main.1fdb69f489d0","pi":"1.12.0"}\n', stderr: "" };
+        }
+        if (String(cmd).endsWith("gentle-ai.exe")) {
+          return { code: 0, stdout: "gentle-ai 5.4.0\n", stderr: "" };
+        }
+        return { code: 1, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(winProbe.launcherPath, "C:\\Users\\sislo\\AppData\\Roaming\\npm\\gentle-shell.cmd");
+    assert.equal(winProbe.gentleShell, "5.6.0-main.1fdb69f489d0");
+    assert.equal(winProbe.pi, "1.12.0");
+    assert.equal(winProbe.gentleAi, "5.4.0");
+    assert.equal(winProbe.sources.gentleShell, "path");
+    assert.equal(winProbe.sources.gentleAi, "bundled");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });
