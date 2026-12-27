@@ -60,6 +60,31 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.11.6",
+    date: "2026-12-27",
+    dateLabel: "27 dic 2026",
+    title: "Sonda cross-platform gentle-shell autocontenido, UI honesta y modelos multi-home",
+    modules: [
+      {
+        section: "updates",
+        label: "Actualizaciones, Windows y Gentle Shell autocontenido",
+        items: [
+          { kind: "added", text: "Nueva sonda `--probe-versions` en `herdr-stack-updater.mjs` que detecta `gentle-shell` (incluyendo shims `.cmd` en Windows), `pi`, `gentle-ai` embebido en `gentle-pi/.gentle-ai/v*/`, `engram` y la ruta real del lanzador en **General / Gentle Shell**." },
+          { kind: "fixed", text: "Estado honesto en Actualizaciones e Integraciones: distingue `Incluido en Gentle Shell` de `sin verificar`, nunca pinta badge verde `Al día` si `Gentle Shell` no pudo verificarse y marca `Pi standalone` como `Incluido` cuando `gentle-shell` está instalado." },
+          { kind: "fixed", text: "Eliminados los últimos `which` del actualizador con aislamiento fail-closed y guarda estática reforzada para Windows." },
+        ],
+      },
+      {
+        section: "composer",
+        label: "Extensiones multi-home y Selector de modelos",
+        items: [
+          { kind: "fixed", text: "`resolveAgentDir` en `tui-sync`, `mcp` y `jobs` deriva el home desde su propia carpeta `extensions/` (`import.meta.url`), evitando que sesiones en `~/.pi/agent` escriban o escuchen en `~/.gentle-shell/agent`." },
+          { kind: "fixed", text: "Refresco automático de `thiscloud-models` en `resources_discover` y diferido post-arranque para bridges CLI (`Codex CLI`), filtrado de centinelas `unknown/unknown` como «Sin modelo» y avisos visibles si falla `set_model`." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.11.5",
     date: "2026-12-23",
     dateLabel: "23 dic 2026",
@@ -680,7 +705,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.5") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.6") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,
