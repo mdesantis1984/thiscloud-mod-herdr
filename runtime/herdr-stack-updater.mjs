@@ -570,11 +570,21 @@ function readChannelCommits(homeDir) {
 export async function backupAndVerifySqliteDb(
   dbPath,
   backupDb,
-  { execCmd, onOutput, sqliteModuleLoader = () => import("node:sqlite") } = {},
+  {
+    execCmd,
+    onOutput,
+    sqliteModuleLoader = () => import("node:sqlite"),
+    env = process.env,
+    platform = process.platform,
+    fsImpl = fs,
+    resolveBinary = null,
+  } = {},
 ) {
   const escapedBackup = String(backupDb).replace(/'/g, "''");
-  const whichSqlite = await execCmd("which", ["sqlite3"]);
-  if (whichSqlite.code === 0) {
+  const sqliteBin = typeof resolveBinary === "function"
+    ? await resolveBinary("sqlite3")
+    : resolveExecutableInEnvPath("sqlite3", env, platform, fsImpl);
+  if (sqliteBin) {
     const bkCmd = await execCmd("sqlite3", [dbPath, `.backup '${escapedBackup}'`], { onOutput });
     if (bkCmd.code !== 0) {
       return {
@@ -864,26 +874,309 @@ function extractErrorSnippet(stderr, stdout) {
     : picked;
 }
 
-export function resolveActiveGentleAiBinary(homeDir) {
+function compareVersionNamesDesc(a, b) {
+  const pa = String(a).replace(/^v/i, "").split(/[^0-9]+/).map((n) => Number.parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/i, "").split(/[^0-9]+/).map((n) => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pb[i] || 0) - (pa[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return String(b).localeCompare(String(a));
+}
+
+function scanGentleAiDir(aiRoot, binNames, fsImpl, pathMod = path) {
+  if (!aiRoot) return null;
+  let entries;
   try {
-    const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
-    if (fs.existsSync(channelPath)) {
-      const ch = JSON.parse(fs.readFileSync(channelPath, "utf8"));
+    entries = fsImpl.readdirSync(aiRoot, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort(compareVersionNamesDesc);
+  } catch {
+    return null;
+  }
+  for (const ver of entries.slice(0, 8)) {
+    for (const name of binNames) {
+      const candidate = pathMod.join(aiRoot, ver, name);
+      try {
+        if (fsImpl.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Keep scanning.
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Discovers `gentle-ai` bundled inside `gentle-shell` (`gentle-pi/.gentle-ai/v<ver>/gentle-ai(.exe)`)
+ * across Windows versioned bundles, npm/pnpm/user global installs, and the active `gentle-shell` realpath.
+ */
+export function resolveBundledGentleAiBinary(
+  homeDir = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+  fsImpl = fs,
+) {
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path;
+  const binNames = isWin ? ["gentle-ai.exe", "gentle-ai"] : ["gentle-ai"];
+  const aiRoots = [];
+  const seen = new Set();
+  const pushAiRoot = (dir) => {
+    if (!dir) return;
+    const key = isWin ? dir.toLowerCase() : dir;
+    if (seen.has(key)) return;
+    seen.add(key);
+    aiRoots.push(dir);
+  };
+
+  // 1. Follow active `gentle-shell` binary symlink/realpath -> `<pkgRoot>/.gentle-ai`
+  try {
+    const shellBin = resolveExecutableInEnvPath("gentle-shell", env, platform, fsImpl);
+    if (shellBin) {
+      let cur = shellBin;
+      try {
+        cur = fsImpl.realpathSync(shellBin);
+      } catch {
+        // Keep original path.
+      }
+      for (let depth = 0; depth < 4; depth += 1) {
+        const parent = pathMod.dirname(cur);
+        if (!parent || parent === cur) break;
+        pushAiRoot(pathMod.join(parent, ".gentle-ai"));
+        pushAiRoot(pathMod.join(parent, "node_modules", "gentle-pi", ".gentle-ai"));
+        cur = parent;
+      }
+    }
+  } catch {
+    // Ignore probe errors.
+  }
+
+  // 2. Scan Windows/Linux/macOS versioned bundle directories
+  const localAppData = (isWin ? getEnvCI(env, "LOCALAPPDATA") : null)
+    || (homeDir ? pathMod.join(homeDir, "AppData", "Local") : "");
+  const appData = (isWin ? getEnvCI(env, "APPDATA") : null)
+    || (homeDir ? pathMod.join(homeDir, "AppData", "Roaming") : "");
+  const versionBases = [];
+  if (isWin && localAppData) versionBases.push(pathMod.join(localAppData, "gentle-shell", "versions"));
+  if (homeDir) versionBases.push(pathMod.join(homeDir, ".gentle-shell-bundle", "versions"));
+  for (const base of versionBases) {
+    let vers;
+    try {
+      vers = fsImpl.readdirSync(base, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+        .sort(compareVersionNamesDesc);
+    } catch {
+      continue;
+    }
+    for (const v of vers.slice(0, 8)) {
+      pushAiRoot(pathMod.join(base, v, "node_modules", "gentle-pi", ".gentle-ai"));
+    }
+  }
+
+  // 3. Common global/user `node_modules/gentle-pi/.gentle-ai` locations
+  if (homeDir) {
+    pushAiRoot(pathMod.join(homeDir, ".local", "lib", "node_modules", "gentle-pi", ".gentle-ai"));
+    pushAiRoot(pathMod.join(homeDir, ".npm-global", "lib", "node_modules", "gentle-pi", ".gentle-ai"));
+    if (isWin && appData) {
+      pushAiRoot(pathMod.join(appData, "npm", "node_modules", "gentle-pi", ".gentle-ai"));
+    }
+  }
+  if (!isWin && Object.keys(env || {}).length > 0) {
+    pushAiRoot("/usr/local/lib/node_modules/gentle-pi/.gentle-ai");
+    pushAiRoot("/opt/homebrew/lib/node_modules/gentle-pi/.gentle-ai");
+  }
+
+  for (const root of aiRoots) {
+    const hit = scanGentleAiDir(root, binNames, fsImpl, pathMod);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function resolveGentleAiBinaryWithSource(
+  homeDir = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+  fsImpl = fs,
+) {
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path;
+  const binNames = isWin ? ["gentle-ai.exe", "gentle-ai"] : ["gentle-ai"];
+  try {
+    const channelPath = pathMod.join(homeDir, ".pi", "gentle-ai", "channel.json");
+    if (fsImpl.existsSync(channelPath)) {
+      const ch = JSON.parse(fsImpl.readFileSync(channelPath, "utf8"));
       const commit = typeof ch?.gentleAiCommit === "string" ? ch.gentleAiCommit.trim().toLowerCase() : "";
       if (/^[0-9a-f]{40}$/.test(commit)) {
-        const binName = process.platform === "win32" ? "gentle-ai.exe" : "gentle-ai";
-        const candidate = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, binName);
-        if (fs.existsSync(candidate)) return candidate;
-        if (binName !== "gentle-ai") {
-          const fallback = path.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, "gentle-ai");
-          if (fs.existsSync(fallback)) return fallback;
+        for (const name of binNames) {
+          const candidate = pathMod.join(homeDir, ".pi", "gentle-ai", "main", "gentle-ai", commit, name);
+          if (fsImpl.existsSync(candidate)) {
+            return { path: candidate, source: "channel" };
+          }
         }
       }
     }
   } catch {
-    // Fall back to gentle-ai on PATH.
+    // Fall through to bundled and PATH lookups.
   }
-  return "gentle-ai";
+
+  const bundled = resolveBundledGentleAiBinary(homeDir, env, platform, fsImpl);
+  if (bundled) {
+    return { path: bundled, source: "bundled" };
+  }
+
+  const fromPath = resolveExecutableInEnvPath("gentle-ai", env, platform, fsImpl);
+  if (fromPath) {
+    return { path: fromPath, source: "path" };
+  }
+
+  return { path: null, source: "missing" };
+}
+
+export function resolveActiveGentleAiBinary(
+  homeDir = os.homedir(),
+  env = null,
+  platform = process.platform,
+  fsImpl = fs,
+) {
+  const effectiveEnv = env || {};
+  const resolved = resolveGentleAiBinaryWithSource(homeDir, effectiveEnv, platform, fsImpl);
+  return resolved.path || "gentle-ai";
+}
+
+function resolveBundledEngramBinary(homeDir = os.homedir(), env = process.env, platform = process.platform, fsImpl = fs) {
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path;
+  const binName = isWin ? "engram.exe" : "engram";
+  const localAppData = (isWin ? getEnvCI(env, "LOCALAPPDATA") : null)
+    || (homeDir ? pathMod.join(homeDir, "AppData", "Local") : "");
+  const runtimeDirs = [];
+  if (homeDir) {
+    runtimeDirs.push(pathMod.join(homeDir, ".gentle-shell", "runtime"));
+    runtimeDirs.push(pathMod.join(homeDir, ".gentle-shell-bundle", "runtime"));
+  }
+  if (isWin && localAppData) {
+    runtimeDirs.push(pathMod.join(localAppData, "gentle-shell", "runtime"));
+  }
+  for (const rDir of runtimeDirs) {
+    let entries;
+    try {
+      entries = fsImpl.readdirSync(rDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && e.name.startsWith("engram-"))
+        .map((e) => e.name)
+        .sort(compareVersionNamesDesc);
+    } catch {
+      continue;
+    }
+    for (const sub of entries.slice(0, 6)) {
+      const candidate = pathMod.join(rDir, sub, binName);
+      try {
+        if (fsImpl.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Keep scanning.
+      }
+    }
+  }
+  return null;
+}
+
+export async function probeLocalStackVersions({
+  homeDir = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+  execCmd = null,
+  fsImpl = fs,
+} = {}) {
+  const updaterEnv = buildUpdaterEnv(env, homeDir, fsImpl, platform);
+  const runCmd = typeof execCmd === "function"
+    ? execCmd
+    : (cmd, args, opts = {}) => defaultSpawnCommand(cmd, args, { ...opts, env: updaterEnv, timeoutMs: opts.timeoutMs ?? 6000 });
+
+  const shellBin = resolveExecutableInEnvPath("gentle-shell", updaterEnv, platform, fsImpl);
+  const aiResolved = resolveGentleAiBinaryWithSource(homeDir, updaterEnv, platform, fsImpl);
+  const engramPathBin = resolveExecutableInEnvPath("engram", updaterEnv, platform, fsImpl);
+  const engramBundledBin = !engramPathBin ? resolveBundledEngramBinary(homeDir, updaterEnv, platform, fsImpl) : null;
+  const engramBin = engramPathBin || engramBundledBin;
+  const engramSource = engramPathBin ? "path" : (engramBundledBin ? "bundled" : "missing");
+
+  const [shellRes, aiRes, engramRes] = await Promise.all([
+    runCmd(shellBin || "gentle-shell", ["--version", "--json"], { timeoutMs: 6000 }).catch(() => ({ code: 1, stdout: "", stderr: "" })),
+    aiResolved.path
+      ? runCmd(aiResolved.path, ["--version"], { timeoutMs: 5000 }).catch(() => ({ code: 1, stdout: "", stderr: "" }))
+      : Promise.resolve({ code: 1, stdout: "", stderr: "" }),
+    engramBin
+      ? runCmd(engramBin, ["--version"], { timeoutMs: 5000 }).catch(() => ({ code: 1, stdout: "", stderr: "" }))
+      : Promise.resolve({ code: 1, stdout: "", stderr: "" }),
+  ]);
+
+  let gentleShell = null;
+  let pi = null;
+  if (shellRes?.code === 0 && shellRes.stdout) {
+    for (const line of shellRes.stdout.trim().split(/\r?\n/).reverse()) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("{")) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        gentleShell = typeof parsed.gentleShell === "string" ? parsed.gentleShell.trim() : null;
+        pi = typeof parsed.pi === "string" ? parsed.pi.trim() : null;
+        break;
+      } catch {
+        // Keep scanning lines.
+      }
+    }
+  }
+
+  let gentleAi = null;
+  if (aiRes?.code === 0 && aiRes.stdout) {
+    gentleAi = aiRes.stdout.trim().split(/\r?\n/)[0].replace(/^gentle-ai\s+v?/i, "").trim() || null;
+  }
+
+  let engram = null;
+  if (engramRes?.code === 0 && engramRes.stdout) {
+    engram = engramRes.stdout.trim().split(/\r?\n/)[0].replace(/^engram\s+v?/i, "").trim() || null;
+  }
+
+  let channel = "main";
+  let shellCommit = extractCommitShaFromVersion(gentleShell);
+  let gentleAiCommit = extractCommitShaFromVersion(gentleAi);
+  try {
+    const channelPath = path.join(homeDir, ".pi", "gentle-ai", "channel.json");
+    if (fsImpl.existsSync(channelPath)) {
+      const ch = JSON.parse(fsImpl.readFileSync(channelPath, "utf8"));
+      if (ch?.channel === "release") channel = "release";
+      if (typeof ch?.shellCommit === "string" && HEX_SHA_RE.test(ch.shellCommit.trim())) {
+        shellCommit = ch.shellCommit.trim().toLowerCase();
+      }
+      if (typeof ch?.gentleAiCommit === "string" && HEX_SHA_RE.test(ch.gentleAiCommit.trim())) {
+        gentleAiCommit = ch.gentleAiCommit.trim().toLowerCase();
+      }
+    }
+  } catch {
+    // Ignore malformed channel.json.
+  }
+
+  return {
+    schema: "thiscloud.stack-probe/v1",
+    channel,
+    gentleShell,
+    pi,
+    gentleAi,
+    engram,
+    shellCommit,
+    gentleAiCommit,
+    engramCommit: extractCommitShaFromVersion(engram),
+    launcherPath: shellBin || null,
+    sources: {
+      gentleShell: shellBin ? "path" : (gentleShell ? "path" : "missing"),
+      gentleAi: aiResolved.source,
+      engram: engramSource,
+    },
+    probedAt: Date.now(),
+  };
 }
 
 async function probeInstalledVersions(execCmd, homeDir) {
@@ -2525,9 +2818,20 @@ export async function runStackUpdate(
   }
 
   // --- ENGRAM STEPS ---
+  const resolveRuntimeBin = async (binName) => {
+    if (typeof deps.resolveBinary === "function") {
+      return (await deps.resolveBinary(binName)) || "";
+    }
+    // Fail closed when a test injects a mock execCmd without resolveBinary so
+    // unit tests can NEVER resolve and mutate a real host binary on PATH.
+    if (typeof deps.execCmd === "function" && !deps.env) {
+      return "";
+    }
+    return resolveExecutableInEnvPath(binName, updaterEnv, effectivePlatform) || "";
+  };
+
   if (findStep("engram-backup")) {
-    const whichEngram = await execCmd("which", ["engram"]);
-    const engramBin = whichEngram.code === 0 ? whichEngram.stdout.trim().split(/\r?\n/)[0] : "";
+    const engramBin = await resolveRuntimeBin("engram");
     if (!engramBin) {
       skipStep("engram-backup", "engram no encontrado en PATH");
       skipStep("engram-build", "engram no encontrado en PATH");
@@ -2558,6 +2862,9 @@ export async function runStackUpdate(
           execCmd: tracedExecCmd,
           onOutput: appendLog,
           sqliteModuleLoader: deps.sqliteModuleLoader,
+          env: updaterEnv,
+          platform: effectivePlatform,
+          resolveBinary: resolveRuntimeBin,
         });
       });
 
@@ -2583,8 +2890,8 @@ export async function runStackUpdate(
         skipStep("engram-restart", "Omitido: no se compiló Engram");
       } else {
         const buildRes = await runStep("engram-build", async () => {
-          const whichGo = await tracedExecCmd("which", ["go"]);
-          if (whichGo.code !== 0) {
+          const goBin = await resolveRuntimeBin("go");
+          if (!goBin) {
             return {
               ok: false,
               exitCode: 1,
@@ -2593,8 +2900,8 @@ export async function runStackUpdate(
               hint: "En Windows podés instalar Go con `winget install GoLang.Go` y reabrir Herdr.",
             };
           }
-          const whichGit = await tracedExecCmd("which", ["git"]);
-          if (whichGit.code !== 0) {
+          const gitBin = await resolveRuntimeBin("git");
+          if (!gitBin) {
             return {
               ok: false,
               exitCode: 1,
@@ -2904,12 +3211,16 @@ export async function runStackUpdate(
     }
 
     await runStep("gentle-ai-sync", async () => {
-      const gentleAiBin = resolveActiveGentleAiBinary(homeDir);
-      if (gentleAiBin === "gentle-ai") {
-        const whichAi = await tracedExecCmd("which", ["gentle-ai"]);
-        if (whichAi.code !== 0) {
-          return { ok: true, skipped: true, summary: "gentle-ai no encontrado en PATH" };
-        }
+      const aiEnv = (typeof deps.resolveBinary === "function" || (typeof deps.execCmd === "function" && !deps.env))
+        ? {}
+        : updaterEnv;
+      const aiResolved = resolveGentleAiBinaryWithSource(homeDir, aiEnv, effectivePlatform);
+      let gentleAiBin = aiResolved.path;
+      if (!gentleAiBin) {
+        gentleAiBin = await resolveRuntimeBin("gentle-ai");
+      }
+      if (!gentleAiBin) {
+        return { ok: true, skipped: true, summary: "gentle-ai gestionado por Gentle Shell (sin binario global aparte)" };
       }
       const syncRes = await tracedExecCmd(gentleAiBin, ["sync"], { onOutput: appendLog });
       if (syncRes.code !== 0) {
@@ -3069,6 +3380,7 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--check-extensions") opts.checkExtensions = true;
+    else if (arg === "--probe-versions") opts.probeVersions = true;
     else if (arg === "--scope") opts.scope = argv[++i] || "all";
     else if (arg === "--state-file") opts.stateFile = argv[++i] || null;
     else if (arg === "--log-dir") opts.logDir = argv[++i] || null;
@@ -3094,6 +3406,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
   if (cli.checkExtensions) {
     const extResult = await checkExtensionPackageUpdates();
     process.stdout.write(`${JSON.stringify(extResult)}\n`);
+    process.exit(0);
+  }
+  if (cli.probeVersions) {
+    const probeResult = await probeLocalStackVersions();
+    process.stdout.write(`${JSON.stringify(probeResult)}\n`);
     process.exit(0);
   }
   let prefetchedNotes = null;

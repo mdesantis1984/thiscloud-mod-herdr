@@ -229,8 +229,9 @@ test("TMH-77 S4: repo-wide static guard bans raw `which` and bare Windows-.cmd e
     walkFiles(path.join(REPO_ROOT, dir), (_full, name) => /\.(m?js)$/.test(name)),
   );
   const violations = [];
-  const rawWhichRe = /\b(?:execFileSync|spawnSync|execFile)\s*\(\s*["']which["']/;
+  const rawWhichRe = /\b(?:execFileSync|spawnSync|execFile|exec|execCmd|tracedExecCmd)\s*\(\s*["']which["']/;
   const bareCmdShimRe = /\bexecFileSync\s*\(\s*["'](?:npm|pnpm|gentle-shell|pi)["']/;
+  const bareQuickJsShellRe = /\bexec\s*\(\s*["']gentle-shell["']/;
   for (const file of files) {
     const rel = path.relative(REPO_ROOT, file);
     const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
@@ -241,6 +242,9 @@ test("TMH-77 S4: repo-wide static guard bans raw `which` and bare Windows-.cmd e
       }
       if (bareCmdShimRe.test(line)) {
         violations.push(`${rel}:${i + 1} bare execFileSync on .cmd shim breaks Windows (use execCommandSync)`);
+      }
+      if (bareQuickJsShellRe.test(line)) {
+        violations.push(`${rel}:${i + 1} bare QuickJS exec("gentle-shell") breaks Windows .cmd shims (use node herdr-stack-updater.mjs --probe-versions)`);
       }
     }
   }

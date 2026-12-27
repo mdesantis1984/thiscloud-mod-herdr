@@ -3787,7 +3787,11 @@ export default class ThiscloudGentlePanel extends View {
       const baseHome = sm.agentDir ? sm.agentDir.replace(/[\\/]agent[\\/]?$/, "") : "";
       const configDir = baseHome ? `${baseHome}/gentle-ai` : "";
       const remoteHome = host.isRemote ? (this.getFeedBucketForMachine(host.machine)?.homeDir || "") : home();
-      const launcherPath = remoteHome ? `${remoteHome.replace(/[\\/]+$/, "")}/.local/bin/gentle-shell` : "gentle-shell";
+      const cachedLauncher = !host.isRemote
+        ? (this.resolvedLocalLauncherPath ?? (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.launcherPath ?? null)
+        : null;
+      const launcherPath = cachedLauncher
+        || (host.isRemote && remoteHome ? `${remoteHome.replace(/[\\/]+$/, "")}/.local/bin/gentle-shell` : "gentle-shell");
       let persona = "gentleman";
       const [settingsRaw, modelsRaw, modelsStoreRaw, gentleCfgRaw] = await Promise.all([
         sm.agentDir ? host.readText(`${sm.agentDir}/settings.json`).catch(() => null) : Promise.resolve(null),
@@ -3839,7 +3843,8 @@ export default class ThiscloudGentlePanel extends View {
         force:
           !isStackUpdatesCacheFresh(sm.stackUpdatesState)
           || !sm.stackUpdatesState?.releaseNotes
-          || !Array.isArray(sm.stackUpdatesState?.extensionUpdates),
+          || !Array.isArray(sm.stackUpdatesState?.extensionUpdates)
+          || !sm.stackUpdatesState?.gentleShellSource,
       });
     }
   }
@@ -3847,7 +3852,7 @@ export default class ThiscloudGentlePanel extends View {
   checkStackUpdates(cx, { force = false } = {}) {
     if (checking() || this.stackUpdatesCheckInFlight) return;
     const cached = shared(STACK_UPDATES_SHARED_KEY) ?? loadStackUpdatesCache();
-    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes && Array.isArray(cached?.extensionUpdates)) {
+    if (!force && isStackUpdatesCacheFresh(cached) && cached?.releaseNotes && Array.isArray(cached?.extensionUpdates) && cached?.gentleShellSource) {
       if (this.settingsModal) {
         this.settingsModal.stackUpdatesState = cached;
         this.settingsModal.stackUpdatesChecking = false;
@@ -3910,23 +3915,17 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       try {
         const authStatus = await this.probeGithubAuthStatus(innerCx);
-        const probeGentleAiVersion = () =>
-          this.execGentleAi(["--version"], { timeout: 4000 }).catch(() => null);
         const updaterScript = `${appHome()}/mods/thiscloud-gentle-panel/herdr-stack-updater.mjs`;
         const [
           channelRaw,
-          shellVerRes,
-          gentleAiVerRes,
-          engramVerRes,
+          localProbeRes,
           latestShellSha,
           latestGentleAiSha,
           latestEngramSha,
           extCheckRes,
         ] = await Promise.all([
           readTextFile(`${home()}/.pi/gentle-ai/channel.json`).catch(() => null),
-          exec("gentle-shell", ["--version", "--json"], { timeout: 5000 }).catch(() => null),
-          probeGentleAiVersion(),
-          exec("engram", ["--version"], { timeout: 4000 }).catch(() => null),
+          exec("node", [updaterScript, "--probe-versions"], { timeout: 12_000 }).catch(() => null),
           fetchMainSha(STACK_UPDATE_REPOS.gentleShell, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.gentleAi, authStatus),
           fetchMainSha(STACK_UPDATE_REPOS.engram, authStatus),
@@ -3934,10 +3933,50 @@ export default class ThiscloudGentlePanel extends View {
         ]);
 
         const channelInfo = parseChannelStateJson(channelRaw);
-        const shellInfo = shellVerRes?.code === 0 ? parseGentleShellVersionJson(shellVerRes.stdout) : null;
-        const gentleAiInfo = gentleAiVerRes?.code === 0 ? parseCliVersionLine(gentleAiVerRes.stdout, "gentle-ai") : null;
-        const engramInfo = engramVerRes?.code === 0 ? parseCliVersionLine(engramVerRes.stdout, "engram") : null;
+        let localProbe = null;
+        if (localProbeRes?.code === 0 && typeof localProbeRes.stdout === "string") {
+          for (const line of localProbeRes.stdout.trim().split(/\r?\n/).reverse()) {
+            const t = line.trim();
+            if (!t.startsWith("{")) continue;
+            try {
+              const parsed = JSON.parse(t);
+              if (parsed?.schema === "thiscloud.stack-probe/v1") {
+                localProbe = parsed;
+                break;
+              }
+            } catch {
+              // Keep scanning lines.
+            }
+          }
+        }
+        const shellInfo = localProbe?.gentleShell || localProbe?.pi
+          ? {
+              gentleShell: localProbe.gentleShell || null,
+              pi: localProbe.pi || null,
+              commit: localProbe.shellCommit || null,
+            }
+          : null;
+        const gentleAiInfo = localProbe?.gentleAi
+          ? {
+              version: localProbe.gentleAi,
+              commit: localProbe.gentleAiCommit || null,
+            }
+          : null;
+        const engramInfo = localProbe?.engram
+          ? {
+              version: localProbe.engram,
+              commit: localProbe.engramCommit || null,
+            }
+          : null;
         const extInfo = extCheckRes?.code === 0 ? parseExtensionPackageUpdatesJson(extCheckRes.stdout) : null;
+        if (localProbe?.launcherPath) {
+          this.resolvedLocalLauncherPath = localProbe.launcherPath;
+          if (this.settingsModal && !this.settingsModal.machine && Array.isArray(this.settingsModal.infoRows)) {
+            this.settingsModal.infoRows = this.settingsModal.infoRows.map((row) =>
+              row?.label === "Lanzador" ? { ...row, value: localProbe.launcherPath } : row,
+            );
+          }
+        }
 
         const resolvedShellCommit = channelInfo.shellCommit ?? shellInfo?.commit ?? cached?.shellCommit ?? null;
         const resolvedGentleAiCommit = channelInfo.gentleAiCommit ?? gentleAiInfo?.commit ?? cached?.gentleAiCommit ?? null;
@@ -3953,11 +3992,15 @@ export default class ThiscloudGentlePanel extends View {
         ]);
 
         const nextState = {
-          channel: channelInfo.channel,
+          channel: localProbe?.channel ?? channelInfo.channel,
           gentleShellVersion: shellInfo?.gentleShell ?? cached?.gentleShellVersion ?? null,
           piVersion: shellInfo?.pi ?? cached?.piVersion ?? null,
           gentleAiVersion: gentleAiInfo?.version ?? cached?.gentleAiVersion ?? null,
           engramVersion: engramInfo?.version ?? cached?.engramVersion ?? null,
+          gentleShellSource: localProbe?.sources?.gentleShell ?? cached?.gentleShellSource ?? null,
+          gentleAiSource: localProbe?.sources?.gentleAi ?? cached?.gentleAiSource ?? null,
+          engramSource: localProbe?.sources?.engram ?? cached?.engramSource ?? null,
+          launcherPath: localProbe?.launcherPath ?? cached?.launcherPath ?? null,
           shellCommit: resolvedShellCommit,
           gentleAiCommit: resolvedGentleAiCommit,
           engramCommit: resolvedEngramCommit,
@@ -4304,12 +4347,14 @@ export default class ThiscloudGentlePanel extends View {
     if (this.composerAc?.open) this.closeComposerAutocomplete();
     const sid = snapshot?.identity?.sessionId ?? null;
     const optModel = sid ? SHARED_FEED_CACHE.optimisticModel.get(sid) : null;
-    const currentProvider = (optModel && Date.now() - optModel.at < 8000 ? optModel.provider : null)
+    const rawCurrentProvider = (optModel && Date.now() - optModel.at < 8000 ? optModel.provider : null)
       ?? snapshot?.model?.provider
       ?? "";
-    const currentModelId = (optModel && Date.now() - optModel.at < 8000 ? optModel.id : null)
+    const rawCurrentModelId = (optModel && Date.now() - optModel.at < 8000 ? optModel.id : null)
       ?? snapshot?.model?.id
       ?? "";
+    const currentProvider = String(rawCurrentProvider).trim().toLowerCase() === "unknown" ? "" : rawCurrentProvider;
+    const currentModelId = String(rawCurrentModelId).trim().toLowerCase() === "unknown" ? "" : rawCurrentModelId;
     const optProfile = sid ? SHARED_FEED_CACHE.optimisticProfile.get(sid) : null;
     const activeProfileName = (optProfile && Date.now() - optProfile.at < 8000 ? optProfile.name : undefined)
       ?? snapshot?.model?.profile?.name
@@ -4417,7 +4462,7 @@ export default class ThiscloudGentlePanel extends View {
         const res = await dispatchThiscloudSetModel(snapshot, cleanProvider, cleanModelId, host.writeTextFileCompat);
         if (res.ok && res.outboxPath) {
           const receipt = await waitForActionResult(res.outboxPath, host.readText, {
-            timeoutMs: 1800,
+            timeoutMs: host.isRemote ? 3000 : 1800,
             intervalMs: 60,
             cx: innerCx,
           });
@@ -4427,9 +4472,20 @@ export default class ThiscloudGentlePanel extends View {
               id: receipt.result.modelId,
               at: Date.now(),
             });
-          } else if (!receipt?.ok && sid) {
-            SHARED_FEED_CACHE.optimisticModel.delete(sid);
+          } else {
+            if (sid) SHARED_FEED_CACHE.optimisticModel.delete(sid);
+            const errMsg = typeof receipt?.error === "string" && receipt.error.trim()
+              ? receipt.error.trim()
+              : (receipt?.error?.message
+                || `La sesión no confirmó el cambio a ${cleanProvider}/${cleanModelId} (ejecutá /reload)`);
+            this.flashComposerDeliveryNotice(errMsg, innerCx);
           }
+        } else {
+          if (sid) SHARED_FEED_CACHE.optimisticModel.delete(sid);
+          this.flashComposerDeliveryNotice(
+            `No se pudo enviar el cambio de modelo a la sesión (ejecutá /reload)`,
+            innerCx,
+          );
         }
         this.scheduleRefresh(innerCx, true);
         innerCx.timer.after(500, (tCx) => this.scheduleRefresh(tCx, true));
@@ -10284,7 +10340,7 @@ export default class ThiscloudGentlePanel extends View {
           changelogProductId: sm.changelogProductId ?? "thiscloud-mod",
           changelogMetaByProduct: sm.changelogMetaByProduct ?? {},
           installedVersions: {
-            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.5",
+            "thiscloud-mod": sm.versionInventory?.thiscloudMod?.version ?? "0.11.6",
             "gentle-shell": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleShellVersion ?? sm.versionInventory?.gentleShell?.version ?? null,
             "gentle-ai": (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.gentleAiVersion ?? sm.versionInventory?.gentleAi?.version ?? null,
             engram: (shared(STACK_UPDATES_SHARED_KEY) ?? sm.stackUpdatesState)?.engramVersion ?? sm.versionInventory?.engram?.version ?? null,
