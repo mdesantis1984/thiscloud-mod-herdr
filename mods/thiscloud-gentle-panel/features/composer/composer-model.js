@@ -32,6 +32,7 @@ export function resolveContextPopoverHeight(expanded, viewportHeight = 1080) {
 export function formatFriendlyModelName(rawId) {
   if (typeof rawId !== "string" || !rawId.trim()) return "Sin modelo";
   const cleaned = rawId.trim().replace(/^[^/]+\//, "");
+  if (!cleaned || cleaned.toLowerCase() === "unknown") return "Sin modelo";
   // Join trailing major-minor digits like "opus-5-5" -> "opus-5.5" or "sonnet-4-6" -> "sonnet-4.6"
   const withDots = cleaned.replace(/-(\d+)-(\d+)(?=$|-)/g, " $1.$2");
   return withDots
@@ -308,8 +309,11 @@ export function buildComposerModel(snapshot, options = {}) {
   const turns = typeof stats.turns === "number" && Number.isFinite(stats.turns) ? Math.max(0, stats.turns) : 0;
   const totalMessages = breakdown ? breakdown.totalMessages : turns + toolCalls;
 
-  const modelId = typeof model.id === "string" ? model.id : "";
-  const provider = typeof model.provider === "string" ? model.provider : "";
+  const rawModelId = typeof model.id === "string" ? model.id.trim() : "";
+  const rawProvider = typeof model.provider === "string" ? model.provider.trim() : "";
+  const isSentinelUnknown = rawModelId.toLowerCase() === "unknown" || rawProvider.toLowerCase() === "unknown";
+  const modelId = isSentinelUnknown ? "" : rawModelId;
+  const provider = isSentinelUnknown ? "" : rawProvider;
   const modelLabel = formatFriendlyModelName(modelId);
   const effortLabel = typeof model.effort === "string" && model.effort.trim() ? model.effort.trim() : "default";
 

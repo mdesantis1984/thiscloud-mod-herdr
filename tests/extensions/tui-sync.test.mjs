@@ -2036,3 +2036,48 @@ test("TMH-78 S4: sweepStaleComposerDirs preserves empty inbox/outbox dirs of sib
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("TMH-79 S4/S5: all 3 extensions derive agentDir from their own extensions/ install folder before falling back to ~/.gentle-shell/agent, and tui-sync refreshes models catalog for CLI bridges", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const tuiMod = await import("../../extensions/thiscloud-herdr-tui-sync.js");
+  const mcpMod = await import("../../extensions/thiscloud-herdr-mcp.js");
+  const jobsMod = await import("../../extensions/thiscloud-herdr-jobs.js");
+
+  assert.equal(typeof tuiMod.resolveAgentDir, "function");
+  assert.equal(typeof mcpMod.resolveAgentDir, "function");
+  assert.equal(typeof jobsMod.resolveDefaultAgentDir, "function");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "tmh79-ext-homes-"));
+  try {
+    const gentleAgent = path.join(tmpHome, ".gentle-shell", "agent");
+    const piAgent = path.join(tmpHome, ".pi", "agent");
+    const piExtDir = path.join(piAgent, "extensions");
+    fs.mkdirSync(gentleAgent, { recursive: true });
+    fs.mkdirSync(piExtDir, { recursive: true });
+
+    const tuiInstalledUrl = pathToFileURL(path.join(piExtDir, "thiscloud-herdr-tui-sync.js")).href;
+    const mcpInstalledUrl = pathToFileURL(path.join(piExtDir, "thiscloud-herdr-mcp.js")).href;
+    const jobsInstalledUrl = pathToFileURL(path.join(piExtDir, "thiscloud-herdr-jobs.js")).href;
+
+    // Even when ~/.gentle-shell/agent ALSO exists on disk, an extension loaded from ~/.pi/agent/extensions/ MUST resolve ~/.pi/agent!
+    assert.equal(tuiMod.resolveAgentDir({}, fs, tmpHome, tuiInstalledUrl), piAgent);
+    assert.equal(mcpMod.resolveAgentDir({}, fs, tmpHome, mcpInstalledUrl), piAgent);
+    assert.equal(jobsMod.resolveDefaultAgentDir({}, fs, tmpHome, jobsInstalledUrl), piAgent);
+
+    // Explicit PI_CODING_AGENT_DIR still wins over module URL
+    const customAgent = path.join(tmpHome, ".custom", "agent");
+    assert.equal(tuiMod.resolveAgentDir({ PI_CODING_AGENT_DIR: customAgent }, fs, tmpHome, tuiInstalledUrl), customAgent);
+
+    // Source repo checkout (extensions/ inside repo with package.json + mods/) must NOT treat repo root as agentDir
+    const repoUrl = new URL("../../extensions/thiscloud-herdr-tui-sync.js", import.meta.url).href;
+    assert.equal(tuiMod.resolveAgentDir({}, fs, tmpHome, repoUrl), gentleAgent);
+
+    // S5: resources_discover + deferred timer must refresh writeSessionModelsCatalog for async CLI bridges (Codex CLI, etc.)
+    const extSrc = fs.readFileSync(new URL("../../extensions/thiscloud-herdr-tui-sync.js", import.meta.url), "utf8");
+    const resDiscMatch = extSrc.match(/pi\.on\("resources_discover",[\s\S]*?\}\);/);
+    assert.ok(resDiscMatch, "expected resources_discover handler");
+    assert.match(resDiscMatch[0], /writeSessionModelsCatalog/, "resources_discover must refresh models catalog for CLI bridges");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   listSessionTranscribeJobs,
   readTranscribeJobStatus,
@@ -1334,9 +1335,32 @@ export function isHerdrGentleShellPanelActive(state, env = process.env) {
   return Boolean(state.gentleShellActive);
 }
 
-function resolveAgentDir(env = process.env, fsImpl = fs, homeDir = os.homedir()) {
-  const explicit = env.PI_CODING_AGENT_DIR?.trim();
-  if (explicit) return explicit;
+function resolveAgentDirFromModuleUrl(moduleUrl, fsImpl = fs) {
+  if (typeof moduleUrl !== "string" || !moduleUrl.startsWith("file:")) return null;
+  try {
+    const filePath = fileURLToPath(moduleUrl);
+    const extDir = path.dirname(filePath);
+    if (path.basename(extDir).toLowerCase() !== "extensions") return null;
+    const parentDir = path.dirname(extDir);
+    if (!parentDir || parentDir === extDir) return null;
+    // Skip source repository checkouts (`<repo>/extensions/...` with package.json + mods/).
+    if (
+      fsImpl.existsSync(path.join(parentDir, "package.json"))
+      && fsImpl.existsSync(path.join(parentDir, "mods"))
+    ) {
+      return null;
+    }
+    return parentDir;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveAgentDir(env = process.env, fsImpl = fs, homeDir = os.homedir(), moduleUrl = import.meta.url) {
+  const explicit = env?.PI_CODING_AGENT_DIR?.trim();
+  if (explicit) return path.resolve(explicit);
+  const fromModule = resolveAgentDirFromModuleUrl(moduleUrl, fsImpl);
+  if (fromModule) return fromModule;
   const gentleDir = path.join(homeDir, ".gentle-shell", "agent");
   const vanillaDir = path.join(homeDir, ".pi", "agent");
   if (fsImpl.existsSync(gentleDir)) return gentleDir;
@@ -3342,6 +3366,16 @@ export default function thiscloudHerdrTuiSync(pi) {
       syncExtensionStatuses(true);
       const graceTimer = setTimeout(() => syncVanillaDesktopFeed(false, false), 250);
       graceTimer.unref?.();
+      // CLI bridge extensions (e.g. pi-codex-bridge) may register provider models asynchronously
+      // right after session_start; refresh the live models catalog in deferred passes.
+      for (const delayMs of [600, 2500]) {
+        const modelsRefreshTimer = setTimeout(() => {
+          if (activeSessionId === sid && activeSessionCtx) {
+            writeSessionModelsCatalog(desktopDir, sid, activeSessionCtx);
+          }
+        }, delayMs);
+        modelsRefreshTimer.unref?.();
+      }
     }
     if (!ctx?.hasUI || typeof ctx?.ui?.setWidget !== "function") return;
     const gen = ++widgetGeneration;
@@ -3390,6 +3424,9 @@ export default function thiscloudHerdrTuiSync(pi) {
   pi.on("resources_discover", () => {
     if (activeSessionId) {
       writeSessionCommandsCatalog(desktopDir, activeSessionId, pi);
+      if (activeSessionCtx) {
+        writeSessionModelsCatalog(desktopDir, activeSessionId, activeSessionCtx);
+      }
     }
   });
 

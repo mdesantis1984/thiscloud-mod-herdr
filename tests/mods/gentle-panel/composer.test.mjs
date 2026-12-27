@@ -4488,3 +4488,56 @@ test("TMH-78 S2/S5: buildMultimodalSubmitAction supports inline base64 data, Win
   assert.match(mainSrc, /buildLocalImagesToBase64Command/, "main.js must encode local images to base64 for remote sessions");
   assert.match(mainSrc, /!payload\.hasImages/, "main.js must guard text-only fallbacks so images are never silently stripped");
 });
+
+test("TMH-79 S5: unknown/unknown sentinel is filtered from model picker & settings health, and handleComposerPickModel surfaces clear failure notices", async () => {
+  const pickerMod = await import("../../../mods/thiscloud-gentle-panel/features/providers/model-picker-model.js");
+  const settingsMod = await import("../../../mods/thiscloud-gentle-panel/features/settings/settings-modal-model.js");
+
+  assert.equal(typeof pickerMod.isSentinelUnknownModel, "function");
+  assert.equal(pickerMod.isSentinelUnknownModel("unknown", "unknown"), true);
+  assert.equal(pickerMod.isSentinelUnknownModel("UNKNOWN", "gpt-5"), true);
+  assert.equal(pickerMod.isSentinelUnknownModel("codex", "gpt-5.3-codex"), false);
+
+  assert.equal(pickerMod.normalizeModelEntry({ provider: "unknown", id: "unknown" }), null);
+
+  const fallback = buildFallbackModelsCatalog(
+    { model: { provider: "unknown", id: "unknown" } },
+    { profiles: { default: { orchestrator: { model: "openai-codex/gpt-6.3-astra", thinking: "high" } } } },
+  );
+  assert.equal(fallback.some((m) => m.provider.toLowerCase() === "unknown" || m.id.toLowerCase() === "unknown"), false);
+  assert.equal(fallback.length, 1);
+
+  const healthWithUnknown = settingsMod.evaluateGentleShellHealth({
+    settingsRaw: JSON.stringify({ defaultProvider: "unknown", defaultModel: "unknown" }),
+    activeModel: { provider: "unknown", id: "unknown" },
+  });
+  assert.doesNotMatch(healthWithUnknown.modelsSummary, /unknown\s*\/\s*unknown/i);
+  assert.match(healthWithUnknown.modelsSummary, /Catálogo nativo|models\.json opcional/i);
+
+  // Composer model pill & parseModelsCatalog must also sanitize sentinel unknown/unknown
+  assert.equal(formatFriendlyModelName("unknown"), "Sin modelo");
+  assert.equal(formatFriendlyModelName("UNKNOWN/unknown"), "Sin modelo");
+  const vmUnknown = buildComposerModel({ model: { provider: "unknown", id: "unknown" } });
+  assert.equal(vmUnknown.modelLabel, "Sin modelo");
+  assert.equal(vmUnknown.provider, "");
+  const parsedCatalog = pickerMod.parseModelsCatalog(
+    JSON.stringify({
+      sessionId: "s1",
+      current: { provider: "unknown", id: "unknown", name: "Unknown" },
+      models: [
+        { provider: "unknown", id: "unknown" },
+        { provider: "codex", id: "gpt-5.3-codex" },
+      ],
+    }),
+  );
+  assert.equal(parsedCatalog.current, null);
+  assert.equal(parsedCatalog.models.length, 1);
+  assert.equal(parsedCatalog.models[0].provider, "codex");
+
+  const mainSrc = fs.readFileSync(new URL("../../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /--probe-versions/, "checkStackUpdates must use cross-platform --probe-versions instead of raw exec('gentle-shell')");
+  const pickIdx = mainSrc.indexOf("  handleComposerPickModel(");
+  assert.ok(pickIdx !== -1);
+  const pickBody = mainSrc.slice(pickIdx, pickIdx + 2200);
+  assert.match(pickBody, /flashComposerDeliveryNotice/, "handleComposerPickModel must notify user when set_model fails instead of silently reverting to Unknown");
+});
