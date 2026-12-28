@@ -13,6 +13,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+export const MCP_INBOX_WATCHED_POLL_INTERVAL_MS = 2500;
+export const MCP_STATUS_REFRESH_INTERVAL_MS = 15_000;
+
 export const THISCLOUD_MCP_STATE_SCHEMA = "thiscloud.mcp-state/v1";
 export const THISCLOUD_MCP_ACTION_SCHEMA = "thiscloud.mcp-action/v1";
 export const THISCLOUD_MCP_SOURCES_SCHEMA = "thiscloud.mcp-sources/v1";
@@ -1893,12 +1896,12 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
     } catch {
       inboxWatcher = null;
     }
-    inboxPollTimer = setInterval(drainMcpInbox, 350);
+    inboxPollTimer = setInterval(drainMcpInbox, inboxWatcher ? MCP_INBOX_WATCHED_POLL_INTERVAL_MS : 350);
     if (typeof inboxPollTimer.unref === "function") inboxPollTimer.unref();
 
     statusRefreshTimer = setInterval(() => {
       void captureStatusFromInner();
-    }, 4000);
+    }, MCP_STATUS_REFRESH_INTERVAL_MS);
     if (typeof statusRefreshTimer.unref === "function") statusRefreshTimer.unref();
     drainMcpInbox();
   };

@@ -120,3 +120,33 @@ export function shouldRunTranscribeTimer({ jobs = [], windowActive = true } = {}
   if (!windowActive || !Array.isArray(jobs) || jobs.length === 0) return false;
   return jobs.some((job) => ACTIVE_TRANSCRIBE_STATUSES.has(job?.status));
 }
+
+function normCwdForCompare(raw) {
+  return typeof raw === "string" ? raw.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() : "";
+}
+
+/**
+ * Returns true only when composer submit genuinely needs to block on `hc get` to disambiguate
+ * multiple live sessions sharing the same repository `cwd` (or when no snapshot matched yet).
+ */
+export function shouldRefreshTerminalMetaOnSubmit({
+  terminal = null,
+  snapshot = null,
+  matchBy = null,
+  snapshots = [],
+} = {}) {
+  if (!terminal) return false;
+  if (!snapshot) return true;
+  if (matchBy !== "cwd") return false;
+  const targetCwd = normCwdForCompare(snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? "");
+  if (!targetCwd) return true;
+  let sameCwdCount = 0;
+  for (const candidate of Array.isArray(snapshots) ? snapshots : []) {
+    const c = normCwdForCompare(candidate?.project?.cwd ?? candidate?.identity?.realCwd ?? candidate?.identity?.cwd ?? "");
+    if (c === targetCwd) {
+      sameCwdCount += 1;
+      if (sameCwdCount >= 2) return true;
+    }
+  }
+  return false;
+}
