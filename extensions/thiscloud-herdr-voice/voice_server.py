@@ -23,8 +23,8 @@ from pathlib import Path
 from bridge import ENGINES, MAX_LINE, Bridge, GpuUnavailable, configure, out_of_memory
 from telemetry import append, state_dir
 
-DEFAULT_IDLE_MINUTES = 20
-COMFORTABLE_IDLE_MINUTES = 90
+DEFAULT_IDLE_MINUTES = 15
+COMFORTABLE_IDLE_MINUTES = 15
 PRESSURE_IDLE_MINUTES = 5
 COMFORTABLE_MEM_GIB = 16.0
 LOW_MEM_GIB = 8.0

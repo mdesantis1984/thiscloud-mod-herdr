@@ -2128,6 +2128,16 @@ export function createThiscloudMcpExtension(pi, deps = {}) {
       } catch {
         // Ignore cleanup errors on shutdown.
       }
+      try {
+        fs.rmSync(path.join(desktopDir, "thiscloud-mcp-inbox", closingSlug), { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors on shutdown.
+      }
+      try {
+        fs.rmSync(path.join(desktopDir, "thiscloud-mcp-outbox", closingSlug), { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors on shutdown.
+      }
     }
     activeSessionId = null;
     activeSessionCtx = null;

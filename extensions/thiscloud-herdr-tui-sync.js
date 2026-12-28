@@ -2785,16 +2785,49 @@ function collectLiveSessionSlugs(desktopDir) {
   return live;
 }
 
+const STALE_ORPHAN_DIR_MAX_AGE_MS = 10 * 60 * 1000;
+const PER_SESSION_IPC_SUBDIRS = [
+  "thiscloud-inbox",
+  "thiscloud-outbox",
+  "thiscloud-jobs-inbox",
+  "thiscloud-jobs-outbox",
+  "thiscloud-mcp-inbox",
+  "thiscloud-mcp-outbox",
+];
+
+function isStaleNonEmptyDir(dirPath, cutoffMs) {
+  try {
+    const dirStat = fs.lstatSync(dirPath);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+    if (dirStat.mtimeMs > cutoffMs) return false;
+    const entries = fs.readdirSync(dirPath);
+    for (const child of entries) {
+      try {
+        const cst = fs.lstatSync(path.join(dirPath, child));
+        if (cst.mtimeMs > cutoffMs) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Removes orphaned empty per-session directories under `desktop/thiscloud-inbox/` and
- * `desktop/thiscloud-outbox/` (skipping `activeSlug` and any sibling live session in
+ * Removes orphaned per-session directories under `desktop/thiscloud-{inbox,outbox}`,
+ * `thiscloud-jobs-{inbox,outbox}`, `thiscloud-mcp-{inbox,outbox}`, and dead-PID snapshots
+ * in `desktop/thiscloud-jobs/` (skipping `activeSlug` and any sibling live session in
  * `desktop/sessions/`) so closed sessions leave zero clutter without breaking concurrent sessions.
  */
-export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
+export function sweepStaleComposerDirs(desktopDir, activeSlug = null, { maxAgeMs = STALE_ORPHAN_DIR_MAX_AGE_MS } = {}) {
   if (!desktopDir) return 0;
   const liveSlugs = collectLiveSessionSlugs(desktopDir);
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - Math.max(0, Number(maxAgeMs) || STALE_ORPHAN_DIR_MAX_AGE_MS);
   let removed = 0;
-  for (const sub of ["thiscloud-inbox", "thiscloud-outbox"]) {
+  for (const sub of PER_SESSION_IPC_SUBDIRS) {
     const root = path.join(desktopDir, sub);
     let entries;
     try {
@@ -2804,10 +2837,54 @@ export function sweepStaleComposerDirs(desktopDir, activeSlug = null) {
     }
     for (const name of entries) {
       if ((activeSlug && name === activeSlug) || liveSlugs.has(name)) continue;
-      if (removeEmptyDirSafe(path.join(root, name))) {
+      const targetDir = path.join(root, name);
+      if (removeEmptyDirSafe(targetDir)) {
         removed += 1;
+        continue;
+      }
+      if (isStaleNonEmptyDir(targetDir, cutoffMs)) {
+        try {
+          fs.rmSync(targetDir, { recursive: true, force: true });
+          removed += 1;
+        } catch {
+          // Ignore busy directories.
+        }
       }
     }
+  }
+  // Sweep dead-PID snapshots under `desktop/thiscloud-jobs/*.json`.
+  const jobsStateRoot = path.join(desktopDir, "thiscloud-jobs");
+  try {
+    for (const name of fs.readdirSync(jobsStateRoot)) {
+      if (!name.endsWith(".json") || name.startsWith(".")) continue;
+      const slug = name.slice(0, -5);
+      if ((activeSlug && slug === activeSlug) || liveSlugs.has(slug)) continue;
+      const filePath = path.join(jobsStateRoot, name);
+      try {
+        const st = fs.lstatSync(filePath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 1048576) continue;
+        let dead = false;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+          const pid = Number(parsed?.pid);
+          if (Number.isInteger(pid) && pid > 0) {
+            dead = !isProcessAliveSafe(pid);
+          } else {
+            dead = st.mtimeMs <= cutoffMs;
+          }
+        } catch {
+          dead = st.mtimeMs <= cutoffMs;
+        }
+        if (dead) {
+          fs.rmSync(filePath, { force: true });
+          removed += 1;
+        }
+      } catch {
+        // Ignore transient cleanup errors.
+      }
+    }
+  } catch {
+    // No thiscloud-jobs dir yet.
   }
   // Sweep stale provider login dirs and immediately unlink any stray response.json secret files.
   const providersRoot = path.join(desktopDir, "thiscloud-providers");

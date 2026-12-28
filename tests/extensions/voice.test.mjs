@@ -1037,3 +1037,53 @@ test("TMH-55: herdr-voice-bridge finish() completes cleanly without spokenLines 
   assert.match(mainSrc, /formatVoiceBridgeStderrError/);
   assert.match(mainSrc, /res\?\.stderr/);
 });
+
+test("TMH-81 P3: voice_server releases RAM after 15m idle by default, bridge tunes update_interval to 0.8s with env override", async (t) => {
+  const bridgeMod = await import("../../runtime/herdr-voice-bridge.mjs");
+  assert.equal(bridgeMod.resolveDefaultVoiceIdleMinutes({}), "15");
+  assert.equal(bridgeMod.resolveDefaultVoiceIdleMinutes({ PI_VOICE_IDLE_MINUTES: "30" }), "30");
+
+  const py = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  if (py.status !== 0) {
+    t.skip("python3 not available in test environment");
+    return;
+  }
+
+  const script = `
+import sys
+sys.path.insert(0, ${JSON.stringify(VOICE_DIR)})
+import voice_server
+import bridge
+
+assert voice_server.COMFORTABLE_IDLE_MINUTES == 15, f"got {voice_server.COMFORTABLE_IDLE_MINUTES}"
+assert voice_server.DEFAULT_IDLE_MINUTES == 15, f"got {voice_server.DEFAULT_IDLE_MINUTES}"
+assert voice_server.idle_seconds({}, mem_gib=32.0) == 900.0
+assert voice_server.idle_seconds({"PI_VOICE_IDLE_MINUTES": "45"}, mem_gib=32.0) == 2700.0
+
+assert bridge.DEFAULT_UPDATE_INTERVAL == 0.8, f"got {bridge.DEFAULT_UPDATE_INTERVAL}"
+assert bridge.resolve_update_interval({}) == 0.8
+assert bridge.resolve_update_interval({"PI_VOICE_UPDATE_INTERVAL": "1.2"}) == 1.2
+assert bridge.resolve_update_interval({"PI_VOICE_UPDATE_INTERVAL": "0.01"}) == 0.25
+assert bridge.resolve_update_interval({"PI_VOICE_UPDATE_INTERVAL": "99"}) == 3.0
+assert bridge.resolve_update_interval({"PI_VOICE_UPDATE_INTERVAL": "bad"}) == 0.8
+
+captured = []
+class FakeStream:
+    def add_listener(self, cb): pass
+    def start(self): pass
+    def close(self): pass
+class FakeEngine:
+    def create_stream(self, update_interval=0.5):
+        captured.append(update_interval)
+        return FakeStream()
+
+b = bridge.Bridge(FakeEngine(), lambda _m: None, environ={"PI_VOICE_UPDATE_INTERVAL": "1.1"})
+b.handle({"op": "START", "id": "t1"})
+assert captured == [1.1], f"expected [1.1], got {captured}"
+b.discard()
+print("P3_VOICE_OK")
+`;
+  const res = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+  assert.equal(res.status, 0, `python check failed:\n${res.stdout}\n${res.stderr}`);
+  assert.match(res.stdout, /P3_VOICE_OK/);
+});

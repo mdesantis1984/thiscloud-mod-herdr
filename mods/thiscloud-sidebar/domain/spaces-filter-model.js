@@ -195,3 +195,19 @@ export function partitionAndSortSpaces(rows, activeSpaceIds, { hideInactive = fa
     isSearching,
   };
 }
+
+export const SPACE_GIT_ACTIVE_WATCHED_MS = 120_000;
+export const SPACE_GIT_ACTIVE_UNWATCHED_MS = 60_000;
+export const SPACE_GIT_INACTIVE_WATCHED_MS = 300_000;
+export const SPACE_GIT_INACTIVE_UNWATCHED_MS = 180_000;
+
+/**
+ * Resolves the periodic git refresh fallback TTL for a space so inactive or already-watched
+ * local repositories do not storm `git` subprocesses every 60 seconds.
+ */
+export function resolveSpaceGitFallbackMs({ isActiveSpace = false, isLocalWatched = false } = {}) {
+  if (isActiveSpace) {
+    return isLocalWatched ? SPACE_GIT_ACTIVE_WATCHED_MS : SPACE_GIT_ACTIVE_UNWATCHED_MS;
+  }
+  return isLocalWatched ? SPACE_GIT_INACTIVE_WATCHED_MS : SPACE_GIT_INACTIVE_UNWATCHED_MS;
+}
