@@ -15,12 +15,17 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Linux Windows macOS" src="https://img.shields.io/badge/installer-Linux_%7C_Windows_%7C_macOS-2496ED">
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.12.2"><img alt="Release v0.12.2" src="https://img.shields.io/badge/release-v0.12.2-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases"><img alt="GitHub total downloads" src="https://img.shields.io/github/downloads/mdesantis1984/thiscloud-mod-herdr/total?color=2e7d32&label=downloads"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/mdesantis1984/thiscloud-mod-herdr?style=social"></a>
 </p>
 <p align="center">
+  <a href="https://herdr.dev/layouts"><img alt="Herdr Gallery Layout" src="https://img.shields.io/badge/Herdr_Gallery-herdr--layout-0f766e"></a>
   <img alt="Gentle Shell and vanilla Pi" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_vanilla_Pi-6a1b9a">
   <img alt="9 live themes" src="https://img.shields.io/badge/live_themes-9_GPUI_presets-6a1b9a">
   <img alt="Offline voice" src="https://img.shields.io/badge/offline_voice-Parakeet_CPU_%7C_0MB_VRAM-6a1b9a">
 </p>
+
+> Finding **Thiscloud Mod Herdr** useful? Star ⭐ the repo on GitHub so more Herdr users can discover it, or install it directly via our [Herdr Gallery recipe](herdr/RECIPE.md).
 
 **New to terminal AI assistants?** Start with our plain-language [Getting Started guide](docs/getting-started.en.md).
 
