@@ -30,7 +30,7 @@ COMFORTABLE_MEM_GIB = 16.0
 LOW_MEM_GIB = 8.0
 MEM_CHECK_INTERVAL = 5.0
 BUSY = 'busy'
-LOCK_NAME, SOCKET_NAME = 'server.lock', 'server.sock'
+LOCK_NAME, SOCKET_NAME, PID_NAME = 'server.lock', 'server.sock', 'server.pid'
 LOAD_FAILURE_GRACE = 3.0  # keep answering the load error so the session that spawned us hears it
 POLL = 0.1
 # A malformed message ends only its session; any other failure is the engine's and stops the server.
@@ -227,6 +227,13 @@ class Server:
                 return False  # exiting: a new take must not be acknowledged and then lose its engine
             if op == 'SHUTDOWN':
                 return False  # this session leaves; the server keeps serving the others
+            if op == 'SERVER_SHUTDOWN':
+                if self.owner is not None:
+                    session.send({'kind': BUSY})
+                    return False
+                self.stopping.set()
+                session.send({'kind': 'shutdown'})
+                return False
             if self.bridge is None:
                 session.send({'id': take if isinstance(take, str) else None, 'kind': 'error'})
                 return False
@@ -308,6 +315,7 @@ def serve_locked(directory, load, idle, record=None):
     if lock is None:
         return 0, None
     path = directory / SOCKET_NAME
+    pid_path = directory / PID_NAME
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server = None
     try:
@@ -319,6 +327,11 @@ def serve_locked(directory, load, idle, record=None):
         old = os.umask(0o177)
         try:
             listener.bind(str(path))
+            fd = os.open(pid_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, f"{os.getpid()}\n".encode('ascii'))
+            finally:
+                os.close(fd)
         finally:
             os.umask(old)
         listener.listen(16)
@@ -329,6 +342,10 @@ def serve_locked(directory, load, idle, record=None):
         # Unlink before the lock is released, so a successor never loses its own socket.
         try:
             path.unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            pid_path.unlink()
         except FileNotFoundError:
             pass
         listener.close()

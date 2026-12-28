@@ -60,6 +60,22 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.12.2",
+    date: "2026-12-28",
+    dateLabel: "28 dic 2026",
+    title: "Limpieza nativa post-actualización: apagado seguro de voice_server.py, barrido desktop/ y caché",
+    modules: [
+      {
+        section: "updates",
+        label: "Actualizador y Motor de voz offline",
+        items: [
+          { kind: "added", text: "Nuevo comando atómico `SERVER_SHUTDOWN` + `server.pid` en `voice_server.py`: responde `busy` sin interrumpir si estás dictando y cierra limpio liberando RAM/swap si está en reposo." },
+          { kind: "added", text: "Limpieza automática post-actualización (`cleanupPostUpdateRuntimeState`) en `herdr-stack-updater.mjs` (UI) y `tools/install.mjs` (CLI): limpia caché `jiti`, barre huérfanos muertos en `desktop/` de todos los homes sin tocar sesiones vivas, poda adjuntos >24 h y detiene daemons viejos de voz en reposo." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.12.1",
     date: "2026-12-28",
     dateLabel: "28 dic 2026",

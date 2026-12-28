@@ -14,6 +14,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +44,436 @@ const STALE_LOCK_MS = 30 * 60 * 1000;
 const MAX_RECENT_LOG_LINES = 200;
 const FLUSH_THROTTLE_MS = 250;
 const MAX_ERROR_SNIPPET_CHARS = 320;
+const POST_UPDATE_ORPHAN_MAX_AGE_MS = 10 * 60 * 1000;
+const POST_UPDATE_ATTACHMENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const POST_UPDATE_IPC_SUBDIRS = Object.freeze([
+  "thiscloud-inbox",
+  "thiscloud-outbox",
+  "thiscloud-jobs-inbox",
+  "thiscloud-jobs-outbox",
+  "thiscloud-mcp-inbox",
+  "thiscloud-mcp-outbox",
+]);
+const POST_UPDATE_STALE_VOICE_FILE_RE = /^herdr-voice-(?:result|stop|cancel)-/;
+
+export function isSandboxTargetDir(targetDir) {
+  if (typeof targetDir !== "string" || !targetDir.trim()) return false;
+  const norm = targetDir.trim().replace(/\\/g, "/");
+  return /^\/(?:tmp|var\/tmp)(?:\/|$)/i.test(norm);
+}
+
+function isPidAliveForCleanup(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === "EPERM");
+  }
+}
+
+function collectLiveDesktopSlugsForCleanup(desktopDir) {
+  const live = new Set();
+  const sessionsDir = path.join(desktopDir, "sessions");
+  let names;
+  try {
+    names = fs.readdirSync(sessionsDir);
+  } catch {
+    return live;
+  }
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.startsWith(".")) continue;
+    const full = path.join(sessionsDir, name);
+    try {
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile() || st.size > 1048576) continue;
+      const parsed = JSON.parse(fs.readFileSync(full, "utf8"));
+      const pid = Number(parsed?.identity?.pid);
+      if (Number.isInteger(pid) && pid > 0 && !isPidAliveForCleanup(pid)) continue;
+      const baseSlug = name.slice(0, -5);
+      if (baseSlug) live.add(baseSlug);
+      const sid = typeof parsed?.identity?.sessionId === "string" ? parsed.identity.sessionId.trim() : "";
+      if (sid) {
+        const safe = /^[A-Za-z0-9_-]{1,128}$/.test(sid)
+          ? sid
+          : crypto.createHash("sha256").update(sid).digest("hex");
+        live.add(safe);
+      }
+    } catch {
+      // Ignore corrupt session snapshots.
+    }
+  }
+  return live;
+}
+
+function isStaleNonEmptyDirForCleanup(dirPath, cutoffMs) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    if (st.mtimeMs > cutoffMs) return false;
+    for (const child of fs.readdirSync(dirPath)) {
+      try {
+        const cst = fs.lstatSync(path.join(dirPath, child));
+        if (cst.mtimeMs > cutoffMs) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sweepDesktopOrphansForHome(agentDir, cutoffMs) {
+  if (!agentDir || typeof agentDir !== "string") return 0;
+  const desktopDir = path.join(agentDir, "desktop");
+  if (!fs.existsSync(desktopDir)) return 0;
+  const liveSlugs = collectLiveDesktopSlugsForCleanup(desktopDir);
+  let removed = 0;
+
+  for (const sub of POST_UPDATE_IPC_SUBDIRS) {
+    const root = path.join(desktopDir, sub);
+    let entries;
+    try {
+      entries = fs.readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (liveSlugs.has(name)) continue;
+      const target = path.join(root, name);
+      try {
+        const st = fs.lstatSync(target);
+        if (st.isSymbolicLink() || !st.isDirectory()) continue;
+        const inner = fs.readdirSync(target);
+        if (inner.length === 0) {
+          fs.rmdirSync(target);
+          removed += 1;
+        } else if (isStaleNonEmptyDirForCleanup(target, cutoffMs)) {
+          fs.rmSync(target, { recursive: true, force: true });
+          removed += 1;
+        }
+      } catch {
+        // Ignore busy directories.
+      }
+    }
+  }
+
+  for (const stateSub of ["thiscloud-jobs", "thiscloud-mcp"]) {
+    const stateRoot = path.join(desktopDir, stateSub);
+    let files;
+    try {
+      files = fs.readdirSync(stateRoot);
+    } catch {
+      continue;
+    }
+    for (const name of files) {
+      if (!name.endsWith(".json") || name.startsWith(".")) continue;
+      const slug = name.slice(0, -5);
+      if (liveSlugs.has(slug)) continue;
+      const full = path.join(stateRoot, name);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 1048576) continue;
+        let dead = false;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(full, "utf8"));
+          const pid = Number(parsed?.pid);
+          if (Number.isInteger(pid) && pid > 0) dead = !isPidAliveForCleanup(pid);
+          else dead = st.mtimeMs <= cutoffMs;
+        } catch {
+          dead = st.mtimeMs <= cutoffMs;
+        }
+        if (dead) {
+          fs.rmSync(full, { force: true });
+          removed += 1;
+        }
+      } catch {
+        // Ignore transient cleanup errors.
+      }
+    }
+  }
+
+  // Sweep stale herdr-voice-{result,stop,cancel}-* files in desktopDir
+  try {
+    for (const name of fs.readdirSync(desktopDir)) {
+      if (!POST_UPDATE_STALE_VOICE_FILE_RE.test(name)) continue;
+      const full = path.join(desktopDir, name);
+      try {
+        const st = fs.lstatSync(full);
+        if (!st.isSymbolicLink() && st.isFile() && st.mtimeMs <= cutoffMs) {
+          fs.unlinkSync(full);
+          removed += 1;
+        }
+      } catch {
+        // Ignore.
+      }
+    }
+  } catch {
+    // Ignore.
+  }
+
+  return removed;
+}
+
+function hasActiveVoiceTakeInHomes(agentDirs) {
+  for (const dir of Array.isArray(agentDirs) ? agentDirs : []) {
+    const activePath = path.join(dir, "desktop", "herdr-voice-active.json");
+    try {
+      if (!fs.existsSync(activePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(activePath, "utf8"));
+      const pid = Number(parsed?.pid);
+      if (Number.isInteger(pid) && pid > 0 && isPidAliveForCleanup(pid)) {
+        return true;
+      }
+    } catch {
+      // Ignore corrupt active marker.
+    }
+  }
+  return false;
+}
+
+function findLegacyVoiceServerPid(voiceDir, platform = process.platform) {
+  const pidPath = path.join(voiceDir, "server.pid");
+  try {
+    const raw = fs.readFileSync(pidPath, "utf8").trim();
+    const pid = Number.parseInt(raw, 10);
+    if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && isPidAliveForCleanup(pid)) {
+      return pid;
+    }
+  } catch {
+    // Legacy pre-v0.12.2 daemon may not write server.pid yet.
+  }
+  if (platform !== "linux") return null;
+  try {
+    for (const entry of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number.parseInt(entry, 10);
+      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+      try {
+        const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+        if (cmdline.includes("voice_server.py") && cmdline.includes(voiceDir)) {
+          return pid;
+        }
+      } catch {
+        // Process exited or unreadable.
+      }
+    }
+  } catch {
+    // /proc unavailable.
+  }
+  return null;
+}
+
+function requestVoiceServerShutdownOverSocket(sockPath, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let buffer = "";
+    let sentShutdown = false;
+    const done = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        conn.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(status);
+    };
+    const conn = net.createConnection({ path: sockPath });
+    const timer = setTimeout(() => done(sentShutdown ? "legacy" : "unreachable"), timeoutMs);
+    timer.unref?.();
+
+    const sendOp = () => {
+      if (sentShutdown || settled) return;
+      sentShutdown = true;
+      try {
+        conn.write('{"op":"SERVER_SHUTDOWN"}\n');
+      } catch {
+        done("unreachable");
+      }
+    };
+
+    conn.on("connect", () => {
+      sendOp();
+    });
+    conn.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const raw of lines) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        try {
+          const msg = JSON.parse(trimmed);
+          if (msg?.kind === "shutdown") return done("shutdown");
+          if (msg?.kind === "busy") return done("busy");
+          if (msg?.kind === "error") return done("legacy");
+        } catch {
+          // Ignore malformed line.
+        }
+      }
+    });
+    conn.on("end", () => done(sentShutdown ? "legacy" : "unreachable"));
+    conn.on("close", () => done(sentShutdown ? "legacy" : "unreachable"));
+    conn.on("error", () => done("unreachable"));
+  });
+}
+
+async function stopIdleVoiceServers({ runtimeDir, agentDirs, platform = process.platform }) {
+  if (platform === "win32") return { stopped: 0, skippedBusy: 0 };
+  const dirsToScan = [];
+  const pushDir = (d) => {
+    if (typeof d === "string" && d.trim() && !dirsToScan.includes(d.trim())) {
+      dirsToScan.push(d.trim());
+    }
+  };
+  pushDir(runtimeDir);
+  if (!runtimeDir) {
+    pushDir(process.env.XDG_RUNTIME_DIR);
+    pushDir(os.tmpdir());
+  }
+
+  let stopped = 0;
+  let skippedBusy = 0;
+  const visitedVoiceDirs = new Set();
+
+  for (const baseDir of dirsToScan) {
+    let entries;
+    try {
+      entries = fs.readdirSync(baseDir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (!name.startsWith("pi-voice-")) continue;
+      const voiceDir = path.join(baseDir, name);
+      if (visitedVoiceDirs.has(voiceDir)) continue;
+      visitedVoiceDirs.add(voiceDir);
+      const sockPath = path.join(voiceDir, "server.sock");
+      if (!fs.existsSync(sockPath)) continue;
+
+      const outcome = await requestVoiceServerShutdownOverSocket(sockPath);
+      if (outcome === "shutdown") {
+        stopped += 1;
+        continue;
+      }
+      if (outcome === "busy") {
+        skippedBusy += 1;
+        continue;
+      }
+      if (outcome === "legacy") {
+        if (hasActiveVoiceTakeInHomes(agentDirs)) {
+          skippedBusy += 1;
+          continue;
+        }
+        const legacyPid = findLegacyVoiceServerPid(voiceDir, platform);
+        if (legacyPid) {
+          try {
+            process.kill(legacyPid, "SIGTERM");
+            const deadline = Date.now() + 1000;
+            while (Date.now() < deadline && isPidAliveForCleanup(legacyPid)) {
+              await new Promise((r) => setTimeout(r, 40));
+            }
+            if (!isPidAliveForCleanup(legacyPid)) {
+              try { fs.rmSync(sockPath, { force: true }); } catch {}
+              try { fs.rmSync(path.join(voiceDir, "server.pid"), { force: true }); } catch {}
+              stopped += 1;
+            }
+          } catch {
+            // Ignore race if process already exited.
+          }
+        }
+      }
+    }
+  }
+  return { stopped, skippedBusy };
+}
+
+/**
+ * Post-update & post-install native hygiene across Linux, macOS, and Windows:
+ * 1. Clears stale Pi `jiti` compile cache.
+ * 2. Sweeps orphaned `desktop/` session directories & dead-PID state snapshots across all discovered homes.
+ * 3. Prunes stale temporary composer attachments (>24h).
+ * 4. Safely shuts down idle resident `voice_server.py` daemons (`SERVER_SHUTDOWN` protocol + legacy fallback)
+ *    so the next dictation loads the newly installed voice code without ever interrupting an active take.
+ */
+export async function cleanupPostUpdateRuntimeState({
+  homeDir = os.homedir(),
+  agentDirs = [],
+  targetDir = null,
+  runtimeDir = null,
+  platform = process.platform,
+  nowMs = Date.now(),
+  orphanMaxAgeMs = POST_UPDATE_ORPHAN_MAX_AGE_MS,
+  attachmentMaxAgeMs = POST_UPDATE_ATTACHMENT_MAX_AGE_MS,
+  skipVoiceRestart = undefined,
+} = {}) {
+  let jitiCleared = false;
+  const jitiCandidates = [
+    homeDir ? path.join(homeDir, ".cache", "pi-tmp", "jiti") : null,
+    platform === "win32" ? path.join(os.tmpdir(), "pi-tmp", "jiti") : null,
+  ].filter(Boolean);
+  for (const jitiDir of jitiCandidates) {
+    try {
+      if (fs.existsSync(jitiDir)) {
+        fs.rmSync(jitiDir, { recursive: true, force: true });
+        jitiCleared = true;
+      }
+    } catch {
+      // Non-fatal.
+    }
+  }
+
+  const cutoffMs = nowMs - Math.max(0, Number(orphanMaxAgeMs) || POST_UPDATE_ORPHAN_MAX_AGE_MS);
+  let desktopSwept = 0;
+  for (const dir of [...new Set((Array.isArray(agentDirs) ? agentDirs : []).filter(Boolean))]) {
+    desktopSwept += sweepDesktopOrphansForHome(dir, cutoffMs);
+  }
+
+  let attachmentsPruned = 0;
+  if (targetDir) {
+    const attachDir = path.join(targetDir, "data", "thiscloud-composer-attachments");
+    const attachCutoff = nowMs - Math.max(0, Number(attachmentMaxAgeMs) || POST_UPDATE_ATTACHMENT_MAX_AGE_MS);
+    try {
+      for (const name of fs.readdirSync(attachDir)) {
+        const full = path.join(attachDir, name);
+        try {
+          const st = fs.lstatSync(full);
+          if (!st.isSymbolicLink() && st.isFile() && st.mtimeMs <= attachCutoff) {
+            fs.unlinkSync(full);
+            attachmentsPruned += 1;
+          }
+        } catch {
+          // Ignore.
+        }
+      }
+    } catch {
+      // No attachments dir yet.
+    }
+  }
+
+  const effectiveSkipVoice = typeof skipVoiceRestart === "boolean"
+    ? skipVoiceRestart
+    : isSandboxTargetDir(targetDir);
+  let voiceStopped = 0;
+  let voiceSkippedBusy = 0;
+  if (!effectiveSkipVoice) {
+    const voiceRes = await stopIdleVoiceServers({ runtimeDir, agentDirs, platform });
+    voiceStopped = voiceRes.stopped;
+    voiceSkippedBusy = voiceRes.skippedBusy;
+  }
+
+  return {
+    jitiCleared,
+    desktopSwept,
+    attachmentsPruned,
+    voiceStopped,
+    voiceSkippedBusy,
+  };
+}
 const MAIN_SHA_IN_VERSION_RE = /-main\.([0-9a-f]{7,40})\b/i;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
@@ -3230,12 +3661,33 @@ export async function runStackUpdate(
     });
   }
 
-  // --- FINALIZE: clean jiti cache, safe /reload of idle/done sessions, probe final versions & enrich release notes ---
+  // --- FINALIZE: clean jiti cache, sweep dead desktop/ orphans, safely stop idle voice_server, safe /reload of idle/done sessions, probe final versions & enrich release notes ---
   await runStep("finalize-versions", async () => {
-    try {
-      fs.rmSync(path.join(homeDir, ".cache", "pi-tmp", "jiti"), { recursive: true, force: true });
-    } catch {
-      // Non-fatal.
+    const discoveredHomes = [...new Set([
+      path.join(homeDir, ".gentle-shell", "agent"),
+      vanillaPiDir,
+      ...(Array.isArray(homes) ? homes.filter((h) => typeof h === "string" && h.trim()) : []),
+    ])];
+    const cleanupRes = await cleanupPostUpdateRuntimeState({
+      homeDir,
+      agentDirs: discoveredHomes,
+      targetDir: resolvedTargetDir,
+      platform: effectivePlatform,
+      skipVoiceRestart: normalizedScope === "engram" || Boolean(deps.execCmd) || isSandboxTargetDir(resolvedTargetDir),
+    });
+    state.postUpdateCleanup = cleanupRes;
+    if (
+      cleanupRes.jitiCleared
+      || cleanupRes.desktopSwept > 0
+      || cleanupRes.attachmentsPruned > 0
+      || cleanupRes.voiceStopped > 0
+      || cleanupRes.voiceSkippedBusy > 0
+    ) {
+      appendLog(
+        `[OK] limpieza post-actualización: jiti=${cleanupRes.jitiCleared ? "limpia" : "sin cambios"}, `
+          + `desktopHuérfanos=${cleanupRes.desktopSwept}, adjuntosPodados=${cleanupRes.attachmentsPruned}, `
+          + `voiceDetenidos=${cleanupRes.voiceStopped}, voiceOcupadosOmitidos=${cleanupRes.voiceSkippedBusy}\n`,
+      );
     }
 
     // Apply our non-destructive AGENTS.md §4.5 reload policy: only send `/reload` to idle/done
@@ -3327,6 +3779,7 @@ export async function runStackUpdate(
   const skippedList = state.steps.filter((s) => s.status === "skipped");
   const sessReloaded = state.sessionsReloaded?.reloaded || [];
   const sessSkipped = state.sessionsReloaded?.skippedWorking || [];
+  const postClean = state.postUpdateCleanup || {};
   appendLog(
     [
       "",
@@ -3335,6 +3788,7 @@ export async function runStackUpdate(
       `before=${JSON.stringify(state.beforeVersions || {})}`,
       `after=${JSON.stringify(state.afterVersions || {})}`,
       `sessions=reloaded:${sessReloaded.length > 0 ? sessReloaded.join(",") : "none"} skippedWorking:${sessSkipped.length > 0 ? sessSkipped.join(",") : "none"}`,
+      `cleanup=jiti:${Boolean(postClean.jitiCleared)} desktopSwept:${postClean.desktopSwept ?? 0} attachmentsPruned:${postClean.attachmentsPruned ?? 0} voiceStopped:${postClean.voiceStopped ?? 0} voiceSkippedBusy:${postClean.voiceSkippedBusy ?? 0}`,
       `failedSteps=${failedList.length > 0 ? failedList.map((s) => `${s.id}(exit=${s.exitCode}): ${s.errorSnippet || s.summary}`).join(" | ") : "none"}`,
       `skippedSteps=${skippedList.length > 0 ? skippedList.map((s) => `${s.id}: ${s.summary}`).join(" | ") : "none"}`,
       `logPath=${logPath}`,
