@@ -60,6 +60,23 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.12.0",
+    date: "2026-12-28",
+    dateLabel: "28 dic 2026",
+    title: "Card «Notas» tipo post-it inline, contraste adaptativo, alcance espacio/agente y exportación",
+    modules: [
+      {
+        section: "panel",
+        label: "Notas (Post-its inline en Activity Rail)",
+        items: [
+          { kind: "added", text: "Nueva sección **Notas** debajo de **To Do** con tarjetas tipo post-it apiladas verticalmente, edición 100% inline con mini-ribbon desplegable (`B`, `I`, `U`, `S`, `•`, `1.`, tamaños `S/M/L/XL`, color de fuente y 7 colores de post-it) y botones de **Copiar**, **Pegar**, **Fijar** y **Eliminar** en cabecera." },
+          { kind: "added", text: "Paletas de post-it y color de fuente adaptadas automáticamente al tema oscuro o claro de Herdr para mantener el cursor titilante de GPUI siempre visible." },
+          { kind: "added", text: "Aislamiento estricto por **espacio de trabajo + agente** (con seguimiento de sesiones reanudadas por `sessionId`), persistencia durable CAS en `<appHome>/data/thiscloud-notes/notes.json` y botón **Exportar** a Markdown con acciones **Abrir** y **Copiar**." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.11.6",
     date: "2026-12-27",
     dateLabel: "27 dic 2026",
@@ -705,7 +722,7 @@ export function buildChangelogViewModel({
 
   return {
     product,
-    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.11.6") : "Sin detectar"),
+    runningVersion: cleanRunningVersion || (product.id === "thiscloud-mod" ? (THISCLOUD_MOD_CHANGELOG[0]?.version ?? "0.12.0") : "Sin detectar"),
     newerVersion,
     channelUpToDate,
     releases: annotated,

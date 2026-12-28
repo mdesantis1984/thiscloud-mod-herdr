@@ -4,6 +4,14 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.12.0] — 2026-12-28
+
+### Nueva card «Notas» tipo post-it inline, persistencia durable, alcance por espacio/agente y exportación (`TMH-80`)
+- **Nuevo (Notas post-it inline en Activity Rail)**: incorpora la sección **Notas** (`mods/thiscloud-gentle-panel/features/notes/`) justo debajo de **To Do** con tarjetas tipo post-it apilables una debajo de la otra (fijadas con `★` arriba), sin pantalla secundaria. Al hacer clic en el título o cuerpo de una tarjeta se despliega su mini-ribbon inline con negrita (`B` / `Ctrl+B`), itálica (`I` / `Ctrl+I`), subrayado (`U` / `Ctrl+U`), tachado (`S`), viñetas (`•`), numeración (`1.`), tamaños `S/M/L/XL`, paleta de color de fuente y 7 colores de post-it, más botones inline de **Copiar**, **Pegar**, **Fijar** y **Eliminar** en la cabecera.
+- **Nuevo (Contraste adaptativo del cursor GPUI)**: `resolvePostitColorPalette` y `resolveNoteTextColorPalette` adaptan automáticamente la luminancia de los 7 post-its y sus colores de fuente al tema activo de Herdr (oscuro o claro) para garantizar que el cursor titilante nativo de GPUI sea siempre visible.
+- **Nuevo (Alcance por Espacio de trabajo + Agente)**: cada tarjeta se correlaciona estrictamente al espacio y agente activo (`workspaceKey` + `agentKey`, siguiendo sesiones reanudadas por `sessionId` y adoptando de forma segura notas previas sin alcance).
+- **Nuevo (Persistencia durable y exportación Markdown)**: persistencia de doble capa (`localStorage` + `<appHome>/data/thiscloud-notes/notes.json` con escritura CAS y tombstones `deletedIds`) y botón **Exportar** debajo de **+ Nueva** que exporta las tarjetas del espacio/agente activo a `thiscloud-notas-YYYYMMDD-HHMMSS.md` con accesos directos **Abrir** y **Copiar**.
+
 ## [0.11.6] — 2026-12-27
 
 ### Sonda cross-platform para `gentle-shell` autocontenido, UI honesta de actualizaciones y selector de modelos multi-home (`TMH-79`)
