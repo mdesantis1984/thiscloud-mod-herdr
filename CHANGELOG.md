@@ -4,6 +4,14 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.12.1] — 2026-12-28
+
+### Optimización integral de CPU/RAM y latencia de sesiones en panel, TUI, sidebar y voz (`TMH-81`)
+- **Rendimiento (P0 — `thiscloud-gentle-panel` y `thiscloud-tabs`)**: corta el fall-through en `composerMode.init()` (eliminando inputs GPUI, timers y watchers duplicados), centraliza `SHARED_FEED_CACHE` vía `core/perf-coordinator.js` (1 solo set de watchers por root, caché compartida de PIDs con TTL de `15 s`, debounce trailing-edge de `150 ms` y fix del bypass de `needsMcp`), saca side-effects periódicos de `render()` (`gentle-ai` TTL `5 m`, historial `30 s`, transcripción solo con job activo y ventana enfocada) y memoiza `syncPanel()`/`savedPanels()` en `thiscloud-tabs`.
+- **Rendimiento (P1 — Latencia de envío y streaming TUI)**: `filterYoloBannerLines` aplica fast-path zero-copy + memoización por referencia en `wrappedChatRender`, se retira `syncExtensionStatuses(false)` de `widget.render()`, se elimina el doble `readFileSync + JSON.parse` en el inbox de `tui-sync`, se acotan los timeouts locales de fallback en `handleComposerSubmit` (evitando `hc get` bloqueante cuando el `cwd` es único) y el polling redundante con `fs.watch` activo pasa a `2.5 s` (`15 s` para estado MCP).
+- **Rendimiento (P2 — Higiene `desktop/` y `git` storm en `thiscloud-sidebar`)**: extiende `sweepStaleComposerDirs` a los 6 directorios IPC por sesión y snapshots `thiscloud-jobs/*.json` de PIDs muertos, suma limpieza en `session_shutdown` en `thiscloud-herdr-jobs.js` y `thiscloud-herdr-mcp.js`, y en `mods/thiscloud-sidebar/ui/spaces.js` relaja el loop de `250 ms` → `1 s`, combina `rev-parse`, agrega `--no-optional-locks`, debounce en watchers `.git` y TTLs escalonados hasta `5 min` en spaces inactivos.
+- **Rendimiento (P3 — Motor de voz offline)**: baja el idle timeout por defecto en `voice_server.py` de `90` a `15` minutos (respetando `PI_VOICE_IDLE_MINUTES`) para liberar ~850 MB RSS + swap antes tras dictar, y ajusta `update_interval` en `bridge.py` de `0.5 s` a `0.8 s` (configurable vía `PI_VOICE_UPDATE_INTERVAL`).
+
 ## [0.12.0] — 2026-12-28
 
 ### Nueva card «Notas» tipo post-it inline, persistencia durable, alcance por espacio/agente y exportación (`TMH-80`)
