@@ -25,6 +25,9 @@ import {
   resumeTranscriptionJob,
 } from "./thiscloud-herdr-transcribe/runner.mjs";
 
+export const JOBS_IDLE_POLL_INTERVAL_MS = 2500;
+export const JOBS_ACTIVE_POLL_INTERVAL_MS = 500;
+
 export const THISCLOUD_JOBS_STATE_SCHEMA = "thiscloud.jobs-state/v1";
 export const THISCLOUD_JOBS_ACTION_SCHEMA = "thiscloud.jobs-action/v1";
 export const THISCLOUD_JOBS_NOTICE_TYPE = "thiscloud-jobs.notice";
@@ -1009,10 +1012,26 @@ export function createThiscloudJobsExtension(
     } catch {
       inboxWatcher = null;
     }
+    const explicitPollMs = Number(pollIntervalMs);
+    const hasExplicitPoll = Number.isFinite(explicitPollMs) && explicitPollMs > 0;
+    const basePollMs = hasExplicitPoll
+      ? Math.max(30, explicitPollMs)
+      : (inboxWatcher ? JOBS_IDLE_POLL_INTERVAL_MS : JOBS_ACTIVE_POLL_INTERVAL_MS);
+    let lastIdleDrainAt = Date.now();
+    const tickIntervalMs = hasExplicitPoll ? basePollMs : (inboxWatcher ? JOBS_ACTIVE_POLL_INTERVAL_MS : 250);
     inboxTimer = setInterval(() => {
-      drain();
-      if (trackedGentleJobs.size > 0) writeStateSnapshot(sessionId);
-    }, Math.max(30, Number(pollIntervalMs) || 250));
+      const now = Date.now();
+      if (trackedGentleJobs.size > 0) {
+        drain();
+        writeStateSnapshot(sessionId);
+        lastIdleDrainAt = now;
+        return;
+      }
+      if (hasExplicitPoll || !inboxWatcher || now - lastIdleDrainAt >= basePollMs) {
+        lastIdleDrainAt = now;
+        drain();
+      }
+    }, tickIntervalMs);
     inboxTimer.unref?.();
     drain();
   }

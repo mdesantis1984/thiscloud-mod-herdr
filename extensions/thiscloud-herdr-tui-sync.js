@@ -73,6 +73,15 @@ const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
+export const TUI_INBOX_WATCHED_FALLBACK_POLL_MS = 2500;
+export const TUI_PANEL_STATE_WATCHED_POLL_MS = 2500;
+
+export function resolveWatchedFallbackPollMs(hasWatcher, fallbackMs = 250, watchedMs = TUI_INBOX_WATCHED_FALLBACK_POLL_MS) {
+  return hasWatcher ? watchedMs : fallbackMs;
+}
+
+const BANNER_CANDIDATE_RE = /╭|╰|yolo|permission|private|gentle-ai/i;
+
 export function stripAnsi(line) {
   return typeof line === "string" ? line.replace(ANSI_ESCAPE_PATTERN, "") : "";
 }
@@ -84,20 +93,44 @@ export function isYoloBannerLine(line) {
 }
 
 export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = false } = {}) {
-  if (!Array.isArray(lines)) return lines;
+  if (!Array.isArray(lines) || lines.length === 0) return lines;
+  if (!dropEmotes && !dropBlank) {
+    let anyCandidate = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (typeof line !== "string" || BANNER_CANDIDATE_RE.test(line)) {
+        anyCandidate = true;
+        break;
+      }
+    }
+    if (!anyCandidate) return lines;
+  }
   const out = [];
   let skipNextContinuation = false;
   let skippingDevBinaryBox = false;
+  let droppedAny = false;
   for (const line of lines) {
-    if (typeof line !== "string") continue;
-    if (dropEmotes && EMOTE_LINE_PATTERN.test(line)) continue;
+    if (typeof line !== "string") {
+      droppedAny = true;
+      continue;
+    }
+    if (dropEmotes && EMOTE_LINE_PATTERN.test(line)) {
+      droppedAny = true;
+      continue;
+    }
+    if (!skippingDevBinaryBox && !skipNextContinuation && !dropBlank && !BANNER_CANDIDATE_RE.test(line)) {
+      out.push(line);
+      continue;
+    }
     const plain = stripAnsi(line);
     const trimmed = plain.trim();
     if (DEV_BINARY_BOX_START_PATTERN.test(plain)) {
       skippingDevBinaryBox = true;
+      droppedAny = true;
       continue;
     }
     if (skippingDevBinaryBox) {
+      droppedAny = true;
       if (DEV_BINARY_BOX_END_PATTERN.test(plain)) {
         skippingDevBinaryBox = false;
         skipNextContinuation = true;
@@ -111,20 +144,28 @@ export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = f
     }
     if (YOLO_BANNER_PATTERN.test(plain)) {
       skipNextContinuation = true;
+      droppedAny = true;
       continue;
     }
     if (YOLO_BANNER_CONT_PATTERN.test(plain)) {
       skipNextContinuation = false;
+      droppedAny = true;
       continue;
     }
     if (skipNextContinuation) {
       skipNextContinuation = false;
-      if (!trimmed) continue;
+      if (!trimmed) {
+        droppedAny = true;
+        continue;
+      }
     }
-    if (dropBlank && !trimmed) continue;
+    if (dropBlank && !trimmed) {
+      droppedAny = true;
+      continue;
+    }
     out.push(line);
   }
-  return out;
+  return droppedAny ? out : lines;
 }
 
 export function sessionSlugForInbox(sessionId) {
@@ -218,13 +259,42 @@ export function buildMultimodalUserContent(payload) {
   return { ok: true, content, imageCount: imageBlocks.length };
 }
 
-export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId, sendUserMessage) {
-  let parsed = null;
+function consumeInboxJsonAction(filePath, preParsed = null) {
+  if (preParsed && typeof preParsed === "object") {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      return { ok: false, error: "already_consumed" };
+    }
+    return { ok: true, parsed: preParsed };
+  }
+  let raw;
   try {
-    parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch (err) {
-    try { fs.unlinkSync(filePath); } catch { /* ignore */ }
-    return { ok: false, error: `parse_failed:${String(err?.message ?? err)}` };
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { ok: false, error: "read_failed" };
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    return { ok: false, error: "already_consumed" };
+  }
+  try {
+    return { ok: true, parsed: JSON.parse(raw) };
+  } catch {
+    return { ok: false, error: "invalid_json" };
+  }
+}
+
+export function processComposerSubmitFile(filePath, outboxDir, expectedSessionId, sendUserMessage, preParsed = null) {
+  let parsed = preParsed && typeof preParsed === "object" ? preParsed : null;
+  if (!parsed) {
+    try {
+      parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch (err) {
+      try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+      return { ok: false, error: `parse_failed:${String(err?.message ?? err)}` };
+    }
   }
 
   const actionId = typeof parsed?.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(parsed.id)
@@ -332,24 +402,11 @@ export async function processPermissionModeActionFile(
   outboxDir,
   expectedSessionId,
   applyPermissionMode,
+  preParsed = null,
 ) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return { ok: false, error: "read_failed" };
-  }
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    return { ok: false, error: "already_consumed" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "invalid_json" };
-  }
+  const consumed = consumeInboxJsonAction(filePath, preParsed);
+  if (!consumed.ok) return consumed;
+  const parsed = consumed.parsed;
   if (!parsed || parsed.schema !== THISCLOUD_SET_PERMISSION_SCHEMA) {
     return { ok: false, error: "invalid_schema" };
   }
@@ -408,24 +465,11 @@ export async function processThinkingLevelActionFile(
   outboxDir,
   expectedSessionId,
   applyThinkingLevel,
+  preParsed = null,
 ) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return { ok: false, error: "read_failed" };
-  }
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    return { ok: false, error: "already_consumed" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "invalid_json" };
-  }
+  const consumed = consumeInboxJsonAction(filePath, preParsed);
+  if (!consumed.ok) return consumed;
+  const parsed = consumed.parsed;
   if (!parsed || parsed.schema !== THISCLOUD_SET_THINKING_SCHEMA) {
     return { ok: false, error: "invalid_schema" };
   }
@@ -736,24 +780,11 @@ export async function processSetModelActionFile(
   outboxDir,
   expectedSessionId,
   applyModel,
+  preParsed = null,
 ) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return { ok: false, error: "read_failed" };
-  }
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    return { ok: false, error: "already_consumed" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "invalid_json" };
-  }
+  const consumed = consumeInboxJsonAction(filePath, preParsed);
+  if (!consumed.ok) return consumed;
+  const parsed = consumed.parsed;
   if (!parsed || parsed.schema !== THISCLOUD_SET_MODEL_SCHEMA) {
     return { ok: false, error: "invalid_schema" };
   }
@@ -821,24 +852,11 @@ export async function processClearProfileActionFile(
   outboxDir,
   expectedSessionId,
   clearProfile,
+  preParsed = null,
 ) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return { ok: false, error: "read_failed" };
-  }
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    return { ok: false, error: "already_consumed" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "invalid_json" };
-  }
+  const consumed = consumeInboxJsonAction(filePath, preParsed);
+  if (!consumed.ok) return consumed;
+  const parsed = consumed.parsed;
   if (!parsed || parsed.schema !== THISCLOUD_CLEAR_PROFILE_SCHEMA) {
     return { ok: false, error: "invalid_schema" };
   }
@@ -887,24 +905,11 @@ export async function processReloadCredentialsActionFile(
   outboxDir,
   expectedSessionId,
   reloadCredentials,
+  preParsed = null,
 ) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return { ok: false, error: "read_failed" };
-  }
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    return { ok: false, error: "already_consumed" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "invalid_json" };
-  }
+  const consumed = consumeInboxJsonAction(filePath, preParsed);
+  if (!consumed.ok) return consumed;
+  const parsed = consumed.parsed;
   if (!parsed || parsed.schema !== THISCLOUD_RELOAD_CREDENTIALS_SCHEMA) {
     return { ok: false, error: "invalid_schema" };
   }
@@ -1177,24 +1182,11 @@ export async function processSubmitCommandActionFile(
   outboxDir,
   expectedSessionId,
   submitCommand,
+  preParsed = null,
 ) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return { ok: false, error: "read_failed" };
-  }
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    return { ok: false, error: "already_consumed" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "invalid_json" };
-  }
+  const consumed = consumeInboxJsonAction(filePath, preParsed);
+  if (!consumed.ok) return consumed;
+  const parsed = consumed.parsed;
   if (!parsed || parsed.schema !== THISCLOUD_SUBMIT_COMMAND_SCHEMA) {
     return { ok: false, error: "invalid_schema" };
   }
@@ -2214,11 +2206,21 @@ export function createHerdrSidebarController() {
       if (!chat || chat[WRAPPED_CHAT_SYM]) continue;
       const ownRender = Object.prototype.hasOwnProperty.call(chat, "render") ? chat.render : undefined;
       const baseRender = chat.render;
+      let lastInputRef = null;
+      let lastOutputRef = null;
+      let lastSuppressedState = false;
       chat[WRAPPED_CHAT_SYM] = { ownRender };
       chat.render = function wrappedChatRender(width) {
         const lines = baseRender.call(this, width);
         if (!suppressed || !Array.isArray(lines)) return lines;
-        return filterYoloBannerLines(lines, { dropBlank: false });
+        if (lines === lastInputRef && lastSuppressedState === suppressed && lastOutputRef) {
+          return lastOutputRef;
+        }
+        const filtered = filterYoloBannerLines(lines, { dropBlank: false });
+        lastInputRef = lines;
+        lastOutputRef = filtered;
+        lastSuppressedState = suppressed;
+        return filtered;
       };
       hookedChats.push(chat);
     }
@@ -3065,10 +3067,11 @@ export default function thiscloudHerdrTuiSync(pi) {
     for (const file of jsonFiles) {
       const fullPath = path.join(activeInboxDir, file);
       if (inFlightInbox.has(fullPath)) continue;
+      let parsedPayload = null;
       let schema = null;
       try {
-        const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
-        schema = parsed?.schema ?? null;
+        parsedPayload = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+        schema = parsedPayload?.schema ?? null;
       } catch {
         // Let processor clean up invalid JSON.
       }
@@ -3083,6 +3086,7 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               applyLivePermissionMode,
+              parsedPayload,
             ),
           )
           .catch(() => null)
@@ -3102,6 +3106,7 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               applyLiveThinkingLevel,
+              parsedPayload,
             ),
           )
           .catch(() => null)
@@ -3121,6 +3126,7 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               applyLiveModel,
+              parsedPayload,
             ),
           )
           .catch(() => null)
@@ -3140,6 +3146,7 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               applyClearSessionProfile,
+              parsedPayload,
             ),
           )
           .catch(() => null)
@@ -3159,6 +3166,7 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               applyReloadCredentials,
+              parsedPayload,
             ),
           )
           .catch(() => null)
@@ -3178,6 +3186,7 @@ export default function thiscloudHerdrTuiSync(pi) {
               outboxDirSnapshot,
               sessionIdSnapshot,
               (cmdText) => controller.submitEditorCommand(cmdText),
+              parsedPayload,
             ),
           )
           .catch(() => null)
@@ -3192,6 +3201,7 @@ export default function thiscloudHerdrTuiSync(pi) {
         activeOutboxDir,
         activeSessionId,
         (content, opts) => pi.sendUserMessage(content, opts),
+        parsedPayload,
       );
       if (submitRes?.ok) {
         controller.scrollToBottom();
@@ -3244,7 +3254,10 @@ export default function thiscloudHerdrTuiSync(pi) {
     } catch {
       inboxWatcher = null;
     }
-    inboxPollTimer = setInterval(() => drainComposerInbox(), 250);
+    inboxPollTimer = setInterval(
+      () => drainComposerInbox(),
+      resolveWatchedFallbackPollMs(Boolean(inboxWatcher), 250, TUI_INBOX_WATCHED_FALLBACK_POLL_MS),
+    );
     inboxPollTimer.unref?.();
   };
 
@@ -3289,10 +3302,16 @@ export default function thiscloudHerdrTuiSync(pi) {
       }
     }
     if (!pollTimer) {
+      let lastDiskCheckAt = Date.now();
+      const diskPollIntervalMs = resolveWatchedFallbackPollMs(Boolean(watcher), 500, TUI_PANEL_STATE_WATCHED_POLL_MS);
       pollTimer = setInterval(() => {
-        refreshFromDisk(false);
+        const now = Date.now();
+        if (now - lastDiskCheckAt >= diskPollIntervalMs) {
+          lastDiskCheckAt = now;
+          refreshFromDisk(false);
+        }
         controller.tickAutoScroll();
-      }, 500);
+      }, watcher ? 1000 : 500);
       pollTimer.unref?.();
     }
   };
@@ -3384,7 +3403,6 @@ export default function thiscloudHerdrTuiSync(pi) {
       (tui) => {
         const widget = {
           render() {
-            syncExtensionStatuses(false);
             return controller.renderBottomBar();
           },
           invalidate() {},

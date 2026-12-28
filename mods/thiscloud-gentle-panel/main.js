@@ -448,6 +448,7 @@ import {
   mergePidCache,
   shouldPollReviewMode,
   shouldRefreshPidCache,
+  shouldRefreshTerminalMetaOnSubmit,
   shouldRunTranscribeTimer,
   shouldSeedComposerHistory,
 } from "./core/perf-coordinator.js";
@@ -6794,7 +6795,14 @@ export default class ThiscloudGentlePanel extends View {
         // When two instances share the same repository cwd (or a new terminal just started
         // gentle-shell), refresh terminal PID metadata before dispatching so we bind to the
         // exact focused terminal's session instead of falling back to a sibling instance.
-        if (ctx.terminal && (!snapshot || matchBy === "cwd")) {
+        if (
+          shouldRefreshTerminalMetaOnSubmit({
+            terminal: ctx.terminal,
+            snapshot,
+            matchBy,
+            snapshots: this.getFeedBucketForMachine(ctx.machine)?.snapshots ?? this.snapshots,
+          })
+        ) {
           await this.fetchTerminalMeta(ctx.terminal);
           const refreshed = this.resolveComposerMatch(ctx);
           if (refreshed.snapshot) {
@@ -6884,8 +6892,8 @@ export default class ThiscloudGentlePanel extends View {
           const res = await dispatchSendPrompt(snapshot, finalPrompt, host.writeTextFileCompat);
           if (res.ok && res.outboxPath) {
             const receipt = await waitForActionResult(res.outboxPath, host.readText, {
-              timeoutMs: 900,
-              intervalMs: 50,
+              timeoutMs: host.isRemote ? 1500 : 500,
+              intervalMs: host.isRemote ? 80 : 30,
               cx: innerCx,
             });
             if (receipt.ok) {
@@ -6901,8 +6909,8 @@ export default class ThiscloudGentlePanel extends View {
           const cmdRes = await dispatchSubmitCommand(snapshot, finalPrompt, host.writeTextFileCompat);
           if (cmdRes.ok && cmdRes.outboxPath) {
             const receipt = await waitForActionResult(cmdRes.outboxPath, host.readText, {
-              timeoutMs: 1200,
-              intervalMs: 60,
+              timeoutMs: host.isRemote ? 1500 : 600,
+              intervalMs: host.isRemote ? 80 : 35,
               cx: innerCx,
             });
             if (receipt.ok) {
@@ -6922,8 +6930,8 @@ export default class ThiscloudGentlePanel extends View {
           );
           if (directRes.ok && directRes.outboxPath) {
             const receipt = await waitForActionResult(directRes.outboxPath, host.readText, {
-              timeoutMs: 1200,
-              intervalMs: 60,
+              timeoutMs: host.isRemote ? 1500 : 600,
+              intervalMs: host.isRemote ? 80 : 35,
               cx: innerCx,
             });
             if (receipt.ok) {
