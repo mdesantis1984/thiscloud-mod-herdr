@@ -2531,3 +2531,142 @@ test("TMH-79 S1/S2: probeLocalStackVersions discovers bundled gentle-ai & Window
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("TMH-82: cleanupPostUpdateRuntimeState clears jiti, sweeps dead desktop/ orphans, prunes >24h attachments, and safely shuts down idle voice_server", async () => {
+  const net = await import("node:net");
+  const updaterMod = await import("../../runtime/herdr-stack-updater.mjs");
+  assert.equal(typeof updaterMod.cleanupPostUpdateRuntimeState, "function");
+  assert.equal(typeof updaterMod.isSandboxTargetDir, "function");
+
+  assert.equal(updaterMod.isSandboxTargetDir("/tmp/herdr-sandbox-test/herdr-app"), true);
+  assert.equal(updaterMod.isSandboxTargetDir("/var/tmp/herdr-test"), true);
+  assert.equal(updaterMod.isSandboxTargetDir("/home/user/.config/herdr-app"), false);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tmh82-cleanup-"));
+  const homeDir = path.join(tmpRoot, "home");
+  const targetDir = path.join(homeDir, ".config", "herdr-app");
+  const agentDir = path.join(homeDir, ".gentle-shell", "agent");
+  const desktopDir = path.join(agentDir, "desktop");
+  const runtimeDir = path.join(tmpRoot, "run");
+  fs.mkdirSync(path.join(homeDir, ".cache", "pi-tmp", "jiti"), { recursive: true });
+  fs.writeFileSync(path.join(homeDir, ".cache", "pi-tmp", "jiti", "stale.cjs"), "x", "utf8");
+
+  // Live session (our own PID) vs dead session
+  fs.mkdirSync(path.join(desktopDir, "sessions"), { recursive: true });
+  fs.writeFileSync(
+    path.join(desktopDir, "sessions", "live-s.json"),
+    JSON.stringify({ identity: { sessionId: "live-s", pid: process.pid } }),
+    "utf8",
+  );
+  for (const sub of ["thiscloud-inbox", "thiscloud-outbox", "thiscloud-jobs-inbox", "thiscloud-jobs-outbox", "thiscloud-mcp-inbox", "thiscloud-mcp-outbox"]) {
+    fs.mkdirSync(path.join(desktopDir, sub, "live-s"), { recursive: true });
+    fs.mkdirSync(path.join(desktopDir, sub, "dead-empty"), { recursive: true });
+    const oldNonEmpty = path.join(desktopDir, sub, "dead-old");
+    fs.mkdirSync(oldNonEmpty, { recursive: true });
+    const rec = path.join(oldNonEmpty, "r.json");
+    fs.writeFileSync(rec, "{}", "utf8");
+    const old = new Date(Date.now() - 20 * 60_000);
+    fs.utimesSync(rec, old, old);
+    fs.utimesSync(oldNonEmpty, old, old);
+  }
+  fs.mkdirSync(path.join(desktopDir, "thiscloud-jobs"), { recursive: true });
+  fs.writeFileSync(path.join(desktopDir, "thiscloud-jobs", "dead-j.json"), JSON.stringify({ pid: 99999999 }), "utf8");
+  fs.writeFileSync(path.join(desktopDir, "thiscloud-jobs", "live-s.json"), JSON.stringify({ pid: process.pid }), "utf8");
+  fs.mkdirSync(path.join(desktopDir, "thiscloud-mcp"), { recursive: true });
+  fs.writeFileSync(path.join(desktopDir, "thiscloud-mcp", "dead-m.json"), JSON.stringify({ pid: 99999999 }), "utf8");
+  const staleVoice = path.join(desktopDir, "herdr-voice-result-old.json");
+  fs.writeFileSync(staleVoice, "{}", "utf8");
+  const oldVoiceTs = new Date(Date.now() - 20 * 60_000);
+  fs.utimesSync(staleVoice, oldVoiceTs, oldVoiceTs);
+
+  // Composer attachments: 1 stale (>24h) + 1 fresh
+  const attachDir = path.join(targetDir, "data", "thiscloud-composer-attachments");
+  fs.mkdirSync(attachDir, { recursive: true });
+  const oldAtt = path.join(attachDir, "old.png");
+  const newAtt = path.join(attachDir, "new.png");
+  fs.writeFileSync(oldAtt, "old", "utf8");
+  fs.writeFileSync(newAtt, "new", "utf8");
+  const twoDaysAgo = new Date(Date.now() - 48 * 3600_000);
+  fs.utimesSync(oldAtt, twoDaysAgo, twoDaysAgo);
+
+  // Mock 2 Unix voice sockets: one idle (accepts SERVER_SHUTDOWN -> shutdown), one busy (returns busy)
+  const idleSockDir = path.join(runtimeDir, "pi-voice-parakeet");
+  const busySockDir = path.join(runtimeDir, "pi-voice-whisper");
+  fs.mkdirSync(idleSockDir, { recursive: true });
+  fs.mkdirSync(busySockDir, { recursive: true });
+  const idleSock = path.join(idleSockDir, "server.sock");
+  const busySock = path.join(busySockDir, "server.sock");
+  let idleReceivedOp = null;
+  let busyReceivedOp = null;
+
+  const idleSrv = net.createServer((conn) => {
+    conn.write('{"kind":"ready"}\n');
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      if (buf.includes("\n")) {
+        const msg = JSON.parse(buf.trim());
+        idleReceivedOp = msg.op;
+        conn.write('{"kind":"shutdown"}\n');
+        conn.end();
+      }
+    });
+  });
+  const busySrv = net.createServer((conn) => {
+    conn.write('{"kind":"ready"}\n');
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      if (buf.includes("\n")) {
+        const msg = JSON.parse(buf.trim());
+        busyReceivedOp = msg.op;
+        conn.write('{"kind":"busy"}\n');
+        conn.end();
+      }
+    });
+  });
+
+  try {
+    await new Promise((resolve) => idleSrv.listen(idleSock, resolve));
+    await new Promise((resolve) => busySrv.listen(busySock, resolve));
+
+    const summary = await updaterMod.cleanupPostUpdateRuntimeState({
+      homeDir,
+      agentDirs: [agentDir],
+      targetDir,
+      runtimeDir,
+      skipVoiceRestart: false,
+    });
+
+    assert.equal(summary.jitiCleared, true);
+    assert.equal(fs.existsSync(path.join(homeDir, ".cache", "pi-tmp", "jiti")), false);
+    assert.ok(summary.desktopSwept >= 15, `expected >= 15 desktop orphans swept, got ${summary.desktopSwept}`);
+    assert.equal(fs.existsSync(path.join(desktopDir, "thiscloud-jobs-inbox", "live-s")), true);
+    assert.equal(fs.existsSync(path.join(desktopDir, "thiscloud-jobs", "live-s.json")), true);
+    assert.equal(fs.existsSync(path.join(desktopDir, "thiscloud-jobs", "dead-j.json")), false);
+    assert.equal(fs.existsSync(path.join(desktopDir, "thiscloud-mcp", "dead-m.json")), false);
+    assert.equal(fs.existsSync(staleVoice), false);
+    assert.equal(summary.attachmentsPruned, 1);
+    assert.equal(fs.existsSync(oldAtt), false);
+    assert.equal(fs.existsSync(newAtt), true);
+    assert.equal(idleReceivedOp, "SERVER_SHUTDOWN");
+    assert.equal(busyReceivedOp, "SERVER_SHUTDOWN");
+    assert.equal(summary.voiceStopped, 1);
+    assert.equal(summary.voiceSkippedBusy, 1);
+
+    // Windows platform safely skips Unix sockets
+    const winSummary = await updaterMod.cleanupPostUpdateRuntimeState({
+      homeDir,
+      agentDirs: [agentDir],
+      targetDir,
+      runtimeDir,
+      platform: "win32",
+    });
+    assert.equal(winSummary.voiceStopped, 0);
+    assert.equal(winSummary.voiceSkippedBusy, 0);
+  } finally {
+    idleSrv.close();
+    busySrv.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

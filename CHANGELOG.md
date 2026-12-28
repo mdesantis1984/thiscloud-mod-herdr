@@ -4,6 +4,12 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.12.2] — 2026-12-28
+
+### Limpieza nativa post-actualización en UI y CLI: apagado seguro de `voice_server.py`, barrido `desktop/` y caché (`TMH-82`)
+- **Nuevo (`voice_server.py`)**: incorpora el comando atómico `SERVER_SHUTDOWN` sobre el socket Unix (si hay un dictado en curso responde `busy` y nunca interrumpe; si está inactivo responde `shutdown` y cierra limpio liberando RAM/swap) y archivo `server.pid` (`0600`) limpiado al salir.
+- **Nuevo (Higiene automática de punta a punta)**: agrega `cleanupPostUpdateRuntimeState()` en `runtime/herdr-stack-updater.mjs` y la invoca automáticamente tanto al finalizar una actualización desde la UI (`finalize-versions`, con trazabilidad en `RUN SUMMARY`) como al ejecutar `tools/install.mjs` / `npm run install:herdr` (con guarda de sandbox `/tmp` para aislar pruebas). Limpia caché `jiti`, barre directorios/snapshots huérfanos de sesiones muertas en `desktop/` de todos los homes sin tocar sesiones vivas, poda adjuntos temporales >24 h y detiene cualquier `voice_server.py` inactivo viejo (con fallback seguro para daemons pre-`v0.12.2`) para que el próximo dictado arranque siempre con el código actualizado.
+
 ## [0.12.1] — 2026-12-28
 
 ### Optimización integral de CPU/RAM y latencia de sesiones en panel, TUI, sidebar y voz (`TMH-81`)
