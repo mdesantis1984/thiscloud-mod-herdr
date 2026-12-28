@@ -1087,3 +1087,100 @@ print("P3_VOICE_OK")
   assert.equal(res.status, 0, `python check failed:\n${res.stdout}\n${res.stderr}`);
   assert.match(res.stdout, /P3_VOICE_OK/);
 });
+
+test("TMH-82: voice_server SERVER_SHUTDOWN refuses while busy, shuts down cleanly when idle, and cleans server.pid/server.sock", (t) => {
+  const py = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  if (py.status !== 0) {
+    t.skip("python3 not available in test environment");
+    return;
+  }
+
+  const script = `
+import json, os, socket, sys, tempfile, threading, time
+sys.path.insert(0, ${JSON.stringify(VOICE_DIR)})
+import voice_server
+
+class FakeResult:
+    lines = []
+
+class FakeStream:
+    def add_listener(self, cb): pass
+    def start(self): pass
+    def stop(self): return FakeResult()
+    def close(self): pass
+
+class FakeEngine:
+    def create_stream(self, update_interval=0.8): return FakeStream()
+    def close(self): pass
+
+with tempfile.TemporaryDirectory(prefix="tmh82-vs-") as tmp:
+    done = []
+    def run_srv():
+        code = voice_server.run(tmp, lambda: FakeEngine(), idle=60.0)
+        done.append(code)
+    th = threading.Thread(target=run_srv, daemon=True)
+    th.start()
+
+    sock_path = os.path.join(tmp, "server.sock")
+    pid_path = os.path.join(tmp, "server.pid")
+    for _ in range(50):
+        if os.path.exists(sock_path) and os.path.exists(pid_path):
+            break
+        time.sleep(0.05)
+    assert os.path.exists(sock_path), "server.sock missing"
+    assert os.path.exists(pid_path), "server.pid missing"
+    assert int(open(pid_path).read().strip()) == os.getpid()
+
+    def recv_json(f):
+        line = f.readline()
+        assert line, "unexpected EOF"
+        return json.loads(line)
+
+    # 1. Start an active dictation take on client A
+    c1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c1.settimeout(3.0)
+    c1.connect(sock_path)
+    f1 = c1.makefile("rwb", buffering=0)
+    assert recv_json(f1)["kind"] == "ready"
+    f1.write(b'{"op":"START","id":"take1"}\\n')
+    assert recv_json(f1)["kind"] == "started"
+
+    # 2. Client B requests SERVER_SHUTDOWN while take1 is active -> must get busy & NOT stop
+    c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c2.settimeout(3.0)
+    c2.connect(sock_path)
+    f2 = c2.makefile("rwb", buffering=0)
+    assert recv_json(f2)["kind"] == "ready"
+    f2.write(b'{"op":"SERVER_SHUTDOWN"}\\n')
+    resp_busy = recv_json(f2)
+    assert resp_busy["kind"] == "busy", f"expected busy, got {resp_busy}"
+    f2.close(); c2.close()
+    assert th.is_alive(), "server must stay alive during active take"
+
+    # 3. End take1 cleanly
+    f1.write(b'{"op":"CANCEL","id":"take1"}\\n')
+    assert recv_json(f1)["kind"] == "cancelled"
+    f1.close(); c1.close()
+
+    # 4. Client C requests SERVER_SHUTDOWN while idle -> gets shutdown and server exits 0
+    c3 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c3.settimeout(3.0)
+    c3.connect(sock_path)
+    f3 = c3.makefile("rwb", buffering=0)
+    assert recv_json(f3)["kind"] == "ready"
+    f3.write(b'{"op":"SERVER_SHUTDOWN"}\\n')
+    resp_sd = recv_json(f3)
+    assert resp_sd["kind"] == "shutdown", f"expected shutdown, got {resp_sd}"
+    f3.close(); c3.close()
+
+    th.join(timeout=3.0)
+    assert not th.is_alive(), "server did not exit after SERVER_SHUTDOWN"
+    assert done == [0], f"expected exit 0, got {done}"
+    assert not os.path.exists(sock_path), "server.sock not removed"
+    assert not os.path.exists(pid_path), "server.pid not removed"
+    print("TMH82_VOICE_SHUTDOWN_OK")
+`;
+  const res = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+  assert.equal(res.status, 0, `python check failed:\n${res.stdout}\n${res.stderr}`);
+  assert.match(res.stdout, /TMH82_VOICE_SHUTDOWN_OK/);
+});

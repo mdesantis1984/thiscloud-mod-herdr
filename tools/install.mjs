@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanupPostUpdateRuntimeState, isSandboxTargetDir } from "../runtime/herdr-stack-updater.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const MANIFEST_NAME = ".thiscloud-mod-herdr-manifest.json";
@@ -437,7 +438,7 @@ function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
   }
 }
 
-function install(target, agentDirs, dryRun) {
+async function install(target, agentDirs, dryRun) {
   const plan = [
     ...LAYOUTS.map((f) => ({
       kind: "file",
@@ -579,6 +580,22 @@ function install(target, agentDirs, dryRun) {
       piExtensionDirs: agentDirs.length > 0 ? PI_EXTENSION_DIRS : [],
     };
     fs.writeFileSync(path.join(target, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
+    const cleanup = await cleanupPostUpdateRuntimeState({
+      homeDir: os.homedir(),
+      agentDirs,
+      targetDir: target,
+      skipVoiceRestart: isSandboxTargetDir(target),
+    });
+    if (
+      cleanup.jitiCleared
+      || cleanup.desktopSwept > 0
+      || cleanup.attachmentsPruned > 0
+      || cleanup.voiceStopped > 0
+    ) {
+      console.log(
+        `cleaned runtime state (jiti=${cleanup.jitiCleared ? "cleared" : "ok"}, desktop=${cleanup.desktopSwept}, attachments=${cleanup.attachmentsPruned}, voiceStopped=${cleanup.voiceStopped})`,
+      );
+    }
   }
 }
 
@@ -586,5 +603,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
   const opts = parseArgs(process.argv.slice(2));
   if (opts.status) showStatus(opts.target, opts.agentDirs);
   else if (opts.uninstall) uninstall(opts.target, opts.agentDirs, opts.explicitAgentDirs, opts.dryRun);
-  else install(opts.target, opts.agentDirs, opts.dryRun);
+  else await install(opts.target, opts.agentDirs, opts.dryRun);
 }
