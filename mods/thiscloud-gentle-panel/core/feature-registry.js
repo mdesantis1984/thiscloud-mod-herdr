@@ -53,6 +53,12 @@ export const PANEL_FEATURES = Object.freeze([
     summary: "Active task/ODD checklist card synchronized with the current session.",
   },
   {
+    id: "notes",
+    dir: "features/notes",
+    kind: "card",
+    summary: "Post-it sticky notes card with basic rich-text formatting, font colors, sizes, lists, and note colors.",
+  },
+  {
     id: "sessions",
     dir: "features/sessions",
     kind: "card",
