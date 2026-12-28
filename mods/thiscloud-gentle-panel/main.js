@@ -439,6 +439,19 @@ import {
   nextImageZoomFactor,
 } from "./features/files/file-viewer-model.js";
 import {
+  DEFAULT_FALLBACK_POLL_MS,
+  DEFAULT_FEED_MIN_INTERVAL_MS,
+  DEFAULT_HEAVY_FEED_TTL_MS,
+  DEFAULT_PID_CACHE_TTL_MS,
+  DEFAULT_TRAILING_DEBOUNCE_MS,
+  decideRefreshAction,
+  mergePidCache,
+  shouldPollReviewMode,
+  shouldRefreshPidCache,
+  shouldRunTranscribeTimer,
+  shouldSeedComposerHistory,
+} from "./core/perf-coordinator.js";
+import {
   FLOATING_WINDOW_PRESETS,
   clampFloatingWindowSize,
   computeAnchoredPopupAt,
@@ -450,8 +463,8 @@ import {
   readHerdrZoom,
 } from "./core/overlay-geometry.js";
 
-const PID_CACHE_TTL_MS = 5000;
-const FALLBACK_POLL_MS = 2500;
+const PID_CACHE_TTL_MS = DEFAULT_PID_CACHE_TTL_MS;
+const FALLBACK_POLL_MS = DEFAULT_FALLBACK_POLL_MS;
 const COPY_FEEDBACK_MS = 1500;
 const MAX_UNTRACKED_DIFF_BYTES = 512 * 1024;
 const GIT_READ_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -825,6 +838,21 @@ const SHARED_FEED_CACHE = {
   optimisticModel: new Map(),
   optimisticProfile: new Map(),
   remoteByMachine: new Map(),
+  reviewModeByCwd: new Map(),
+  reviewModeLoadingCwds: new Set(),
+  lastReviewModeSyncAtByCwd: new Map(),
+  pidAlive: new Map(),
+  pidCheckedAt: 0,
+  pidInFlight: null,
+  watchers: new Map(),
+  watcherOwner: null,
+  subscribers: new Map(),
+  pollOwner: null,
+  pollTimer: null,
+  trailingTimer: null,
+  pendingTrailing: false,
+  pendingForceMeta: false,
+  pendingIncludeHeavy: false,
   localStats: null,
   lastRefreshAt: 0,
   lastMcpRefreshAt: 0,
@@ -920,8 +948,107 @@ export default class ThiscloudGentlePanel extends View {
     return null;
   }
 
+  syncFieldsFromSharedFeed() {
+    this.snapshots = SHARED_FEED_CACHE.snapshots;
+    this.companions = SHARED_FEED_CACHE.companions;
+    this.extensionStatuses = SHARED_FEED_CACHE.extensionStatuses;
+    this.commandsCatalogs = SHARED_FEED_CACHE.commandsCatalogs;
+    this.mcpStates = SHARED_FEED_CACHE.mcpStates;
+    this.jobsStates = SHARED_FEED_CACHE.jobsStates;
+    this.transcribeBySession = SHARED_FEED_CACHE.transcribeBySession;
+    this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
+  }
+
+  hasNonComposerSubscriber() {
+    for (const view of SHARED_FEED_CACHE.subscribers.keys()) {
+      if (view && !view._closed && !view.composerMode) return true;
+    }
+    return false;
+  }
+
+  notifyAllFeedSubscribers() {
+    for (const [view, subCx] of [...SHARED_FEED_CACHE.subscribers.entries()]) {
+      if (!view || view._closed) {
+        SHARED_FEED_CACHE.subscribers.delete(view);
+        continue;
+      }
+      view.syncFieldsFromSharedFeed();
+      try {
+        subCx?.notify?.();
+      } catch {}
+    }
+  }
+
+  ensureSharedPollCoordinator() {
+    if (checking()) return;
+    if (SHARED_FEED_CACHE.pollOwner && !SHARED_FEED_CACHE.pollOwner._closed && SHARED_FEED_CACHE.pollTimer) {
+      return;
+    }
+    if (SHARED_FEED_CACHE.pollTimer) {
+      SHARED_FEED_CACHE.pollTimer.cancel?.();
+      SHARED_FEED_CACHE.pollTimer = null;
+    }
+    SHARED_FEED_CACHE.pollOwner = null;
+    let chosenView = null;
+    let chosenCx = null;
+    for (const [view, subCx] of SHARED_FEED_CACHE.subscribers) {
+      if (!view || view._closed || !subCx) continue;
+      chosenView = view;
+      chosenCx = subCx;
+      if (!view.composerMode) break;
+    }
+    if (!chosenView || !chosenCx) return;
+    SHARED_FEED_CACHE.pollOwner = chosenView;
+    SHARED_FEED_CACHE.pollTimer = chosenCx.timer.every(FALLBACK_POLL_MS, (tickCx) => {
+      if (chosenView._closed) {
+        SHARED_FEED_CACHE.pollTimer?.cancel?.();
+        SHARED_FEED_CACHE.pollTimer = null;
+        SHARED_FEED_CACHE.pollOwner = null;
+        this.ensureSharedPollCoordinator();
+        return;
+      }
+      if (window()?.active === false) return;
+      chosenView.scheduleRefresh(tickCx, false);
+    });
+  }
+
+  registerFeedSubscriber(cx) {
+    if (checking() || !cx) return;
+    SHARED_FEED_CACHE.subscribers.set(this, cx);
+    this.ensureSharedPollCoordinator();
+  }
+
+  unregisterFeedSubscriber() {
+    SHARED_FEED_CACHE.subscribers.delete(this);
+    if (SHARED_FEED_CACHE.pollOwner === this) {
+      SHARED_FEED_CACHE.pollTimer?.cancel?.();
+      SHARED_FEED_CACHE.pollTimer = null;
+      SHARED_FEED_CACHE.pollOwner = null;
+      this.ensureSharedPollCoordinator();
+    }
+    if (SHARED_FEED_CACHE.watcherOwner === this) {
+      for (const handle of SHARED_FEED_CACHE.watchers.values()) {
+        handle?.cancel?.();
+      }
+      SHARED_FEED_CACHE.watchers.clear();
+      SHARED_FEED_CACHE.watcherOwner = null;
+      for (const [nextView, nextCx] of SHARED_FEED_CACHE.subscribers) {
+        if (nextView && !nextView._closed && nextCx && Array.isArray(nextView.roots) && nextView.roots.length > 0) {
+          nextView.ensureWatchers(nextView.roots, nextCx);
+          break;
+        }
+      }
+    }
+    if (SHARED_FEED_CACHE.subscribers.size === 0 && SHARED_FEED_CACHE.trailingTimer) {
+      SHARED_FEED_CACHE.trailingTimer.cancel?.();
+      SHARED_FEED_CACHE.trailingTimer = null;
+      SHARED_FEED_CACHE.pendingTrailing = false;
+    }
+  }
+
   close() {
     this._closed = true;
+    this.unregisterFeedSubscriber();
     if (this._composerOverlayToken && shared(COMPOSER_OVERLAY_POPUP_SHARED_KEY) === this._composerOverlayToken) {
       setShared(COMPOSER_OVERLAY_POPUP_SHARED_KEY, null);
     }
@@ -1825,17 +1952,16 @@ export default class ThiscloudGentlePanel extends View {
       this.loading = false;
       this.railUpdatePollTick = 0;
       if (!checking()) {
+        this.registerFeedSubscriber(cx);
         this.scheduleRefresh(cx, true);
         this.pollStackUpdateRun(cx);
-        this.trackTimer(cx.timer.every(2000, (innerCx) => {
+        this.trackTimer(cx.timer.every(5000, (innerCx) => {
           if (this._closed) return;
           this.railUpdatePollTick = (this.railUpdatePollTick ?? 0) + 1;
           const runNow = shared(STACK_UPDATE_RUN_SHARED_KEY);
-          if (runNow?.status === "running" || this.railUpdatePollTick % 5 === 0) {
+          if (runNow?.status === "running" || this.railUpdatePollTick % 3 === 0) {
             this.pollStackUpdateRun(innerCx);
           }
-          if (window()?.active === false) return;
-          this.scheduleRefresh(innerCx, false);
         }));
         cx.timer.after(2500, (innerCx) => {
           if (this._closed) return;
@@ -1930,9 +2056,9 @@ export default class ThiscloudGentlePanel extends View {
         setShared(CLEAN_SESSION_SCREEN_SHARED_KEY, loadCleanSessionScreenPref());
       }
       this.voiceWaveformWidth = 620;
-      this.reviewModeByCwd = new Map();
-      this.reviewModeLoadingCwds = new Set();
-      this.lastReviewModeSyncAtByCwd = new Map();
+      this.reviewModeByCwd = SHARED_FEED_CACHE.reviewModeByCwd;
+      this.reviewModeLoadingCwds = SHARED_FEED_CACHE.reviewModeLoadingCwds;
+      this.lastReviewModeSyncAtByCwd = SHARED_FEED_CACHE.lastReviewModeSyncAtByCwd;
       this.gentleFonts = this.resolveHostFonts();
       this.voice = {
         state: "idle",
@@ -2051,9 +2177,18 @@ export default class ThiscloudGentlePanel extends View {
         }
         this.handleComposerSubmit(cx);
       });
+      this.collapsed = loadCollapsedState();
+      this.syncFieldsFromSharedFeed();
+      this.roots = resolveRoots(home());
+      this.loading = false;
+      this.lastTerminalKey = null;
+      this.watchers = new Map();
       if (!checking()) {
         this.cleanupOldStagedAttachments(cx);
+        this.registerFeedSubscriber(cx);
+        this.scheduleRefresh(cx, true);
       }
+      return;
     }
 
     this.collapsed = loadCollapsedState();
@@ -2235,14 +2370,11 @@ export default class ThiscloudGentlePanel extends View {
     if (checking()) return;
 
     this.hydrateNotesFromDisk(cx);
+    this.registerFeedSubscriber(cx);
     this.scheduleRefresh(cx, true);
     if (!this.composerMode) {
       this.detectEditorsOnce(cx);
     }
-    this.trackTimer(cx.timer.every(FALLBACK_POLL_MS, (cx) => {
-      if (this._closed || window()?.active === false) return;
-      this.scheduleRefresh(cx, false);
-    }));
   }
 
   loadUsagePopoverDetails(cx) {
@@ -3123,8 +3255,7 @@ export default class ThiscloudGentlePanel extends View {
     const key = `${machine ?? "local"}|${cwd || "__global__"}`;
     const last = this.lastReviewModeSyncAtByCwd?.get(key) ?? 0;
     const remoteHomePending = Boolean(machine && !this.getFeedBucketForMachine(machine)?.homeDir);
-    const ttlMs = remoteHomePending ? 2500 : 12_000;
-    if (!force && last > 0 && Date.now() - last < ttlMs) return;
+    if (!shouldPollReviewMode({ lastSyncAt: last, now: Date.now(), force, remoteHomePending })) return;
     if (this.reviewModeLoadingCwds?.has(key)) return;
     this.reviewModeLoadingCwds?.add(key);
     cx.spawn(async (innerCx) => {
@@ -5639,18 +5770,33 @@ export default class ThiscloudGentlePanel extends View {
       this.transcribeSessionKey = key;
       this.transcribeJobs = [];
       this.refreshComposerTranscribeJobs(agentDir, sessionId, cx, snapshot?._machine ?? null);
+    } else if (sessionId && !snapshot?._machine && SHARED_FEED_CACHE.transcribeBySession?.has(sessionId)) {
+      const sharedJobs = SHARED_FEED_CACHE.transcribeBySession.get(sessionId) ?? [];
+      if (sharedJobs !== this._lastSharedTranscribeJobs) {
+        this._lastSharedTranscribeJobs = sharedJobs;
+        this.transcribeJobs = sharedJobs;
+      }
     }
-    const desiredInterval = this.transcribeJobs.some(
-      (j) => j.status === "starting" || j.status === "loading_model" || j.status === "transcribing",
-    )
-      ? 600
-      : 2200;
-    const wantsFast = desiredInterval === 600;
-    if (!this.transcribePollTimer || this.transcribeFastMode !== wantsFast) {
+    const wantsTimer = shouldRunTranscribeTimer({
+      jobs: this.transcribeJobs,
+      windowActive: window()?.active !== false,
+    });
+    if (!wantsTimer) {
+      if (this.transcribePollTimer) {
+        this.transcribePollTimer = this.cancelTimer(this.transcribePollTimer);
+        this.transcribeFastMode = false;
+      }
+      return;
+    }
+    if (!this.transcribePollTimer || !this.transcribeFastMode) {
       this.transcribePollTimer = this.cancelTimer(this.transcribePollTimer);
-      this.transcribeFastMode = wantsFast;
-      this.transcribePollTimer = this.trackTimer(cx.timer.every(desiredInterval, (pollCx) => {
-        if (this._closed) return;
+      this.transcribeFastMode = true;
+      this.transcribePollTimer = this.trackTimer(cx.timer.every(600, (pollCx) => {
+        if (this._closed || window()?.active === false) {
+          this.transcribePollTimer = this.cancelTimer(this.transcribePollTimer);
+          this.transcribeFastMode = false;
+          return;
+        }
         const curCtx = readFocusedContext();
         const curSnap = this.resolveComposerSnapshot(curCtx, pollCx);
         const curMachine = curCtx?.machine ?? curSnap?._machine ?? null;
@@ -6357,7 +6503,7 @@ export default class ThiscloudGentlePanel extends View {
     const seedKey = `${key}::${sessionFile ?? ""}`;
     const now = Date.now();
     const lastSyncAt = this.composerHistoryLastSyncAt?.get(seedKey) ?? 0;
-    if (!force && lastSyncAt > 0 && now - lastSyncAt < 2500) return;
+    if (!shouldSeedComposerHistory({ lastSyncAt, now, force })) return;
     if (this.composerHistorySeedingKeys?.has(seedKey)) return;
     const hist = this.getComposerPromptHistory(snapshot);
     this.composerHistorySeedingKeys?.add(seedKey);
@@ -9026,6 +9172,10 @@ export default class ThiscloudGentlePanel extends View {
   }
 
   ensureWatchers(roots, cx) {
+    if (SHARED_FEED_CACHE.watcherOwner && !SHARED_FEED_CACHE.watcherOwner._closed && SHARED_FEED_CACHE.watcherOwner !== this) {
+      return;
+    }
+    SHARED_FEED_CACHE.watcherOwner = this;
     const wanted = new Set();
     for (const root of roots) {
       wanted.add(`${root}/desktop/sessions`);
@@ -9036,28 +9186,28 @@ export default class ThiscloudGentlePanel extends View {
       wanted.add(`${root}/desktop/thiscloud-statuses`);
       wanted.add(`${root}/desktop/thiscloud-commands`);
     }
-    for (const [dir, handle] of this.watchers) {
+    for (const [dir, handle] of SHARED_FEED_CACHE.watchers) {
       if (!wanted.has(dir)) {
         handle.cancel?.();
-        this.watchers.delete(dir);
+        SHARED_FEED_CACHE.watchers.delete(dir);
       }
     }
     for (const dir of wanted) {
-      if (this.watchers.has(dir)) continue;
+      if (SHARED_FEED_CACHE.watchers.has(dir)) continue;
       const entry = { active: true, pending: null, cancel: () => { entry.active = false; entry.pending?.cancel?.(); } };
-      this.watchers.set(dir, entry);
-      cx.spawn(async (cx) => {
+      SHARED_FEED_CACHE.watchers.set(dir, entry);
+      cx.spawn(async (innerCx) => {
         try {
-          while (entry.active && this.watchers.get(dir) === entry) {
+          while (entry.active && !this._closed && SHARED_FEED_CACHE.watchers.get(dir) === entry) {
             entry.pending = watchFolder(dir);
             const changed = await entry.pending;
-            if (!entry.active || this.watchers.get(dir) !== entry) break;
+            if (!entry.active || this._closed || SHARED_FEED_CACHE.watchers.get(dir) !== entry) break;
             if (Array.isArray(changed) && changed.length > 0) {
-              this.scheduleRefresh(cx, false);
+              this.scheduleRefresh(innerCx, false, { fromWatcher: true });
             }
           }
         } catch {
-          if (this.watchers.get(dir) === entry) this.watchers.delete(dir);
+          if (SHARED_FEED_CACHE.watchers.get(dir) === entry) SHARED_FEED_CACHE.watchers.delete(dir);
         }
       });
     }
@@ -9067,27 +9217,73 @@ export default class ThiscloudGentlePanel extends View {
     const unique = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
     if (!unique.length) return null;
     const now = Date.now();
-    const needsCheck = now - this.pidCheckedAt >= PID_CACHE_TTL_MS || unique.some((p) => !this.pidAlive.has(p));
-    if (!needsCheck) return this.pidAlive;
-
-    try {
-      const aliveCmd = buildNodeAlivePidsCommand(unique);
-      const res = await exec(aliveCmd.command, aliveCmd.args, { timeout: 3000 });
-      if (res.code === 0) {
-        const alive = new Set(
-          (res.stdout ?? "")
-            .split(/\s+/)
-            .map((tok) => Number.parseInt(tok, 10))
-            .filter((n) => Number.isInteger(n) && n > 0),
-        );
-        this.pidAlive = new Map(unique.map((p) => [p, alive.has(p)]));
-        this.pidCheckedAt = now;
-        return this.pidAlive;
-      }
-    } catch {
-      // Fail open if `ps` is unavailable: treat snapshots as live.
+    if (
+      !shouldRefreshPidCache({
+        pids: unique,
+        cacheMap: SHARED_FEED_CACHE.pidAlive,
+        checkedAt: SHARED_FEED_CACHE.pidCheckedAt,
+        now,
+        ttlMs: PID_CACHE_TTL_MS,
+      })
+    ) {
+      return SHARED_FEED_CACHE.pidAlive;
     }
-    return null;
+
+    if (SHARED_FEED_CACHE.pidInFlight) {
+      await SHARED_FEED_CACHE.pidInFlight;
+      if (
+        !shouldRefreshPidCache({
+          pids: unique,
+          cacheMap: SHARED_FEED_CACHE.pidAlive,
+          checkedAt: SHARED_FEED_CACHE.pidCheckedAt,
+          now: Date.now(),
+          ttlMs: PID_CACHE_TTL_MS,
+        })
+      ) {
+        return SHARED_FEED_CACHE.pidAlive;
+      }
+    }
+
+    const toCheck = now - SHARED_FEED_CACHE.pidCheckedAt >= PID_CACHE_TTL_MS
+      ? unique
+      : unique.filter((p) => !SHARED_FEED_CACHE.pidAlive.has(p));
+    if (!toCheck.length) return SHARED_FEED_CACHE.pidAlive;
+
+    const runCheck = (async () => {
+      try {
+        const aliveCmd = buildNodeAlivePidsCommand(toCheck);
+        const res = await exec(aliveCmd.command, aliveCmd.args, { timeout: 3000 });
+        if (res.code === 0) {
+          const alive = new Set(
+            (res.stdout ?? "")
+              .split(/\s+/)
+              .map((tok) => Number.parseInt(tok, 10))
+              .filter((n) => Number.isInteger(n) && n > 0),
+          );
+          const fresh = new Map(toCheck.map((p) => [p, alive.has(p)]));
+          if (now - SHARED_FEED_CACHE.pidCheckedAt >= PID_CACHE_TTL_MS) {
+            SHARED_FEED_CACHE.pidAlive = fresh;
+            SHARED_FEED_CACHE.pidCheckedAt = Date.now();
+          } else {
+            SHARED_FEED_CACHE.pidAlive = mergePidCache(SHARED_FEED_CACHE.pidAlive, fresh);
+            if (SHARED_FEED_CACHE.pidCheckedAt <= 0) SHARED_FEED_CACHE.pidCheckedAt = Date.now();
+          }
+          return SHARED_FEED_CACHE.pidAlive;
+        }
+      } catch {
+        // Fail open if process liveness check is unavailable: treat snapshots as live.
+      }
+      return null;
+    })();
+
+    SHARED_FEED_CACHE.pidInFlight = runCheck;
+    try {
+      return await runCheck;
+    } finally {
+      if (SHARED_FEED_CACHE.pidInFlight === runCheck) {
+        SHARED_FEED_CACHE.pidInFlight = null;
+      }
+    }
   }
 
   async fetchTerminalMeta(terminal) {
@@ -9460,27 +9656,59 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  scheduleRefresh(cx, forceMeta) {
+  scheduleRefresh(cx, forceMeta, { fromWatcher = false } = {}) {
     if (this._closed) return;
     const ctx = readFocusedContext();
     if (ctx.machine) {
       this.scheduleRemoteRefresh(ctx, cx, Boolean(forceMeta));
       return;
     }
-    if (this.loading) return;
     const now = Date.now();
-    const needsMcp = !this.composerMode && now - SHARED_FEED_CACHE.lastMcpRefreshAt >= 1800;
-    if (!forceMeta && !needsMcp && (SHARED_FEED_CACHE.inFlight || (SHARED_FEED_CACHE.lastRefreshAt > 0 && now - SHARED_FEED_CACHE.lastRefreshAt < 1100))) {
-      this.snapshots = SHARED_FEED_CACHE.snapshots;
-      this.companions = SHARED_FEED_CACHE.companions;
-      this.extensionStatuses = SHARED_FEED_CACHE.extensionStatuses;
-      this.commandsCatalogs = SHARED_FEED_CACHE.commandsCatalogs;
-      this.mcpStates = SHARED_FEED_CACHE.mcpStates;
-      this.jobsStates = SHARED_FEED_CACHE.jobsStates;
-      this.transcribeBySession = SHARED_FEED_CACHE.transcribeBySession;
-      this.terminalMeta = SHARED_FEED_CACHE.terminalMeta;
+    const wantsHeavy = !this.composerMode || this.hasNonComposerSubscriber();
+    const decision = decideRefreshAction({
+      now,
+      forceMeta: Boolean(forceMeta),
+      includeHeavy: wantsHeavy,
+      fromWatcher: Boolean(fromWatcher),
+      inFlight: Boolean(SHARED_FEED_CACHE.inFlight || this.loading),
+      lastRefreshAt: SHARED_FEED_CACHE.lastRefreshAt,
+      lastHeavyRefreshAt: SHARED_FEED_CACHE.lastMcpRefreshAt,
+      minIntervalMs: DEFAULT_FEED_MIN_INTERVAL_MS,
+      heavyTtlMs: DEFAULT_HEAVY_FEED_TTL_MS,
+      trailingDebounceMs: DEFAULT_TRAILING_DEBOUNCE_MS,
+    });
+
+    if (decision.action === "defer_in_flight") {
+      if (fromWatcher || forceMeta) {
+        SHARED_FEED_CACHE.pendingTrailing = true;
+        if (forceMeta) SHARED_FEED_CACHE.pendingForceMeta = true;
+        if (wantsHeavy) SHARED_FEED_CACHE.pendingIncludeHeavy = true;
+      }
+      this.syncFieldsFromSharedFeed();
       cx.notify();
       return;
+    }
+    if (decision.action === "debounce") {
+      if (!SHARED_FEED_CACHE.trailingTimer) {
+        SHARED_FEED_CACHE.trailingTimer = cx.timer.after(decision.delayMs, (laterCx) => {
+          SHARED_FEED_CACHE.trailingTimer = null;
+          if (!this._closed) {
+            this.scheduleRefresh(laterCx, false, { fromWatcher: true });
+          }
+        });
+      }
+      return;
+    }
+    if (decision.action === "sync_from_cache") {
+      this.syncFieldsFromSharedFeed();
+      cx.notify();
+      return;
+    }
+
+    const includeHeavy = Boolean(decision.includeHeavy);
+    if (SHARED_FEED_CACHE.trailingTimer) {
+      SHARED_FEED_CACHE.trailingTimer.cancel?.();
+      SHARED_FEED_CACHE.trailingTimer = null;
     }
     this.loading = true;
     SHARED_FEED_CACHE.inFlight = true;
@@ -9538,9 +9766,9 @@ export default class ThiscloudGentlePanel extends View {
         const companions = new Map();
         const extensionStatuses = new Map();
         const commandsCatalogs = new Map();
-        const mcpStates = this.composerMode ? new Map(SHARED_FEED_CACHE.mcpStates) : new Map();
-        const jobsStates = this.composerMode ? new Map(SHARED_FEED_CACHE.jobsStates) : new Map();
-        const transcribeBySession = this.composerMode ? new Map(SHARED_FEED_CACHE.transcribeBySession) : new Map();
+        const mcpStates = includeHeavy ? new Map() : new Map(SHARED_FEED_CACHE.mcpStates);
+        const jobsStates = includeHeavy ? new Map() : new Map(SHARED_FEED_CACHE.jobsStates);
+        const transcribeBySession = includeHeavy ? new Map() : new Map(SHARED_FEED_CACHE.transcribeBySession);
 
         if (liveSessionFiles.size > 0) {
           for (const root of roots) {
@@ -9583,7 +9811,7 @@ export default class ThiscloudGentlePanel extends View {
               if (parsed) commandsCatalogs.set(parsed.sessionId, parsed);
             }
 
-            if (!this.composerMode) {
+            if (includeHeavy) {
               const mcpStateDir = `${root}/desktop/thiscloud-mcp`;
               let mcpFiles = [];
               try {
@@ -9617,7 +9845,7 @@ export default class ThiscloudGentlePanel extends View {
           ...[...companions.values()].map((c) => c.pid),
           ...[...extensionStatuses.values()].map((e) => e.pid),
           ...[...commandsCatalogs.values()].map((c) => c.pid),
-          ...(this.composerMode ? [] : [...mcpStates.values()].map((m) => m.pid)),
+          ...(includeHeavy ? [...mcpStates.values()].map((m) => m.pid) : []),
         ];
         const extraPidMap = extraPids.length ? await this.resolveAlivePids(extraPids) : pidMap;
         if (extraPidMap) {
@@ -9636,7 +9864,7 @@ export default class ThiscloudGentlePanel extends View {
               commandsCatalogs.delete(sid);
             }
           }
-          if (!this.composerMode) {
+          if (includeHeavy) {
             for (const [sid, entry] of mcpStates) {
               if (Number.isInteger(entry.pid) && extraPidMap.get(entry.pid) === false) {
                 mcpStates.delete(sid);
@@ -9706,7 +9934,7 @@ export default class ThiscloudGentlePanel extends View {
         this.commandsCatalogs = commandsCatalogs;
         this.mcpStates = mcpStates;
         this.jobsStates = jobsStates;
-        if (activeSnap && !this.composerMode) {
+        if (activeSnap && includeHeavy) {
           const trSid = activeSnap.identity?.sessionId;
           const trAgentDir = activeSnap.identity?.agentDir;
           if (trSid && trAgentDir) {
@@ -9732,7 +9960,7 @@ export default class ThiscloudGentlePanel extends View {
         SHARED_FEED_CACHE.companions = companions;
         SHARED_FEED_CACHE.extensionStatuses = extensionStatuses;
         SHARED_FEED_CACHE.commandsCatalogs = commandsCatalogs;
-        if (!this.composerMode) {
+        if (includeHeavy) {
           SHARED_FEED_CACHE.mcpStates = mcpStates;
           SHARED_FEED_CACHE.jobsStates = jobsStates;
           SHARED_FEED_CACHE.transcribeBySession = transcribeBySession;
@@ -9740,14 +9968,26 @@ export default class ThiscloudGentlePanel extends View {
         }
         SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
         SHARED_FEED_CACHE.lastRefreshAt = Date.now();
-        cx.timer.after(1, (cx) => {
+        cx.timer.after(1, (innerCx) => {
           if (this._closed) return;
-          this.ensureWatchers(roots, cx);
-          cx.notify();
+          this.ensureWatchers(roots, innerCx);
+          this.notifyAllFeedSubscribers();
         });
       } finally {
         SHARED_FEED_CACHE.inFlight = false;
         this.loading = false;
+        if (SHARED_FEED_CACHE.pendingTrailing && !this._closed && !SHARED_FEED_CACHE.trailingTimer) {
+          const retryForce = SHARED_FEED_CACHE.pendingForceMeta;
+          SHARED_FEED_CACHE.pendingTrailing = false;
+          SHARED_FEED_CACHE.pendingForceMeta = false;
+          SHARED_FEED_CACHE.pendingIncludeHeavy = false;
+          SHARED_FEED_CACHE.trailingTimer = cx.timer.after(DEFAULT_TRAILING_DEBOUNCE_MS, (laterCx) => {
+            SHARED_FEED_CACHE.trailingTimer = null;
+            if (!this._closed) {
+              this.scheduleRefresh(laterCx, retryForce, { fromWatcher: true });
+            }
+          });
+        }
       }
     });
   }

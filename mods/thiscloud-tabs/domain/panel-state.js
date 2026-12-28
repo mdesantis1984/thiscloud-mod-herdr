@@ -331,3 +331,48 @@ import('node:fs').then(async (fs) => {
 });`.trim();
   return { command: "node", args: ["-e", code, "--", b64] };
 }
+
+/**
+ * Computes a cheap flat signature over the inputs to `buildHerdrPanelState` so `thiscloud-tabs`
+ * skips allocating payloads and running `JSON.stringify` on unchanged GPUI render frames.
+ */
+export function computePanelSyncInputSignature({
+  activeSpaceId = null,
+  activePanel = null,
+  composerActive = false,
+  railVisible = false,
+  cleanSessionScreen = true,
+  savedPanelsMap = {},
+  spacesList = [],
+  panesList = [],
+} = {}) {
+  const parts = [
+    String(activeSpaceId ?? ""),
+    String(activePanel ?? ""),
+    composerActive ? "1" : "0",
+    railVisible ? "1" : "0",
+    cleanSessionScreen !== false ? "1" : "0",
+  ];
+  if (savedPanelsMap && typeof savedPanelsMap === "object") {
+    const keys = Object.keys(savedPanelsMap).sort();
+    for (const k of keys) {
+      parts.push(`s:${k}=${String(savedPanelsMap[k] ?? "")}`);
+    }
+  }
+  if (Array.isArray(spacesList)) {
+    for (const sp of spacesList) {
+      if (!sp) continue;
+      const tabIds = Array.isArray(sp.tabs) ? sp.tabs.map((t) => `${t?.id ?? ""}:${t?.active ? 1 : 0}`).join(",") : "";
+      parts.push(`sp:${sp.id ?? ""}:${sp.machine ?? ""}:${tabIds}`);
+    }
+  }
+  if (Array.isArray(panesList)) {
+    for (const p of panesList) {
+      if (!p) continue;
+      parts.push(
+        `pn:${p.pane ?? p.id ?? ""}:${p.tab ?? ""}:${p.terminal ?? p.shown ?? ""}:${p.active ? 1 : 0}:${p.focused ? 1 : 0}:${p.program?.key ?? ""}:${p.program?.name ?? ""}`,
+      );
+    }
+  }
+  return parts.join("|");
+}
