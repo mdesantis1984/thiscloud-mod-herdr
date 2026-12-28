@@ -11,6 +11,12 @@ import { pathToFileURL } from "node:url";
 export const MAX_VOICE_TAKE_MS = 900_000; // 15 minutes per dictation take
 export const VOICE_FINALIZE_GRACE_MS = 20_000; // 20 seconds grace to flush final transcript on cap
 export const VOICE_LEVEL_PUBLISH_MS = 75; // ~13 Hz waveform publish cadence aligned with Herdr poll
+export const DEFAULT_VOICE_IDLE_MINUTES = "15";
+
+export function resolveDefaultVoiceIdleMinutes(env = process.env) {
+  const existing = typeof env?.PI_VOICE_IDLE_MINUTES === "string" ? env.PI_VOICE_IDLE_MINUTES.trim() : "";
+  return existing || DEFAULT_VOICE_IDLE_MINUTES;
+}
 
 function resolveDefaultAgentDir() {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
@@ -495,6 +501,7 @@ async function main() {
   if (nativeReplacements) {
     process.env.THISCLOUD_VOICE_REPLACEMENTS = nativeReplacements;
   }
+  process.env.PI_VOICE_IDLE_MINUTES = resolveDefaultVoiceIdleMinutes(process.env);
 
   const { candidates } = enginePolicy();
   const takeStartedAt = Date.now();
