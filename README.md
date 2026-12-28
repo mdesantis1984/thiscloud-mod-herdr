@@ -15,12 +15,17 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
   <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-334155"></a>
   <img alt="Plataformas Linux Windows macOS" src="https://img.shields.io/badge/instalador-Linux_%7C_Windows_%7C_macOS-2496ED">
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.12.2"><img alt="Release v0.12.2" src="https://img.shields.io/badge/release-v0.12.2-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases"><img alt="Descargas totales en GitHub" src="https://img.shields.io/github/downloads/mdesantis1984/thiscloud-mod-herdr/total?color=2e7d32&label=descargas"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/stargazers"><img alt="Estrellas en GitHub" src="https://img.shields.io/github/stars/mdesantis1984/thiscloud-mod-herdr?style=social"></a>
 </p>
 <p align="center">
+  <a href="https://herdr.dev/layouts"><img alt="Herdr Gallery Layout" src="https://img.shields.io/badge/Herdr_Gallery-herdr--layout-0f766e"></a>
   <img alt="Gentle Shell y Pi puro" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Pi_puro-6a1b9a">
   <img alt="9 temas en vivo" src="https://img.shields.io/badge/temas_live-9_presets_GPUI-6a1b9a">
   <img alt="Voz offline" src="https://img.shields.io/badge/voz_offline-Parakeet_CPU_%7C_0MB_VRAM-6a1b9a">
 </p>
+
+> ¿Te resultó útil **Thiscloud Mod Herdr**? Dejanos una ⭐ en GitHub para ayudar a que más gente de la comunidad de Herdr lo descubra, o agregalo directo desde nuestra [receta para Herdr Gallery](herdr/RECIPE.md).
 
 **¿Nunca programaste con agentes de IA en terminal?** Empezá por nuestra [Guía desde cero sin jerga](docs/getting-started.md).
 
