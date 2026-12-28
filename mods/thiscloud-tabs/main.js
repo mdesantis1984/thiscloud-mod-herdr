@@ -3,7 +3,7 @@ import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, Input, InputState, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, exec, knownAgents, keys, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./ui/sidebar.js";
-import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, buildRemotePanelStateSyncCommand, isGentleShellPane, resolveHerdrPanelStatePaths, shouldHideTabbarPanelButton } from "./domain/panel-state.js";
+import { CLEAN_SESSION_SCREEN_SHARED_KEY, buildHerdrPanelState, buildRemotePanelStateSyncCommand, computePanelSyncInputSignature, isGentleShellPane, resolveHerdrPanelStatePaths, shouldHideTabbarPanelButton } from "./domain/panel-state.js";
 import { TYPOGRAPHY_PREFS_SHARED_KEY, resolveTabsTypography } from "./ui/typography.js";
 import {
   NEW_MENU_HOMES_SHARED_KEY,
@@ -106,10 +106,19 @@ function shownPanel(panel, body) {
   return panel && !panel.hidden ? body?.active ?? null : null;
 }
 
+let CACHED_SAVED_PANELS_RAW = null;
+let CACHED_SAVED_PANELS_OBJ = {};
+
 function savedPanels() {
   try {
-    const panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
-    if (panels && typeof panels === "object" && !Array.isArray(panels)) return panels;
+    const raw = localStorage.getItem("panels") ?? "{}";
+    if (raw === CACHED_SAVED_PANELS_RAW) return CACHED_SAVED_PANELS_OBJ;
+    const panels = JSON.parse(raw);
+    if (panels && typeof panels === "object" && !Array.isArray(panels)) {
+      CACHED_SAVED_PANELS_RAW = raw;
+      CACHED_SAVED_PANELS_OBJ = panels;
+      return panels;
+    }
   } catch {}
   return {};
 }
@@ -197,7 +206,11 @@ export default class ThiscloudTabs extends View {
   savePanel(space, value) {
     const panels = savedPanels();
     if (checking() || panels[space] === value) return;
-    localStorage.setItem("panels", JSON.stringify({ ...panels, [space]: value }));
+    const next = { ...panels, [space]: value };
+    const raw = JSON.stringify(next);
+    CACHED_SAVED_PANELS_RAW = raw;
+    CACHED_SAVED_PANELS_OBJ = next;
+    localStorage.setItem("panels", raw);
   }
 
   showPanel(value, cx) {
@@ -235,12 +248,24 @@ export default class ThiscloudTabs extends View {
 
   publishPanelState(space, activePanel, allPanes, composerActive, cx, railVisible = false) {
     if (checking()) return;
-    const homeDir = home();
-    const appHomeDir = appHome();
     const allSpaces = spaces();
     const effectivePanes = allPanes ?? panes();
     const savedMap = savedPanels();
     const cleanScreen = shared(CLEAN_SESSION_SCREEN_SHARED_KEY) !== false;
+    const fastInputSig = computePanelSyncInputSignature({
+      activeSpaceId: space?.id ?? null,
+      activePanel,
+      composerActive: Boolean(composerActive),
+      railVisible: Boolean(railVisible),
+      cleanSessionScreen: cleanScreen,
+      savedPanelsMap: savedMap,
+      spacesList: allSpaces,
+      panesList: effectivePanes,
+    });
+    if (fastInputSig === this.lastPanelSyncInputSig) return;
+    this.lastPanelSyncInputSig = fastInputSig;
+    const homeDir = home();
+    const appHomeDir = appHome();
     const payload = buildHerdrPanelState({
       activeSpaceId: space?.id ?? null,
       activePanel,
