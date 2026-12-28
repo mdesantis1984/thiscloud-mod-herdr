@@ -1,6 +1,7 @@
 """Offline stdio bridge; the engine factory is only imported by main()."""
 import base64
 import json
+import math
 import os
 import struct
 import sys
@@ -9,7 +10,22 @@ from pathlib import Path
 
 MAX_LINE = 65536
 MAX_TAKE_SECONDS = 900  # 15 minutes per dictation take
+DEFAULT_UPDATE_INTERVAL = 0.8
+MIN_UPDATE_INTERVAL = 0.25
+MAX_UPDATE_INTERVAL = 3.0
 OUTPUT_LOCK = threading.Lock()  # Engine workers emit partials from their own thread.
+
+
+def resolve_update_interval(environ=None):
+    env = environ if environ is not None else os.environ
+    raw = env.get('PI_VOICE_UPDATE_INTERVAL', '')
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_UPDATE_INTERVAL
+    if not math.isfinite(val) or val <= 0:
+        return DEFAULT_UPDATE_INTERVAL
+    return max(MIN_UPDATE_INTERVAL, min(MAX_UPDATE_INTERVAL, val))
 
 
 class Bridge:
@@ -50,7 +66,7 @@ class Bridge:
             self.discard()
             configure(self.engine, self.environ)
             self.id, self.samples, self.failed = take, 0, False
-            self.stream = self.engine.create_stream(update_interval=0.5)
+            self.stream = self.engine.create_stream(update_interval=resolve_update_interval(self.environ))
             self.stream.add_listener(self.event)
             self.stream.start()
             self.emit({'id': take, 'kind': 'started'})

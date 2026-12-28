@@ -25,6 +25,47 @@ import {
   resumeTranscriptionJob,
 } from "./thiscloud-herdr-transcribe/runner.mjs";
 
+function isJobsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === "EPERM");
+  }
+}
+
+export function pruneDeadJobsStateFiles(stateDir, { currentSessionId = null, fsImpl = fs } = {}) {
+  if (!stateDir || typeof stateDir !== "string") return 0;
+  const currentSlug = currentSessionId ? desktopSessionSlug(currentSessionId) : null;
+  let files;
+  try {
+    files = fsImpl.readdirSync(stateDir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of files) {
+    if (!name.endsWith(".json") || name.startsWith(".")) continue;
+    const slug = name.slice(0, -5);
+    if (currentSlug && slug === currentSlug) continue;
+    const full = path.join(stateDir, name);
+    try {
+      const parsed = JSON.parse(fsImpl.readFileSync(full, "utf8"));
+      const pid = Number(parsed?.pid);
+      if (Number.isInteger(pid) && pid > 0 && isJobsPidAlive(pid)) continue;
+      fsImpl.rmSync(full, { force: true });
+      removed += 1;
+    } catch {
+      // Ignore transient/unreadable snapshot files.
+    }
+  }
+  return removed;
+}
+
+export const JOBS_IDLE_POLL_INTERVAL_MS = 2500;
+export const JOBS_ACTIVE_POLL_INTERVAL_MS = 500;
+
 export const THISCLOUD_JOBS_STATE_SCHEMA = "thiscloud.jobs-state/v1";
 export const THISCLOUD_JOBS_ACTION_SCHEMA = "thiscloud.jobs-action/v1";
 export const THISCLOUD_JOBS_NOTICE_TYPE = "thiscloud-jobs.notice";
@@ -978,6 +1019,10 @@ export function createThiscloudJobsExtension(
     if (!sessionId || disposed) return;
     const slug = desktopSessionSlug(sessionId);
     if (!slug) return;
+    pruneDeadJobsStateFiles(path.join(agentDir, "desktop", "thiscloud-jobs"), {
+      currentSessionId: sessionId,
+      fsImpl,
+    });
     const inboxDir = path.join(agentDir, "desktop", "thiscloud-jobs-inbox", slug);
     const outboxDir = path.join(agentDir, "desktop", "thiscloud-jobs-outbox", slug);
     ensurePrivateDir(inboxDir);
@@ -1009,10 +1054,26 @@ export function createThiscloudJobsExtension(
     } catch {
       inboxWatcher = null;
     }
+    const explicitPollMs = Number(pollIntervalMs);
+    const hasExplicitPoll = Number.isFinite(explicitPollMs) && explicitPollMs > 0;
+    const basePollMs = hasExplicitPoll
+      ? Math.max(30, explicitPollMs)
+      : (inboxWatcher ? JOBS_IDLE_POLL_INTERVAL_MS : JOBS_ACTIVE_POLL_INTERVAL_MS);
+    let lastIdleDrainAt = Date.now();
+    const tickIntervalMs = hasExplicitPoll ? basePollMs : (inboxWatcher ? JOBS_ACTIVE_POLL_INTERVAL_MS : 250);
     inboxTimer = setInterval(() => {
-      drain();
-      if (trackedGentleJobs.size > 0) writeStateSnapshot(sessionId);
-    }, Math.max(30, Number(pollIntervalMs) || 250));
+      const now = Date.now();
+      if (trackedGentleJobs.size > 0) {
+        drain();
+        writeStateSnapshot(sessionId);
+        lastIdleDrainAt = now;
+        return;
+      }
+      if (hasExplicitPoll || !inboxWatcher || now - lastIdleDrainAt >= basePollMs) {
+        lastIdleDrainAt = now;
+        drain();
+      }
+    }, tickIntervalMs);
     inboxTimer.unref?.();
     drain();
   }
@@ -1127,6 +1188,13 @@ export function createThiscloudJobsExtension(
     if (disposed) return;
     disposed = true;
     stopInbox();
+    const closingSlug = activeSessionId ? desktopSessionSlug(activeSessionId) : null;
+    if (closingSlug) {
+      const desktopRoot = path.join(agentDir, "desktop");
+      try { fsImpl.rmSync(path.join(desktopRoot, "thiscloud-jobs", `${closingSlug}.json`), { force: true }); } catch {}
+      try { fsImpl.rmSync(path.join(desktopRoot, "thiscloud-jobs-inbox", closingSlug), { recursive: true, force: true }); } catch {}
+      try { fsImpl.rmSync(path.join(desktopRoot, "thiscloud-jobs-outbox", closingSlug), { recursive: true, force: true }); } catch {}
+    }
     try {
       observeDispose?.();
     } catch {

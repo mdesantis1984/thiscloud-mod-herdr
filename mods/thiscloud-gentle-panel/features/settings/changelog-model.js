@@ -60,6 +60,31 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.12.1",
+    date: "2026-12-28",
+    dateLabel: "28 dic 2026",
+    title: "Optimización integral de CPU/RAM y latencia de sesiones en panel, TUI, sidebar y voz",
+    modules: [
+      {
+        section: "panel",
+        label: "Panel, Composer y Tabs (P0)",
+        items: [
+          { kind: "fixed", text: "Corte del fall-through en `composerMode.init()` y coordinador único `SHARED_FEED_CACHE` (`core/perf-coordinator.js`): 1 solo set de watchers por root, caché compartida de PIDs con TTL de `15 s`, debounce trailing-edge de `150 ms` y fix del bypass de `needsMcp`." },
+          { kind: "fixed", text: "Eliminación de side-effects periódicos en `render()` (`gentle-ai` TTL `5 m`, historial `30 s`, transcripción solo con job activo y ventana enfocada) y memoización de `syncPanel()`/`savedPanels()` en `thiscloud-tabs`." },
+        ],
+      },
+      {
+        section: "composer",
+        label: "Latencia TUI, Extensiones, Sidebar y Voz (P1–P3)",
+        items: [
+          { kind: "fixed", text: "Fast-path zero-copy + memoización en `filterYoloBannerLines`, salida de `syncExtensionStatuses` de `widget.render()`, eliminación del doble `JSON.parse` en el inbox, timeouts de fallback acotados en el composer y polling redundante con `fs.watch` relajado a `2.5 s` (`15 s` en estado MCP)." },
+          { kind: "fixed", text: "Limpieza automática en `session_shutdown` y barrido unificado de huérfanos en `desktop/thiscloud-{jobs,mcp}*` y `thiscloud-outbox`, más throttling del loop/git (`--no-optional-locks`, `rev-parse` combinado, debounce y TTLs escalonados hasta `5 m`) en `thiscloud-sidebar`." },
+          { kind: "changed", text: "Idle timeout por defecto en `voice_server.py` reducido de `90` a `15` min (override vía `PI_VOICE_IDLE_MINUTES`) y cadencia de decodificación streaming ajustada a `0.8 s` en `bridge.py` (`PI_VOICE_UPDATE_INTERVAL`)." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.12.0",
     date: "2026-12-28",
     dateLabel: "28 dic 2026",
