@@ -22,7 +22,11 @@ import {
   checking,
   layoutOptions,
 } from "herdr";
-import { collectActiveSpaceIds, partitionAndSortSpaces } from "../domain/spaces-filter-model.js";
+import {
+  collectActiveSpaceIds,
+  partitionAndSortSpaces,
+  resolveSpaceGitFallbackMs,
+} from "../domain/spaces-filter-model.js";
 
 export function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
@@ -55,8 +59,9 @@ const repoName = (common) => {
   return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
 };
 
-const FALLBACK = 60000;
-const AT_ONCE = 6;
+const GIT_READ_FLAGS = ["--no-optional-locks"];
+const AT_ONCE = 4;
+const WATCH_DEBOUNCE_MS = 1000;
 
 async function both(a, b) {
   const done = await Promise.allSettled([a, b]);
@@ -141,6 +146,7 @@ export class SpaceList {
     this.ready = {};
     this.at = {};
     this.watching = new Map();
+    this.watchDebounceTimers = new Map();
     this.shown = new Set(spaces().map((s) => s.id));
     this.born = {};
     this.activeAt = -1;
@@ -165,12 +171,12 @@ export class SpaceList {
     if (checking()) return;
     this.refreshMachines(cx);
     this._timers.push(
-      cx.timer.every(15000, (c) => {
-        if (window()?.visible) this.refreshMachines(c);
+      cx.timer.every(30000, (c) => {
+        if (window()?.visible && window()?.active !== false) this.refreshMachines(c);
       }),
     );
     this._timers.push(
-      cx.timer.every(250, (c) => {
+      cx.timer.every(1000, (c) => {
         if (window()?.visible) this.checkNew(c);
       }),
     );
@@ -181,6 +187,12 @@ export class SpaceList {
       timer?.cancel?.();
     }
     this._timers = [];
+    if (this.watchDebounceTimers) {
+      for (const timer of this.watchDebounceTimers.values()) {
+        timer?.cancel?.();
+      }
+      this.watchDebounceTimers.clear();
+    }
     if (this.watching) {
       for (const pending of this.watching.values()) {
         pending?.cancel?.();
@@ -243,13 +255,21 @@ export class SpaceList {
       this.ready[m.name] = ready;
     }
     const active = window()?.active;
+    const activeSpaceId = sp.find((s) => s.active)?.id ?? null;
+    const activeKey = activeSpaceId ? at[activeSpaceId] : null;
     for (const [key, machine] of placeByKey) {
       if (returned.has(machine)) due.add(key);
+      const gitInfo = this.git[key];
+      const isLocalWatched = Boolean(!machine && gitInfo?.repoPath && this.watching.has(gitInfo.repoPath));
+      const fallbackMs = resolveSpaceGitFallbackMs({
+        isActiveSpace: key === activeKey,
+        isLocalWatched,
+      });
       if (
         active &&
-        (this.git[key] || this.unsure.has(key)) &&
+        (gitInfo || this.unsure.has(key)) &&
         !this.folded.has(machine) &&
-        now - (this.checked[key] ?? 0) > FALLBACK
+        now - (this.checked[key] ?? 0) > fallbackMs
       ) {
         due.add(key);
       }
@@ -360,24 +380,30 @@ export class SpaceList {
     this.checked[key] = Date.now();
     this.unsure.delete(key);
     try {
-      const [r, common] = await both(
-        exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
-      );
-      if (r.code !== 0 || common.code !== 0) {
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
-          this.unsure.add(key);
-          this.git[key] ??= null;
-        } else {
-          this.git[key] = null;
+      const existing = this.git[key];
+      let top = existing?.top ?? null;
+      let repo = existing?.repoPath ?? null;
+      if (!top || !repo) {
+        const rev = await exec(
+          "git",
+          [...GIT_READ_FLAGS, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+          { cwd, on },
+        );
+        const revLines = (rev.stdout ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        if (rev.code !== 0 || revLines.length < 2) {
+          if (!/not a git repository/i.test(rev.stderr ?? "")) {
+            this.unsure.add(key);
+            this.git[key] ??= null;
+          } else {
+            this.git[key] = null;
+          }
+          return;
         }
-        return;
+        [top, repo] = revLines;
       }
-      const top = r.stdout.replace(/\n$/, "");
-      const repo = common.stdout.replace(/\n$/, "");
       const [branch, counts] = await both(
-        exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
+        exec("git", [...GIT_READ_FLAGS, "symbolic-ref", "-q", "HEAD"], { cwd, on }),
+        exec("git", [...GIT_READ_FLAGS, "rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
       );
       const name = repoName(repo);
       const [ahead, behind] =
@@ -387,6 +413,8 @@ export class SpaceList {
         branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)",
         ahead,
         behind,
+        top,
+        repoPath: repo,
         repo: JSON.stringify([on, repo]),
         linked: repo !== `${top}/.git`,
       };
@@ -411,7 +439,14 @@ export class SpaceList {
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;
-          this.refreshGit(keys, c);
+          if (!this.watchDebounceTimers.has(repo)) {
+            const timer = c.timer.after(WATCH_DEBOUNCE_MS, (laterCx) => {
+              this.watchDebounceTimers.delete(repo);
+              const latestKeys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
+              if (latestKeys.length) this.refreshGit(latestKeys, laterCx);
+            });
+            this.watchDebounceTimers.set(repo, timer);
+          }
           current = watchFolder(repo);
           this.watching.set(repo, current);
         }

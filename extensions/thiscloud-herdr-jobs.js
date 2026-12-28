@@ -25,6 +25,44 @@ import {
   resumeTranscriptionJob,
 } from "./thiscloud-herdr-transcribe/runner.mjs";
 
+function isJobsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === "EPERM");
+  }
+}
+
+export function pruneDeadJobsStateFiles(stateDir, { currentSessionId = null, fsImpl = fs } = {}) {
+  if (!stateDir || typeof stateDir !== "string") return 0;
+  const currentSlug = currentSessionId ? desktopSessionSlug(currentSessionId) : null;
+  let files;
+  try {
+    files = fsImpl.readdirSync(stateDir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of files) {
+    if (!name.endsWith(".json") || name.startsWith(".")) continue;
+    const slug = name.slice(0, -5);
+    if (currentSlug && slug === currentSlug) continue;
+    const full = path.join(stateDir, name);
+    try {
+      const parsed = JSON.parse(fsImpl.readFileSync(full, "utf8"));
+      const pid = Number(parsed?.pid);
+      if (Number.isInteger(pid) && pid > 0 && isJobsPidAlive(pid)) continue;
+      fsImpl.rmSync(full, { force: true });
+      removed += 1;
+    } catch {
+      // Ignore transient/unreadable snapshot files.
+    }
+  }
+  return removed;
+}
+
 export const JOBS_IDLE_POLL_INTERVAL_MS = 2500;
 export const JOBS_ACTIVE_POLL_INTERVAL_MS = 500;
 
@@ -981,6 +1019,10 @@ export function createThiscloudJobsExtension(
     if (!sessionId || disposed) return;
     const slug = desktopSessionSlug(sessionId);
     if (!slug) return;
+    pruneDeadJobsStateFiles(path.join(agentDir, "desktop", "thiscloud-jobs"), {
+      currentSessionId: sessionId,
+      fsImpl,
+    });
     const inboxDir = path.join(agentDir, "desktop", "thiscloud-jobs-inbox", slug);
     const outboxDir = path.join(agentDir, "desktop", "thiscloud-jobs-outbox", slug);
     ensurePrivateDir(inboxDir);
@@ -1146,6 +1188,13 @@ export function createThiscloudJobsExtension(
     if (disposed) return;
     disposed = true;
     stopInbox();
+    const closingSlug = activeSessionId ? desktopSessionSlug(activeSessionId) : null;
+    if (closingSlug) {
+      const desktopRoot = path.join(agentDir, "desktop");
+      try { fsImpl.rmSync(path.join(desktopRoot, "thiscloud-jobs", `${closingSlug}.json`), { force: true }); } catch {}
+      try { fsImpl.rmSync(path.join(desktopRoot, "thiscloud-jobs-inbox", closingSlug), { recursive: true, force: true }); } catch {}
+      try { fsImpl.rmSync(path.join(desktopRoot, "thiscloud-jobs-outbox", closingSlug), { recursive: true, force: true }); } catch {}
+    }
     try {
       observeDispose?.();
     } catch {
