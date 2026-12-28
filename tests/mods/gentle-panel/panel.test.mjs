@@ -118,10 +118,10 @@ test("layout thiscloud-herdr clones main default structure and adds gentle-shell
   assert.equal(rail?.content?.props?.view, "rail");
 });
 
-test("rail-model maps all 8 Gentle Shell sections, 4 bottom utilities, click toggle reducer, badges, and SVG icons", () => {
+test("rail-model maps all 9 Gentle Shell sections, 4 bottom utilities, click toggle reducer, badges, and SVG icons", () => {
   assert.deepEqual(
     RAIL_SECTIONS.map((s) => s.id),
-    ["files", "changes", "todos", "agents", "stats", "integrations", "mcp", "sessions"],
+    ["files", "changes", "todos", "notes", "agents", "stats", "integrations", "mcp", "sessions"],
   );
   assert.deepEqual(
     RAIL_UTILITY_ACTIONS.map((u) => u.id),

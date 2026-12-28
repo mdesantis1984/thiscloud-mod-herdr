@@ -328,6 +328,33 @@ import {
 import { matchSessionSnapshot, normalizePath } from "./core/matcher.js";
 import { matchOddTaskFile } from "./features/todos/todos-model.js";
 import { renderTodosCard } from "./features/todos/todos-view.js";
+import {
+  DEFAULT_NOTE_COLOR,
+  NOTES_SHARED_KEY,
+  NOTES_STORAGE_KEY,
+  adoptLegacyUnscopedNotes,
+  applyBlockListFormat,
+  applyInlineFormat,
+  buildNotesExportFilename,
+  createNote,
+  deleteNote,
+  filterAndSortNotes,
+  formatNotesExportMarkdown,
+  mergeNotesStores,
+  normalizeNoteColor,
+  normalizeNoteFontColor,
+  normalizeNoteFontSize,
+  normalizeNotesStore,
+  pasteTextIntoNote,
+  resolveNoteScope,
+  resolveNotesDiskDir,
+  resolveNotesDiskFilePath,
+  resolveNotesExportDir,
+  stripRichTextToPlain,
+  togglePinNote,
+  upsertNote,
+} from "./features/notes/notes-model.js";
+import { renderNotesCard } from "./features/notes/notes-view.js";
 import { matchesSessionHistoricalTask } from "./features/agents/agents-model.js";
 import { renderAgentsCard } from "./features/agents/agents-view.js";
 import {
@@ -741,6 +768,24 @@ function saveCollapsedState(state) {
   } catch {}
 }
 
+function loadNotesStoreLocal() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NOTES_STORAGE_KEY) ?? "null");
+    return normalizeNotesStore(raw);
+  } catch {
+    return normalizeNotesStore(null);
+  }
+}
+
+function saveNotesStoreLocal(storeInput) {
+  if (checking()) return;
+  try {
+    const store = normalizeNotesStore(storeInput);
+    localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(store));
+    setShared(NOTES_SHARED_KEY, { notes: store.notes, deletedIds: store.deletedIds, t: Date.now() });
+  } catch {}
+}
+
 function readFocusedContext() {
   const f = focused();
   const activeSpace = spaces().find((s) => s.active) ?? null;
@@ -750,12 +795,18 @@ function readFocusedContext() {
   const machine = f?.pane === null
     ? (terminal?.includes("/") ? terminal.split("/")[0] : null)
     : activeSpace?.machine ?? null;
+  const activeTab = Array.isArray(activeSpace?.tabs)
+    ? activeSpace.tabs.find((tb) => tb && (tb.id === f?.tab || tb.active)) ?? null
+    : null;
   return {
     pane: f?.pane ?? null,
     terminal,
     cwd,
     machine,
+    spaceId: activeSpace?.id ?? f?.space ?? null,
     spaceName: activeSpace?.name ?? null,
+    tabId: f?.tab ?? activeTab?.id ?? null,
+    tabTitle: activeTab?.name ?? activeTab?.title ?? activePane?.title ?? null,
   };
 }
 
@@ -2115,8 +2166,75 @@ export default class ThiscloudGentlePanel extends View {
     this.sessionsCopiedTimer = null;
     this.sessionsListScroll = ScrollHandle.new();
 
+    // Notes (Post-it) card state (localStorage fast cache + durable `<appHome>/data/thiscloud-notes/notes.json` disk backing)
+    const initialNotesStore = loadNotesStoreLocal();
+    this.notesList = initialNotesStore.notes;
+    this.notesDeletedIds = initialNotesStore.deletedIds;
+    this.notesLastSharedToken = shared(NOTES_SHARED_KEY)?.t ?? null;
+    this.notesSelectedId = null;
+    this.notesSearchQuery = "";
+    this.notesColorFilter = "all";
+    this.notesConfirmDeleteId = null;
+    this.notesCopiedId = null;
+    this.notesCopiedTimer = null;
+    this.notesPastedId = null;
+    this.notesPastedTimer = null;
+    this.notesExporting = false;
+    this.notesExportNotice = null;
+    this.notesDiskWriteTimer = null;
+    this.notesDiskWriting = false;
+    this.notesDiskDirty = false;
+    this.notesLastScopeKey = null;
+    this.notesLastBodyRange = null;
+    this._syncingNoteInputs = false;
+    this.notesSearchInput = InputState.new({ placeholder: "Buscar notas…" });
+    this.notesSearchInput.on("change", (_e, innerCx) => {
+      const next = this.notesSearchInput.value();
+      if (next !== this.notesSearchQuery) {
+        this.notesSearchQuery = next;
+        innerCx.notify();
+      }
+    });
+    this.notesTitleInput = InputState.new({ placeholder: "Título de la nota…" });
+    this.notesTitleInput.on("change", (_e, innerCx) => {
+      if (this._syncingNoteInputs || !this.notesSelectedId) return;
+      const nextTitle = this.notesTitleInput.value();
+      this.updateActiveNotePatch({ title: nextTitle }, innerCx);
+    });
+    this.notesTitleInput.on("submit", () => {
+      try {
+        this.notesBodyInput?.focus?.();
+      } catch {}
+    });
+    this.notesBodyInput = TextareaState.new({
+      placeholder: "Escribí tu nota…",
+      rows: 4,
+    });
+    this.notesBodyInput.set_auto_grow?.(4, 12);
+    this.notesBodyInput.on("change", (_e, innerCx) => {
+      if (this._syncingNoteInputs || !this.notesSelectedId) return;
+      const nextContent = this.notesBodyInput.value();
+      try {
+        const r = this.notesBodyInput.selected_range?.();
+        if (r && Number.isFinite(r.start) && Number.isFinite(r.end)) {
+          this.notesLastBodyRange = { start: r.start, end: r.end };
+        }
+      } catch {}
+      this.updateActiveNotePatch({ content: nextContent }, innerCx);
+    });
+    this.notesBodyInput.on("blur", () => {
+      try {
+        const r = this.notesBodyInput.selected_range?.();
+        if (r && Number.isFinite(r.start) && Number.isFinite(r.end)) {
+          this.notesLastBodyRange = { start: r.start, end: r.end };
+        }
+      } catch {}
+    });
+    this.notesListScroll = ScrollHandle.new();
+
     if (checking()) return;
 
+    this.hydrateNotesFromDisk(cx);
     this.scheduleRefresh(cx, true);
     if (!this.composerMode) {
       this.detectEditorsOnce(cx);
@@ -9634,6 +9752,409 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  persistNotes(nextNotes, { deletedIds = this.notesDeletedIds, immediate = true, cx = null } = {}) {
+    const store = normalizeNotesStore({ notes: nextNotes, deletedIds });
+    this.notesList = store.notes;
+    this.notesDeletedIds = store.deletedIds;
+    saveNotesStoreLocal(store);
+    this.notesLastSharedToken = shared(NOTES_SHARED_KEY)?.t ?? this.notesLastSharedToken;
+    this.scheduleNotesDiskFlush({ immediate, cx });
+  }
+
+  hydrateNotesFromDisk(cx) {
+    if (checking()) return;
+    const diskPath = resolveNotesDiskFilePath(typeof appHome === "function" ? appHome() : "");
+    if (!diskPath) return;
+    cx?.spawn?.(async (innerCx) => {
+      try {
+        const raw = await readTextFile(diskPath).catch(() => null);
+        if (raw === null) {
+          if (this.notesList.length > 0) {
+            this.scheduleNotesDiskFlush({ immediate: true, cx: innerCx });
+          }
+          return;
+        }
+        const diskStore = normalizeNotesStore(JSON.parse(raw));
+        const localStore = normalizeNotesStore({ notes: this.notesList, deletedIds: this.notesDeletedIds });
+        const merged = mergeNotesStores(localStore, diskStore);
+        const changed = JSON.stringify(merged.notes) !== JSON.stringify(localStore.notes)
+          || JSON.stringify(merged.deletedIds) !== JSON.stringify(localStore.deletedIds);
+        this.notesList = merged.notes;
+        this.notesDeletedIds = merged.deletedIds;
+        saveNotesStoreLocal(merged);
+        this.notesLastSharedToken = shared(NOTES_SHARED_KEY)?.t ?? this.notesLastSharedToken;
+        if (JSON.stringify(merged.notes) !== JSON.stringify(diskStore.notes)
+          || JSON.stringify(merged.deletedIds) !== JSON.stringify(diskStore.deletedIds)) {
+          this.scheduleNotesDiskFlush({ immediate: true, cx: innerCx });
+        }
+        if (changed) {
+          innerCx.notify();
+        }
+      } catch {}
+    });
+  }
+
+  scheduleNotesDiskFlush({ immediate = false, cx = null } = {}) {
+    if (checking()) return;
+    this.notesDiskDirty = true;
+    if (immediate || !cx?.timer?.after) {
+      this.flushNotesToDisk();
+      return;
+    }
+    this.notesDiskWriteTimer = cx.timer.after(280, () => {
+      this.flushNotesToDisk();
+    });
+  }
+
+  async flushNotesToDisk() {
+    if (checking() || this.notesDiskWriting) return;
+    const ah = typeof appHome === "function" ? appHome() : "";
+    const diskDir = resolveNotesDiskDir(ah);
+    const diskPath = resolveNotesDiskFilePath(ah);
+    if (!diskDir || !diskPath) return;
+
+    this.notesDiskWriting = true;
+    try {
+      while (this.notesDiskDirty) {
+        this.notesDiskDirty = false;
+        const mkdirCmd = buildNodeMkdirCommand(diskDir);
+        await exec(mkdirCmd.command, mkdirCmd.args).catch(() => {});
+
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const existingRaw = await readTextFile(diskPath).catch(() => null);
+          let diskStore = null;
+          if (typeof existingRaw === "string" && existingRaw.trim()) {
+            try {
+              diskStore = normalizeNotesStore(JSON.parse(existingRaw));
+            } catch {}
+          }
+          const localStore = normalizeNotesStore({
+            notes: this.notesList,
+            deletedIds: this.notesDeletedIds,
+          });
+          const merged = diskStore ? mergeNotesStores(localStore, diskStore) : localStore;
+          const payload = `${JSON.stringify(merged, null, 2)}\n`;
+          try {
+            await writeTextFile(diskPath, payload, existingRaw ?? null);
+            break;
+          } catch {
+            if (attempt === 2) break;
+          }
+        }
+      }
+    } finally {
+      this.notesDiskWriting = false;
+    }
+  }
+
+  async resolvePreferredNotesExportDir() {
+    const ah = typeof appHome === "function" ? appHome() : "";
+    const h = typeof home === "function" ? home() : "";
+    const fallbackDir = resolveNotesExportDir(ah);
+    if (h) {
+      try {
+        const probe = await exec("node", [
+          "-e",
+          "const fs=require('node:fs'),p=require('node:path');const h=process.argv[1];for(const n of ['Descargas','Downloads','Desktop','Escritorio']){const d=p.join(h,n);try{if(fs.statSync(d).isDirectory()){console.log(d);process.exit(0)}}catch{}}process.exit(0)",
+          h,
+        ]);
+        const found = String(probe?.stdout ?? "").trim();
+        if (found) return found.replace(/\\/g, "/").replace(/\/+$/, "");
+      } catch {}
+    }
+    return fallbackDir;
+  }
+
+  resolveActiveNoteScope(ctx, snapshot) {
+    const resolvedCtx = ctx ?? readFocusedContext();
+    const cwd = snapshot?.project?.cwd ?? snapshot?.identity?.realCwd ?? snapshot?.identity?.cwd ?? resolvedCtx?.cwd ?? null;
+    const sessionId = snapshot?.identity?.sessionId ?? null;
+    const agentLabel = resolvedCtx?.tabTitle
+      || snapshot?.identity?.sessionName
+      || resolvedCtx?.terminal
+      || (sessionId ? sessionId.slice(0, 8) : "Agente");
+    return resolveNoteScope({
+      spaceId: resolvedCtx?.spaceId ?? null,
+      spaceName: resolvedCtx?.spaceName ?? null,
+      machine: resolvedCtx?.machine ?? snapshot?._machine ?? null,
+      cwd,
+      terminal: resolvedCtx?.terminal ?? null,
+      tabId: resolvedCtx?.tabId ?? null,
+      sessionId,
+      agentLabel,
+    });
+  }
+
+  handleExportAllNotes(cx, scope = null) {
+    if (checking() || this.notesExporting) return;
+    const scopedNotes = filterAndSortNotes(this.notesList, { scope });
+    if (scopedNotes.length === 0) return;
+
+    this.notesExporting = true;
+    this.notesExportNotice = null;
+    cx?.notify?.();
+    const snapshotNotes = [...scopedNotes];
+    cx?.spawn?.(async (innerCx) => {
+      try {
+        const now = Date.now();
+        const markdown = formatNotesExportMarkdown(snapshotNotes, { exportedAt: now, scope });
+        const filename = buildNotesExportFilename(new Date(now));
+        const exportDir = await this.resolvePreferredNotesExportDir();
+        if (!exportDir) throw new Error("No se pudo resolver la carpeta de exportación.");
+        const mkdirCmd = buildNodeMkdirCommand(exportDir);
+        await exec(mkdirCmd.command, mkdirCmd.args);
+        const exportPath = `${exportDir}/${filename}`;
+        await writeTextFile(exportPath, markdown, null);
+        this.notesExportNotice = {
+          ok: true,
+          count: snapshotNotes.length,
+          filename,
+          path: exportPath,
+          markdown,
+          copied: false,
+        };
+      } catch (err) {
+        this.notesExportNotice = {
+          ok: false,
+          error: `Error al exportar: ${err?.message ?? String(err)}`,
+        };
+      } finally {
+        this.notesExporting = false;
+        innerCx.notify();
+      }
+    });
+  }
+
+  handleOpenExportedNotesFile(filePath) {
+    if (checking() || !filePath) return;
+    const cmd = buildOpenExternalCommand(filePath, this.getPlatformEnv());
+    exec(cmd.command, cmd.args).catch(() => {});
+  }
+
+  handleCopyExportedNotesMarkdown(cx) {
+    const md = this.notesExportNotice?.markdown;
+    if (!md) return;
+    try {
+      cx?.write_to_clipboard?.(md);
+    } catch {}
+    this.notesExportNotice = { ...this.notesExportNotice, copied: true };
+    cx?.notify?.();
+  }
+
+  syncNoteInputsFromNote(note) {
+    this._syncingNoteInputs = true;
+    try {
+      this.notesTitleInput?.set_value(note?.title ?? "");
+      this.notesBodyInput?.set_value(note?.content ?? "");
+      const end = (note?.content ?? "").length;
+      this.notesLastBodyRange = { start: end, end };
+    } finally {
+      this._syncingNoteInputs = false;
+    }
+  }
+
+  activateNoteInline(noteId, focusTarget = "body", cx) {
+    const note = this.notesList.find((n) => n && n.id === noteId) ?? null;
+    if (!note) return;
+    const switched = this.notesSelectedId !== note.id;
+    this.notesSelectedId = note.id;
+    this.notesConfirmDeleteId = null;
+    if (switched) {
+      this.syncNoteInputsFromNote(note);
+    }
+    cx?.notify?.();
+    if (!checking()) {
+      cx?.timer?.after?.(20, () => {
+        try {
+          if (focusTarget === "title") {
+            this.notesTitleInput?.focus?.();
+          } else {
+            this.notesBodyInput?.focus?.();
+          }
+        } catch {}
+      });
+    }
+  }
+
+  deactivateNoteInline(cx) {
+    if (!this.notesSelectedId) return;
+    this.notesSelectedId = null;
+    this.notesConfirmDeleteId = null;
+    try {
+      this.notesTitleInput?.blur?.();
+      this.notesBodyInput?.blur?.();
+    } catch {}
+    this.scheduleNotesDiskFlush({ immediate: true, cx });
+    cx?.notify?.();
+  }
+
+  handleCreateNote(cx, scope = null) {
+    const initialColor = this.notesColorFilter && this.notesColorFilter !== "all"
+      ? normalizeNoteColor(this.notesColorFilter)
+      : DEFAULT_NOTE_COLOR;
+    const created = createNote({
+      title: "",
+      content: "",
+      color: initialColor,
+      scope,
+    });
+    const nextNotes = upsertNote(this.notesList, created, created.updatedAt);
+    this.persistNotes(nextNotes, { immediate: true, cx });
+    this.notesSelectedId = created.id;
+    this.notesConfirmDeleteId = null;
+    this.syncNoteInputsFromNote(created);
+    cx?.notify?.();
+    if (!checking()) {
+      cx?.timer?.after?.(24, () => {
+        try {
+          this.notesTitleInput?.focus?.();
+        } catch {}
+      });
+    }
+  }
+
+  updateActiveNotePatch(patch, cx, { immediate = false } = {}) {
+    if (!this.notesSelectedId) return;
+    const current = this.notesList.find((n) => n && n.id === this.notesSelectedId);
+    if (!current) return;
+    const merged = { ...current, ...patch };
+    const nextNotes = upsertNote(this.notesList, merged, Date.now());
+    this.persistNotes(nextNotes, { immediate, cx });
+    cx?.notify?.();
+  }
+
+  handleTogglePinNote(noteId, cx) {
+    const nextNotes = togglePinNote(this.notesList, noteId, Date.now());
+    this.persistNotes(nextNotes, { immediate: true, cx });
+    cx?.notify?.();
+  }
+
+  handlePasteIntoNote(noteId, cx) {
+    const target = this.notesList.find((n) => n && n.id === noteId);
+    if (!target) return;
+    let clip = "";
+    try {
+      clip = cx?.read_from_clipboard?.() ?? "";
+    } catch {}
+    const isEditing = this.notesSelectedId === noteId;
+    const currentText = isEditing ? (this.notesBodyInput?.value?.() ?? target.content ?? "") : (target.content ?? "");
+    const range = isEditing ? this.readActiveNoteBodyRange(currentText) : null;
+    const pasted = pasteTextIntoNote(currentText, range, clip, { isEditing });
+    if (!pasted.changed) return;
+
+    if (isEditing) {
+      this.applyTransformedNoteBody(pasted.text, pasted.range, cx);
+    } else {
+      const nextNotes = upsertNote(this.notesList, { ...target, content: pasted.text }, Date.now());
+      this.persistNotes(nextNotes, { immediate: true, cx });
+      cx?.notify?.();
+    }
+
+    this.notesPastedId = noteId;
+    cx?.notify?.();
+    if (!checking()) {
+      this.notesPastedTimer = cx?.timer?.after?.(1400, (innerCx) => {
+        if (this.notesPastedId === noteId) {
+          this.notesPastedId = null;
+          innerCx.notify();
+        }
+      });
+    }
+  }
+
+  handleDeleteNote(noteId, cx) {
+    const nextNotes = deleteNote(this.notesList, noteId);
+    const nextDeleted = { ...(this.notesDeletedIds ?? {}), [noteId]: Date.now() };
+    this.persistNotes(nextNotes, { deletedIds: nextDeleted, immediate: true, cx });
+    if (this.notesSelectedId === noteId) {
+      this.notesSelectedId = null;
+    }
+    this.notesConfirmDeleteId = null;
+    cx?.notify?.();
+  }
+
+  handleCopyNote(note, cx) {
+    if (!note) return;
+    const title = note.title?.trim() ? `${note.title.trim()}\n\n` : "";
+    const plain = `${title}${stripRichTextToPlain(note.content ?? "")}`.trim();
+    try {
+      cx?.write_to_clipboard?.(plain);
+    } catch {}
+    this.notesCopiedId = note.id;
+    cx?.notify?.();
+    if (!checking()) {
+      this.notesCopiedTimer = cx?.timer?.after?.(1600, (innerCx) => {
+        if (this.notesCopiedId === note.id) {
+          this.notesCopiedId = null;
+          innerCx.notify();
+        }
+      });
+    }
+  }
+
+  readActiveNoteBodyRange(currentText) {
+    try {
+      const r = this.notesBodyInput?.selected_range?.();
+      if (r && Number.isFinite(r.start) && Number.isFinite(r.end)) {
+        return { start: r.start, end: r.end };
+      }
+    } catch {}
+    if (this.notesLastBodyRange) return this.notesLastBodyRange;
+    const len = (currentText ?? "").length;
+    return { start: len, end: len };
+  }
+
+  applyTransformedNoteBody(nextText, nextRange, cx) {
+    this._syncingNoteInputs = true;
+    try {
+      this.notesBodyInput?.set_value(nextText);
+      this.notesLastBodyRange = nextRange;
+    } finally {
+      this._syncingNoteInputs = false;
+    }
+    this.updateActiveNotePatch({ content: nextText }, cx);
+    if (!checking()) {
+      cx?.timer?.after?.(24, () => {
+        try {
+          this.notesBodyInput?.focus?.();
+          this.notesBodyInput?.set_selected_range?.(nextRange);
+        } catch {}
+      });
+    }
+  }
+
+  handleApplyNoteInlineFormat(format, cx) {
+    if (!this.notesSelectedId) return;
+    const note = this.notesList.find((n) => n && n.id === this.notesSelectedId);
+    if (!note) return;
+    const text = this.notesBodyInput?.value?.() ?? note.content ?? "";
+    const range = this.readActiveNoteBodyRange(text);
+    const hasSelection = range.end > range.start;
+
+    // Color or size with no text selected updates the note's default style cleanly
+    if (!hasSelection && format?.kind === "color") {
+      this.updateActiveNotePatch({ fontColor: normalizeNoteFontColor(format.value) }, cx);
+      return;
+    }
+    if (!hasSelection && format?.kind === "size") {
+      this.updateActiveNotePatch({ fontSize: normalizeNoteFontSize(format.value) }, cx);
+      return;
+    }
+
+    const res = applyInlineFormat(text, range, format);
+    this.applyTransformedNoteBody(res.text, res.range, cx);
+  }
+
+  handleApplyNoteListFormat(kind, cx) {
+    if (!this.notesSelectedId) return;
+    const note = this.notesList.find((n) => n && n.id === this.notesSelectedId);
+    if (!note) return;
+    const text = this.notesBodyInput?.value?.() ?? note.content ?? "";
+    const range = this.readActiveNoteBodyRange(text);
+    const res = applyBlockListFormat(text, range, kind);
+    this.applyTransformedNoteBody(res.text, res.range, cx);
+  }
+
   renderStatusBadge(snapshot, t, fonts = null) {
     if (!snapshot) return null;
     const sz = fonts?.sz ?? ((px) => px);
@@ -11788,6 +12309,87 @@ export default class ThiscloudGentlePanel extends View {
             cx.notify();
           },
           onOpenSessionMenu: (sess, e, cx) => this.openSessionContextMenu(sess, e, cx),
+        });
+      }
+
+      if (activeSection === "notes") {
+        const sharedNotes = shared(NOTES_SHARED_KEY);
+        if (sharedNotes?.t && sharedNotes.t !== this.notesLastSharedToken && Array.isArray(sharedNotes.notes)) {
+          this.notesLastSharedToken = sharedNotes.t;
+          this.notesList = sharedNotes.notes;
+          if (sharedNotes.deletedIds && typeof sharedNotes.deletedIds === "object") {
+            this.notesDeletedIds = sharedNotes.deletedIds;
+          }
+        }
+        const activeNoteScope = this.resolveActiveNoteScope(ctx, snapshot);
+        if (this.notesLastScopeKey !== activeNoteScope.scopeKey) {
+          if (this.notesLastScopeKey !== null && this.notesSelectedId) {
+            this.notesSelectedId = null;
+            this.notesConfirmDeleteId = null;
+            this.scheduleNotesDiskFlush({ immediate: true });
+          }
+          this.notesExportNotice = null;
+          this.notesLastScopeKey = activeNoteScope.scopeKey;
+        }
+        if (!checking() && activeNoteScope.workspaceKey !== "global") {
+          const adopted = adoptLegacyUnscopedNotes(this.notesList, activeNoteScope);
+          if (adopted.changed) {
+            this.persistNotes(adopted.notes, { immediate: true });
+          }
+        }
+        return renderNotesCard({
+          notes: this.notesList,
+          activeScope: activeNoteScope,
+          selectedNoteId: this.notesSelectedId,
+          searchInput: this.notesSearchInput,
+          searchQuery: this.notesSearchQuery,
+          colorFilter: this.notesColorFilter,
+          titleInput: this.notesTitleInput,
+          bodyInput: this.notesBodyInput,
+          listScroll: this.notesListScroll,
+          confirmDeleteId: this.notesConfirmDeleteId,
+          copiedId: this.notesCopiedId,
+          pastedId: this.notesPastedId,
+          exportNotice: this.notesExportNotice,
+          exporting: this.notesExporting,
+          fonts: liveFonts,
+          t,
+          onCreateNote: (innerCx) => this.handleCreateNote(innerCx, activeNoteScope),
+          onExportNotes: (innerCx) => this.handleExportAllNotes(innerCx, activeNoteScope),
+          onOpenExportedFile: (filePath) => this.handleOpenExportedNotesFile(filePath),
+          onCopyExportedMarkdown: (innerCx) => this.handleCopyExportedNotesMarkdown(innerCx),
+          onDismissExportNotice: (innerCx) => {
+            this.notesExportNotice = null;
+            innerCx.notify();
+          },
+          onActivateNote: (noteId, focusTarget, innerCx) => this.activateNoteInline(noteId, focusTarget, innerCx),
+          onDeactivateNote: (innerCx) => this.deactivateNoteInline(innerCx),
+          onClearSearch: (innerCx) => {
+            this.notesSearchInput.set_value("");
+            this.notesSearchQuery = "";
+            innerCx.notify();
+          },
+          onSetColorFilter: (nextFilter, innerCx) => {
+            this.notesColorFilter = nextFilter;
+            innerCx.notify();
+          },
+          onTogglePin: (noteId, innerCx) => this.handleTogglePinNote(noteId, innerCx),
+          onCopyNote: (note, innerCx) => this.handleCopyNote(note, innerCx),
+          onPasteNote: (noteId, innerCx) => this.handlePasteIntoNote(noteId, innerCx),
+          onRequestDelete: (noteId, innerCx) => {
+            this.notesConfirmDeleteId = this.notesConfirmDeleteId === noteId ? null : noteId;
+            innerCx.notify();
+          },
+          onConfirmDelete: (noteId, innerCx) => this.handleDeleteNote(noteId, innerCx),
+          onCancelDelete: (innerCx) => {
+            this.notesConfirmDeleteId = null;
+            innerCx.notify();
+          },
+          onChangePostitColor: (colorId, innerCx) => {
+            this.updateActiveNotePatch({ color: normalizeNoteColor(colorId) }, innerCx, { immediate: true });
+          },
+          onApplyInlineFormat: (format, innerCx) => this.handleApplyNoteInlineFormat(format, innerCx),
+          onApplyListFormat: (kind, innerCx) => this.handleApplyNoteListFormat(kind, innerCx),
         });
       }
 

@@ -27,6 +27,12 @@ export const RAIL_SECTIONS = [
     tooltip: "Tareas activas y seguimiento ODD",
   },
   {
+    id: "notes",
+    label: "Notas",
+    icon: "mods/thiscloud-gentle-panel/icons/sticky-note.svg",
+    tooltip: "Notas tipo post-it con texto enriquecido básico",
+  },
+  {
     id: "agents",
     label: "Agentes",
     icon: "mods/thiscloud-gentle-panel/icons/users.svg",
