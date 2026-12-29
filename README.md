@@ -14,7 +14,7 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-334155"></a>
   <img alt="Plataformas Linux Windows macOS" src="https://img.shields.io/badge/instalador-Linux_%7C_Windows_%7C_macOS-2496ED">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.12.3"><img alt="Release v0.12.3" src="https://img.shields.io/badge/release-v0.12.3-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.12.4"><img alt="Release v0.12.4" src="https://img.shields.io/badge/release-v0.12.4-455a64"></a>
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases"><img alt="Descargas totales en GitHub" src="https://img.shields.io/github/downloads/mdesantis1984/thiscloud-mod-herdr/total?color=2e7d32&label=descargas"></a>
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/stargazers"><img alt="Estrellas en GitHub" src="https://img.shields.io/github/stars/mdesantis1984/thiscloud-mod-herdr?style=social"></a>
 </p>
@@ -35,7 +35,7 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
 
 ### Opción 1 — Instalador automático multiplataforma (recomendado, sin dependencias)
 
-No necesitás instalar Go ni Node.js. Descargá el ejecutable de tu sistema desde [GitHub Releases (`v0.12.3`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
+No necesitás instalar Go ni Node.js. Descargá el ejecutable de tu sistema desde [GitHub Releases (`v0.12.4`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
 
 | Sistema operativo | Binario oficial |
 | --- | --- |
@@ -207,7 +207,7 @@ npm run build:release  # Opcional: genera binarios en release/{linux,windows,mac
 
 Para desinstalar de forma 100 % reversible: `node tools/install.mjs --uninstall`.
 
-## Estado del proyecto (`v0.12.3`)
+## Estado del proyecto (`v0.12.4`)
 
 | Dimensión | Estado |
 | --- | --- |

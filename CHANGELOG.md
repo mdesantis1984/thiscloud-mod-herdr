@@ -4,6 +4,13 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.12.4] — 2026-12-29
+
+### Eliminación de picos de CPU y syscalls durante turnos activos (`status=working`) en `herdr-app` y `pi` (`TMH-86`)
+- **Rendimiento (Header de pane sin loop VSync)**: reemplaza el mod built-in `sheet-pane` (que ejecutaba un spinner VSync continuo en `working`) en `presets/layouts/thiscloud-herdr.json` y `herdr/layouts/thiscloud-herdr.json` por el modo `pane-header` multiplataforma y sin `.spin()` dentro de `mods/thiscloud-tabs` (`mods/thiscloud-tabs/domain/pane-header.js`), y retira los `.spin(1200)` residuales en `usage-modal-view.js`. En benchmark reproducible `Xvfb`, el pane en `working` cayó de `24.10%–26.99%` a `0.40%–0.70%` CPU (`syscw/s: 58–68 → 19.5–21.0`) manteniendo `0.50%` en reposo e `inotify=10`.
+- **Rendimiento (Mascota del composer aislada en `View` hoja)**: elimina el loop VSync `.loop("top")` en `composer-view.js`, aísla la mascota en la entidad hoja retenida `ComposerMascotView` (`cx.new` + `cx.notify(entity)` sin invalidar el composer completo), ajusta `MASCOT_ACTIVE_FRAME_INTERVAL_MS` a `600 ms` y libera el handle de `mascotSyncTimer` en `this._timers` (`0.50%–1.40%` CPU con composer visible y mascota activa).
+- **Rendimiento (Watchdog oculto de `80 ms` en `pi`)**: pausa el watchdog de `80 ms` (`12.5 Hz`) del prompt oculto de Gentle Shell en `extensions/thiscloud-herdr-tui-sync.js` mientras `editorSuppressed === true` (`syscw/s: 12.0–17.6 → 0.0`), con restauración segura protegida por `!child.disposed` y `watchdogSuppressed`.
+
 ## [0.12.3] — 2026-12-29
 
 ### Reducción radical de CPU del main thread, syscalls y watchers `inotify` en `herdr-app` (`TMH-85`)
