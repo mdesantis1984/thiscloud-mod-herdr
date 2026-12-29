@@ -251,28 +251,61 @@ test("TMH-77 S4: repo-wide static guard bans raw `which` and bare Windows-.cmd e
   assert.deepEqual(violations, [], `Found non-Windows-safe subprocess calls:\n${violations.join("\n")}`);
 });
 
-test("herdr gallery: herdr/ folder satisfies official herdr-layout indexer contract without drifting from presets/", () => {
+test("herdr gallery: root herdr-mod and herdr/ herdr-layout packages satisfy official indexer contracts", () => {
+  const requiredSections = [
+    "## What you see",
+    "## How it behaves",
+    "## Built from",
+    "## Watch out",
+    "## Done when",
+  ];
+
+  const assertOfficialRecipe = (recipePath, label) => {
+    assert.equal(fs.existsSync(recipePath), true, `${label} must exist`);
+    const recipe = fs.readFileSync(recipePath, "utf8");
+    assert.match(recipe, /^# Thiscloud Mod Herdr\b/m, `${label} must open with # Thiscloud Mod Herdr`);
+    assert.match(recipe, /!\[[^\]]+\]\(preview\.png\)/, `${label} must embed preview.png`);
+    assert.ok(recipe.length >= 800, `${label} must contain a substantive brief for Herdr agents`);
+    assert.match(recipe, /releases\/latest/, `${label} must reference official GitHub Releases installer`);
+    assert.match(recipe, /herdr-app check/, `${label} must document verification with herdr-app check`);
+    let lastPos = -1;
+    for (const heading of requiredSections) {
+      const idx = recipe.indexOf(heading);
+      assert.ok(idx > lastPos, `${label} must contain ${heading} in official Herdr order`);
+      lastPos = idx;
+    }
+  };
+
+  // 1. Root herdr-mod contract (mods/ + RECIPE.md + preview.png, and NO root layouts/ dir)
+  const rootRecipePath = path.join(REPO_ROOT, "RECIPE.md");
+  const rootPreviewPath = path.join(REPO_ROOT, "preview.png");
+  assertOfficialRecipe(rootRecipePath, "root RECIPE.md");
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "layouts")), false, "root herdr-mod must NOT have a root layouts/ directory");
+
+  // 2. Subfolder herdr-layout contract (herdr/RECIPE.md + herdr/preview.png + herdr/layouts/thiscloud-herdr.json)
   const galleryRoot = path.join(REPO_ROOT, "herdr");
-  const recipePath = path.join(galleryRoot, "RECIPE.md");
-  const previewPath = path.join(galleryRoot, "preview.png");
+  const galleryRecipePath = path.join(galleryRoot, "RECIPE.md");
+  const galleryPreviewPath = path.join(galleryRoot, "preview.png");
   const galleryLayoutPath = path.join(galleryRoot, "layouts", "thiscloud-herdr.json");
   const sourceLayoutPath = path.join(REPO_ROOT, "presets", "layouts", "thiscloud-herdr.json");
+  assertOfficialRecipe(galleryRecipePath, "herdr/RECIPE.md");
 
-  assert.equal(fs.existsSync(recipePath), true, "herdr/RECIPE.md must exist for Herdr Gallery indexing");
-  const recipe = fs.readFileSync(recipePath, "utf8");
-  assert.match(recipe, /^# Thiscloud Mod Herdr\b/m, "herdr/RECIPE.md must open with the # Thiscloud Mod Herdr heading");
-  assert.ok(recipe.length >= 600, "herdr/RECIPE.md must contain a substantive brief for Herdr agents");
-  assert.match(recipe, /releases\/latest/, "herdr/RECIPE.md must reference official GitHub Releases installer");
-  assert.match(recipe, /herdr-app check/, "herdr/RECIPE.md must document verification with herdr-app check");
-
-  assert.equal(fs.existsSync(previewPath), true, "herdr/preview.png must exist for Herdr Gallery card preview");
-  const pngHeader = fs.readFileSync(previewPath).subarray(0, 8);
+  // 3. Valid high-resolution PNG previews kept 1:1 in sync
+  assert.equal(fs.existsSync(rootPreviewPath), true, "root preview.png must exist for herdr.dev/mods");
+  assert.equal(fs.existsSync(galleryPreviewPath), true, "herdr/preview.png must exist for herdr.dev/layouts");
+  const rootPng = fs.readFileSync(rootPreviewPath);
+  const galleryPng = fs.readFileSync(galleryPreviewPath);
   assert.deepEqual(
-    [...pngHeader],
+    [...rootPng.subarray(0, 8)],
     [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
-    "herdr/preview.png must be a valid PNG image",
+    "root preview.png must be a valid PNG image",
   );
+  const pngWidth = rootPng.readUInt32BE(16);
+  const pngHeight = rootPng.readUInt32BE(20);
+  assert.ok(pngWidth >= 1280 && pngHeight >= 720, `preview.png must be at least 1280x720, got ${pngWidth}x${pngHeight}`);
+  assert.equal(Buffer.compare(rootPng, galleryPng), 0, "root preview.png and herdr/preview.png must stay identical");
 
+  // 4. Layout JSON 1:1 parity
   assert.equal(fs.existsSync(galleryLayoutPath), true, "herdr/layouts/thiscloud-herdr.json must exist");
   const galleryLayout = JSON.parse(fs.readFileSync(galleryLayoutPath, "utf8"));
   const sourceLayout = JSON.parse(fs.readFileSync(sourceLayoutPath, "utf8"));
