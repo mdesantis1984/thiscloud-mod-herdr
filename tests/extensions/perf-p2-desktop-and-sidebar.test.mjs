@@ -13,6 +13,7 @@ import {
   SPACE_GIT_INACTIVE_UNWATCHED_MS,
   SPACE_GIT_INACTIVE_WATCHED_MS,
   resolveSpaceGitFallbackMs,
+  shouldWatchSpaceGitRepo,
 } from "../../mods/thiscloud-sidebar/domain/spaces-filter-model.js";
 
 test("P2 desktop hygiene: sweepStaleComposerDirs cleans orphaned inbox/outbox dirs and dead jobs snapshots while preserving live sessions", () => {
@@ -179,4 +180,25 @@ test("P2 sidebar structural: spaces.js relaxes 250ms timer, uses --no-optional-l
   assert.match(src, /--no-optional-locks/);
   assert.match(src, /--show-toplevel",\s*"--git-common-dir"/);
   assert.match(src, /resolveSpaceGitFallbackMs/);
+  assert.match(src, /shouldWatchSpaceGitRepo/);
+});
+
+test("TMH-85: shouldWatchSpaceGitRepo limits git inotify watchers to active or agent-backed local spaces", () => {
+  assert.equal(shouldWatchSpaceGitRepo({ isLocal: false, isActiveSpace: true, hasActiveAgent: true }), false);
+  assert.equal(shouldWatchSpaceGitRepo({ isLocal: true, isActiveSpace: false, hasActiveAgent: false }), false);
+  assert.equal(shouldWatchSpaceGitRepo({ isLocal: true, isActiveSpace: true, hasActiveAgent: false }), true);
+  assert.equal(shouldWatchSpaceGitRepo({ isLocal: true, isActiveSpace: false, hasActiveAgent: true }), true);
+});
+
+test("TMH-85: sidebar agents and tabbar avoid continuous VSync .spin() loops that pin GPUI main thread", () => {
+  const agentsSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../mods/thiscloud-sidebar/ui/agents.js"),
+    "utf8",
+  );
+  const tabsSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../mods/thiscloud-tabs/main.js"),
+    "utf8",
+  );
+  assert.doesNotMatch(agentsSrc, /\.spin\(/, "sidebar agents list must not run continuous VSync .spin() redraw loops");
+  assert.doesNotMatch(tabsSrc, /\.spin\(/, "tabbar must not run continuous VSync .spin() redraw loops");
 });

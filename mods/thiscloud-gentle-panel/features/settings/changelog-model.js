@@ -60,6 +60,23 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.12.3",
+    date: "2026-12-29",
+    dateLabel: "29 dic 2026",
+    title: "Reducción radical de CPU del main thread, syscalls y watchers inotify en herdr-app",
+    modules: [
+      {
+        section: "panel",
+        label: "Panel, Sidebar, Tabs y TUI Sync",
+        items: [
+          { kind: "changed", text: "Elimina loops VSync `.spin(900)` continuos en `agents.js` y `thiscloud-tabs`, acota `mascotTimer` (`240 ms` con gating de visibilidad de ancestros), voz (`110 ms`) y modales/inspectores, bajando el CPU de `herdr-app` de `11.49%` a `0.50%`." },
+          { kind: "changed", text: "Limita watchers `.git` y de subdirectorios a espacios/homes vivos (`inotify_fds: 44 → 10–13`), agrega memoización raw/digest (`lightDigest`/`heavyDigest`) con fallback `15 s` y desacopla `thiscloud-statuses` en `thiscloud-herdr-tui-sync.js` (`syscw/s: 382–447 → 23/s`)." },
+          { kind: "fixed", text: "Alinea el badge `working` vs `idle` en la card `Agents` durante turnos activos entre tools sin sumar polling ni inflar el rail." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.12.2",
     date: "2026-12-28",
     dateLabel: "28 dic 2026",

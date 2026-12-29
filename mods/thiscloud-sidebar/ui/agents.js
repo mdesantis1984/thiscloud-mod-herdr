@@ -117,7 +117,7 @@ function mark(t, status, sz, compact = false) {
   }
   const slot = h_flex().w(14).flex_none().items_center().justify_center();
   if (status === "working") {
-    return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
+    return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working));
   }
   const dot = div().size(7).rounded_full();
   if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));

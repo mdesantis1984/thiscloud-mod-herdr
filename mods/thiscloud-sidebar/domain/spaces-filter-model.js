@@ -211,3 +211,12 @@ export function resolveSpaceGitFallbackMs({ isActiveSpace = false, isLocalWatche
   }
   return isLocalWatched ? SPACE_GIT_INACTIVE_WATCHED_MS : SPACE_GIT_INACTIVE_UNWATCHED_MS;
 }
+
+/**
+ * Only allocate recursive `.git` inotify watchers for local repositories belonging
+ * to the currently selected space or spaces with live agents. Inactive spaces rely
+ * on the long fallback TTL instead of holding dozens of idle kernel inotify FDs.
+ */
+export function shouldWatchSpaceGitRepo({ isLocal = false, isActiveSpace = false, hasActiveAgent = false } = {}) {
+  return Boolean(isLocal && (isActiveSpace || hasActiveAgent));
+}

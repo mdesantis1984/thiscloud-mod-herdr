@@ -2496,7 +2496,10 @@ test("TMH-22 (S2): Tab and Escape are bound as GPUI composer actions so Tab auto
 
 test("TMH-23 (S3): borderless mascot ships 12 fluid RGBA orchestrator frames + 6-frame roles, removes box/border beam, and draws antenna electricity", () => {
   assert.equal(getOrchestratorWorkFrameCount(), 12);
-  assert.ok(MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 120, `expected fluid interval <= 120ms, got ${MASCOT_ACTIVE_FRAME_INTERVAL_MS}`);
+  assert.ok(
+    MASCOT_ACTIVE_FRAME_INTERVAL_MS >= 200 && MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 260,
+    `expected perf-gated interval 200..260ms, got ${MASCOT_ACTIVE_FRAME_INTERVAL_MS}`,
+  );
   for (const role of ["explorer", "worker", "verifier", "tools"]) {
     assert.equal(getMascotRoleFrameCount(role), 6, `expected 6 fluid frames for ${role}`);
   }

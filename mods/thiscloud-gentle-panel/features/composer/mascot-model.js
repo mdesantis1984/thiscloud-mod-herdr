@@ -1,6 +1,6 @@
 const MASCOT_ICON_BASE = "mods/thiscloud-gentle-panel/icons/mascots";
 export const MASCOT_BORDER_BEAM_ICON = `${MASCOT_ICON_BASE}/avatar-border-beam.svg`;
-export const MASCOT_ACTIVE_FRAME_INTERVAL_MS = 120;
+export const MASCOT_ACTIVE_FRAME_INTERVAL_MS = 240;
 
 function numberedFrames(prefix, count, firstOverride = null) {
   const out = [];
