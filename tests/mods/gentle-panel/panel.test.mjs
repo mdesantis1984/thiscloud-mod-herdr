@@ -2270,3 +2270,36 @@ test("TMH-69: Agents card distinguishes tool calls from running subagents and ig
   assert.equal(ghostIdle.bridgeActive.length, 0);
   assert.equal(ghostIdle.statusLabel, "idle");
 });
+
+test("TMH-85 T3: Agents card reflects active working turn between bridge tools without adding polling or inflating subagent counts", () => {
+  const thinkingBetweenTools = buildAgentsCardModel(
+    {
+      identity: { sessionId: "s-think" },
+      activity: { state: "working", working: true, streaming: true, label: "Working" },
+      agents: { active: 0, items: [] },
+    },
+    {
+      provider: "agy-cli",
+      state: "idle",
+      subagents: [],
+      activity: { active: [], recent: [{ id: "r1", kind: "tool", name: "Read main.js", status: "done", durationMs: 120 }] },
+    },
+    { nowMs: 20_000 },
+  );
+  assert.equal(thinkingBetweenTools.runningCount, 0);
+  assert.equal(thinkingBetweenTools.bridgeActive.length, 0);
+  assert.equal(thinkingBetweenTools.statusLabel, "working");
+  assert.equal(thinkingBetweenTools.isActive, true);
+
+  const doneTurn = buildAgentsCardModel(
+    {
+      identity: { sessionId: "s-done" },
+      activity: { state: "idle", working: false, streaming: false, label: "Idle" },
+      agents: { active: 0, items: [] },
+    },
+    { provider: "agy-cli", state: "idle", subagents: [], activity: { active: [], recent: [] } },
+    { nowMs: 20_000 },
+  );
+  assert.equal(doneTurn.statusLabel, "idle");
+  assert.equal(doneTurn.isActive, false);
+});
