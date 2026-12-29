@@ -60,6 +60,23 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.12.4",
+    date: "2026-12-29",
+    dateLabel: "29 dic 2026",
+    title: "Eliminación de picos de CPU y syscalls en turnos activos (working) en herdr-app y pi",
+    modules: [
+      {
+        section: "panel",
+        label: "Tabs, Composer y TUI Sync",
+        items: [
+          { kind: "changed", text: "Reemplaza el header built-in `sheet-pane` por el modo `pane-header` multiplataforma sin loop VSync en `thiscloud-tabs`, bajando el CPU en `working` de `24.10%–26.99%` a `0.40%–0.70%` y manteniendo `0.50%` en reposo (`inotify=10`)." },
+          { kind: "changed", text: "Aísla la mascota del composer en la entidad hoja retenida `ComposerMascotView` (`cx.new` + `cx.notify(entity)`), elimina `.loop(\"top\")` VSync y ajusta su cadencia a `600 ms` sin invalidar el composer completo." },
+          { kind: "changed", text: "Pausa el watchdog de `80 ms` (`12.5 Hz`) del prompt oculto de Gentle Shell en `thiscloud-herdr-tui-sync.js` mientras `editorSuppressed` está activo (`-100%` write syscalls del prompt oculto), con restauración segura por `!child.disposed`." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.12.3",
     date: "2026-12-29",
     dateLabel: "29 dic 2026",

@@ -14,7 +14,7 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Linux Windows macOS" src="https://img.shields.io/badge/installer-Linux_%7C_Windows_%7C_macOS-2496ED">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.12.3"><img alt="Release v0.12.3" src="https://img.shields.io/badge/release-v0.12.3-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.12.4"><img alt="Release v0.12.4" src="https://img.shields.io/badge/release-v0.12.4-455a64"></a>
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases"><img alt="GitHub total downloads" src="https://img.shields.io/github/downloads/mdesantis1984/thiscloud-mod-herdr/total?color=2e7d32&label=downloads"></a>
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/mdesantis1984/thiscloud-mod-herdr?style=social"></a>
 </p>
@@ -35,7 +35,7 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
 
 ### Option 1 — Cross-platform native binary installer (recommended, zero dependencies)
 
-No Node.js or Go required. Download the binary for your OS from [GitHub Releases (`v0.12.3`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
+No Node.js or Go required. Download the binary for your OS from [GitHub Releases (`v0.12.4`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
 
 | Operating System | Official Binary |
 | --- | --- |
@@ -201,7 +201,7 @@ npm run build:release  # Optional: builds binaries into release/{linux,windows,m
 
 Cleanly reversible uninstall: `node tools/install.mjs --uninstall`.
 
-## Project status (`v0.12.3`)
+## Project status (`v0.12.4`)
 
 | Dimension | Status |
 | --- | --- |
