@@ -135,3 +135,32 @@ test("P1 structural: widget.render() does not invoke syncExtensionStatuses per f
   const block = src.slice(idx, idx + 350);
   assert.doesNotMatch(block, /syncExtensionStatuses/);
 });
+
+test("TMH-85 T2 tui-sync: panel-state watcher never force-rewrites unchanged thiscloud-statuses and relaxes watched poll to >=5000ms", () => {
+  assert.ok(
+    TUI_PANEL_STATE_WATCHED_POLL_MS >= 5000,
+    `expected TUI_PANEL_STATE_WATCHED_POLL_MS >= 5000, got ${TUI_PANEL_STATE_WATCHED_POLL_MS}`,
+  );
+  const src = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../extensions/thiscloud-herdr-tui-sync.js"),
+    "utf8",
+  );
+  const refreshIdx = src.indexOf("const refreshFromDisk =");
+  assert.ok(refreshIdx > 0);
+  const refreshBlock = src.slice(refreshIdx, refreshIdx + 420);
+  assert.doesNotMatch(
+    refreshBlock,
+    /syncExtensionStatuses\(force\)/,
+    "refreshFromDisk must never bypass sig deduplication by forwarding force=true into syncExtensionStatuses",
+  );
+  assert.match(refreshBlock, /syncExtensionStatuses\(false\)/);
+
+  const watchIdx = src.indexOf("const startWatching = () => {");
+  assert.ok(watchIdx > 0);
+  const watchBlock = src.slice(watchIdx, watchIdx + 1200);
+  assert.doesNotMatch(
+    watchBlock,
+    /watcher \? 1000 : 500/,
+    "watched pollTimer must not wake up every 1000ms when fs.watch is active",
+  );
+});

@@ -12,6 +12,7 @@ import {
   DEFAULT_TRAILING_DEBOUNCE_MS,
   DEFAULT_WATCHED_FALLBACK_POLL_MS,
   DEFAULT_FALLBACK_POLL_MS,
+  computeFeedDigest,
   decideRefreshAction,
   isAgentTerminalState,
   isJobTerminalState,
@@ -272,4 +273,36 @@ test("TMH-85 T1 structural: inspector loaders skip cx.notify on unchanged raw te
   const mcpInspStart = mainSrc.indexOf("  refreshMcpInspectorState(cx) {");
   assert.ok(mcpInspStart > 0);
   assert.match(mainSrc.slice(mcpInspStart, mcpInspStart + 1200), /lastRawText/);
+});
+
+test("TMH-85 T2: computeFeedDigest is order-independent and detects single-byte changes across large payloads", () => {
+  const bigA = `${"x".repeat(50_000)}tailA`;
+  const bigB = `${"x".repeat(50_000)}tailB`;
+  const d1 = computeFeedDigest([{ key: "a", raw: bigA }, { key: "b", raw: '{"ok":1}' }], ["meta1"]);
+  const d2 = computeFeedDigest([{ key: "b", raw: '{"ok":1}' }, { key: "a", raw: bigA }], ["meta1"]);
+  const d3 = computeFeedDigest([{ key: "a", raw: bigB }, { key: "b", raw: '{"ok":1}' }], ["meta1"]);
+  const d4 = computeFeedDigest([{ key: "a", raw: bigA }, { key: "b", raw: '{"ok":1}' }], ["meta2"]);
+  assert.equal(d1, d2);
+  assert.notEqual(d1, d3);
+  assert.notEqual(d1, d4);
+});
+
+test("TMH-85 T2 structural: SHARED_FEED_CACHE memoizes raw JSON parses, gates notify on feedDigest, and watches only existing dirs", () => {
+  const mainSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../../mods/thiscloud-gentle-panel/main.js"),
+    "utf8",
+  );
+  assert.match(mainSrc, /rawFileCache:\s*new Map\(\)/);
+  assert.match(mainSrc, /feedDigest:\s*""/);
+  assert.match(mainSrc, /feedVersion:\s*0/);
+  assert.match(mainSrc, /perfCounters:\s*\{/);
+  assert.match(mainSrc, /parseCachedText\(/);
+  assert.match(mainSrc, /computeFeedDigest\(/);
+  assert.match(mainSrc, /resolveEffectiveFallbackPollMs\(/);
+
+  const watchStart = mainSrc.indexOf("  ensureWatchers(roots, cx) {");
+  assert.ok(watchStart > 0);
+  const watchBlock = mainSrc.slice(watchStart, watchStart + 2600);
+  assert.match(watchBlock, /readdir\(/, "ensureWatchers must probe directory existence before registering watchFolder");
+  assert.match(watchBlock, /fromWatcher:\s*true,\s*source\b/, "watcher callback must tag which directory kind changed");
 });

@@ -864,15 +864,44 @@ const SHARED_FEED_CACHE = {
   subscribers: new Map(),
   pollOwner: null,
   pollTimer: null,
+  pollIntervalMs: 0,
   trailingTimer: null,
   pendingTrailing: false,
   pendingForceMeta: false,
   pendingIncludeHeavy: false,
+  pendingSource: null,
   localStats: null,
+  rawFileCache: new Map(),
+  liveStepCache: new Map(),
+  rootsCache: null,
+  rootsCachedAt: 0,
+  feedDigest: "",
+  lightDigest: "",
+  heavyDigest: "",
+  feedVersion: 0,
+  perfCounters: {
+    refreshRuns: 0,
+    notifyCount: 0,
+    skippedNotifyCount: 0,
+    sessionParses: 0,
+    sessionCacheHits: 0,
+    bridgeParses: 0,
+    bridgeCacheHits: 0,
+    statusParses: 0,
+    statusCacheHits: 0,
+    commandParses: 0,
+    commandCacheHits: 0,
+    mcpParses: 0,
+    mcpCacheHits: 0,
+    jobsParses: 0,
+    jobsCacheHits: 0,
+  },
   lastRefreshAt: 0,
   lastMcpRefreshAt: 0,
   inFlight: false,
 };
+
+const HEAVY_WATCHER_SOURCES = new Set(["mcp", "jobs", "transcribe"]);
 
 // Stage attachments under `<appHome>/data/...` (NOT inside `mods/<name>/`) so writing
 // a pasted/picked thumbnail NEVER triggers Herdr's mod directory hot-reload!
@@ -981,13 +1010,19 @@ export default class ThiscloudGentlePanel extends View {
     return false;
   }
 
-  notifyAllFeedSubscribers() {
+  notifyAllFeedSubscribers({ force = false } = {}) {
+    const version = SHARED_FEED_CACHE.feedVersion;
     for (const [view, subCx] of [...SHARED_FEED_CACHE.subscribers.entries()]) {
       if (!view || view._closed) {
         SHARED_FEED_CACHE.subscribers.delete(view);
         continue;
       }
       view.syncFieldsFromSharedFeed();
+      if (!force && !shouldNotifyViewForFeedVersion(view._lastFeedVersion, version)) {
+        continue;
+      }
+      view._lastFeedVersion = version;
+      SHARED_FEED_CACHE.perfCounters.notifyCount += 1;
       try {
         subCx?.notify?.();
       } catch {}
@@ -996,7 +1031,17 @@ export default class ThiscloudGentlePanel extends View {
 
   ensureSharedPollCoordinator() {
     if (checking()) return;
-    if (SHARED_FEED_CACHE.pollOwner && !SHARED_FEED_CACHE.pollOwner._closed && SHARED_FEED_CACHE.pollTimer) {
+    const desiredPollMs = resolveEffectiveFallbackPollMs({
+      hasWatchers: SHARED_FEED_CACHE.watchers.size > 0,
+      watchedMs: DEFAULT_WATCHED_FALLBACK_POLL_MS,
+      unwatchedMs: FALLBACK_POLL_MS,
+    });
+    if (
+      SHARED_FEED_CACHE.pollOwner
+      && !SHARED_FEED_CACHE.pollOwner._closed
+      && SHARED_FEED_CACHE.pollTimer
+      && SHARED_FEED_CACHE.pollIntervalMs === desiredPollMs
+    ) {
       return;
     }
     if (SHARED_FEED_CACHE.pollTimer) {
@@ -1004,6 +1049,7 @@ export default class ThiscloudGentlePanel extends View {
       SHARED_FEED_CACHE.pollTimer = null;
     }
     SHARED_FEED_CACHE.pollOwner = null;
+    SHARED_FEED_CACHE.pollIntervalMs = 0;
     let chosenView = null;
     let chosenCx = null;
     for (const [view, subCx] of SHARED_FEED_CACHE.subscribers) {
@@ -1014,15 +1060,17 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (!chosenView || !chosenCx) return;
     SHARED_FEED_CACHE.pollOwner = chosenView;
-    SHARED_FEED_CACHE.pollTimer = chosenCx.timer.every(FALLBACK_POLL_MS, (tickCx) => {
+    SHARED_FEED_CACHE.pollIntervalMs = desiredPollMs;
+    SHARED_FEED_CACHE.pollTimer = chosenCx.timer.every(desiredPollMs, (tickCx) => {
       if (chosenView._closed) {
         SHARED_FEED_CACHE.pollTimer?.cancel?.();
         SHARED_FEED_CACHE.pollTimer = null;
         SHARED_FEED_CACHE.pollOwner = null;
+        SHARED_FEED_CACHE.pollIntervalMs = 0;
         this.ensureSharedPollCoordinator();
         return;
       }
-      if (window()?.active === false) return;
+      if (window()?.visible === false || window()?.active === false) return;
       chosenView.scheduleRefresh(tickCx, false);
     });
   }
@@ -9250,15 +9298,15 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
     SHARED_FEED_CACHE.watcherOwner = this;
-    const wanted = new Set();
+    const wanted = new Map();
     for (const root of roots) {
-      wanted.add(`${root}/desktop/sessions`);
-      wanted.add(`${root}/desktop/bridge`);
-      wanted.add(`${root}/desktop/thiscloud-mcp`);
-      wanted.add(`${root}/desktop/thiscloud-jobs`);
-      wanted.add(`${root}/desktop/thiscloud-transcribe`);
-      wanted.add(`${root}/desktop/thiscloud-statuses`);
-      wanted.add(`${root}/desktop/thiscloud-commands`);
+      wanted.set(`${root}/desktop/sessions`, "sessions");
+      wanted.set(`${root}/desktop/bridge`, "bridge");
+      wanted.set(`${root}/desktop/thiscloud-mcp`, "mcp");
+      wanted.set(`${root}/desktop/thiscloud-jobs`, "jobs");
+      wanted.set(`${root}/desktop/thiscloud-transcribe`, "transcribe");
+      wanted.set(`${root}/desktop/thiscloud-statuses`, "statuses");
+      wanted.set(`${root}/desktop/thiscloud-commands`, "commands");
     }
     for (const [dir, handle] of SHARED_FEED_CACHE.watchers) {
       if (!wanted.has(dir)) {
@@ -9266,18 +9314,25 @@ export default class ThiscloudGentlePanel extends View {
         SHARED_FEED_CACHE.watchers.delete(dir);
       }
     }
-    for (const dir of wanted) {
+    for (const [dir, source] of wanted.entries()) {
       if (SHARED_FEED_CACHE.watchers.has(dir)) continue;
       const entry = { active: true, pending: null, cancel: () => { entry.active = false; entry.pending?.cancel?.(); } };
       SHARED_FEED_CACHE.watchers.set(dir, entry);
       cx.spawn(async (innerCx) => {
         try {
+          // Only allocate an inotify FD when the directory actually exists on disk.
+          const probe = await readdir(dir).catch(() => null);
+          if (!Array.isArray(probe) || !entry.active || this._closed || SHARED_FEED_CACHE.watchers.get(dir) !== entry) {
+            if (SHARED_FEED_CACHE.watchers.get(dir) === entry) SHARED_FEED_CACHE.watchers.delete(dir);
+            return;
+          }
+          this.ensureSharedPollCoordinator();
           while (entry.active && !this._closed && SHARED_FEED_CACHE.watchers.get(dir) === entry) {
             entry.pending = watchFolder(dir);
             const changed = await entry.pending;
             if (!entry.active || this._closed || SHARED_FEED_CACHE.watchers.get(dir) !== entry) break;
             if (Array.isArray(changed) && changed.length > 0) {
-              this.scheduleRefresh(innerCx, false, { fromWatcher: true });
+              this.scheduleRefresh(innerCx, false, { fromWatcher: true, source });
             }
           }
         } catch {
@@ -9285,6 +9340,7 @@ export default class ThiscloudGentlePanel extends View {
         }
       });
     }
+    this.ensureSharedPollCoordinator();
   }
 
   async resolveAlivePids(pids) {
@@ -9732,7 +9788,7 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  scheduleRefresh(cx, forceMeta, { fromWatcher = false } = {}) {
+  scheduleRefresh(cx, forceMeta, { fromWatcher = false, source = null } = {}) {
     if (this._closed) return;
     const ctx = readFocusedContext();
     if (ctx.machine) {
@@ -9740,7 +9796,12 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
     const now = Date.now();
-    const wantsHeavy = !this.composerMode || this.hasNonComposerSubscriber();
+    const hasNonComposer = !this.composerMode || this.hasNonComposerSubscriber();
+    const isHeavyWatcher = Boolean(fromWatcher && source && HEAVY_WATCHER_SOURCES.has(source));
+    const isLightOnlyWatcher = Boolean(fromWatcher && source && !HEAVY_WATCHER_SOURCES.has(source));
+    const wantsHeavy = hasNonComposer && (!isLightOnlyWatcher || SHARED_FEED_CACHE.lastMcpRefreshAt === 0);
+    const hasWatchers = SHARED_FEED_CACHE.watchers.size > 0;
+    const effectiveHeavyTtlMs = hasWatchers ? DEFAULT_WATCHED_HEAVY_FEED_TTL_MS : DEFAULT_HEAVY_FEED_TTL_MS;
     const decision = decideRefreshAction({
       now,
       forceMeta: Boolean(forceMeta),
@@ -9748,9 +9809,9 @@ export default class ThiscloudGentlePanel extends View {
       fromWatcher: Boolean(fromWatcher),
       inFlight: Boolean(SHARED_FEED_CACHE.inFlight || this.loading),
       lastRefreshAt: SHARED_FEED_CACHE.lastRefreshAt,
-      lastHeavyRefreshAt: SHARED_FEED_CACHE.lastMcpRefreshAt,
+      lastHeavyRefreshAt: isHeavyWatcher ? 0 : SHARED_FEED_CACHE.lastMcpRefreshAt,
       minIntervalMs: DEFAULT_FEED_MIN_INTERVAL_MS,
-      heavyTtlMs: DEFAULT_HEAVY_FEED_TTL_MS,
+      heavyTtlMs: effectiveHeavyTtlMs,
       trailingDebounceMs: DEFAULT_TRAILING_DEBOUNCE_MS,
     });
 
@@ -9758,18 +9819,26 @@ export default class ThiscloudGentlePanel extends View {
       if (fromWatcher || forceMeta) {
         SHARED_FEED_CACHE.pendingTrailing = true;
         if (forceMeta) SHARED_FEED_CACHE.pendingForceMeta = true;
-        if (wantsHeavy) SHARED_FEED_CACHE.pendingIncludeHeavy = true;
+        if (wantsHeavy || isHeavyWatcher) SHARED_FEED_CACHE.pendingIncludeHeavy = true;
+        if (isHeavyWatcher) SHARED_FEED_CACHE.pendingSource = source;
       }
       this.syncFieldsFromSharedFeed();
-      cx.notify();
+      if (shouldNotifyViewForFeedVersion(this._lastFeedVersion, SHARED_FEED_CACHE.feedVersion)) {
+        this._lastFeedVersion = SHARED_FEED_CACHE.feedVersion;
+        SHARED_FEED_CACHE.perfCounters.notifyCount += 1;
+        cx.notify();
+      }
       return;
     }
     if (decision.action === "debounce") {
+      if (isHeavyWatcher) SHARED_FEED_CACHE.pendingSource = source;
       if (!SHARED_FEED_CACHE.trailingTimer) {
         SHARED_FEED_CACHE.trailingTimer = cx.timer.after(decision.delayMs, (laterCx) => {
           SHARED_FEED_CACHE.trailingTimer = null;
+          const queuedSource = SHARED_FEED_CACHE.pendingSource;
+          SHARED_FEED_CACHE.pendingSource = null;
           if (!this._closed) {
-            this.scheduleRefresh(laterCx, false, { fromWatcher: true });
+            this.scheduleRefresh(laterCx, false, { fromWatcher: true, source: queuedSource });
           }
         });
       }
@@ -9777,29 +9846,50 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (decision.action === "sync_from_cache") {
       this.syncFieldsFromSharedFeed();
-      cx.notify();
+      if (shouldNotifyViewForFeedVersion(this._lastFeedVersion, SHARED_FEED_CACHE.feedVersion)) {
+        this._lastFeedVersion = SHARED_FEED_CACHE.feedVersion;
+        SHARED_FEED_CACHE.perfCounters.notifyCount += 1;
+        cx.notify();
+      }
       return;
     }
 
-    const includeHeavy = Boolean(decision.includeHeavy);
+    const includeHeavy = Boolean(decision.includeHeavy || isHeavyWatcher);
     if (SHARED_FEED_CACHE.trailingTimer) {
       SHARED_FEED_CACHE.trailingTimer.cancel?.();
       SHARED_FEED_CACHE.trailingTimer = null;
     }
     this.loading = true;
     SHARED_FEED_CACHE.inFlight = true;
+    SHARED_FEED_CACHE.perfCounters.refreshRuns += 1;
     const homeDir = home();
     const appHomeDir = appHome();
 
     cx.spawn(async (cx) => {
       try {
         const cleanHome = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
-        const [rootsOverride, launcherConfig] = await Promise.all([
-          readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
-          cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
-        ]);
-        const roots = resolveRoots(homeDir, rootsOverride, launcherConfig);
+        let roots = SHARED_FEED_CACHE.rootsCache;
+        if (
+          forceMeta
+          || !Array.isArray(roots)
+          || roots.length === 0
+          || Date.now() - SHARED_FEED_CACHE.rootsCachedAt >= DEFAULT_ROOTS_CACHE_TTL_MS
+        ) {
+          const [rootsOverride, launcherConfig] = await Promise.all([
+            readTextFile(`${appHomeDir}/gentle-shell-roots.json`).catch(() => null),
+            cleanHome ? readTextFile(`${cleanHome}/.gentle-shell/config.json`).catch(() => null) : null,
+          ]);
+          roots = resolveRoots(homeDir, rootsOverride, launcherConfig);
+          SHARED_FEED_CACHE.rootsCache = roots;
+          SHARED_FEED_CACHE.rootsCachedAt = Date.now();
+        }
         this.roots = roots;
+
+        const rawCache = SHARED_FEED_CACHE.rawFileCache;
+        const counters = SHARED_FEED_CACHE.perfCounters;
+        const lightDigestEntries = [];
+        const heavyDigestEntries = [];
+        const seenCacheKeys = new Set();
 
         const loaded = [];
         for (const root of roots) {
@@ -9813,11 +9903,21 @@ export default class ThiscloudGentlePanel extends View {
           for (const name of files) {
             const fullPath = `${sessionsDir}/${name}`;
             const raw = await readTextFile(fullPath).catch(() => null);
-            const snap = parseDesktopSnapshot(raw);
-            if (snap) {
-              snap.sourcePath = fullPath;
-              snap._fileName = name;
-              loaded.push(snap);
+            if (typeof raw !== "string") continue;
+            seenCacheKeys.add(fullPath);
+            lightDigestEntries.push({ key: fullPath, raw });
+            const cached = parseCachedText(rawCache, fullPath, raw, (txt) => {
+              const parsed = parseDesktopSnapshot(txt);
+              if (parsed) {
+                parsed.sourcePath = fullPath;
+                parsed._fileName = name;
+              }
+              return parsed;
+            });
+            if (cached.hit) counters.sessionCacheHits += 1;
+            else counters.sessionParses += 1;
+            if (cached.value) {
+              loaded.push(cached.value);
             }
           }
         }
@@ -9856,9 +9956,15 @@ export default class ThiscloudGentlePanel extends View {
               bridgeFiles = [];
             }
             for (const name of bridgeFiles) {
-              const raw = await readTextFile(`${bridgeDir}/${name}`).catch(() => null);
-              const companion = parseBridgeCompanion(raw);
-              if (companion) companions.set(companion.sessionId, companion);
+              const fullPath = `${bridgeDir}/${name}`;
+              const raw = await readTextFile(fullPath).catch(() => null);
+              if (typeof raw !== "string") continue;
+              seenCacheKeys.add(fullPath);
+              lightDigestEntries.push({ key: fullPath, raw });
+              const cached = parseCachedText(rawCache, fullPath, raw, parseBridgeCompanion);
+              if (cached.hit) counters.bridgeCacheHits += 1;
+              else counters.bridgeParses += 1;
+              if (cached.value) companions.set(cached.value.sessionId, cached.value);
             }
 
             const statusesDir = `${root}/desktop/thiscloud-statuses`;
@@ -9869,9 +9975,15 @@ export default class ThiscloudGentlePanel extends View {
               statusFiles = [];
             }
             for (const name of statusFiles) {
-              const raw = await readTextFile(`${statusesDir}/${name}`).catch(() => null);
-              const parsed = parseExtensionStatusesSnapshot(raw);
-              if (parsed) extensionStatuses.set(parsed.sessionId, parsed);
+              const fullPath = `${statusesDir}/${name}`;
+              const raw = await readTextFile(fullPath).catch(() => null);
+              if (typeof raw !== "string") continue;
+              seenCacheKeys.add(fullPath);
+              lightDigestEntries.push({ key: fullPath, raw });
+              const cached = parseCachedText(rawCache, fullPath, raw, parseExtensionStatusesSnapshot);
+              if (cached.hit) counters.statusCacheHits += 1;
+              else counters.statusParses += 1;
+              if (cached.value) extensionStatuses.set(cached.value.sessionId, cached.value);
             }
 
             const commandsDir = `${root}/desktop/thiscloud-commands`;
@@ -9882,9 +9994,15 @@ export default class ThiscloudGentlePanel extends View {
               commandFiles = [];
             }
             for (const name of commandFiles) {
-              const raw = await readTextFile(`${commandsDir}/${name}`).catch(() => null);
-              const parsed = parseCommandsCatalogSnapshot(raw);
-              if (parsed) commandsCatalogs.set(parsed.sessionId, parsed);
+              const fullPath = `${commandsDir}/${name}`;
+              const raw = await readTextFile(fullPath).catch(() => null);
+              if (typeof raw !== "string") continue;
+              seenCacheKeys.add(fullPath);
+              lightDigestEntries.push({ key: fullPath, raw });
+              const cached = parseCachedText(rawCache, fullPath, raw, parseCommandsCatalogSnapshot);
+              if (cached.hit) counters.commandCacheHits += 1;
+              else counters.commandParses += 1;
+              if (cached.value) commandsCatalogs.set(cached.value.sessionId, cached.value);
             }
 
             if (includeHeavy) {
@@ -9896,9 +10014,15 @@ export default class ThiscloudGentlePanel extends View {
                 mcpFiles = [];
               }
               for (const name of mcpFiles) {
-                const raw = await readTextFile(`${mcpStateDir}/${name}`).catch(() => null);
-                const parsed = parseMcpStateSnapshot(raw);
-                if (parsed) mcpStates.set(parsed.sessionId, parsed);
+                const fullPath = `${mcpStateDir}/${name}`;
+                const raw = await readTextFile(fullPath).catch(() => null);
+                if (typeof raw !== "string") continue;
+                seenCacheKeys.add(fullPath);
+                heavyDigestEntries.push({ key: fullPath, raw });
+                const cached = parseCachedText(rawCache, fullPath, raw, parseMcpStateSnapshot);
+                if (cached.hit) counters.mcpCacheHits += 1;
+                else counters.mcpParses += 1;
+                if (cached.value) mcpStates.set(cached.value.sessionId, cached.value);
               }
 
               const jobsStateDir = `${root}/desktop/thiscloud-jobs`;
@@ -9909,9 +10033,15 @@ export default class ThiscloudGentlePanel extends View {
                 jobFiles = [];
               }
               for (const name of jobFiles) {
-                const raw = await readTextFile(`${jobsStateDir}/${name}`).catch(() => null);
-                const parsed = parseJobsStateSnapshot(raw);
-                if (parsed) jobsStates.set(parsed.sessionId, parsed);
+                const fullPath = `${jobsStateDir}/${name}`;
+                const raw = await readTextFile(fullPath).catch(() => null);
+                if (typeof raw !== "string") continue;
+                seenCacheKeys.add(fullPath);
+                heavyDigestEntries.push({ key: fullPath, raw });
+                const cached = parseCachedText(rawCache, fullPath, raw, parseJobsStateSnapshot);
+                if (cached.hit) counters.jobsCacheHits += 1;
+                else counters.jobsParses += 1;
+                if (cached.value) jobsStates.set(cached.value.sessionId, cached.value);
               }
             }
           }
@@ -9960,40 +10090,53 @@ export default class ThiscloudGentlePanel extends View {
         const preMatch = ctx.terminal
           ? matchSessionSnapshot(this.buildMatchTarget(ctx, existingMeta), liveSnapshots)
           : { snapshot: null, matchBy: null };
-        const metaTtlMs = !preMatch.snapshot || preMatch.matchBy === "cwd" ? 1200 : 5000;
+        const metaTtlMs = !preMatch.snapshot || preMatch.matchBy === "cwd" ? 1500 : DEFAULT_MATCHED_META_TTL_MS;
         if (ctx.terminal && !ctx.machine && (forceMeta || !existingMeta || Date.now() - existingMeta.fetchedAt > metaTtlMs)) {
           await this.fetchTerminalMeta(ctx.terminal);
         }
 
         const meta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
         const { snapshot: activeSnap } = matchSessionSnapshot(this.buildMatchTarget(ctx, meta), liveSnapshots);
+        let liveStepsSig = "";
         if (activeSnap && !this.composerMode && !this.railMode) {
           await this.resolveOddTaskFileForSnapshot(activeSnap);
-          const comp = companions.get(activeSnap.identity.sessionId) ?? null;
-          const liveSteps = new Map();
-          const agySubs = Array.isArray(comp?.subagents) ? comp.subagents : [];
-          for (const sub of agySubs) {
-            const tp = resolveAgentThreadPath({ source: "agy", ...sub }, activeSnap, homeDir);
-            if (!tp) continue;
-            const raw = await readTextFile(tp).catch(() => null);
-            if (!raw) continue;
-            const parsed = parseAgyTranscript(raw);
-            if (parsed.currentStep || parsed.prompt) {
-              liveSteps.set(sub.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+          const activeRailSection = normalizeRailSection(shared(RAIL_STATE_SHARED_KEY)?.section ?? readSavedRailSection());
+          const panelVisible = isLayoutNodeVisible(typeof layout === "function" ? layout() : null, "panel");
+          const shouldScanAgentThreads = panelVisible && activeRailSection === "agents" && !this.collapsed?.agents;
+          if (shouldScanAgentThreads) {
+            const comp = companions.get(activeSnap.identity.sessionId) ?? null;
+            const liveSteps = new Map();
+            const liveStepKeys = new Set();
+            const agySubs = Array.isArray(comp?.subagents) ? comp.subagents : [];
+            for (const sub of agySubs) {
+              const tp = resolveAgentThreadPath({ source: "agy", ...sub }, activeSnap, homeDir);
+              if (!tp) continue;
+              const raw = await readTextFile(tp).catch(() => null);
+              if (typeof raw !== "string") continue;
+              liveStepKeys.add(tp);
+              const cached = parseCachedText(SHARED_FEED_CACHE.liveStepCache, tp, raw, parseAgyTranscript);
+              const parsed = cached.value;
+              if (parsed && (parsed.currentStep || parsed.prompt)) {
+                liveSteps.set(sub.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+              }
             }
-          }
-          const gentleItems = Array.isArray(activeSnap.agents?.items) ? activeSnap.agents.items : [];
-          for (const ga of gentleItems) {
-            const tp = resolveAgentThreadPath({ source: "gentle", id: ga.id }, activeSnap, homeDir);
-            if (!tp) continue;
-            const raw = await readTextFile(tp).catch(() => null);
-            if (!raw) continue;
-            const parsed = parseGentleAgentTask(raw);
-            if (parsed.currentStep || parsed.prompt) {
-              liveSteps.set(ga.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+            const gentleItems = Array.isArray(activeSnap.agents?.items) ? activeSnap.agents.items : [];
+            for (const ga of gentleItems) {
+              const tp = resolveAgentThreadPath({ source: "gentle", id: ga.id }, activeSnap, homeDir);
+              if (!tp) continue;
+              const raw = await readTextFile(tp).catch(() => null);
+              if (typeof raw !== "string") continue;
+              liveStepKeys.add(tp);
+              const cached = parseCachedText(SHARED_FEED_CACHE.liveStepCache, tp, raw, parseGentleAgentTask);
+              const parsed = cached.value;
+              if (parsed && (parsed.currentStep || parsed.prompt)) {
+                liveSteps.set(ga.id, { currentStep: parsed.currentStep, prompt: parsed.prompt, stepCount: parsed.stepCount });
+              }
             }
+            pruneRawFileCache(SHARED_FEED_CACHE.liveStepCache, liveStepKeys, { maxEntries: 64 });
+            this.agentLiveSteps = liveSteps;
+            liveStepsSig = [...liveSteps.entries()].map(([k, v]) => `${k}:${v.stepCount ?? 0}:${v.currentStep ?? ""}`).join("|");
           }
-          this.agentLiveSteps = liveSteps;
           this.historicalTasks = await this.loadHistoricalGentleTasks(activeSnap);
           this.fallbackMcpServers = await this.loadFallbackMcpServers(activeSnap, ctx.cwd);
         } else if (activeSnap && this.railMode) {
@@ -10024,12 +10167,19 @@ export default class ThiscloudGentlePanel extends View {
             }
             const trJobs = [];
             for (const name of trEntries) {
-              const raw = await readTextFile(`${trDir}/${name}`).catch(() => null);
-              const parsed = parseTranscribeJobState(raw);
-              if (parsed) trJobs.push(parsed);
+              const fullPath = `${trDir}/${name}`;
+              const raw = await readTextFile(fullPath).catch(() => null);
+              if (typeof raw !== "string") continue;
+              seenCacheKeys.add(fullPath);
+              heavyDigestEntries.push({ key: fullPath, raw });
+              const cached = parseCachedText(rawCache, fullPath, raw, parseTranscribeJobState);
+              if (cached.value) trJobs.push(cached.value);
             }
             transcribeBySession.set(trSid, trJobs);
           }
+        }
+        if (includeHeavy) {
+          pruneRawFileCache(rawCache, seenCacheKeys, { maxEntries: 256 });
         }
         this.transcribeBySession = transcribeBySession;
         SHARED_FEED_CACHE.snapshots = liveSnapshots;
@@ -10044,23 +10194,53 @@ export default class ThiscloudGentlePanel extends View {
         }
         SHARED_FEED_CACHE.terminalMeta = this.terminalMeta;
         SHARED_FEED_CACHE.lastRefreshAt = Date.now();
+
+        const nextLightDigest = computeFeedDigest(lightDigestEntries, [
+          ctx.terminal ?? "",
+          meta?.foregroundPid ?? "",
+          meta?.cwd ?? "",
+          activeSnap?.identity?.sessionId ?? "",
+          liveSnapshots.length,
+          companions.size,
+          extensionStatuses.size,
+          this.historicalTasks?.length ?? 0,
+          this.fallbackMcpServers?.length ?? 0,
+          liveStepsSig,
+        ]);
+        const nextHeavyDigest = includeHeavy
+          ? computeFeedDigest(heavyDigestEntries, [mcpStates.size, jobsStates.size, transcribeBySession.size])
+          : SHARED_FEED_CACHE.heavyDigest;
+        const lightChanged = nextLightDigest !== SHARED_FEED_CACHE.lightDigest;
+        const heavyChanged = includeHeavy && nextHeavyDigest !== SHARED_FEED_CACHE.heavyDigest;
+        const feedChanged = SHARED_FEED_CACHE.feedVersion === 0 || lightChanged || heavyChanged;
+        if (feedChanged) {
+          SHARED_FEED_CACHE.lightDigest = nextLightDigest;
+          if (includeHeavy) SHARED_FEED_CACHE.heavyDigest = nextHeavyDigest;
+          SHARED_FEED_CACHE.feedDigest = `${SHARED_FEED_CACHE.lightDigest}\n---\n${SHARED_FEED_CACHE.heavyDigest}`;
+          SHARED_FEED_CACHE.feedVersion += 1;
+        } else {
+          counters.skippedNotifyCount += 1;
+        }
+
         cx.timer.after(1, (innerCx) => {
           if (this._closed) return;
           this.ensureWatchers(roots, innerCx);
-          this.notifyAllFeedSubscribers();
+          this.notifyAllFeedSubscribers({ force: false });
         });
       } finally {
         SHARED_FEED_CACHE.inFlight = false;
         this.loading = false;
         if (SHARED_FEED_CACHE.pendingTrailing && !this._closed && !SHARED_FEED_CACHE.trailingTimer) {
           const retryForce = SHARED_FEED_CACHE.pendingForceMeta;
+          const retrySource = SHARED_FEED_CACHE.pendingSource;
           SHARED_FEED_CACHE.pendingTrailing = false;
           SHARED_FEED_CACHE.pendingForceMeta = false;
           SHARED_FEED_CACHE.pendingIncludeHeavy = false;
+          SHARED_FEED_CACHE.pendingSource = null;
           SHARED_FEED_CACHE.trailingTimer = cx.timer.after(DEFAULT_TRAILING_DEBOUNCE_MS, (laterCx) => {
             SHARED_FEED_CACHE.trailingTimer = null;
             if (!this._closed) {
-              this.scheduleRefresh(laterCx, retryForce, { fromWatcher: true });
+              this.scheduleRefresh(laterCx, retryForce, { fromWatcher: true, source: retrySource });
             }
           });
         }

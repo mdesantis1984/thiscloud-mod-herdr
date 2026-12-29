@@ -74,7 +74,7 @@ const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export const TUI_INBOX_WATCHED_FALLBACK_POLL_MS = 2500;
-export const TUI_PANEL_STATE_WATCHED_POLL_MS = 2500;
+export const TUI_PANEL_STATE_WATCHED_POLL_MS = 5000;
 
 export function resolveWatchedFallbackPollMs(hasWatcher, fallbackMs = 250, watchedMs = TUI_INBOX_WATCHED_FALLBACK_POLL_MS) {
   return hasWatcher ? watchedMs : fallbackMs;
@@ -3339,7 +3339,7 @@ export default function thiscloudHerdrTuiSync(pi) {
   };
 
   const refreshFromDisk = (force = false) => {
-    syncExtensionStatuses(force);
+    syncExtensionStatuses(false);
     try {
       const stat = fs.statSync(statePath);
       if (!force && stat.mtimeMs === lastMtimeMs) return;
@@ -3379,16 +3379,11 @@ export default function thiscloudHerdrTuiSync(pi) {
       }
     }
     if (!pollTimer) {
-      let lastDiskCheckAt = Date.now();
       const diskPollIntervalMs = resolveWatchedFallbackPollMs(Boolean(watcher), 500, TUI_PANEL_STATE_WATCHED_POLL_MS);
       pollTimer = setInterval(() => {
-        const now = Date.now();
-        if (now - lastDiskCheckAt >= diskPollIntervalMs) {
-          lastDiskCheckAt = now;
-          refreshFromDisk(false);
-        }
+        refreshFromDisk(false);
         controller.tickAutoScroll();
-      }, watcher ? 1000 : 500);
+      }, diskPollIntervalMs);
       pollTimer.unref?.();
     }
   };
