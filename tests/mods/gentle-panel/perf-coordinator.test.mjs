@@ -300,9 +300,10 @@ test("TMH-85 T2 structural: SHARED_FEED_CACHE memoizes raw JSON parses, gates no
   assert.match(mainSrc, /computeFeedDigest\(/);
   assert.match(mainSrc, /resolveEffectiveFallbackPollMs\(/);
 
-  const watchStart = mainSrc.indexOf("  ensureWatchers(roots, cx) {");
+  const watchStart = mainSrc.indexOf("  ensureWatchers(roots, cx");
   assert.ok(watchStart > 0);
   const watchBlock = mainSrc.slice(watchStart, watchStart + 2600);
   assert.match(watchBlock, /readdir\(/, "ensureWatchers must probe directory existence before registering watchFolder");
   assert.match(watchBlock, /fromWatcher:\s*true,\s*source\b/, "watcher callback must tag which directory kind changed");
+  assert.match(watchBlock, /liveRoots/, "ensureWatchers must only attach companion watchers to roots with live sessions");
 });

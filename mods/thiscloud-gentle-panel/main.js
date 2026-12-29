@@ -9293,20 +9293,23 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
-  ensureWatchers(roots, cx) {
+  ensureWatchers(roots, cx, liveRoots = null) {
     if (SHARED_FEED_CACHE.watcherOwner && !SHARED_FEED_CACHE.watcherOwner._closed && SHARED_FEED_CACHE.watcherOwner !== this) {
       return;
     }
     SHARED_FEED_CACHE.watcherOwner = this;
+    const activeRootsSet = liveRoots instanceof Set ? liveRoots : null;
     const wanted = new Map();
     for (const root of roots) {
       wanted.set(`${root}/desktop/sessions`, "sessions");
-      wanted.set(`${root}/desktop/bridge`, "bridge");
-      wanted.set(`${root}/desktop/thiscloud-mcp`, "mcp");
-      wanted.set(`${root}/desktop/thiscloud-jobs`, "jobs");
-      wanted.set(`${root}/desktop/thiscloud-transcribe`, "transcribe");
-      wanted.set(`${root}/desktop/thiscloud-statuses`, "statuses");
-      wanted.set(`${root}/desktop/thiscloud-commands`, "commands");
+      if (!activeRootsSet || activeRootsSet.has(root)) {
+        wanted.set(`${root}/desktop/bridge`, "bridge");
+        wanted.set(`${root}/desktop/thiscloud-mcp`, "mcp");
+        wanted.set(`${root}/desktop/thiscloud-jobs`, "jobs");
+        wanted.set(`${root}/desktop/thiscloud-transcribe`, "transcribe");
+        wanted.set(`${root}/desktop/thiscloud-statuses`, "statuses");
+        wanted.set(`${root}/desktop/thiscloud-commands`, "commands");
+      }
     }
     for (const [dir, handle] of SHARED_FEED_CACHE.watchers) {
       if (!wanted.has(dir)) {
@@ -10222,9 +10225,20 @@ export default class ThiscloudGentlePanel extends View {
           counters.skippedNotifyCount += 1;
         }
 
+        const liveRoots = new Set();
+        for (const snap of liveSnapshots) {
+          const srcPath = typeof snap?.sourcePath === "string" ? snap.sourcePath : "";
+          const markerIdx = srcPath.indexOf("/desktop/sessions/");
+          if (markerIdx > 0) {
+            liveRoots.add(srcPath.slice(0, markerIdx));
+          } else if (typeof snap?.identity?.agentDir === "string" && snap.identity.agentDir.trim()) {
+            liveRoots.add(snap.identity.agentDir.trim().replace(/\/+$/, ""));
+          }
+        }
+
         cx.timer.after(1, (innerCx) => {
           if (this._closed) return;
-          this.ensureWatchers(roots, innerCx);
+          this.ensureWatchers(roots, innerCx, liveRoots);
           this.notifyAllFeedSubscribers({ force: false });
         });
       } finally {

@@ -7,6 +7,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
+  agents,
   spaces,
   machines,
   panes,
@@ -26,6 +27,7 @@ import {
   collectActiveSpaceIds,
   partitionAndSortSpaces,
   resolveSpaceGitFallbackMs,
+  shouldWatchSpaceGitRepo,
 } from "../domain/spaces-filter-model.js";
 
 export function place(s, ps) {
@@ -147,6 +149,7 @@ export class SpaceList {
     this.at = {};
     this.watching = new Map();
     this.watchDebounceTimers = new Map();
+    this.watchableKeys = new Set();
     this.shown = new Set(spaces().map((s) => s.id));
     this.born = {};
     this.activeAt = -1;
@@ -211,6 +214,13 @@ export class SpaceList {
     const ms = machines();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes(), ms);
+    for (const key of this.watchableKeys ?? []) {
+      const gitInfo = this.git[key];
+      if (gitInfo?.repoPath && !this.watching.has(gitInfo.repoPath)) {
+        const [on] = JSON.parse(key);
+        if (!on) this.watch(gitInfo.repoPath, cx);
+      }
+    }
     if (due.size) this.refreshGit(due, cx);
     if (sp.some((s) => !this.shown.has(s.id))) cx.notify();
   }
@@ -228,9 +238,32 @@ export class SpaceList {
         this.unsure.delete(k);
       }
     }
-    const repos = new Set(Object.values(this.git).filter(Boolean).map((g) => g.repo));
+    const activeSpaceId = sp.find((s) => s.active)?.id ?? null;
+    const activeAgentSpaceIds = collectActiveSpaceIds(typeof agents === "function" ? agents() : [], sp);
+    const watchableKeys = new Set();
+    for (const s of sp) {
+      const key = at[s.id];
+      if (!key || !placeByKey.has(key)) continue;
+      const machine = placeByKey.get(key);
+      if (
+        shouldWatchSpaceGitRepo({
+          isLocal: !machine,
+          isActiveSpace: s.id === activeSpaceId,
+          hasActiveAgent: activeAgentSpaceIds.has(s.id),
+        })
+      ) {
+        watchableKeys.add(key);
+      }
+    }
+    this.watchableKeys = watchableKeys;
+
+    const watchedRepos = new Set();
+    for (const key of watchableKeys) {
+      const repo = this.git[key]?.repo;
+      if (repo) watchedRepos.add(repo);
+    }
     for (const [repo, pending] of this.watching) {
-      if (!repos.has(JSON.stringify([null, repo]))) {
+      if (!watchedRepos.has(JSON.stringify([null, repo]))) {
         this.watching.delete(repo);
         pending.cancel();
       }
@@ -255,7 +288,6 @@ export class SpaceList {
       this.ready[m.name] = ready;
     }
     const active = window()?.active;
-    const activeSpaceId = sp.find((s) => s.active)?.id ?? null;
     const activeKey = activeSpaceId ? at[activeSpaceId] : null;
     for (const [key, machine] of placeByKey) {
       if (returned.has(machine)) due.add(key);
@@ -419,7 +451,7 @@ export class SpaceList {
         linked: repo !== `${top}/.git`,
       };
       this.git[key] = info;
-      if (!on) this.watch(repo, cx);
+      if (!on && this.watchableKeys?.has(key)) this.watch(repo, cx);
     } catch {
       this.git[key] ??= null;
       this.unsure.add(key);
