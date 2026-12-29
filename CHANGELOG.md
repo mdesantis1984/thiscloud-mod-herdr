@@ -4,6 +4,13 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.12.3] — 2026-12-29
+
+### Reducción radical de CPU del main thread, syscalls y watchers `inotify` en `herdr-app` (`TMH-85`)
+- **Rendimiento (VSync y main thread — `-95.7%` CPU en vivo)**: elimina los loops continuos `.spin(900)` de GPUI en `mods/thiscloud-sidebar/ui/agents.js` y `mods/thiscloud-tabs/main.js`, acota `mascotTimer` (`120 → 240 ms` con gating de visibilidad incluyendo ancestros), voz (`85 → 110 ms`) y timers de modales/inspectores sin perder streaming en vivo de `JobInspector` ni log viewer sin foco. En medición real sobre `herdr-app`, el CPU cayó de `11.49%` a `0.50%` (`main_tid: 10.00% → 0.50%`).
+- **Rendimiento (Watchers y zero-churn en `desktop/` y `tui-sync`)**: limita watchers `.git` a espacios activos/con agente vivo y watchers de subdirectorios a homes con sesiones vivas (`inotify_fds: 44 → 10–13`, `threads: 131 → 63–69`), implementa caché raw/digest separado (`lightDigest`/`heavyDigest`) con fallback de `15 s` cuando los watchers están listos, y desacopla `refreshFromDisk` de `syncExtensionStatuses(false)` en `extensions/thiscloud-herdr-tui-sync.js` eliminando la tormenta de reescrituras de `thiscloud-statuses/*.json` (`syscw/s: 382–447/s → 23/s`).
+- **Corrección (`Agents` card)**: alinea el badge `working` vs `idle` en `mods/thiscloud-gentle-panel/features/agents/agents-model.js` durante turnos activos entre tools sin agregar polling ni inflar el badge del rail.
+
 ## [0.12.2] — 2026-12-28
 
 ### Limpieza nativa post-actualización en UI y CLI: apagado seguro de `voice_server.py`, barrido `desktop/` y caché (`TMH-82`)
