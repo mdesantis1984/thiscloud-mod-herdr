@@ -2497,8 +2497,8 @@ test("TMH-22 (S2): Tab and Escape are bound as GPUI composer actions so Tab auto
 test("TMH-23 (S3): borderless mascot ships 12 fluid RGBA orchestrator frames + 6-frame roles, removes box/border beam, and draws antenna electricity", () => {
   assert.equal(getOrchestratorWorkFrameCount(), 12);
   assert.ok(
-    MASCOT_ACTIVE_FRAME_INTERVAL_MS >= 200 && MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 260,
-    `expected perf-gated interval 200..260ms, got ${MASCOT_ACTIVE_FRAME_INTERVAL_MS}`,
+    MASCOT_ACTIVE_FRAME_INTERVAL_MS >= 500 && MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 1000,
+    `expected perf-gated leaf mascot interval 500..1000ms, got ${MASCOT_ACTIVE_FRAME_INTERVAL_MS}`,
   );
   for (const role of ["explorer", "worker", "verifier", "tools"]) {
     assert.equal(getMascotRoleFrameCount(role), 6, `expected 6 fluid frames for ${role}`);
@@ -2559,9 +2559,8 @@ test("TMH-23 (S3): borderless mascot ships 12 fluid RGBA orchestrator frames + 6
   assert.doesNotMatch(mascotFn, /#201420/);
   assert.match(mascotFn, /buildAntennaElectricPath\(/);
   assert.match(mascotFn, /paint_path\(/);
-  // GPUI MotionEasing requires hyphenated values ("ease-in-out", never "ease_in_out")
-  assert.doesNotMatch(viewSrc, /easing:\s*["']ease_(?:in|out|in_out)["']/);
-  assert.match(mascotFn, /easing:\s*"ease-in-out"/);
+  // Zero continuous VSync .loop() animations (frame motion is driven strictly by the isolated leaf View timer)
+  assert.doesNotMatch(mascotFn, /\.loop\s*\(/);
 });
 
 test("TMH-24 (S4): voice bridge emits 8-band FFT + untruncated live spokenText, streams into input without duplication, and supports 3 configurable waveform styles with C (spectrum) default", () => {
