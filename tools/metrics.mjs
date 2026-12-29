@@ -14,7 +14,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const DEFAULT_REPO = "mdesantis1984/thiscloud-mod-herdr";
-export const GALLERY_INDEX_URL = "https://assets.herdr.dev/layouts/index.json";
+export const GALLERY_LAYOUTS_URL = "https://assets.herdr.dev/layouts/index.json";
+export const GALLERY_MODS_URL = "https://assets.herdr.dev/mods/index.json";
+export const GALLERY_INDEX_URL = GALLERY_LAYOUTS_URL;
 
 const SLUG_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
 
@@ -111,15 +113,22 @@ export function aggregateReleases(releases = []) {
   };
 }
 
-export function findGalleryEntry(galleryIndex, fullName = DEFAULT_REPO) {
-  const layouts = Array.isArray(galleryIndex?.layouts) ? galleryIndex.layouts : [];
+export function findGalleryEntry(galleryIndex, fullName = DEFAULT_REPO, kind = "layouts") {
+  const entries = Array.isArray(galleryIndex?.[kind])
+    ? galleryIndex[kind]
+    : Array.isArray(galleryIndex?.layouts)
+      ? galleryIndex.layouts
+      : Array.isArray(galleryIndex?.mods)
+        ? galleryIndex.mods
+        : [];
   const target = String(fullName || "").toLowerCase();
-  const idx = layouts.findIndex((item) => String(item?.fullName || "").toLowerCase() === target);
+  const idx = entries.findIndex((item) => String(item?.fullName || "").toLowerCase() === target);
   if (idx < 0) {
     return {
       listed: false,
       rank: null,
-      totalLayouts: layouts.length,
+      totalEntries: entries.length,
+      totalLayouts: entries.length,
       generatedAt: galleryIndex?.generatedAt || null,
       name: null,
       path: null,
@@ -127,11 +136,12 @@ export function findGalleryEntry(galleryIndex, fullName = DEFAULT_REPO) {
       indexedStars: null,
     };
   }
-  const entry = layouts[idx];
+  const entry = entries[idx];
   return {
     listed: true,
     rank: idx + 1,
-    totalLayouts: layouts.length,
+    totalEntries: entries.length,
+    totalLayouts: entries.length,
     generatedAt: galleryIndex?.generatedAt || null,
     name: entry.name || null,
     path: typeof entry.path === "string" ? entry.path : "",
@@ -148,12 +158,17 @@ export function summarizeSnapshot({
   clones = null,
   referrers = null,
   galleryIndex = null,
+  galleryLayoutsIndex = null,
+  galleryModsIndex = null,
 }) {
   const iso = String(capturedAt);
   const date = iso.slice(0, 10);
   const fullName = String(repo.full_name || DEFAULT_REPO);
   const downloads = aggregateReleases(releases);
-  const gallery = galleryIndex ? findGalleryEntry(galleryIndex, fullName) : null;
+  const layoutsIdx = galleryLayoutsIndex || galleryIndex;
+  const layouts = layoutsIdx ? findGalleryEntry(layoutsIdx, fullName, "layouts") : null;
+  const mods = galleryModsIndex ? findGalleryEntry(galleryModsIndex, fullName, "mods") : null;
+  const gallery = layouts || mods ? { layouts, mods } : null;
   const topReferrers = Array.isArray(referrers)
     ? referrers.slice(0, 10).map((r) => ({
         referrer: String(r.referrer || ""),
@@ -258,12 +273,23 @@ export function formatTextReport(snapshot, delta) {
   }
 
   if (snapshot.gallery) {
-    if (snapshot.gallery.listed) {
-      lines.push(
-        `Herdr Gallery:       LISTED (#${snapshot.gallery.rank}/${snapshot.gallery.totalLayouts}, preview=${snapshot.gallery.previewApproved ? "approved" : "pending"}, path=${snapshot.gallery.path || "/"})`,
-      );
+    const formatHub = (label, hub, unit) => {
+      if (!hub) return;
+      const total = hub.totalEntries ?? hub.totalLayouts ?? 0;
+      const updated = hub.generatedAt ? `, index=${hub.generatedAt.slice(0, 16)}Z` : "";
+      if (hub.listed) {
+        lines.push(
+          `${label.padEnd(20)} LISTED (#${hub.rank}/${total}, preview=${hub.previewApproved ? "approved" : "pending"}, path=${hub.path || "/"}${updated})`,
+        );
+      } else {
+        lines.push(`${label.padEnd(20)} not yet indexed (${total} ${unit}${updated})`);
+      }
+    };
+    if ("mods" in snapshot.gallery || "layouts" in snapshot.gallery) {
+      formatHub("Herdr Mods Hub:", snapshot.gallery.mods, "mods");
+      formatHub("Herdr Layouts Hub:", snapshot.gallery.layouts, "layouts");
     } else {
-      lines.push(`Herdr Gallery:       not yet indexed (checked ${snapshot.gallery.totalLayouts} layouts)`);
+      formatHub("Herdr Layouts Hub:", snapshot.gallery, "layouts");
     }
   }
 
@@ -358,9 +384,21 @@ async function fetchGitHubJson(owner, name, suffix, { paginate = false, allowErr
   }
 }
 
-async function fetchGalleryIndex() {
+async function fetchGalleryLayoutsIndex() {
   try {
-    const res = await fetch(GALLERY_INDEX_URL, {
+    const res = await fetch(GALLERY_LAYOUTS_URL, {
+      headers: { "User-Agent": "thiscloud-mod-herdr-metrics" },
+    });
+    if (!res.ok) return null;
+    return res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGalleryModsIndex() {
+  try {
+    const res = await fetch(GALLERY_MODS_URL, {
       headers: { "User-Agent": "thiscloud-mod-herdr-metrics" },
     });
     if (!res.ok) return null;
@@ -398,16 +436,25 @@ function parseArgs(argv) {
 export async function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   const { owner, name } = validateRepoSlug(opts.repo);
-  const [repo, releases, views, clones, referrers, galleryIndex] = await Promise.all([
+  const [repo, releases, views, clones, referrers, galleryLayoutsIndex, galleryModsIndex] = await Promise.all([
     fetchGitHubJson(owner, name, ""),
     fetchGitHubJson(owner, name, "/releases", { paginate: true }),
     fetchGitHubJson(owner, name, "/traffic/views", { allowError: true }),
     fetchGitHubJson(owner, name, "/traffic/clones", { allowError: true }),
     fetchGitHubJson(owner, name, "/traffic/popular/referrers", { allowError: true }),
-    opts.checkGallery ? fetchGalleryIndex() : Promise.resolve(null),
+    opts.checkGallery ? fetchGalleryLayoutsIndex() : Promise.resolve(null),
+    opts.checkGallery ? fetchGalleryModsIndex() : Promise.resolve(null),
   ]);
 
-  const snapshot = summarizeSnapshot({ repo, releases, views, clones, referrers, galleryIndex });
+  const snapshot = summarizeSnapshot({
+    repo,
+    releases,
+    views,
+    clones,
+    referrers,
+    galleryLayoutsIndex,
+    galleryModsIndex,
+  });
   let previous = null;
   if (opts.save) {
     const res = recordSnapshot(opts.historyPath, snapshot);
