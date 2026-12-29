@@ -11,7 +11,7 @@ Open-source extension for [Herdr Desktop](https://herdr.dev) inspired by [Gentle
 [Getting Started](docs/getting-started.en.md) · [Install](#one-step-install) · [AI Agent Prompt](#use-it-from-an-ai-agent-copy--paste) · [Modules](#module-by-module-overview) · [Architecture](docs/architecture.en.md) · [Documentation](docs/README.en.md) · [Español](README.md) | [English](README.en.md)
 
 <p align="center">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-334155"></a>
   <img alt="Linux Windows macOS" src="https://img.shields.io/badge/installer-Linux_%7C_Windows_%7C_macOS-2496ED">
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.12.3"><img alt="Release v0.12.3" src="https://img.shields.io/badge/release-v0.12.3-455a64"></a>
