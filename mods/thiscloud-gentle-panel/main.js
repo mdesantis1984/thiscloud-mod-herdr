@@ -442,13 +442,27 @@ import {
   DEFAULT_FALLBACK_POLL_MS,
   DEFAULT_FEED_MIN_INTERVAL_MS,
   DEFAULT_HEAVY_FEED_TTL_MS,
+  DEFAULT_MATCHED_META_TTL_MS,
   DEFAULT_PID_CACHE_TTL_MS,
+  DEFAULT_ROOTS_CACHE_TTL_MS,
   DEFAULT_TRAILING_DEBOUNCE_MS,
+  DEFAULT_WATCHED_FALLBACK_POLL_MS,
+  DEFAULT_WATCHED_HEAVY_FEED_TTL_MS,
+  computeFeedDigest,
   decideRefreshAction,
+  isAgentTerminalState,
+  isJobTerminalState,
+  isLayoutNodeVisible,
   mergePidCache,
+  parseCachedText,
+  pruneRawFileCache,
+  resolveEffectiveFallbackPollMs,
+  shouldNotifyViewForFeedVersion,
   shouldPollReviewMode,
+  shouldPollSettingsUpdateRun,
   shouldRefreshPidCache,
   shouldRefreshTerminalMetaOnSubmit,
+  shouldRunMascotTimer,
   shouldRunTranscribeTimer,
   shouldSeedComposerHistory,
 } from "./core/perf-coordinator.js";
@@ -1494,10 +1508,16 @@ export default class ThiscloudGentlePanel extends View {
       this.inspector.focus.focus();
       if (!checking()) {
         this.loadInspectorThread(cx);
-        this.trackTimer(cx.timer.every(1200, (cx) => {
-          if (this._closed || window()?.active === false) return;
-          this.loadInspectorThread(cx);
-        }));
+        if (!isAgentTerminalState(inspectAgent?.state)) {
+          this.inspector.pollTimer = this.trackTimer(cx.timer.every(1200, (cx) => {
+            if (this._closed || !this.inspector || window()?.visible === false || window()?.active === false) return;
+            if (isAgentTerminalState(this.inspector.agent?.state)) {
+              this.inspector.pollTimer = this.cancelTimer(this.inspector.pollTimer);
+              return;
+            }
+            this.loadInspectorThread(cx);
+          }));
+        }
       }
       return;
     }
@@ -1532,10 +1552,16 @@ export default class ThiscloudGentlePanel extends View {
       this.jobInspector.focus.focus();
       if (!checking()) {
         this.loadJobInspectorOutput(cx);
-        this.trackTimer(cx.timer.every(500, (innerCx) => {
-          if (this._closed || !this.jobInspector) return;
-          this.loadJobInspectorOutput(innerCx, { silent: true });
-        }));
+        if (!isJobTerminalState(inspectJob?.job?.status)) {
+          this.jobInspector.pollTimer = this.trackTimer(cx.timer.every(500, (innerCx) => {
+            if (this._closed || !this.jobInspector || window()?.visible === false || window()?.active === false) return;
+            if (isJobTerminalState(this.jobInspector.job?.status)) {
+              this.jobInspector.pollTimer = this.cancelTimer(this.jobInspector.pollTimer);
+              return;
+            }
+            this.loadJobInspectorOutput(innerCx, { silent: true });
+          }));
+        }
       }
       return;
     }
@@ -1640,7 +1666,7 @@ export default class ThiscloudGentlePanel extends View {
         if (isLogStream) {
           this.loadFileViewerLogStream(cx, { initial: true });
           this.fileViewer.logTailTimer = this.trackTimer(cx.timer.every(450, (innerCx) => {
-            if (this._closed || !this.fileViewer?.isLogStream) return;
+            if (this._closed || !this.fileViewer?.isLogStream || window()?.visible === false || window()?.active === false) return;
             this.loadFileViewerLogStream(innerCx);
           }));
         } else {
@@ -1707,8 +1733,8 @@ export default class ThiscloudGentlePanel extends View {
       this.mcpInspectorModal.focus.focus();
       if (!checking()) {
         this.refreshMcpInspectorState(cx);
-        this.trackTimer(cx.timer.every(750, (innerCx) => {
-          if (this._closed || window()?.active === false) return;
+        this.trackTimer(cx.timer.every(1500, (innerCx) => {
+          if (this._closed || window()?.visible === false || window()?.active === false) return;
           this.refreshMcpInspectorState(innerCx);
         }));
       }
@@ -1924,7 +1950,19 @@ export default class ThiscloudGentlePanel extends View {
           const sm = this.settingsModal;
           if (this._closed || !sm) return;
           const activeRun = shared(STACK_UPDATE_RUN_SHARED_KEY) ?? sm.stackUpdateRun;
-          if (sm.activePage === "updates.stack" || sm.activePage === "updates.herdr" || activeRun?.status === "running") {
+          const now = Date.now();
+          if (
+            shouldPollSettingsUpdateRun({
+              activePage: sm.activePage,
+              runStatus: activeRun?.status ?? null,
+              windowVisible: window()?.visible !== false,
+              windowActive: window()?.active !== false,
+              now,
+              lastPollAt: sm.lastStackRunPollAt ?? 0,
+              idleIntervalMs: 3000,
+            })
+          ) {
+            sm.lastStackRunPollAt = now;
             this.pollStackUpdateRun(innerCx);
           }
         }));
@@ -1957,10 +1995,10 @@ export default class ThiscloudGentlePanel extends View {
         this.scheduleRefresh(cx, true);
         this.pollStackUpdateRun(cx);
         this.trackTimer(cx.timer.every(5000, (innerCx) => {
-          if (this._closed) return;
+          if (this._closed || window()?.visible === false || window()?.active === false) return;
           this.railUpdatePollTick = (this.railUpdatePollTick ?? 0) + 1;
           const runNow = shared(STACK_UPDATE_RUN_SHARED_KEY);
-          if (runNow?.status === "running" || this.railUpdatePollTick % 3 === 0) {
+          if (runNow?.status === "running" || this.railUpdatePollTick % 12 === 0) {
             this.pollStackUpdateRun(innerCx);
           }
         }));
@@ -4300,6 +4338,10 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       try {
         const raw = await readTextFile(statePath).catch(() => null);
+        if (typeof raw === "string" && raw === this.lastStackUpdateRunRaw) {
+          return;
+        }
+        this.lastStackUpdateRunRaw = typeof raw === "string" ? raw : null;
         const parsed = parseStackUpdateRunState(raw);
         const prevShared = shared(STACK_UPDATE_RUN_SHARED_KEY);
         if (!parsed) {
@@ -6276,10 +6318,11 @@ export default class ThiscloudGentlePanel extends View {
     v.pollInFlight = false;
     v.lastStateRaw = null;
     v.pollTimer = this.trackTimer(cx.timer.every(VOICE_STATE_POLL_INTERVAL_MS, (pollCx) => {
-      if (this._closed || v.takeId !== takeId || v.state === "idle") {
+      if (this._closed || v.takeId !== takeId || v.state === "idle" || v.state === "error") {
         this.stopVoiceStatePolling();
         return;
       }
+      if (window()?.visible === false) return;
       v.phase = (v.phase + 0.55) % 1000;
       if (v.pollInFlight) return;
       v.pollInFlight = true;
@@ -6999,8 +7042,14 @@ export default class ThiscloudGentlePanel extends View {
 
   syncMascotTimer(isActive, cx) {
     if (checking()) return;
-    const windowVisible = window()?.active !== false;
-    if (!isActive || !windowVisible) {
+    const canRun = () =>
+      shouldRunMascotTimer({
+        active: Boolean(isActive),
+        windowVisible: window()?.visible !== false,
+        windowActive: window()?.active !== false,
+        composerVisible: isLayoutNodeVisible(typeof layout === "function" ? layout() : null, "composer"),
+      });
+    if (!canRun()) {
       if (this.mascotTimer) {
         this.mascotTimer = this.cancelTimer(this.mascotTimer);
       }
@@ -7009,14 +7058,22 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (!this.mascotTimer) {
       this.mascotTimer = this.trackTimer(cx.timer.every(MASCOT_ACTIVE_FRAME_INTERVAL_MS, (cx) => {
-        if (this._closed || window()?.active === false) {
+        if (
+          this._closed
+          || !shouldRunMascotTimer({
+            active: true,
+            windowVisible: window()?.visible !== false,
+            windowActive: window()?.active !== false,
+            composerVisible: isLayoutNodeVisible(typeof layout === "function" ? layout() : null, "composer"),
+          })
+        ) {
           this.mascotTimer = this.cancelTimer(this.mascotTimer);
           this.mascotFrame = 0;
           return;
         }
         this.mascotFrame = (this.mascotFrame + 1) % 120;
         this.mascotTick += 1;
-        if (this.mascotTick % 36 === 0) {
+        if (this.mascotTick % 18 === 0) {
           this.mascotRotation += 1;
         }
         cx.notify();
@@ -7124,16 +7181,25 @@ export default class ThiscloudGentlePanel extends View {
     }
     ins.fetching = true;
     cx.spawn(async (cx) => {
+      let changed = false;
       try {
         const raw = await readTextFile(threadPath).catch(() => null);
-        ins.rawText = typeof raw === "string" ? raw : null;
-        ins.thread = raw
-          ? (ins.agent.source === "agy" ? parseAgyTranscript(raw) : parseGentleAgentTask(raw))
+        const nextRaw = typeof raw === "string" ? raw : null;
+        if (nextRaw === ins.rawText && !ins.loading) {
+          return;
+        }
+        changed = true;
+        ins.rawText = nextRaw;
+        ins.thread = nextRaw
+          ? (ins.agent.source === "agy" ? parseAgyTranscript(nextRaw) : parseGentleAgentTask(nextRaw))
           : null;
       } finally {
+        const wasLoading = ins.loading;
         ins.loading = false;
         ins.fetching = false;
-        cx.notify();
+        if (changed || wasLoading) {
+          cx.notify();
+        }
       }
     });
   }
@@ -9463,8 +9529,10 @@ export default class ThiscloudGentlePanel extends View {
     const statePath = `${modal.agentDir.replace(/\/+$/, "")}/desktop/thiscloud-mcp/${slug}.json`;
     cx.spawn(async (innerCx) => {
       const raw = await host.readText(statePath).catch(() => null);
+      if (typeof raw !== "string" || raw === modal.lastRawText) return;
       const parsed = parseMcpStateSnapshot(raw);
       if (parsed && this.mcpInspectorModal === modal) {
+        modal.lastRawText = raw;
         modal.mcpState = parsed;
         if (mcpMap) mcpMap.set(parsed.sessionId, parsed);
         this.syncMcpInspectorInputs(modal);

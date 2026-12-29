@@ -176,8 +176,8 @@ export class SpaceList {
       }),
     );
     this._timers.push(
-      cx.timer.every(1000, (c) => {
-        if (window()?.visible) this.checkNew(c);
+      cx.timer.every(2000, (c) => {
+        if (window()?.visible && window()?.active !== false) this.checkNew(c);
       }),
     );
   }
