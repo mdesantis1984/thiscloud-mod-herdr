@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -74,5 +74,22 @@ test('termina con código 2 si la raíz no es un repositorio Git', async () => {
     assert.match(result.stderr, /raíz inválida/);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('los badges de CI en README.md y README.en.md apuntan a ci-push.yml en main (no a ci.yml de PR)', async () => {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  for (const name of ['README.md', 'README.en.md']) {
+    const content = await readFile(join(repoRoot, name), 'utf8');
+    assert.match(
+      content,
+      /actions\/workflows\/ci-push\.yml\/badge\.svg\?branch=main/,
+      `${name} debe apuntar el badge de CI a ci-push.yml?branch=main`,
+    );
+    assert.doesNotMatch(
+      content,
+      /actions\/workflows\/ci\.yml\/badge\.svg\?branch=main/,
+      `${name} no debe usar ci.yml (solo pull_request) para el badge de main`,
+    );
   }
 });
