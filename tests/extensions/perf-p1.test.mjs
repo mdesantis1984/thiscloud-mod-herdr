@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   TUI_INBOX_WATCHED_FALLBACK_POLL_MS,
   TUI_PANEL_STATE_WATCHED_POLL_MS,
+  createHerdrSidebarController,
   filterYoloBannerLines,
   processComposerSubmitFile,
   processSubmitCommandActionFile,
@@ -163,4 +164,85 @@ test("TMH-85 T2 tui-sync: panel-state watcher never force-rewrites unchanged thi
     /watcher \? 1000 : 500/,
     "watched pollTimer must not wake up every 1000ms when fs.watch is active",
   );
+});
+
+test("TMH-86 T3 tui-sync: pauses hidden Gentle Shell 80ms prompt watchdog while editorSuppressed=true and restores cleanly", () => {
+  let startCount = 0;
+  let stopCount = 0;
+  class FakeGentlePrompt {
+    constructor() {
+      this.promptState = "idle";
+      this.watchdog = undefined;
+    }
+    startWatchdog() {
+      startCount += 1;
+      this.watchdog = { fakeTimerId: startCount };
+    }
+    stopWatchdog() {
+      if (this.watchdog) {
+        stopCount += 1;
+        this.watchdog = undefined;
+      }
+    }
+    setWorking(working) {
+      this.promptState = working ? "working" : "idle";
+      this.stopWatchdog();
+      if (working) this.startWatchdog();
+    }
+    getText() {
+      return "";
+    }
+    setText() {}
+    handleInput() {}
+    render() {
+      return ["prompt>"];
+    }
+  }
+
+  const prompt = new FakeGentlePrompt();
+  const anchor = { render: () => [] };
+  const status = { children: [], render: () => [] };
+  const above = { children: [], render: () => [] };
+  const editorContainer = { children: [prompt], render: () => prompt.render() };
+  const below = { children: [anchor], render: () => [] };
+  const footer = { children: [], render: () => [] };
+  const chat = { children: [], render: () => ["chat"] };
+  const tui = {
+    children: [chat, status, above, editorContainer, below, footer],
+    requestRender() {},
+  };
+
+  const controller = createHerdrSidebarController();
+  controller.attach(tui, anchor);
+
+  // 1. Prompt is already working with watchdog running before Herdr composer suppresses it.
+  prompt.setWorking(true);
+  assert.equal(startCount, 1);
+  assert.ok(prompt.watchdog, "watchdog should be active before suppression");
+
+  controller.setSuppressed(true, true);
+  assert.equal(prompt.watchdog, undefined, "enabling editorSuppressed must stop hidden prompt watchdog immediately");
+  assert.equal(stopCount, 1);
+
+  // 2. Subsequent working turns while editorSuppressed=true must not restart 80ms watchdog.
+  prompt.setWorking(false);
+  prompt.setWorking(true);
+  assert.equal(prompt.watchdog, undefined, "startWatchdog must be gated while editorSuppressed=true");
+  assert.equal(startCount, 1, "base startWatchdog must not have been invoked while hidden");
+
+  // 3. Disabling editorSuppressed while prompt is working must resume watchdog cleanly.
+  controller.setSuppressed(true, false);
+  assert.ok(prompt.watchdog, "disabling editorSuppressed while working must resume watchdog");
+  assert.equal(startCount, 2);
+
+  // 4. Re-suppressing and going idle then disposing must restore original method without starting idle watchdog.
+  controller.setSuppressed(true, true);
+  assert.equal(prompt.watchdog, undefined);
+  prompt.setWorking(false);
+  controller.dispose();
+  assert.equal(prompt.watchdog, undefined, "dispose while idle must not spuriously start watchdog");
+  assert.equal(Object.prototype.hasOwnProperty.call(prompt, "startWatchdog"), false, "original prototype method restored");
+  prompt.setWorking(true);
+  assert.ok(prompt.watchdog, "after dispose, startWatchdog works normally again");
+  assert.equal(startCount, 3);
 });

@@ -1988,9 +1988,44 @@ export function createHerdrSidebarController() {
     } else {
       delete child.onPasteImage;
     }
+    if (saved.ownStartWatchdogDesc) {
+      Object.defineProperty(child, "startWatchdog", saved.ownStartWatchdogDesc);
+    } else {
+      delete child.startWatchdog;
+    }
     delete child[WRAPPED_PLAIN_EDITOR_SYM];
     if (hookedPlainEditor === child) hookedPlainEditor = null;
     pendingProgrammaticSlash = null;
+    if (child.promptState === "working" && !child.watchdog && typeof child.startWatchdog === "function") {
+      try {
+        child.startWatchdog();
+      } catch {
+        // Ignore prompt watchdog restart errors on teardown.
+      }
+    }
+  };
+
+  const syncPlainEditorWatchdog = (child) => {
+    const saved = child?.[WRAPPED_PLAIN_EDITOR_SYM];
+    if (!saved) return;
+    const hidden = typeof saved.isGuardActive === "function" ? saved.isGuardActive() : editorSuppressed;
+    if (hidden) {
+      if (typeof child.stopWatchdog === "function") {
+        try {
+          child.stopWatchdog();
+        } catch {
+          // Ignore stop errors.
+        }
+      }
+      return;
+    }
+    if (child.promptState === "working" && !child.watchdog && typeof child.startWatchdog === "function") {
+      try {
+        child.startWatchdog();
+      } catch {
+        // Ignore restart errors.
+      }
+    }
   };
 
   const ensurePlainEditorHook = (editorContainer) => {
@@ -1999,13 +2034,17 @@ export function createHerdrSidebarController() {
     if (hookedPlainEditor && hookedPlainEditor !== child) {
       restorePlainEditor(hookedPlainEditor);
     }
-    if (child[WRAPPED_PLAIN_EDITOR_SYM]) return;
+    if (child[WRAPPED_PLAIN_EDITOR_SYM]) {
+      syncPlainEditorWatchdog(child);
+      return;
+    }
 
     const childProto = Object.getPrototypeOf(child);
     const ownHandleInputDesc = Object.getOwnPropertyDescriptor(child, "handleInput") ?? null;
     const ownHandlePasteDesc = Object.getOwnPropertyDescriptor(child, "handlePaste") ?? null;
     const ownInsertTextDesc = Object.getOwnPropertyDescriptor(child, "insertTextAtCursor") ?? null;
     const ownOnPasteImageDesc = Object.getOwnPropertyDescriptor(child, "onPasteImage") ?? null;
+    const ownStartWatchdogDesc = Object.getOwnPropertyDescriptor(child, "startWatchdog") ?? null;
 
     const baseHandleInput =
       typeof child.handleInput === "function"
@@ -2025,6 +2064,12 @@ export function createHerdrSidebarController() {
         : typeof childProto?.insertTextAtCursor === "function"
           ? childProto.insertTextAtCursor
           : null;
+    const baseStartWatchdog =
+      typeof child.startWatchdog === "function"
+        ? child.startWatchdog
+        : typeof childProto?.startWatchdog === "function"
+          ? childProto.startWatchdog
+          : null;
 
     let fallbackPasteImageValue =
       ownOnPasteImageDesc && !ownOnPasteImageDesc.get && !ownOnPasteImageDesc.set
@@ -2041,8 +2086,21 @@ export function createHerdrSidebarController() {
       ownHandlePasteDesc,
       ownInsertTextDesc,
       ownOnPasteImageDesc,
+      ownStartWatchdogDesc,
+      isGuardActive,
     };
     hookedPlainEditor = child;
+
+    if (baseStartWatchdog) {
+      child.startWatchdog = function wrappedPlainStartWatchdog(...args) {
+        if (isGuardActive()) {
+          if (typeof this.stopWatchdog === "function") this.stopWatchdog();
+          return undefined;
+        }
+        return baseStartWatchdog.apply(this, args);
+      };
+    }
+    syncPlainEditorWatchdog(child);
 
     Object.defineProperty(child, "onPasteImage", {
       configurable: true,
@@ -2321,6 +2379,9 @@ export function createHerdrSidebarController() {
     suppressed = normalized;
     editorSuppressed = normalizedEditor;
     ensureHooks(currentTui);
+    if (hookedPlainEditor) {
+      syncPlainEditorWatchdog(hookedPlainEditor);
+    }
     if (changed) {
       bumpCacheAndRender(currentTui);
     }
