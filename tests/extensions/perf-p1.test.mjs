@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   TUI_INBOX_WATCHED_FALLBACK_POLL_MS,
   TUI_PANEL_STATE_WATCHED_POLL_MS,
+  createHerdrSidebarController,
   filterYoloBannerLines,
   processComposerSubmitFile,
   processSubmitCommandActionFile,
@@ -163,4 +164,166 @@ test("TMH-85 T2 tui-sync: panel-state watcher never force-rewrites unchanged thi
     /watcher \? 1000 : 500/,
     "watched pollTimer must not wake up every 1000ms when fs.watch is active",
   );
+});
+
+test("TMH-86 T3 tui-sync: pauses hidden Gentle Shell 80ms prompt watchdog while editorSuppressed=true and restores cleanly", () => {
+  let startCount = 0;
+  let stopCount = 0;
+  class FakeGentlePrompt {
+    constructor() {
+      this.promptState = "idle";
+      this.watchdog = undefined;
+    }
+    startWatchdog() {
+      startCount += 1;
+      this.watchdog = { fakeTimerId: startCount };
+    }
+    stopWatchdog() {
+      if (this.watchdog) {
+        stopCount += 1;
+        this.watchdog = undefined;
+      }
+    }
+    setWorking(working) {
+      this.promptState = working ? "working" : "idle";
+      this.stopWatchdog();
+      if (working) this.startWatchdog();
+    }
+    getText() {
+      return "";
+    }
+    setText() {}
+    handleInput() {}
+    render() {
+      return ["prompt>"];
+    }
+  }
+
+  const prompt = new FakeGentlePrompt();
+  const anchor = { render: () => [] };
+  const status = { children: [], render: () => [] };
+  const above = { children: [], render: () => [] };
+  const editorContainer = { children: [prompt], render: () => prompt.render() };
+  const below = { children: [anchor], render: () => [] };
+  const footer = { children: [], render: () => [] };
+  const chat = { children: [], render: () => ["chat"] };
+  const tui = {
+    children: [chat, status, above, editorContainer, below, footer],
+    requestRender() {},
+  };
+
+  const controller = createHerdrSidebarController();
+  controller.attach(tui, anchor);
+
+  // 1. Prompt is already working with watchdog running before Herdr composer suppresses it.
+  prompt.setWorking(true);
+  assert.equal(startCount, 1);
+  assert.ok(prompt.watchdog, "watchdog should be active before suppression");
+
+  controller.setSuppressed(true, true);
+  assert.equal(prompt.watchdog, undefined, "enabling editorSuppressed must stop hidden prompt watchdog immediately");
+  assert.equal(stopCount, 1);
+
+  // 2. Subsequent working turns while editorSuppressed=true must not restart 80ms watchdog.
+  prompt.setWorking(false);
+  prompt.setWorking(true);
+  assert.equal(prompt.watchdog, undefined, "startWatchdog must be gated while editorSuppressed=true");
+  assert.equal(startCount, 1, "base startWatchdog must not have been invoked while hidden");
+
+  // 3. Disabling editorSuppressed while prompt is working must resume watchdog cleanly.
+  controller.setSuppressed(true, false);
+  assert.ok(prompt.watchdog, "disabling editorSuppressed while working must resume watchdog");
+  assert.equal(startCount, 2);
+
+  // 4. Re-suppressing and going idle then disposing must restore original method without starting idle watchdog.
+  controller.setSuppressed(true, true);
+  assert.equal(prompt.watchdog, undefined);
+  prompt.setWorking(false);
+  controller.dispose();
+  assert.equal(prompt.watchdog, undefined, "dispose while idle must not spuriously start watchdog");
+  assert.equal(Object.prototype.hasOwnProperty.call(prompt, "startWatchdog"), false, "original prototype method restored");
+  prompt.setWorking(true);
+  assert.ok(prompt.watchdog, "after dispose, startWatchdog works normally again");
+  assert.equal(startCount, 3);
+});
+
+test("TMH-86 T3 verifier regressions: never revives watchdog on disposed prompt, supports pre-attach suppress, own descriptor, and throwing hooks", () => {
+  let startCount = 0;
+  class FakeGentlePrompt {
+    constructor() {
+      this.promptState = "working";
+      this.disposed = false;
+      this.watchdog = undefined;
+    }
+    startWatchdog() {
+      startCount += 1;
+      this.watchdog = { id: startCount };
+    }
+    stopWatchdog() {
+      this.watchdog = undefined;
+    }
+    dispose() {
+      this.disposed = true;
+      this.stopWatchdog();
+      // Mirrors real GentlePromptEditor.dispose(): leaves promptState === "working".
+    }
+    getText() { return ""; }
+    setText() {}
+    handleInput() {}
+    render() { return ["prompt>"]; }
+  }
+
+  // (a) setSuppressed(true, true) BEFORE attach() + disposed prompt on dispose() must NOT revive watchdog
+  const p1 = new FakeGentlePrompt();
+  p1.startWatchdog();
+  assert.ok(p1.watchdog);
+  const anchor = { render: () => [] };
+  const editorContainer = { children: [p1], render: () => p1.render() };
+  const tui = {
+    children: [
+      { children: [], render: () => [] },
+      { children: [], render: () => [] },
+      { children: [], render: () => [] },
+      editorContainer,
+      { children: [anchor], render: () => [] },
+      { children: [], render: () => [] },
+    ],
+    requestRender() {},
+  };
+  const c1 = createHerdrSidebarController();
+  c1.setSuppressed(true, true);
+  c1.attach(tui, anchor);
+  assert.equal(p1.watchdog, undefined, "pre-attach editorSuppressed must stop watchdog immediately upon attach");
+  p1.dispose();
+  const startsBeforeDispose = startCount;
+  c1.dispose();
+  assert.equal(startCount, startsBeforeDispose, "dispose() must never revive watchdog on a disposed prompt");
+  assert.equal(p1.watchdog, undefined);
+
+  // (b) Own-property startWatchdog descriptor is preserved & restored; throwing stopWatchdog never crashes
+  const p2 = new FakeGentlePrompt();
+  let ownStartCalls = 0;
+  const origOwnStart = function ownStart() {
+    ownStartCalls += 1;
+    this.watchdog = { own: true };
+  };
+  Object.defineProperty(p2, "startWatchdog", {
+    value: origOwnStart,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  p2.stopWatchdog = () => {
+    throw new Error("stop failed");
+  };
+  editorContainer.children = [p2];
+  const c2 = createHerdrSidebarController();
+  c2.attach(tui, anchor);
+  assert.doesNotThrow(() => c2.setSuppressed(true, true));
+  assert.doesNotThrow(() => p2.startWatchdog());
+  assert.equal(ownStartCalls, 0, "hidden own startWatchdog must not invoke original while suppressed");
+  p2.promptState = "idle";
+  c2.dispose();
+  assert.equal(Object.getOwnPropertyDescriptor(p2, "startWatchdog")?.value, origOwnStart);
+  assert.equal(Object.getOwnPropertyDescriptor(p2, "startWatchdog")?.enumerable, false);
 });
