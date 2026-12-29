@@ -174,7 +174,7 @@ test("TMH-85 T1: shouldRunMascotTimer gates strictly on active + window visible/
   assert.equal(shouldRunMascotTimer({ active: true, windowVisible: true, windowActive: false, composerVisible: true }), false);
   assert.equal(shouldRunMascotTimer({ active: true, windowVisible: true, windowActive: true, composerVisible: false }), false);
   assert.equal(shouldRunMascotTimer({ active: true, windowVisible: true, windowActive: true, composerVisible: true }), true);
-  assert.ok(MASCOT_ACTIVE_FRAME_INTERVAL_MS >= 200 && MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 260);
+  assert.ok(MASCOT_ACTIVE_FRAME_INTERVAL_MS >= 500 && MASCOT_ACTIVE_FRAME_INTERVAL_MS <= 1000);
   assert.ok(VOICE_STATE_POLL_INTERVAL_MS >= 100 && VOICE_STATE_POLL_INTERVAL_MS <= 125);
 });
 
@@ -312,4 +312,36 @@ test("TMH-85 T2 structural: SHARED_FEED_CACHE memoizes raw JSON parses, gates no
   assert.match(watchBlock, /readdir\(/, "ensureWatchers must probe directory existence before registering watchFolder");
   assert.match(watchBlock, /fromWatcher:\s*true,\s*source\b/, "watcher callback must tag which directory kind changed");
   assert.match(watchBlock, /liveRoots/, "ensureWatchers must only attach companion watchers to roots with live sessions");
+});
+
+test("TMH-86 T2 structural: composer mascot runs in isolated leaf View (cx.new), removes VSync .loop(), and never invalidates full composer", () => {
+  const mainSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../../mods/thiscloud-gentle-panel/main.js"),
+    "utf8",
+  );
+  const viewSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../../mods/thiscloud-gentle-panel/features/composer/composer-view.js"),
+    "utf8",
+  );
+
+  assert.match(mainSrc, /class ComposerMascotView extends View\b/, "ComposerMascotView leaf class must exist");
+  assert.match(mainSrc, /cx\.new\(\s*ComposerMascotView\b/, "composer must retain ComposerMascotView via cx.new");
+  assert.match(mainSrc, /mascotElement:\s*this\.composerMascotView/, "composer render must pass retained mascotElement");
+
+  const mascotStart = mainSrc.indexOf("  syncMascotTimer(isActive, cx) {");
+  assert.ok(mascotStart > 0);
+  const mascotEnd = mainSrc.indexOf("  handleComposerMascotClick(", mascotStart);
+  assert.ok(mascotEnd > mascotStart);
+  const mascotBlock = mainSrc.slice(mascotStart, mascotEnd);
+  assert.match(mascotBlock, /\b(?:innerCx|cx)\.notify\(\s*this\.composerMascotView\s*\)/, "mascot tick must notify only the leaf entity");
+  assert.doesNotMatch(mascotBlock, /\b(?:innerCx|cx)\.notify\(\s*\)/, "mascot tick must never invalidate the full composer view");
+
+  assert.doesNotMatch(viewSrc, /\.loop\s*\(/, "composer-view must not run continuous VSync .loop() animations");
+  assert.match(viewSrc, /export function renderMascotAvatar\b/, "renderMascotAvatar must be exported for ComposerMascotView");
+  assert.match(viewSrc, /mascotElement\s*\?\?\s*renderMascotAvatar\(/, "renderComposerBar must mount mascotElement when provided");
+
+  const syncIdx = mainSrc.indexOf("const syncHandle = this.trackTimer(");
+  assert.ok(syncIdx > 0, "mascotSyncTimer must be tracked");
+  const syncBlock = mainSrc.slice(syncIdx, syncIdx + 420);
+  assert.match(syncBlock, /this\._timers\?\.delete\(\s*syncHandle\s*\)/, "one-shot mascotSyncTimer must delete its handle from this._timers upon firing");
 });

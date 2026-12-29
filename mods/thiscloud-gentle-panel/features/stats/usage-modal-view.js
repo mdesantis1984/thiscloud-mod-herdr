@@ -328,7 +328,7 @@ function renderLocalStatsTab({
       .child(
         div()
           .text_color(t.muted)
-          .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(15).spin(1200)),
+          .child(svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(15)),
       )
       .child(
         div()
@@ -865,7 +865,7 @@ export function renderUsageModal({
             )
             .child(
               busy
-                ? svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14).spin(1200)
+                ? svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14).opacity(0.65)
                 : svg("mods/thiscloud-gentle-panel/icons/refresh-cw.svg").size(14),
             )
             .child(div().text_size(sz(12.5)).font_semibold().child("Actualizar")),

@@ -108,12 +108,21 @@ function withAlphaHex(color, alphaHex) {
  * 12-frame RGBA PNG sequence animates extended antennas + articulated arms alongside
  * a live theme-colored GPUI electric arc crackling between both antenna tips.
  */
-function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz) {
+export function renderMascotAvatar(
+  mascot,
+  t,
+  doneColor = resolveDoneColor(t),
+  warnColor = t.working ?? t.ansi3 ?? "#f59e0b",
+  onMascotClick = null,
+  szOrFonts = null,
+) {
+  const sz = typeof szOrFonts === "function" ? szOrFonts : resolveUiFontScaler(szOrFonts);
   const active = Boolean(mascot?.active);
   const roleColor = resolveMascotColor(mascot?.accentRole, t, doneColor, warnColor);
   const iconPath = mascot?.icon ?? "mods/thiscloud-gentle-panel/icons/mascots/mascot-orchestrator-idle.png";
   const badgeCount = typeof mascot?.count === "number" && mascot.count > 1 ? mascot.count : 0;
   const frameIdx = typeof mascot?.frameIndex === "number" ? mascot.frameIndex : 0;
+  const bobTop = active && frameIdx % 2 === 1 ? -2 : 0;
   const canPaintPath = typeof globalThis.window?.paint_path === "function";
 
   const electricHalo = active && canPaintPath
@@ -134,9 +143,7 @@ function renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz) 
     .flex()
     .items_center()
     .justify_center()
-    .when(active, (el) =>
-      el.loop("top", { from: 0, to: -3.5, period: 1100, easing: "ease-in-out" }),
-    )
+    .when(bobTop !== 0, (el) => el.top(bobTop))
     .child(
       mascot?.isImage !== false
         ? image(iconPath).size(108)
@@ -880,6 +887,7 @@ export function renderComposerBar(
   {
     fonts = null,
     mascot,
+    mascotElement = null,
     voice,
     voiceWaveformStyle = DEFAULT_VOICE_WAVEFORM_STYLE,
     voiceWaveformWidth = 620,
@@ -1721,11 +1729,11 @@ export function renderComposerBar(
             .gap(layoutGeom.showMascot ? 10 : 0)
             .items_stretch()
             .when(layoutGeom.showMascot && layoutGeom.mascotSide === "left", (row) =>
-              row.child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz)),
+              row.child(mascotElement ?? renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz)),
             )
             .child(composerColumn)
             .when(layoutGeom.showMascot && layoutGeom.mascotSide === "right", (row) =>
-              row.child(renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz)),
+              row.child(mascotElement ?? renderMascotAvatar(mascot, t, doneColor, warnColor, onMascotClick, sz)),
             ),
         ),
     );

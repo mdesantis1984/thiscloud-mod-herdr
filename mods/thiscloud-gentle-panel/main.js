@@ -104,6 +104,7 @@ import {
   renderAttachMenuPopup,
   renderQuickMenuPopup,
   renderComposerBar,
+  renderMascotAvatar,
   renderPermissionsPopover,
 } from "./features/composer/composer-view.js";
 import { resolveComposerQuickMenuItem } from "./shell/quick-menu-model.js";
@@ -973,6 +974,31 @@ function saveRailSection(sectionId) {
   return norm;
 }
 
+const COMPOSER_MASCOT_BINDINGS = new Map();
+
+class ComposerMascotView extends View {
+  init(initialProps) {
+    this.instanceId = typeof initialProps?.instanceId === "string" ? initialProps.instanceId : "";
+  }
+
+  render() {
+    const binding = COMPOSER_MASCOT_BINDINGS.get(this.instanceId);
+    if (!binding) return div().w(108).h_full().flex_none();
+    const mascot = resolveMascotState(binding.snapshot, binding.companion, {
+      frameIndex: binding.frameIndex ?? 0,
+      rotationTick: binding.rotationTick ?? 0,
+    });
+    return renderMascotAvatar(
+      mascot,
+      binding.t,
+      undefined,
+      undefined,
+      binding.onMascotClick,
+      binding.fonts,
+    );
+  }
+}
+
 export default class ThiscloudGentlePanel extends View {
   trackTimer(handle) {
     if (!handle) return handle;
@@ -1135,6 +1161,20 @@ export default class ThiscloudGentlePanel extends View {
     }
     if (this.mascotTimer) {
       this.mascotTimer = this.cancelTimer(this.mascotTimer);
+    }
+    if (this.mascotSyncTimer) {
+      this.mascotSyncTimer = this.cancelTimer(this.mascotSyncTimer);
+    }
+    if (this.mascotInstanceId) {
+      COMPOSER_MASCOT_BINDINGS.delete(this.mascotInstanceId);
+    }
+    if (this.composerMascotView) {
+      try {
+        this.composerMascotView.release?.();
+      } catch {
+        // Ignore already-released entity handle on shutdown.
+      }
+      this.composerMascotView = null;
     }
     if (this.composerScrollTimer) {
       this.composerScrollTimer = this.cancelTimer(this.composerScrollTimer);
@@ -2080,6 +2120,8 @@ export default class ThiscloudGentlePanel extends View {
       this.mascotTick = 0;
       this.mascotRotation = 0;
       this.mascotTimer = null;
+      this.mascotSyncTimer = null;
+      this.lastMascotBindingSig = "";
       this.lastSnapshotByTerminal = new Map();
       this.composerAc = { open: false, trigger: null, items: [], selectedIndex: 0 };
       this.composerAcScroll = ScrollHandle.new();
@@ -2090,6 +2132,10 @@ export default class ThiscloudGentlePanel extends View {
       this.composerPermissionStatusNote = null;
       this.composerThinkingShown = true;
       this.composerOriginId = `comp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      this.mascotInstanceId = this.composerOriginId;
+      this.composerMascotView = typeof cx?.new === "function"
+        ? cx.new(ComposerMascotView, { instanceId: this.mascotInstanceId })
+        : null;
       this.lastComposerPopupActionToken = shared(COMPOSER_POPUP_ACTION_KEY)?.t ?? null;
       this.transcribeJobs = [];
       this.transcribeSessionKey = null;
@@ -7105,10 +7151,12 @@ export default class ThiscloudGentlePanel extends View {
         this.mascotTimer = this.cancelTimer(this.mascotTimer);
       }
       this.mascotFrame = 0;
+      const binding = this.mascotInstanceId ? COMPOSER_MASCOT_BINDINGS.get(this.mascotInstanceId) : null;
+      if (binding) binding.frameIndex = 0;
       return;
     }
     if (!this.mascotTimer) {
-      this.mascotTimer = this.trackTimer(cx.timer.every(MASCOT_ACTIVE_FRAME_INTERVAL_MS, (cx) => {
+      this.mascotTimer = this.trackTimer(cx.timer.every(MASCOT_ACTIVE_FRAME_INTERVAL_MS, (innerCx) => {
         if (
           this._closed
           || !shouldRunMascotTimer({
@@ -7120,14 +7168,23 @@ export default class ThiscloudGentlePanel extends View {
         ) {
           this.mascotTimer = this.cancelTimer(this.mascotTimer);
           this.mascotFrame = 0;
+          const binding = this.mascotInstanceId ? COMPOSER_MASCOT_BINDINGS.get(this.mascotInstanceId) : null;
+          if (binding) binding.frameIndex = 0;
           return;
         }
         this.mascotFrame = (this.mascotFrame + 1) % 120;
         this.mascotTick += 1;
-        if (this.mascotTick % 18 === 0) {
+        if (this.mascotTick % 8 === 0) {
           this.mascotRotation += 1;
         }
-        cx.notify();
+        const binding = this.mascotInstanceId ? COMPOSER_MASCOT_BINDINGS.get(this.mascotInstanceId) : null;
+        if (binding) {
+          binding.frameIndex = this.mascotFrame;
+          binding.rotationTick = this.mascotRotation;
+        }
+        if (this.composerMascotView) {
+          innerCx.notify(this.composerMascotView);
+        }
       }));
     }
   }
@@ -12131,6 +12188,42 @@ export default class ThiscloudGentlePanel extends View {
         frameIndex: this.mascotFrame,
         rotationTick: this.mascotRotation,
       });
+      if (this.mascotInstanceId) {
+        COMPOSER_MASCOT_BINDINGS.set(this.mascotInstanceId, {
+          snapshot,
+          companion,
+          t,
+          fonts: liveFonts,
+          frameIndex: this.mascotFrame,
+          rotationTick: this.mascotRotation,
+          onMascotClick: (m) => this.handleComposerMascotClick(m, snapshot),
+        });
+        const mascotBindingSig = [
+          mascot.active ? 1 : 0,
+          mascot.kind ?? "",
+          mascot.roleTitle ?? "",
+          mascot.count ?? 0,
+          mascot.label ?? "",
+          t?.background ?? "",
+          t?.accent ?? "",
+          liveFonts?.uiFontSize ?? "",
+        ].join("|");
+        if (this.composerMascotView && mascotBindingSig !== this.lastMascotBindingSig) {
+          this.lastMascotBindingSig = mascotBindingSig;
+          if (!checking() && !this.mascotSyncTimer && typeof cx?.timer?.after === "function") {
+            const syncHandle = this.trackTimer(cx.timer.after(0, (innerCx) => {
+              this._timers?.delete(syncHandle);
+              if (this.mascotSyncTimer === syncHandle) {
+                this.mascotSyncTimer = null;
+              }
+              if (!this._closed && this.composerMascotView) {
+                innerCx.notify(this.composerMascotView);
+              }
+            }));
+            this.mascotSyncTimer = syncHandle;
+          }
+        }
+      }
       this.syncMascotTimer(mascot.active, cx);
       this.ensureComposerTranscribePolling(snapshot, cx);
       const transcriptionBanner = buildTranscriptionBannerModel(this.transcribeJobs, {
@@ -12194,6 +12287,7 @@ export default class ThiscloudGentlePanel extends View {
       return renderComposerBar(model, t, {
         fonts: liveFonts,
         mascot,
+        mascotElement: this.composerMascotView,
         composerLayout: effectiveComposerLayout,
         overlayPopupOpen: Boolean(shared(COMPOSER_OVERLAY_POPUP_SHARED_KEY)),
         voice: this.voice,
