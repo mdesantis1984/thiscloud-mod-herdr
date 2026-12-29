@@ -77,9 +77,9 @@ test("metrics: aggregateReleases separates installer binaries by OS from checksu
   assert.equal(agg.byRelease[1].installerDownloads, 5);
 });
 
-test("metrics: findGalleryEntry detects listed repo, rank, preview screening status, and stars", () => {
-  const index = {
-    generatedAt: "2026-12-28T21:00:00Z",
+test("metrics: findGalleryEntry supports both layouts and mods index schemas and formatTextReport prints both hubs", () => {
+  const layoutsIndex = {
+    generatedAt: "2026-12-27T18:00:15Z",
     layoutCount: 3,
     layouts: [
       { fullName: "runkids/skillshare", stars: 3872, path: "herdr/skillshare", previewUrl: "https://assets.herdr.dev/previews/a.png" },
@@ -87,19 +87,45 @@ test("metrics: findGalleryEntry detects listed repo, rank, preview screening sta
       { fullName: "other/repo", stars: 1, path: "" },
     ],
   };
+  const modsIndex = {
+    generatedAt: "2026-12-29T13:00:15Z",
+    modCount: 2,
+    mods: [
+      { fullName: "mdesantis1984/thiscloud-mod-herdr", name: "Thiscloud Mod Herdr", stars: 19, path: "", modNames: ["thiscloud-gentle-panel", "thiscloud-sidebar", "thiscloud-tabs"], previewUrl: "https://assets.herdr.dev/previews/c.png", hasPreview: true },
+      { fullName: "other/mod", stars: 1, path: "" },
+    ],
+  };
 
-  const found = findGalleryEntry(index, "mdesantis1984/thiscloud-mod-herdr");
-  assert.equal(found.listed, true);
-  assert.equal(found.rank, 2);
-  assert.equal(found.totalLayouts, 3);
-  assert.equal(found.name, "Thiscloud Mod Herdr");
-  assert.equal(found.path, "herdr");
-  assert.equal(found.previewApproved, true);
-  assert.equal(found.indexedStars, 19);
+  const foundLayout = findGalleryEntry(layoutsIndex, "mdesantis1984/thiscloud-mod-herdr", "layouts");
+  assert.equal(foundLayout.listed, true);
+  assert.equal(foundLayout.rank, 2);
+  assert.equal(foundLayout.totalEntries, 3);
+  assert.equal(foundLayout.name, "Thiscloud Mod Herdr");
+  assert.equal(foundLayout.path, "herdr");
+  assert.equal(foundLayout.previewApproved, true);
+  assert.equal(foundLayout.indexedStars, 19);
 
-  const missing = findGalleryEntry(index, "mdesantis1984/non-existent");
+  const foundMod = findGalleryEntry(modsIndex, "mdesantis1984/thiscloud-mod-herdr", "mods");
+  assert.equal(foundMod.listed, true);
+  assert.equal(foundMod.rank, 1);
+  assert.equal(foundMod.totalEntries, 2);
+  assert.equal(foundMod.path, "");
+  assert.equal(foundMod.previewApproved, true);
+
+  const missing = findGalleryEntry(layoutsIndex, "mdesantis1984/non-existent", "layouts");
   assert.equal(missing.listed, false);
   assert.equal(missing.rank, null);
+
+  const snap = summarizeSnapshot({
+    capturedAt: "2026-12-29T14:05:00Z",
+    repo: { full_name: "mdesantis1984/thiscloud-mod-herdr", stargazers_count: 19 },
+    releases: [],
+    galleryLayoutsIndex: layoutsIndex,
+    galleryModsIndex: modsIndex,
+  });
+  const text = formatTextReport(snap, null);
+  assert.match(text, /Herdr Mods Hub:\s+LISTED \(#1\/2/);
+  assert.match(text, /Herdr Layouts Hub:\s+LISTED \(#2\/3/);
 });
 
 test("metrics: computeDeltas calculates positive and zero diffs against previous snapshot", () => {
