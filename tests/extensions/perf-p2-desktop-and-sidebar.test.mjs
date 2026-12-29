@@ -189,3 +189,16 @@ test("TMH-85: shouldWatchSpaceGitRepo limits git inotify watchers to active or a
   assert.equal(shouldWatchSpaceGitRepo({ isLocal: true, isActiveSpace: true, hasActiveAgent: false }), true);
   assert.equal(shouldWatchSpaceGitRepo({ isLocal: true, isActiveSpace: false, hasActiveAgent: true }), true);
 });
+
+test("TMH-85: sidebar agents and tabbar avoid continuous VSync .spin() loops that pin GPUI main thread", () => {
+  const agentsSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../mods/thiscloud-sidebar/ui/agents.js"),
+    "utf8",
+  );
+  const tabsSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../../mods/thiscloud-tabs/main.js"),
+    "utf8",
+  );
+  assert.doesNotMatch(agentsSrc, /\.spin\(/, "sidebar agents list must not run continuous VSync .spin() redraw loops");
+  assert.doesNotMatch(tabsSrc, /\.spin\(/, "tabbar must not run continuous VSync .spin() redraw loops");
+});
