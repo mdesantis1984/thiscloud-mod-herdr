@@ -260,12 +260,21 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
   const agyRunning = agySubagents.filter((a) => a.isRunning).length;
   const runningCount = gentleRunning + agyRunning + (agyRunning === 0 ? bridgeActiveSubagents.length : 0);
 
+  const sessionActivity = snapshot?.activity ?? {};
+  const sessionIsWorking = Boolean(
+    sessionActivity.working
+    || sessionActivity.streaming
+    || String(sessionActivity.state ?? "").trim().toLowerCase() === "working",
+  );
+
   const statusParts = [];
   if (runningCount > 0) statusParts.push(`${runningCount} running`);
   if (bridgeActiveTools.length > 0) {
     statusParts.push(`${bridgeActiveTools.length} ${bridgeActiveTools.length === 1 ? "tool" : "tools"}`);
   }
-  const statusLabel = statusParts.length ? statusParts.join(" · ") : "idle";
+  const statusLabel = statusParts.length
+    ? statusParts.join(" · ")
+    : (sessionIsWorking ? "working" : "idle");
   const bridgeProviderLabel =
     typeof companion?.provider === "string" && companion.provider.trim()
       ? companion.provider.trim()
@@ -275,7 +284,7 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
     title: "Agents",
     hasSession: Boolean(snapshot),
     statusLabel,
-    isActive: runningCount > 0 || bridgeActive.length > 0,
+    isActive: runningCount > 0 || bridgeActive.length > 0 || sessionIsWorking,
     runningCount,
     totalSpendText: formatSpendText(rawAgents.spend),
     agents,
@@ -283,6 +292,6 @@ export function buildAgentsCardModel(snapshot, companion = null, options = {}) {
     bridgeActive,
     bridgeRecent,
     hasAnyContent: agents.length > 0 || bridgeActive.length > 0 || bridgeRecent.length > 0,
-    emptyText: "none running · /gentle:agents",
+    emptyText: sessionIsWorking ? "pensando… · sin subagentes activos" : "none running · /gentle:agents",
   };
 }
