@@ -1602,7 +1602,7 @@ export default class ThiscloudGentlePanel extends View {
         this.loadJobInspectorOutput(cx);
         if (!isJobTerminalState(inspectJob?.job?.status)) {
           this.jobInspector.pollTimer = this.trackTimer(cx.timer.every(500, (innerCx) => {
-            if (this._closed || !this.jobInspector || window()?.visible === false || window()?.active === false) return;
+            if (this._closed || !this.jobInspector || window()?.visible === false) return;
             if (isJobTerminalState(this.jobInspector.job?.status)) {
               this.jobInspector.pollTimer = this.cancelTimer(this.jobInspector.pollTimer);
               return;
@@ -1714,7 +1714,7 @@ export default class ThiscloudGentlePanel extends View {
         if (isLogStream) {
           this.loadFileViewerLogStream(cx, { initial: true });
           this.fileViewer.logTailTimer = this.trackTimer(cx.timer.every(450, (innerCx) => {
-            if (this._closed || !this.fileViewer?.isLogStream || window()?.visible === false || window()?.active === false) return;
+            if (this._closed || !this.fileViewer?.isLogStream || window()?.visible === false) return;
             this.loadFileViewerLogStream(innerCx);
           }));
         } else {
