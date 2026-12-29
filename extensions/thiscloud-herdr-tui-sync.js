@@ -1993,10 +1993,11 @@ export function createHerdrSidebarController() {
     } else {
       delete child.startWatchdog;
     }
+    const shouldResume = Boolean(saved.watchdogSuppressed);
     delete child[WRAPPED_PLAIN_EDITOR_SYM];
     if (hookedPlainEditor === child) hookedPlainEditor = null;
     pendingProgrammaticSlash = null;
-    if (child.promptState === "working" && !child.watchdog && typeof child.startWatchdog === "function") {
+    if (shouldResume && !child.disposed && child.promptState === "working" && !child.watchdog && typeof child.startWatchdog === "function") {
       try {
         child.startWatchdog();
       } catch {
@@ -2010,6 +2011,9 @@ export function createHerdrSidebarController() {
     if (!saved) return;
     const hidden = typeof saved.isGuardActive === "function" ? saved.isGuardActive() : editorSuppressed;
     if (hidden) {
+      if (child.watchdog || child.promptState === "working") {
+        saved.watchdogSuppressed = true;
+      }
       if (typeof child.stopWatchdog === "function") {
         try {
           child.stopWatchdog();
@@ -2019,11 +2023,14 @@ export function createHerdrSidebarController() {
       }
       return;
     }
-    if (child.promptState === "working" && !child.watchdog && typeof child.startWatchdog === "function") {
-      try {
-        child.startWatchdog();
-      } catch {
-        // Ignore restart errors.
+    if (saved.watchdogSuppressed) {
+      saved.watchdogSuppressed = false;
+      if (!child.disposed && child.promptState === "working" && !child.watchdog && typeof child.startWatchdog === "function") {
+        try {
+          child.startWatchdog();
+        } catch {
+          // Ignore restart errors.
+        }
       }
     }
   };
@@ -2088,13 +2095,22 @@ export function createHerdrSidebarController() {
       ownOnPasteImageDesc,
       ownStartWatchdogDesc,
       isGuardActive,
+      watchdogSuppressed: false,
     };
     hookedPlainEditor = child;
 
     if (baseStartWatchdog) {
       child.startWatchdog = function wrappedPlainStartWatchdog(...args) {
         if (isGuardActive()) {
-          if (typeof this.stopWatchdog === "function") this.stopWatchdog();
+          const entry = this[WRAPPED_PLAIN_EDITOR_SYM];
+          if (entry) entry.watchdogSuppressed = true;
+          if (typeof this.stopWatchdog === "function") {
+            try {
+              this.stopWatchdog();
+            } catch {
+              // Ignore stop errors.
+            }
+          }
           return undefined;
         }
         return baseStartWatchdog.apply(this, args);

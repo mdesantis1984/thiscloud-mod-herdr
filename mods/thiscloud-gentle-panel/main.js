@@ -12211,12 +12211,16 @@ export default class ThiscloudGentlePanel extends View {
         if (this.composerMascotView && mascotBindingSig !== this.lastMascotBindingSig) {
           this.lastMascotBindingSig = mascotBindingSig;
           if (!checking() && !this.mascotSyncTimer && typeof cx?.timer?.after === "function") {
-            this.mascotSyncTimer = this.trackTimer(cx.timer.after(0, (innerCx) => {
-              this.mascotSyncTimer = null;
+            const syncHandle = this.trackTimer(cx.timer.after(0, (innerCx) => {
+              this._timers?.delete(syncHandle);
+              if (this.mascotSyncTimer === syncHandle) {
+                this.mascotSyncTimer = null;
+              }
               if (!this._closed && this.composerMascotView) {
                 innerCx.notify(this.composerMascotView);
               }
             }));
+            this.mascotSyncTimer = syncHandle;
           }
         }
       }

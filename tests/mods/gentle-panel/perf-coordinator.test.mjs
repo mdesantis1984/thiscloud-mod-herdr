@@ -339,4 +339,9 @@ test("TMH-86 T2 structural: composer mascot runs in isolated leaf View (cx.new),
   assert.doesNotMatch(viewSrc, /\.loop\s*\(/, "composer-view must not run continuous VSync .loop() animations");
   assert.match(viewSrc, /export function renderMascotAvatar\b/, "renderMascotAvatar must be exported for ComposerMascotView");
   assert.match(viewSrc, /mascotElement\s*\?\?\s*renderMascotAvatar\(/, "renderComposerBar must mount mascotElement when provided");
+
+  const syncIdx = mainSrc.indexOf("const syncHandle = this.trackTimer(");
+  assert.ok(syncIdx > 0, "mascotSyncTimer must be tracked");
+  const syncBlock = mainSrc.slice(syncIdx, syncIdx + 420);
+  assert.match(syncBlock, /this\._timers\?\.delete\(\s*syncHandle\s*\)/, "one-shot mascotSyncTimer must delete its handle from this._timers upon firing");
 });
