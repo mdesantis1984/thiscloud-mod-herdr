@@ -371,7 +371,10 @@
                           "lone": true,
                           "header": {
                             "content": {
-                              "mod": "sheet-pane"
+                              "mod": "thiscloud-tabs",
+                              "props": {
+                                "view": "pane-header"
+                              }
                             },
                             "program_background": true,
                             "height": 32
