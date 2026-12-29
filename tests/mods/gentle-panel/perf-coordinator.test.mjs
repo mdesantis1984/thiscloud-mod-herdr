@@ -184,10 +184,16 @@ test("TMH-85 T1: isLayoutNodeVisible detects hidden blocks and fails open when l
     children: [
       { id: "composer", hidden: true },
       { id: "panel", hidden: false },
+      {
+        id: "outer-hidden",
+        hidden: true,
+        children: [{ id: "nested-child", hidden: false }],
+      },
     ],
   };
   assert.equal(isLayoutNodeVisible(tree, "composer"), false);
   assert.equal(isLayoutNodeVisible(tree, "panel"), true);
+  assert.equal(isLayoutNodeVisible(tree, "nested-child"), false);
   assert.equal(isLayoutNodeVisible(tree, "missing-node"), true);
   assert.equal(isLayoutNodeVisible(null, "composer"), true);
 });

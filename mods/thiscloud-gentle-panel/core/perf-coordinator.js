@@ -176,16 +176,17 @@ export function shouldRunMascotTimer({
  */
 export function isLayoutNodeVisible(layoutRoot, nodeId) {
   if (!layoutRoot || typeof layoutRoot !== "object" || !nodeId) return true;
-  const stack = [layoutRoot];
+  const stack = [{ node: layoutRoot, ancestorHidden: false }];
   while (stack.length > 0) {
-    const node = stack.pop();
+    const { node, ancestorHidden } = stack.pop();
     if (!node || typeof node !== "object") continue;
+    const isHidden = ancestorHidden || node.hidden === true;
     if (node.id === nodeId) {
-      return node.hidden !== true;
+      return !isHidden;
     }
     if (Array.isArray(node.children)) {
       for (let i = 0; i < node.children.length; i += 1) {
-        stack.push(node.children[i]);
+        stack.push({ node: node.children[i], ancestorHidden: isHidden });
       }
     }
   }

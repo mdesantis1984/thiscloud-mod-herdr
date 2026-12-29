@@ -1029,10 +1029,17 @@ export default class ThiscloudGentlePanel extends View {
     }
   }
 
+  hasReadyWatchers() {
+    for (const entry of SHARED_FEED_CACHE.watchers.values()) {
+      if (entry && entry.active && entry.ready) return true;
+    }
+    return false;
+  }
+
   ensureSharedPollCoordinator() {
     if (checking()) return;
     const desiredPollMs = resolveEffectiveFallbackPollMs({
-      hasWatchers: SHARED_FEED_CACHE.watchers.size > 0,
+      hasWatchers: this.hasReadyWatchers(),
       watchedMs: DEFAULT_WATCHED_FALLBACK_POLL_MS,
       unwatchedMs: FALLBACK_POLL_MS,
     });
@@ -1106,6 +1113,9 @@ export default class ThiscloudGentlePanel extends View {
       SHARED_FEED_CACHE.trailingTimer.cancel?.();
       SHARED_FEED_CACHE.trailingTimer = null;
       SHARED_FEED_CACHE.pendingTrailing = false;
+      SHARED_FEED_CACHE.pendingForceMeta = false;
+      SHARED_FEED_CACHE.pendingIncludeHeavy = false;
+      SHARED_FEED_CACHE.pendingSource = null;
     }
   }
 
@@ -1559,7 +1569,7 @@ export default class ThiscloudGentlePanel extends View {
         if (!isAgentTerminalState(inspectAgent?.state)) {
           this.inspector.pollTimer = this.trackTimer(cx.timer.every(1200, (cx) => {
             if (this._closed || !this.inspector || window()?.visible === false || window()?.active === false) return;
-            if (isAgentTerminalState(this.inspector.agent?.state)) {
+            if (isAgentTerminalState(this.inspector.thread?.status ?? this.inspector.agent?.state)) {
               this.inspector.pollTimer = this.cancelTimer(this.inspector.pollTimer);
               return;
             }
@@ -1601,14 +1611,7 @@ export default class ThiscloudGentlePanel extends View {
       if (!checking()) {
         this.loadJobInspectorOutput(cx);
         if (!isJobTerminalState(inspectJob?.job?.status)) {
-          this.jobInspector.pollTimer = this.trackTimer(cx.timer.every(500, (innerCx) => {
-            if (this._closed || !this.jobInspector || window()?.visible === false) return;
-            if (isJobTerminalState(this.jobInspector.job?.status)) {
-              this.jobInspector.pollTimer = this.cancelTimer(this.jobInspector.pollTimer);
-              return;
-            }
-            this.loadJobInspectorOutput(innerCx, { silent: true });
-          }));
+          this.ensureJobInspectorPolling(cx);
         }
       }
       return;
@@ -9191,6 +9194,9 @@ export default class ThiscloudGentlePanel extends View {
       } finally {
         if (!this._closed && this.jobInspector) {
           this.jobInspector.actionPending = false;
+          if (kind === "rerun_job" || kind === "resume_job") {
+            this.ensureJobInspectorPolling(innerCx);
+          }
           this.loadJobInspectorOutput(innerCx, { silent: true });
           innerCx.notify();
         }
@@ -9293,6 +9299,18 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  ensureJobInspectorPolling(cx) {
+    if (checking() || this._closed || !this.jobInspector || this.jobInspector.pollTimer) return;
+    this.jobInspector.pollTimer = this.trackTimer(cx.timer.every(500, (innerCx) => {
+      if (this._closed || !this.jobInspector || window()?.visible === false) return;
+      if (isJobTerminalState(this.jobInspector.job?.status)) {
+        this.jobInspector.pollTimer = this.cancelTimer(this.jobInspector.pollTimer);
+        return;
+      }
+      this.loadJobInspectorOutput(innerCx, { silent: true });
+    }));
+  }
+
   ensureWatchers(roots, cx, liveRoots = null) {
     if (SHARED_FEED_CACHE.watcherOwner && !SHARED_FEED_CACHE.watcherOwner._closed && SHARED_FEED_CACHE.watcherOwner !== this) {
       return;
@@ -9319,7 +9337,7 @@ export default class ThiscloudGentlePanel extends View {
     }
     for (const [dir, source] of wanted.entries()) {
       if (SHARED_FEED_CACHE.watchers.has(dir)) continue;
-      const entry = { active: true, pending: null, cancel: () => { entry.active = false; entry.pending?.cancel?.(); } };
+      const entry = { active: true, ready: false, pending: null, cancel: () => { entry.active = false; entry.pending?.cancel?.(); } };
       SHARED_FEED_CACHE.watchers.set(dir, entry);
       cx.spawn(async (innerCx) => {
         try {
@@ -9327,8 +9345,10 @@ export default class ThiscloudGentlePanel extends View {
           const probe = await readdir(dir).catch(() => null);
           if (!Array.isArray(probe) || !entry.active || this._closed || SHARED_FEED_CACHE.watchers.get(dir) !== entry) {
             if (SHARED_FEED_CACHE.watchers.get(dir) === entry) SHARED_FEED_CACHE.watchers.delete(dir);
+            this.ensureSharedPollCoordinator();
             return;
           }
+          entry.ready = true;
           this.ensureSharedPollCoordinator();
           while (entry.active && !this._closed && SHARED_FEED_CACHE.watchers.get(dir) === entry) {
             entry.pending = watchFolder(dir);
@@ -9340,6 +9360,7 @@ export default class ThiscloudGentlePanel extends View {
           }
         } catch {
           if (SHARED_FEED_CACHE.watchers.get(dir) === entry) SHARED_FEED_CACHE.watchers.delete(dir);
+          this.ensureSharedPollCoordinator();
         }
       });
     }
@@ -9803,7 +9824,7 @@ export default class ThiscloudGentlePanel extends View {
     const isHeavyWatcher = Boolean(fromWatcher && source && HEAVY_WATCHER_SOURCES.has(source));
     const isLightOnlyWatcher = Boolean(fromWatcher && source && !HEAVY_WATCHER_SOURCES.has(source));
     const wantsHeavy = hasNonComposer && (!isLightOnlyWatcher || SHARED_FEED_CACHE.lastMcpRefreshAt === 0);
-    const hasWatchers = SHARED_FEED_CACHE.watchers.size > 0;
+    const hasWatchers = this.hasReadyWatchers();
     const effectiveHeavyTtlMs = hasWatchers ? DEFAULT_WATCHED_HEAVY_FEED_TTL_MS : DEFAULT_HEAVY_FEED_TTL_MS;
     const decision = decideRefreshAction({
       now,
@@ -9822,8 +9843,11 @@ export default class ThiscloudGentlePanel extends View {
       if (fromWatcher || forceMeta) {
         SHARED_FEED_CACHE.pendingTrailing = true;
         if (forceMeta) SHARED_FEED_CACHE.pendingForceMeta = true;
-        if (wantsHeavy || isHeavyWatcher) SHARED_FEED_CACHE.pendingIncludeHeavy = true;
-        if (isHeavyWatcher) SHARED_FEED_CACHE.pendingSource = source;
+        if (isHeavyWatcher) {
+          SHARED_FEED_CACHE.pendingSource = source;
+        } else if (source && !SHARED_FEED_CACHE.pendingSource) {
+          SHARED_FEED_CACHE.pendingSource = source;
+        }
       }
       this.syncFieldsFromSharedFeed();
       if (shouldNotifyViewForFeedVersion(this._lastFeedVersion, SHARED_FEED_CACHE.feedVersion)) {
@@ -9834,7 +9858,11 @@ export default class ThiscloudGentlePanel extends View {
       return;
     }
     if (decision.action === "debounce") {
-      if (isHeavyWatcher) SHARED_FEED_CACHE.pendingSource = source;
+      if (isHeavyWatcher) {
+        SHARED_FEED_CACHE.pendingSource = source;
+      } else if (source && !SHARED_FEED_CACHE.pendingSource) {
+        SHARED_FEED_CACHE.pendingSource = source;
+      }
       if (!SHARED_FEED_CACHE.trailingTimer) {
         SHARED_FEED_CACHE.trailingTimer = cx.timer.after(decision.delayMs, (laterCx) => {
           SHARED_FEED_CACHE.trailingTimer = null;
@@ -10084,9 +10112,7 @@ export default class ThiscloudGentlePanel extends View {
         for (const snap of liveSnapshots) {
           const sid = snap?.identity?.sessionId;
           const cat = sid ? commandsCatalogs.get(sid) : null;
-          if (cat && Array.isArray(cat.commands)) {
-            snap.thiscloudCommands = cat.commands;
-          }
+          snap.thiscloudCommands = cat && Array.isArray(cat.commands) ? cat.commands : undefined;
         }
 
         const existingMeta = ctx.terminal ? this.terminalMeta.get(ctx.terminal) : null;
