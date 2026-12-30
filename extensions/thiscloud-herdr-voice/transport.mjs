@@ -109,7 +109,7 @@ export class Transport {
         if (this.o.shared && !this.closed && this.take === undefined && !this.pending.size) return this.dropChild();
         this.fail('El motor de voz terminó inesperadamente.');
       });
-    } catch { this.fail('No se pudo iniciar Python.'); }
+    } catch { this.fail(isNative ? 'No se pudo iniciar el motor nativo.' : 'No se pudo iniciar Python.'); }
     return this.ready;
   }
 

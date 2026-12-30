@@ -504,7 +504,7 @@ function renderVoiceWaveformPage(
       .child(
         div()
           .text_size(sz(11.5))
-          .font_weight("semibold")
+          .font_semibold()
           .text_color(t.muted ?? "#9ca3af")
           .child("Motor de dictado en vivo (F8)"),
       )
@@ -517,7 +517,7 @@ function renderVoiceWaveformPage(
             .px(11)
             .py(8)
             .rounded(8)
-            .bg(selected ? (t.surfaceAlt ?? "#181f2e") : (t.surface ?? "#121722"))
+            .bg(selected ? (t.selected ?? t.raised ?? t.surface) : (t.surface ?? t.background))
             .border_1()
             .border_color(selected ? accent : (t.border ?? "#263044"))
             .cursor_pointer()
@@ -540,8 +540,9 @@ function renderVoiceWaveformPage(
                     .child(
                       div()
                         .text_size(sz(12.5))
-                        .font_weight(selected ? "semibold" : "medium")
-                        .text_color(selected ? (t.fg ?? "#e8edf7") : (t.fg ?? "#cbd5e1"))
+                        .when(selected, (el) => el.font_semibold())
+                        .when(!selected, (el) => el.font_medium())
+                        .text_color(t.foreground ?? "#e8edf7")
                         .child(opt.label),
                     )
                     .child(
@@ -564,7 +565,7 @@ function renderVoiceWaveformPage(
       .child(
         div()
           .text_size(sz(11.5))
-          .font_weight("semibold")
+          .font_semibold()
           .text_color(t.muted ?? "#9ca3af")
           .child("Motor de transcripción de adjuntos (audio y video)"),
       )
@@ -577,7 +578,7 @@ function renderVoiceWaveformPage(
             .px(11)
             .py(8)
             .rounded(8)
-            .bg(selected ? (t.surfaceAlt ?? "#181f2e") : (t.surface ?? "#121722"))
+            .bg(selected ? (t.selected ?? t.raised ?? t.surface) : (t.surface ?? t.background))
             .border_1()
             .border_color(selected ? accent : (t.border ?? "#263044"))
             .cursor_pointer()
@@ -600,8 +601,9 @@ function renderVoiceWaveformPage(
                     .child(
                       div()
                         .text_size(sz(12.5))
-                        .font_weight(selected ? "semibold" : "medium")
-                        .text_color(selected ? (t.fg ?? "#e8edf7") : (t.fg ?? "#cbd5e1"))
+                        .when(selected, (el) => el.font_semibold())
+                        .when(!selected, (el) => el.font_medium())
+                        .text_color(t.foreground ?? "#e8edf7")
                         .child(opt.label),
                     )
                     .child(
@@ -624,7 +626,7 @@ function renderVoiceWaveformPage(
       .child(
         div()
           .text_size(sz(11.5))
-          .font_weight("semibold")
+          .font_semibold()
           .text_color(t.muted ?? "#9ca3af")
           .child("Idioma predeterminado (pack en-es-it-pt + tinylid)"),
       )
@@ -640,7 +642,7 @@ function renderVoiceWaveformPage(
                 {
                   id: `settings-voice-lang-${opt.id}`,
                   label: opt.label,
-                  tone: selected ? "accent" : "ghost",
+                  variant: selected ? "primary" : "ghost",
                   disabled: voiceSettingsBusy,
                   onClick: (_e, cx) => onUpdateVoiceSettings?.({ ...activeSettings, language: opt.id }, cx),
                 },
@@ -657,7 +659,7 @@ function renderVoiceWaveformPage(
       div()
         .id("settings-voice-engine-status")
         .text_size(sz(11.5))
-        .text_color(t.success ?? "#34d399")
+        .text_color(t.done ?? "#34d399")
         .child(voiceSettingsStatus),
     );
   }

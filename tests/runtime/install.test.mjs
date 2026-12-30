@@ -541,15 +541,23 @@ test("TMH-87 S4: setup-voice TinyASR multiplatform args/readiness, installer sta
   assert.match(releaseSrc, /"target"/);
   assert.match(releaseSrc, /"vendor"/);
 
-  // Settings UI renders voice engine & language selector card wired to main.js
+  // Settings UI renders voice engine & language selector card wired to main.js using valid GPUI methods & theme tokens
   const settingsViewSrc = fs.readFileSync(
     new URL("../../mods/thiscloud-gentle-panel/features/settings/settings-modal-view.js", import.meta.url),
     "utf8",
   );
   assert.match(settingsViewSrc, /settings-voice-engine-card/);
   assert.match(settingsViewSrc, /onUpdateVoiceSettings/);
+  assert.doesNotMatch(settingsViewSrc, /\.font_weight\(\s*["']/, "GPUI font_weight expects numeric weight; use .font_semibold()/.font_medium()");
+  assert.doesNotMatch(settingsViewSrc, /\bt\.(?:surfaceAlt|fg|success)\b/, "Settings UI must use valid Herdr theme tokens (t.selected/t.foreground/t.done)");
+  assert.match(settingsViewSrc, /settings-voice-lang-\$\{opt\.id\}[\s\S]*?variant:\s*selected\s*\?\s*"primary"\s*:\s*"ghost"/);
+
   const mainSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
   assert.match(mainSrc, /loadVoiceSettingsForSettings/);
   assert.match(mainSrc, /saveVoiceSettingsForSettings/);
   assert.match(mainSrc, /onUpdateVoiceSettings/);
+
+  // Go standalone installer must extract extensions/thiscloud-tinyasr into data/thiscloud-tinyasr
+  const goInstallSrc = fs.readFileSync(new URL("../../installer/mod_install.go", import.meta.url), "utf8");
+  assert.match(goInstallSrc, /thiscloud-tinyasr/);
 });

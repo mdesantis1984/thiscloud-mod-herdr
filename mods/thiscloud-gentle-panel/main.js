@@ -4140,14 +4140,19 @@ export default class ThiscloudGentlePanel extends View {
     const serialized = serializeVoiceSettingsJson(normalized);
     cx.spawn(async (innerCx) => {
       try {
+        let saved = false;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const current = await readTextFile(settingsPath).catch(() => null);
           try {
             await writeTextFile(settingsPath, serialized, current);
+            saved = true;
             break;
           } catch {
             // Retry once on CAS conflict.
           }
+        }
+        if (!saved) {
+          throw new Error("No se pudo guardar la configuración de voz.");
         }
         if (this.settingsModal) {
           this.settingsModal.voiceSettings = normalized;

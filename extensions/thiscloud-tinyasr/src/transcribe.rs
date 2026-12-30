@@ -286,6 +286,7 @@ fn atomic_write_status(status_path: Option<&Path>, fields: &[(String, JsonVal)])
 
 fn build_status_fields(
     args: &TranscribeArgs,
+    resolved_lang: Option<&str>,
     started_iso: &str,
     status: &str,
     total_sec: f64,
@@ -297,7 +298,7 @@ fn build_status_fields(
     preview_text: &str,
     error: Option<&str>,
 ) -> Vec<(String, JsonVal)> {
-    vec![
+    let mut fields = vec![
         ("jobId".into(), JsonVal::Str(args.job_id.clone())),
         ("sessionId".into(), JsonVal::Str(args.session_id.clone())),
         ("label".into(), JsonVal::Str(args.label.clone())),
@@ -344,7 +345,11 @@ fn build_status_fields(
                 None => JsonVal::Null,
             },
         ),
-    ]
+    ];
+    if let Some(lang) = resolved_lang {
+        fields.push(("language".into(), JsonVal::Str(lang.into())));
+    }
+    fields
 }
 
 fn load_rules_from_paths(paths: &[PathBuf]) -> Vec<ReplacementRule> {
@@ -361,18 +366,28 @@ fn load_rules_from_paths(paths: &[PathBuf]) -> Vec<ReplacementRule> {
     }
 }
 
-fn spawn_pcm_reader(input: &Path) -> Result<(Option<std::process::Child>, Box<dyn Read>), String> {
+fn spawn_pcm_reader(
+    input: &Path,
+) -> Result<(Option<(std::process::Child, std::thread::JoinHandle<String>)>, Box<dyn Read>), String> {
     if let Ok(mut child) = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(input)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
     {
         if let Some(stdout) = child.stdout.take() {
-            return Ok((Some(child), Box::new(stdout)));
+            let stderr_pipe = child.stderr.take();
+            let err_handle = std::thread::spawn(move || {
+                let mut buf = String::new();
+                if let Some(mut se) = stderr_pipe {
+                    let _ = se.read_to_string(&mut buf);
+                }
+                buf
+            });
+            return Ok((Some((child, err_handle)), Box::new(stdout)));
         }
     }
     // Direct 16kHz mono WAV fallback when ffmpeg is absent
@@ -407,7 +422,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
     let started_iso = utc_now_iso();
     if !args.input.is_file() {
         let err = format!("No se encontró el archivo multimedia: {}", args.input.display());
-        let fields = build_status_fields(&args, &started_iso, "error", 0.0, 0.0, 0, None, None, &utc_now_iso(), "", Some(&err));
+        let fields = build_status_fields(&args, None, &started_iso, "error", 0.0, 0.0, 0, None, None, &utc_now_iso(), "", Some(&err));
         atomic_write_status(args.status.as_deref(), &fields);
         println!("{{\"ok\":false,\"jobId\":\"{}\",\"error\":\"{}\"}}", json_escape(&args.job_id), json_escape(&err));
         return 1;
@@ -419,7 +434,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
     } else {
         None
     };
-    let loading_fields = build_status_fields(&args, &started_iso, "loading_model", total_sec, 0.0, 0, initial_eta, None, "", "", None);
+    let loading_fields = build_status_fields(&args, None, &started_iso, "loading_model", total_sec, 0.0, 0, initial_eta, None, "", "", None);
     atomic_write_status(args.status.as_deref(), &loading_fields);
 
     let asr_path = args.models_dir.join(&args.model_file);
@@ -430,7 +445,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
         Ok(m) => m,
         Err(err) => {
             let msg = format!("Error cargando modelo TinyASR: {err}");
-            let fields = build_status_fields(&args, &started_iso, "error", total_sec, 0.0, 0, None, None, &utc_now_iso(), "", Some(&msg));
+            let fields = build_status_fields(&args, None, &started_iso, "error", total_sec, 0.0, 0, None, None, &utc_now_iso(), "", Some(&msg));
             atomic_write_status(args.status.as_deref(), &fields);
             println!("{{\"ok\":false,\"jobId\":\"{}\",\"error\":\"{}\"}}", json_escape(&args.job_id), json_escape(&msg));
             return 1;
@@ -448,7 +463,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
     let (ff_child, mut reader) = match spawn_pcm_reader(&args.input) {
         Ok(pair) => pair,
         Err(msg) => {
-            let fields = build_status_fields(&args, &started_iso, "error", total_sec, 0.0, 0, None, None, &utc_now_iso(), "", Some(&msg));
+            let fields = build_status_fields(&args, None, &started_iso, "error", total_sec, 0.0, 0, None, None, &utc_now_iso(), "", Some(&msg));
             atomic_write_status(args.status.as_deref(), &fields);
             println!("{{\"ok\":false,\"jobId\":\"{}\",\"error\":\"{}\"}}", json_escape(&args.job_id), json_escape(&msg));
             return 1;
@@ -491,8 +506,8 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
     let mut tr = match Transcription::new(&models, &resolved_lang, beam) {
         Ok(t) => t,
         Err(err) => {
-            if let Some(mut c) = ff_child { let _ = c.kill(); let _ = c.wait(); }
-            let fields = build_status_fields(&args, &started_iso, "error", total_sec, 0.0, 0, None, None, &utc_now_iso(), "", Some(&err));
+            if let Some((mut c, h)) = ff_child { let _ = c.kill(); let _ = c.wait(); let _ = h.join(); }
+            let fields = build_status_fields(&args, Some(&resolved_lang), &started_iso, "error", total_sec, 0.0, 0, None, None, &utc_now_iso(), "", Some(&err));
             atomic_write_status(args.status.as_deref(), &fields);
             println!("{{\"ok\":false,\"jobId\":\"{}\",\"error\":\"{}\"}}", json_escape(&args.job_id), json_escape(&err));
             return 1;
@@ -503,7 +518,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
     }
 
     let t_start = Instant::now();
-    let tr_fields = build_status_fields(&args, &started_iso, "transcribing", total_sec, 0.0, 0, initial_eta, None, "", "", None);
+    let tr_fields = build_status_fields(&args, Some(&resolved_lang), &started_iso, "transcribing", total_sec, 0.0, 0, initial_eta, None, "", "", None);
     atomic_write_status(args.status.as_deref(), &tr_fields);
 
     let mut all_words: Vec<Word> = Vec::new();
@@ -531,7 +546,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
             let rem = (eff_total - processed).max(0.0);
             let eta = if eff_total > 0.0 && speed > 0.05 { Some(rem / speed) } else { None };
             let pct = if eff_total > 0.0 { ((processed / eff_total) * 100.0).round().clamp(0.0, 99.0) as u32 } else { 0 };
-            let fields = build_status_fields(&args, &started_iso, "transcribing", eff_total, processed, pct, eta, Some(speed), "", &last_preview, None);
+            let fields = build_status_fields(&args, Some(&resolved_lang), &started_iso, "transcribing", eff_total, processed, pct, eta, Some(speed), "", &last_preview, None);
             atomic_write_status(args.status.as_deref(), &fields);
         }
     };
@@ -550,12 +565,26 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
             }
         }
     }
+    drop(reader);
+    if let Some((mut c, err_handle)) = ff_child {
+        let ff_status = c.wait();
+        let ff_stderr = err_handle.join().unwrap_or_default();
+        let failed = match ff_status {
+            Ok(st) => !st.success(),
+            Err(_) => true,
+        };
+        if failed {
+            let detail = ff_stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg falló al decodificar el archivo multimedia").trim();
+            let msg = format!("Error decodificando audio ({}): {detail}", args.input.file_name().and_then(|n| n.to_str()).unwrap_or("media"));
+            let fields = build_status_fields(&args, Some(&resolved_lang), &started_iso, "error", total_sec, 0.0, 0, None, None, &utc_now_iso(), "", Some(&msg));
+            atomic_write_status(args.status.as_deref(), &fields);
+            println!("{{\"ok\":false,\"jobId\":\"{}\",\"error\":\"{}\"}}", json_escape(&args.job_id), json_escape(&msg));
+            return 1;
+        }
+    }
     tr.finish();
     for piece in &mut tr {
         all_words.extend(piece);
-    }
-    if let Some(mut c) = ff_child {
-        let _ = c.wait();
     }
 
     let elapsed_sec = t_start.elapsed().as_secs_f64().max(0.05);
@@ -601,7 +630,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
     ));
     if let Err(err) = fs::write(&out_tmp, &md).and_then(|_| fs::rename(&out_tmp, &args.output)) {
         let msg = format!("Error escribiendo transcripción: {err}");
-        let fields = build_status_fields(&args, &started_iso, "error", final_duration, final_duration, 99, None, None, &utc_now_iso(), "", Some(&msg));
+        let fields = build_status_fields(&args, Some(&resolved_lang), &started_iso, "error", final_duration, final_duration, 99, None, None, &utc_now_iso(), "", Some(&msg));
         atomic_write_status(args.status.as_deref(), &fields);
         println!("{{\"ok\":false,\"jobId\":\"{}\",\"error\":\"{}\"}}", json_escape(&args.job_id), json_escape(&msg));
         return 1;
@@ -611,6 +640,7 @@ pub fn run_transcribe_file(args: TranscribeArgs, replacement_paths: &[PathBuf]) 
     let preview_200: String = full_text.chars().take(200).collect();
     let done_fields = build_status_fields(
         &args,
+        Some(&resolved_lang),
         &started_iso,
         "done",
         final_duration,

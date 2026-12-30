@@ -689,7 +689,9 @@ export function restartTranscriptionJob(statusPath, { agentDir = null, sessionId
       language: state.language || "es",
       engine: state.engine || (state.model === "tinyasr" ? "tinyasr" : null),
       model: state.model && state.model !== "tinyasr" ? state.model : DEFAULT_TRANSCRIBE_MODEL,
-      device: state.device === "cpu" || state.device === "cuda" ? state.device : "auto",
+      device: state.engine === "tinyasr" || state.model === "tinyasr"
+        ? "auto"
+        : (state.device === "cpu" || state.device === "cuda" ? state.device : "auto"),
     },
     { onComplete },
   );
