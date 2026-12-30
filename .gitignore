@@ -70,3 +70,8 @@ release/linux/
 release/windows/
 release/mac/
 release/SHA256SUMS.txt
+
+# Staging y compilación local de TinyASR (generados por setup-voice)
+extensions/thiscloud-tinyasr/vendor/
+extensions/thiscloud-tinyasr/target/
+extensions/thiscloud-tinyasr/Cargo.lock
