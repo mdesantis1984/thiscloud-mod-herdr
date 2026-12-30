@@ -15,6 +15,7 @@ export const BUSY_MESSAGE = 'El dictado está en uso en otra sesión de Pi.';
 
 // Cheap status probe: the proc file exists only while the NVIDIA kernel module is loaded.
 export function gpuStatus(engine, exists = existsSync, kernel = release()) {
+  if (engine === 'tinyasr') return 'GPU: no usada (TinyASR INT4 CPU)';
   if (engine === 'moonshine') return 'GPU: no usada (Moonshine CPU)';
   if (engine === 'whisper-npu') return 'GPU: no usada (Whisper en la NPU)';
   return exists('/proc/driver/nvidia/version')
@@ -64,14 +65,19 @@ export class Transport {
     this.booted = false; // Describes the current child: a respawn after an idle unload must answer ready again.
     const engine = this.o.engine ?? 'whisper';
     // The GPU engine needs CUDA visible; the CPU and NPU engines keep GPUs hidden from their child.
-    const hideGpu = engine === 'moonshine' || engine === 'whisper-npu';
+    const hideGpu = engine === 'tinyasr' || engine === 'moonshine' || engine === 'whisper-npu';
+    const isNative = typeof this.o.command === 'string' && this.o.command.length > 0;
     const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1',
       ...(hideGpu ? { CUDA_VISIBLE_DEVICES: '', HIP_VISIBLE_DEVICES: '' } : {}),
-      ...(engine === 'moonshine' ? {}
+      ...(isNative || engine === 'moonshine' ? {}
         : { LD_LIBRARY_PATH: [this.o.libraryPath, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') }),
       ...this.o.env };
     try {
-      const child = (this.o.spawnChild ?? spawn)(this.o.python, ['-u', '-B', this.o.bridge, this.o.model, engine], {
+      const execBin = isNative ? this.o.command : this.o.python;
+      const execArgs = isNative
+        ? (Array.isArray(this.o.args) ? this.o.args : [])
+        : ['-u', '-B', this.o.bridge, this.o.model, engine];
+      const child = (this.o.spawnChild ?? spawn)(execBin, execArgs, {
         shell: false, stdio: ['pipe', 'pipe', 'ignore'], env,
       });
       this.child = child;
@@ -95,7 +101,7 @@ export class Transport {
       this.onData = chunk => { try { decoder.push(chunk); } catch { this.fail('Salida del motor de voz inválida.'); } };
       child.stdout.on('data', this.onData);
       child.stdin.on('error', () => current() && this.fail('Canal del motor de voz cerrado.'));
-      child.once('error', () => current() && this.fail('Python no disponible.'));
+      child.once('error', () => current() && this.fail(isNative ? 'Motor nativo no disponible.' : 'Python no disponible.'));
       child.once('exit', () => {
         if (!current()) return;
         this.exited = true;

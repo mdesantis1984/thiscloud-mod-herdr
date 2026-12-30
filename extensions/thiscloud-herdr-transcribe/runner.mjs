@@ -10,6 +10,134 @@ import { fileURLToPath } from "node:url";
 export const TRANSCRIBE_JOB_SCHEMA = "thiscloud.transcribe-job/v1";
 export const DEFAULT_TRANSCRIBE_SLICE = "pi-voice.slice";
 export const DEFAULT_TRANSCRIBE_MODEL = "large-v3";
+export const TINYASR_REQUIRED_MODEL_FILES = ["en-es-it-pt.tzf", "silero_vad.onnx"];
+
+export function resolveTinyAsrHome(env = process.env, homeDir = os.homedir()) {
+  const explicit = typeof env?.PI_VOICE_TINYASR_HOME === "string" ? env.PI_VOICE_TINYASR_HOME.trim() : "";
+  if (explicit) return path.resolve(explicit);
+  return path.join(homeDir, ".gentle-shell", "voice-tinyasr");
+}
+
+export function resolveTinyAsrBinaryPath(tinyasrHome, platform = process.platform) {
+  const binName = platform === "win32" ? "thiscloud-tinyasr.exe" : "thiscloud-tinyasr";
+  return path.join(tinyasrHome, "bin", binName);
+}
+
+export function isTinyAsrReady(tinyasrHome = resolveTinyAsrHome(), platform = process.platform, fsImpl = fs) {
+  if (!tinyasrHome) return false;
+  const bin = resolveTinyAsrBinaryPath(tinyasrHome, platform);
+  if (!fsImpl.existsSync(bin)) return false;
+  const modelsDir = path.join(tinyasrHome, "models");
+  return TINYASR_REQUIRED_MODEL_FILES.every((f) => fsImpl.existsSync(path.join(modelsDir, f)));
+}
+
+export function resolveTranscribeEngine({
+  engine = "auto",
+  tinyasrHome = resolveTinyAsrHome(),
+  platform = process.platform,
+  fsImpl = fs,
+} = {}) {
+  const clean = typeof engine === "string" ? engine.trim().toLowerCase() : "auto";
+  if (clean === "whisper") return "whisper";
+  if (clean === "tinyasr") return isTinyAsrReady(tinyasrHome, platform, fsImpl) ? "tinyasr" : "whisper";
+  return isTinyAsrReady(tinyasrHome, platform, fsImpl) ? "tinyasr" : "whisper";
+}
+
+export function readPersistedVoiceSettings(env = process.env, homeDir = os.homedir(), fsImpl = fs) {
+  const herdrHome = (typeof env?.HERDR_APP_HOME === "string" && env.HERDR_APP_HOME.trim())
+    ? env.HERDR_APP_HOME.trim()
+    : path.join(homeDir, ".config", "herdr-app");
+  const settingsPath = (typeof env?.THISCLOUD_VOICE_SETTINGS === "string" && env.THISCLOUD_VOICE_SETTINGS.trim())
+    ? env.THISCLOUD_VOICE_SETTINGS.trim()
+    : path.join(herdrHome, "data", "thiscloud-voice-settings.json");
+  try {
+    const parsed = JSON.parse(fsImpl.readFileSync(settingsPath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildIsolatedTinyAsrTranscribeLaunch({
+  binaryPath,
+  modelsDir,
+  inputPath,
+  outputPath,
+  statusPath,
+  jobId,
+  sessionId = "",
+  label = "Media",
+  mediaKind = "audio",
+  language = "es",
+  replacementsPath = null,
+  slice = DEFAULT_TRANSCRIBE_SLICE,
+  platform = process.platform,
+  env = process.env,
+  fsImpl = fs,
+}) {
+  const unitName = sanitizeTranscribeUnitId(jobId);
+  const safeSlice = typeof slice === "string" && /^[a-z0-9._-]+\.slice$/i.test(slice.trim())
+    ? slice.trim()
+    : DEFAULT_TRANSCRIBE_SLICE;
+
+  const binArgs = [
+    "transcribe-file",
+    "--models-dir",
+    String(modelsDir),
+    "--input",
+    String(inputPath),
+    "--output",
+    String(outputPath),
+    "--status",
+    String(statusPath),
+    "--job-id",
+    String(jobId),
+    "--session-id",
+    String(sessionId),
+    "--label",
+    String(label),
+    "--media-kind",
+    mediaKind === "video" ? "video" : "audio",
+    "--language",
+    String(language || "es"),
+  ];
+  if (replacementsPath) {
+    binArgs.push("--replacements", String(replacementsPath));
+  }
+
+  const runtimeDir = typeof env?.XDG_RUNTIME_DIR === "string" ? env.XDG_RUNTIME_DIR : "";
+  const canSystemdScope =
+    platform === "linux"
+    && Boolean(runtimeDir)
+    && fsImpl.existsSync(path.join(runtimeDir, "systemd", "private"));
+
+  if (canSystemdScope) {
+    return {
+      command: "systemd-run",
+      args: [
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        `--slice=${safeSlice}`,
+        `--unit=${unitName}`,
+        "--description=Thiscloud Media Transcription (isolated from Herdr)",
+        "--",
+        String(binaryPath),
+        ...binArgs,
+      ],
+      unitName,
+      slice: safeSlice,
+    };
+  }
+
+  return {
+    command: String(binaryPath),
+    args: binArgs,
+    unitName,
+    slice: safeSlice,
+  };
+}
 
 const VIDEO_EXTS = new Set([
   ".mp4",
@@ -203,9 +331,11 @@ export function startBackgroundTranscriptionJob(
     inputPath,
     outputPath: explicitOutputPath = null,
     label = null,
-    language = "es",
+    language = null,
     model = DEFAULT_TRANSCRIBE_MODEL,
     device = "auto",
+    engine = null,
+    replacementsPath = null,
     scriptPath = null,
   },
   { onComplete } = {},
@@ -214,6 +344,18 @@ export function startBackgroundTranscriptionJob(
   if (!fs.existsSync(resolvedInput)) {
     return { ok: false, error: `No se encontró el archivo multimedia: ${resolvedInput}` };
   }
+
+  const persisted = readPersistedVoiceSettings();
+  const effectiveLang =
+    (typeof language === "string" && language.trim())
+      ? language.trim()
+      : (typeof persisted?.language === "string" && persisted.language.trim() ? persisted.language.trim() : "es");
+  const requestedEngine =
+    (typeof engine === "string" && engine.trim())
+      ? engine.trim()
+      : (process.env.PI_TRANSCRIBE_ENGINE || persisted?.transcribeEngine || "auto");
+  const tinyasrHome = resolveTinyAsrHome();
+  const selectedEngine = resolveTranscribeEngine({ engine: requestedEngine, tinyasrHome });
 
   const jobId = `tr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const mediaKind = detectMediaKind(resolvedInput);
@@ -226,19 +368,33 @@ export function startBackgroundTranscriptionJob(
   fs.mkdirSync(paths.jobsDir, { recursive: true });
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 
-  const resolvedScript = scriptPath || resolveTranscribeScriptPath();
-  const launch = buildIsolatedTranscribeLaunch(resolvedScript, {
-    inputPath: resolvedInput,
-    outputPath,
-    statusPath: paths.statusPath,
-    jobId,
-    sessionId,
-    label: effectiveLabel,
-    mediaKind,
-    model,
-    language,
-    device,
-  });
+  const effectiveModel = selectedEngine === "tinyasr" ? "tinyasr" : (model || DEFAULT_TRANSCRIBE_MODEL);
+  const launch = selectedEngine === "tinyasr"
+    ? buildIsolatedTinyAsrTranscribeLaunch({
+        binaryPath: resolveTinyAsrBinaryPath(tinyasrHome),
+        modelsDir: path.join(tinyasrHome, "models"),
+        inputPath: resolvedInput,
+        outputPath,
+        statusPath: paths.statusPath,
+        jobId,
+        sessionId,
+        label: effectiveLabel,
+        mediaKind,
+        language: effectiveLang,
+        replacementsPath,
+      })
+    : buildIsolatedTranscribeLaunch(scriptPath || resolveTranscribeScriptPath(), {
+        inputPath: resolvedInput,
+        outputPath,
+        statusPath: paths.statusPath,
+        jobId,
+        sessionId,
+        label: effectiveLabel,
+        mediaKind,
+        model: effectiveModel,
+        language: effectiveLang,
+        device,
+      });
 
   const initialState = {
     schema: TRANSCRIBE_JOB_SCHEMA,
@@ -250,9 +406,10 @@ export function startBackgroundTranscriptionJob(
     sourcePath: resolvedInput,
     outputPath,
     status: "starting",
-    device: "",
-    model: model || DEFAULT_TRANSCRIBE_MODEL,
-    language: String(language || "es"),
+    device: selectedEngine === "tinyasr" ? "cpu" : "",
+    engine: selectedEngine,
+    model: effectiveModel,
+    language: effectiveLang,
     unitName: launch.unitName,
     slice: launch.slice,
     pid: null,
@@ -530,7 +687,8 @@ export function restartTranscriptionJob(statusPath, { agentDir = null, sessionId
       inputPath: state.sourcePath,
       label: state.label,
       language: state.language || "es",
-      model: state.model || DEFAULT_TRANSCRIBE_MODEL,
+      engine: state.engine || (state.model === "tinyasr" ? "tinyasr" : null),
+      model: state.model && state.model !== "tinyasr" ? state.model : DEFAULT_TRANSCRIBE_MODEL,
       device: state.device === "cpu" || state.device === "cuda" ? state.device : "auto",
     },
     { onComplete },
@@ -597,7 +755,9 @@ function runCliIfMain() {
     sessionId: "global",
     inputPath: "",
     label: "",
-    language: "es",
+    language: null,
+    engine: null,
+    replacementsPath: null,
     model: DEFAULT_TRANSCRIBE_MODEL,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -608,6 +768,8 @@ function runCliIfMain() {
     else if (arg === "--input") opts.inputPath = argv[++i] || "";
     else if (arg === "--label") opts.label = argv[++i] || "";
     else if (arg === "--language") opts.language = argv[++i] || opts.language;
+    else if (arg === "--engine") opts.engine = argv[++i] || opts.engine;
+    else if (arg === "--replacements") opts.replacementsPath = argv[++i] || opts.replacementsPath;
     else if (arg === "--model") opts.model = argv[++i] || opts.model;
   }
   if (!opts.start || !opts.inputPath) {
