@@ -492,3 +492,64 @@ test("TMH-77 S1/S2/S3: cross-platform Windows .cmd/.exe runner, setup-voice pack
   const mainSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
   assert.match(mainSrc, /resolveLocalHostTabAction/);
 });
+
+test("TMH-87 S4: setup-voice TinyASR multiplatform args/readiness, installer staging, build-release exclusion, and Settings UI wiring", async () => {
+  const setupVoice = await import("../../runtime/setup-voice.mjs");
+  assert.equal(typeof setupVoice.TINYASR_UPSTREAM_REV, "string");
+  assert.match(setupVoice.TINYASR_UPSTREAM_REV, /^[0-9a-f]{40}$/);
+  assert.ok(Array.isArray(setupVoice.TINYASR_MODEL_FILES) && setupVoice.TINYASR_MODEL_FILES.includes("en-es-it-pt.tzf.gz"));
+
+  const defaultOpts = setupVoice.parseSetupVoiceArgs([], {}, "/home/tester");
+  assert.equal(defaultOpts.engine, "tinyasr");
+  assert.equal(defaultOpts.tinyasrHome, path.resolve("/home/tester/.gentle-shell/voice-tinyasr"));
+
+  const allOpts = setupVoice.parseSetupVoiceArgs(["--engine", "all", "--tinyasr-home", "/tmp/ta"], {}, "/home/tester");
+  assert.equal(allOpts.engine, "all");
+  assert.equal(allOpts.tinyasrHome, path.resolve("/tmp/ta"));
+
+  assert.ok(setupVoice.resolveTinyAsrBinaryPath("/tmp/ta", "linux").endsWith("bin/thiscloud-tinyasr"));
+  assert.ok(setupVoice.resolveTinyAsrBinaryPath("C:\\ta", "win32").endsWith("bin\\thiscloud-tinyasr.exe"));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-tinyasr-setup-"));
+  try {
+    const tinyHome = path.join(tmp, "voice-tinyasr");
+    assert.equal(setupVoice.isTinyAsrReady(tinyHome, "linux"), false);
+    fs.mkdirSync(path.join(tinyHome, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(tinyHome, "models"), { recursive: true });
+    fs.writeFileSync(path.join(tinyHome, "bin", "thiscloud-tinyasr"), "");
+    fs.writeFileSync(path.join(tinyHome, "models", "en-es-it-pt.tzf"), "");
+    fs.writeFileSync(path.join(tinyHome, "models", "silero_vad.onnx"), "");
+    assert.equal(setupVoice.isTinyAsrReady(tinyHome, "linux"), true);
+
+    // install.mjs stages extensions/thiscloud-tinyasr without target/ or vendor/
+    const target = path.join(tmp, "herdr-app");
+    const agent = path.join(tmp, "agent");
+    fs.mkdirSync(agent, { recursive: true });
+    execFileSync("node", ["tools/install.mjs", "--target", target, "--agent-dir", agent], {
+      cwd: path.resolve("."),
+      stdio: "pipe",
+    });
+    assert.equal(fs.existsSync(path.join(target, "data", "thiscloud-tinyasr", "Cargo.toml")), true);
+    assert.equal(fs.existsSync(path.join(target, "data", "thiscloud-tinyasr", "src", "main.rs")), true);
+    assert.equal(fs.existsSync(path.join(target, "data", "thiscloud-tinyasr", "target")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // build-release.mjs excludes Rust target & vendor directories
+  const releaseSrc = fs.readFileSync(new URL("../../tools/build-release.mjs", import.meta.url), "utf8");
+  assert.match(releaseSrc, /"target"/);
+  assert.match(releaseSrc, /"vendor"/);
+
+  // Settings UI renders voice engine & language selector card wired to main.js
+  const settingsViewSrc = fs.readFileSync(
+    new URL("../../mods/thiscloud-gentle-panel/features/settings/settings-modal-view.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(settingsViewSrc, /settings-voice-engine-card/);
+  assert.match(settingsViewSrc, /onUpdateVoiceSettings/);
+  const mainSrc = fs.readFileSync(new URL("../../mods/thiscloud-gentle-panel/main.js", import.meta.url), "utf8");
+  assert.match(mainSrc, /loadVoiceSettingsForSettings/);
+  assert.match(mainSrc, /saveVoiceSettingsForSettings/);
+  assert.match(mainSrc, /onUpdateVoiceSettings/);
+});
