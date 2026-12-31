@@ -1,0 +1,15 @@
+[package]
+name = "thiscloud-tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Native zero-dependency Telegram TinyASR bridge and media transcriber for Thiscloud Mod Herdr."
+
+[dependencies]
+tinyasr = { path = "vendor/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

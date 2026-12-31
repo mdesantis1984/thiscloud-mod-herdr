@@ -73,10 +73,14 @@ function makeMockChild() {
 }
 
 test("voice engines: enginePolicy, engineRuntime, transportOptions, sharedServerDir, and guardEvent", () => {
-  assert.deepEqual(enginePolicy({}), { policy: "auto", candidates: ["parakeet", "whisper-npu", "moonshine"] });
+  assert.deepEqual(enginePolicy({}), { policy: "auto", candidates: ["tinyasr", "parakeet", "whisper-npu", "moonshine"] });
+  assert.deepEqual(enginePolicy({ PI_VOICE_ENGINE: "tinyasr" }), {
+    policy: "tinyasr",
+    candidates: ["tinyasr", "parakeet", "whisper-npu", "moonshine"],
+  });
   assert.deepEqual(enginePolicy({ PI_VOICE_ENGINE: "whisper" }), {
     policy: "whisper",
-    candidates: ["whisper", "parakeet", "whisper-npu", "moonshine"],
+    candidates: ["whisper", "tinyasr", "parakeet", "whisper-npu", "moonshine"],
   });
   assert.deepEqual(enginePolicy({ PI_VOICE_ENGINE: "parakeet" }), {
     policy: "parakeet",
@@ -1183,4 +1187,107 @@ with tempfile.TemporaryDirectory(prefix="tmh82-vs-") as tmp:
   const res = spawnSync("python3", ["-c", script], { encoding: "utf8" });
   assert.equal(res.status, 0, `python check failed:\n${res.stdout}\n${res.stderr}`);
   assert.match(res.stdout, /TMH82_VOICE_SHUTDOWN_OK/);
+});
+
+test("TMH-87 S2-S3: TinyASR native voice engine, Transport native command spawn, settings model, and attachment transcribe runner", async () => {
+  // 1. engineRuntime & transportOptions for tinyasr (Linux + Windows)
+  const tinyLinux = engineRuntime("tinyasr", {}, "/home/tester", "linux");
+  assert.equal(tinyLinux.gpu, false);
+  assert.equal(tinyLinux.native, true);
+  assert.equal(tinyLinux.command, "/home/tester/.gentle-shell/voice-tinyasr/bin/thiscloud-tinyasr");
+  assert.equal(tinyLinux.model, "/home/tester/.gentle-shell/voice-tinyasr/models");
+  const tinyOpts = transportOptions(tinyLinux, { PI_VOICE_LANGUAGE: "en" });
+  assert.equal(tinyOpts.command, tinyLinux.command);
+  assert.deepEqual(tinyOpts.args, ["serve-stdio", "--models-dir", tinyLinux.model, "--lang", "en"]);
+  assert.match(gpuStatus("tinyasr", () => false), /TinyASR/);
+
+  const tinyWin = engineRuntime("tinyasr", { PI_VOICE_TINYASR_HOME: "C:\\Users\\dev\\.gentle-shell\\voice-tinyasr" }, "C:\\Users\\dev", "win32");
+  assert.match(tinyWin.command, /thiscloud-tinyasr\.exe$/);
+
+  // 2. Transport spawns native `command` + `args` directly without Python
+  const spawnedCalls = [];
+  const mockNative = makeMockChild();
+  const trNative = new Transport({
+    command: "/opt/tinyasr/bin/thiscloud-tinyasr",
+    args: ["serve-stdio", "--models-dir", "/opt/tinyasr/models", "--lang", "es"],
+    model: "/opt/tinyasr/models",
+    engine: "tinyasr",
+    spawnChild: (file, args, opts) => {
+      spawnedCalls.push({ file, args, opts });
+      return mockNative;
+    },
+    event: () => {},
+    failure: () => {},
+  });
+  const startP = trNative.send({ op: "START", id: "nat1" });
+  mockNative.stdout.write('{"kind":"ready"}\n');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(spawnedCalls.length, 1);
+  assert.equal(spawnedCalls[0].file, "/opt/tinyasr/bin/thiscloud-tinyasr");
+  assert.deepEqual(spawnedCalls[0].args, ["serve-stdio", "--models-dir", "/opt/tinyasr/models", "--lang", "es"]);
+  mockNative.stdout.write('{"kind":"started","id":"nat1"}\n');
+  await startP;
+  await trNative.close();
+
+  // 3. voice-settings-model.js pure normalization + serialization
+  const settingsMod = await import("../../mods/thiscloud-gentle-panel/features/voice/voice-settings-model.js");
+  assert.deepEqual(settingsMod.normalizeVoiceSettings(null), {
+    dictationEngine: "auto",
+    transcribeEngine: "auto",
+    language: "es",
+  });
+  const parsedSettings = settingsMod.parseVoiceSettingsJson(
+    settingsMod.serializeVoiceSettingsJson({ dictationEngine: "tinyasr", transcribeEngine: "whisper", language: "en" }),
+  );
+  assert.deepEqual(parsedSettings, { dictationEngine: "tinyasr", transcribeEngine: "whisper", language: "en" });
+  assert.deepEqual(settingsMod.parseVoiceSettingsJson("{invalid"), settingsMod.DEFAULT_VOICE_SETTINGS);
+
+  // 4. herdr-voice-bridge.mjs applies persisted voice settings without overriding explicit env
+  const bridgeMod = await import("../../runtime/herdr-voice-bridge.mjs");
+  const envClean = {};
+  bridgeMod.applyVoiceSettingsToEnv({ dictationEngine: "tinyasr", language: "pt" }, envClean);
+  assert.equal(envClean.PI_VOICE_ENGINE, "tinyasr");
+  assert.equal(envClean.PI_VOICE_LANGUAGE, "pt");
+  const envExplicit = { PI_VOICE_ENGINE: "parakeet", PI_VOICE_LANGUAGE: "en" };
+  bridgeMod.applyVoiceSettingsToEnv({ dictationEngine: "tinyasr", language: "es" }, envExplicit);
+  assert.equal(envExplicit.PI_VOICE_ENGINE, "parakeet");
+  assert.equal(envExplicit.PI_VOICE_LANGUAGE, "en");
+
+  // 5. Attachment transcribe runner.mjs routes auto -> tinyasr when installed, falls back to whisper when absent
+  const runnerMod = await import("../../extensions/thiscloud-herdr-transcribe/runner.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "thiscloud-tinyasr-runner-"));
+  try {
+    assert.equal(runnerMod.isTinyAsrReady(tmp, "linux"), false);
+    assert.equal(runnerMod.resolveTranscribeEngine({ engine: "auto", tinyasrHome: tmp, platform: "linux" }), "whisper");
+
+    fs.mkdirSync(path.join(tmp, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "models"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "bin", "thiscloud-tinyasr"), "");
+    fs.writeFileSync(path.join(tmp, "models", "en-es-it-pt.tzf"), "");
+    fs.writeFileSync(path.join(tmp, "models", "silero_vad.onnx"), "");
+
+    assert.equal(runnerMod.isTinyAsrReady(tmp, "linux"), true);
+    assert.equal(runnerMod.resolveTranscribeEngine({ engine: "auto", tinyasrHome: tmp, platform: "linux" }), "tinyasr");
+    assert.equal(runnerMod.resolveTranscribeEngine({ engine: "whisper", tinyasrHome: tmp, platform: "linux" }), "whisper");
+
+    const winLaunch = runnerMod.buildIsolatedTinyAsrTranscribeLaunch({
+      binaryPath: "C:\\tinyasr\\bin\\thiscloud-tinyasr.exe",
+      modelsDir: "C:\\tinyasr\\models",
+      inputPath: "C:\\audio\\nota.ogg",
+      outputPath: "C:\\out\\nota.md",
+      statusPath: "C:\\out\\status.json",
+      jobId: "tr_win_1",
+      sessionId: "sess1",
+      label: "Audio 1",
+      mediaKind: "audio",
+      language: "auto",
+      platform: "win32",
+    });
+    assert.equal(winLaunch.command, "C:\\tinyasr\\bin\\thiscloud-tinyasr.exe");
+    assert.equal(winLaunch.args[0], "transcribe-file");
+    assert.ok(winLaunch.args.includes("--models-dir"));
+    assert.ok(winLaunch.args.includes("--language"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

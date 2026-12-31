@@ -128,6 +128,13 @@ import {
   upsertVoiceReplacementRule,
 } from "./features/voice/voice-replacements-model.js";
 import {
+  DEFAULT_VOICE_SETTINGS,
+  normalizeVoiceSettings,
+  parseVoiceSettingsJson,
+  resolveVoiceSettingsPath,
+  serializeVoiceSettingsJson,
+} from "./features/voice/voice-settings-model.js";
+import {
   GENTLE_WINDOW_SIZES,
   resolveGentleFontStack,
 } from "./shared/ui/gentle-window-kit.js";
@@ -1955,6 +1962,9 @@ export default class ThiscloudGentlePanel extends View {
         })(),
         typographyStatusMsg: null,
         voiceWaveformStyle: sharedWave ? normalizeVoiceWaveformStyle(sharedWave) : loadVoiceWaveformStyle(),
+        voiceSettings: { ...DEFAULT_VOICE_SETTINGS },
+        voiceSettingsStatus: null,
+        voiceSettingsBusy: false,
         composerLayout: initialComposerLayout,
         voiceReplacements: Array.isArray(shared(VOICE_REPLACEMENTS_SHARED_KEY)) ? shared(VOICE_REPLACEMENTS_SHARED_KEY) : [],
         voiceReplacementsFromInput: voiceReplFromInput,
@@ -2032,6 +2042,7 @@ export default class ThiscloudGentlePanel extends View {
       });
       if (!checking()) {
         this.loadVoiceReplacementsForSettings(cx);
+        this.loadVoiceSettingsForSettings(cx);
         this.loadSettingsModalState(cx);
         this.loadVersionInventory(cx);
         this.probeGithubAuthStatus(cx);
@@ -4097,6 +4108,69 @@ export default class ThiscloudGentlePanel extends View {
     });
   }
 
+  loadVoiceSettingsForSettings(cx) {
+    const sm = this.settingsModal;
+    if (!sm || checking()) return;
+    const settingsPath = resolveVoiceSettingsPath(appHome());
+    if (!settingsPath) return;
+    cx.spawn(async (innerCx) => {
+      try {
+        const raw = await readTextFile(settingsPath).catch(() => null);
+        const parsed = parseVoiceSettingsJson(raw ?? "");
+        if (this.settingsModal) {
+          this.settingsModal.voiceSettings = parsed;
+          innerCx.notify();
+        }
+      } catch {
+        // Non-fatal: missing settings file uses defaults.
+      }
+    });
+  }
+
+  saveVoiceSettingsForSettings(nextSettings, cx) {
+    const sm = this.settingsModal;
+    if (!sm || sm.voiceSettingsBusy || checking()) return;
+    const settingsPath = resolveVoiceSettingsPath(appHome());
+    if (!settingsPath) return;
+    const normalized = normalizeVoiceSettings(nextSettings);
+    sm.voiceSettings = normalized;
+    sm.voiceSettingsBusy = true;
+    sm.voiceSettingsStatus = null;
+    cx.notify();
+    const serialized = serializeVoiceSettingsJson(normalized);
+    cx.spawn(async (innerCx) => {
+      try {
+        let saved = false;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const current = await readTextFile(settingsPath).catch(() => null);
+          try {
+            await writeTextFile(settingsPath, serialized, current);
+            saved = true;
+            break;
+          } catch {
+            // Retry once on CAS conflict.
+          }
+        }
+        if (!saved) {
+          throw new Error("No se pudo guardar la configuración de voz.");
+        }
+        if (this.settingsModal) {
+          this.settingsModal.voiceSettings = normalized;
+          this.settingsModal.voiceSettingsStatus = `Guardado (${normalized.dictationEngine} · adjuntos: ${normalized.transcribeEngine} · idioma: ${normalized.language}).`;
+        }
+      } catch {
+        if (this.settingsModal) {
+          this.settingsModal.voiceSettingsStatus = "No se pudo guardar la configuración de voz.";
+        }
+      } finally {
+        if (this.settingsModal) {
+          this.settingsModal.voiceSettingsBusy = false;
+          innerCx.notify();
+        }
+      }
+    });
+  }
+
   loadVoiceReplacementsForSettings(cx) {
     const sm = this.settingsModal;
     if (!sm || checking()) return;
@@ -6009,21 +6083,26 @@ export default class ThiscloudGentlePanel extends View {
     const agentDir = snapshot?.identity?.agentDir ?? `${home()}/.gentle-shell/agent`;
     const sessionId = snapshot?.identity?.sessionId ?? "global";
     const runnerPath = `${appHome().replace(/\/+$/, "")}/mods/thiscloud-gentle-panel/transcribe/runner.mjs`;
+    const replacementsFile = resolveVoiceReplacementsPath(appHome());
     cx.spawn(async (innerCx) => {
+      const runnerArgs = [
+        runnerPath,
+        "--start",
+        "--agent-dir",
+        agentDir,
+        "--session-id",
+        sessionId,
+        "--input",
+        item.sourcePath,
+        "--label",
+        item.label || item.name || "Media",
+      ];
+      if (replacementsFile) {
+        runnerArgs.push("--replacements", replacementsFile);
+      }
       await exec(
         "node",
-        [
-          runnerPath,
-          "--start",
-          "--agent-dir",
-          agentDir,
-          "--session-id",
-          sessionId,
-          "--input",
-          item.sourcePath,
-          "--label",
-          item.label || item.name || "Media",
-        ],
+        runnerArgs,
         { timeout: 10_000 },
       ).catch(() => null);
       this.refreshComposerTranscribeJobs(agentDir, sessionId, innerCx);
@@ -6471,6 +6550,7 @@ export default class ThiscloudGentlePanel extends View {
     cx.spawn(async (innerCx) => {
       try {
         const replacementsFile = resolveVoiceReplacementsPath(appHome());
+        const settingsFile = resolveVoiceSettingsPath(appHome());
         const bridgeArgs = [
           "--state",
           stateFile,
@@ -6485,6 +6565,9 @@ export default class ThiscloudGentlePanel extends View {
         ];
         if (replacementsFile) {
           bridgeArgs.push("--replacements", replacementsFile);
+        }
+        if (settingsFile) {
+          bridgeArgs.push("--settings", settingsFile);
         }
         const launch = buildIsolatedVoiceLaunch(
           bridgeScript,
@@ -11419,6 +11502,9 @@ export default class ThiscloudGentlePanel extends View {
           uiFontSize,
           terminalFontSize,
           voiceWaveformStyle: sm.voiceWaveformStyle,
+          voiceSettings: sm.voiceSettings ?? DEFAULT_VOICE_SETTINGS,
+          voiceSettingsStatus: sm.voiceSettingsStatus ?? null,
+          voiceSettingsBusy: Boolean(sm.voiceSettingsBusy),
           composerLayout: shared(COMPOSER_LAYOUT_SHARED_KEY) ?? sm.composerLayout ?? loadComposerLayoutPrefs(),
           voiceReplacements: sm.voiceReplacements ?? [],
           voiceReplacementsFromInput: sm.voiceReplacementsFromInput ?? null,
@@ -11539,6 +11625,7 @@ export default class ThiscloudGentlePanel extends View {
           onRefresh: (_e, innerCx) => {
             this.loadSettingsModalState(innerCx);
             this.loadVoiceReplacementsForSettings(innerCx);
+            this.loadVoiceSettingsForSettings(innerCx);
             if (sm.activePage === "updates.stack") {
               this.pollStackUpdateRun(innerCx);
               this.checkStackUpdates(innerCx, { force: true });
@@ -11556,6 +11643,7 @@ export default class ThiscloudGentlePanel extends View {
             closeOverlay(props().overlay);
           },
           onSelectTheme: (themeId, innerCx) => this.handleSelectHerdrTheme(themeId, innerCx),
+          onUpdateVoiceSettings: (nextSettings, innerCx) => this.saveVoiceSettingsForSettings(nextSettings, innerCx),
           onAddVoiceReplacement: (innerCx) => {
             const from = sm.voiceReplacementsFromInput?.value?.() ?? "";
             const to = sm.voiceReplacementsToInput?.value?.() ?? "";

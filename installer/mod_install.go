@@ -516,6 +516,11 @@ func installModFromFS(srcFS fs.FS, root string, opts modInstallOptions) (modInst
 			return modInstallResult{}, err
 		}
 	}
+	if _, err := fs.Stat(srcFS, path.Join(root, "extensions", "thiscloud-tinyasr")); err == nil {
+		if err := copyEmbeddedTree(srcFS, path.Join(root, "extensions", "thiscloud-tinyasr"), filepath.Join(targetDir, "data", "thiscloud-tinyasr"), false, opts.DryRun); err != nil {
+			return modInstallResult{}, err
+		}
+	}
 
 	// 6. Merge keys.json (F8 voice shortcut)
 	if !opts.DryRun {

@@ -18,6 +18,32 @@ export function resolveDefaultVoiceIdleMinutes(env = process.env) {
   return existing || DEFAULT_VOICE_IDLE_MINUTES;
 }
 
+const VALID_DICTATION_ENGINES = new Set(["auto", "tinyasr", "parakeet", "whisper"]);
+const VALID_VOICE_LANGUAGES = new Set(["es", "en", "pt", "it", "auto"]);
+
+export function readVoiceSettingsFile(settingsPath) {
+  if (!settingsPath || typeof settingsPath !== "string") return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function applyVoiceSettingsToEnv(settings, env = process.env) {
+  if (!settings || typeof settings !== "object" || !env || typeof env !== "object") return env;
+  const eng = typeof settings.dictationEngine === "string" ? settings.dictationEngine.trim().toLowerCase() : "";
+  if (!env.PI_VOICE_ENGINE && VALID_DICTATION_ENGINES.has(eng) && eng !== "auto") {
+    env.PI_VOICE_ENGINE = eng;
+  }
+  const lang = typeof settings.language === "string" ? settings.language.trim().toLowerCase() : "";
+  if (!env.PI_VOICE_LANGUAGE && VALID_VOICE_LANGUAGES.has(lang)) {
+    env.PI_VOICE_LANGUAGE = lang;
+  }
+  return env;
+}
+
 function resolveDefaultAgentDir() {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
   const gentleDir = path.join(os.homedir(), ".gentle-shell", "agent");
@@ -36,6 +62,7 @@ function parseArgs(argv) {
     agentDir: resolveDefaultAgentDir(),
     pluginDir: null,
     replacementsFile: null,
+    settingsFile: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -46,6 +73,7 @@ function parseArgs(argv) {
     else if (arg === "--agent-dir") opts.agentDir = argv[++i];
     else if (arg === "--plugin-dir") opts.pluginDir = argv[++i];
     else if (arg === "--replacements") opts.replacementsFile = argv[++i];
+    else if (arg === "--settings") opts.settingsFile = argv[++i];
   }
   return opts;
 }
@@ -500,6 +528,19 @@ async function main() {
     || path.join(path.dirname(pluginDir), "thiscloud-voice-replacements.tsv");
   if (nativeReplacements) {
     process.env.THISCLOUD_VOICE_REPLACEMENTS = nativeReplacements;
+  }
+  const settingsCandidates = [
+    opts.settingsFile,
+    process.env.THISCLOUD_VOICE_SETTINGS,
+    path.join(path.dirname(pluginDir), "thiscloud-voice-settings.json"),
+    path.join(process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app"), "data", "thiscloud-voice-settings.json"),
+  ].filter(Boolean);
+  for (const cand of settingsCandidates) {
+    const loaded = readVoiceSettingsFile(cand);
+    if (loaded) {
+      applyVoiceSettingsToEnv(loaded, process.env);
+      break;
+    }
   }
   process.env.PI_VOICE_IDLE_MINUTES = resolveDefaultVoiceIdleMinutes(process.env);
 
