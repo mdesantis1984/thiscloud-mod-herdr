@@ -135,10 +135,25 @@ export function isParakeetVenvReady(parakeetHome) {
   }
 }
 
-async function downloadAndGunzip(url, destPath) {
-  const res = await fetch(url, { redirect: "follow" });
+async function fetchAllowedTinyAsrModelGz(gzName) {
+  switch (gzName) {
+    case "en-es-it-pt.tzf.gz":
+      return fetch("https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-es-it-pt.tzf.gz", { redirect: "follow" });
+    case "silero_vad.onnx.gz":
+      return fetch("https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz", { redirect: "follow" });
+    case "tinypar.tpar.gz":
+      return fetch("https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinypar.tpar.gz", { redirect: "follow" });
+    case "tinylid.bin.gz":
+      return fetch("https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz", { redirect: "follow" });
+    default:
+      throw new Error(`Unsupported TinyASR model asset: ${gzName}`);
+  }
+}
+
+async function downloadAndGunzipModel(gzName, destPath) {
+  const res = await fetchAllowedTinyAsrModelGz(gzName);
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} downloading ${url}`);
+    throw new Error(`HTTP ${res.status} downloading ${gzName}`);
   }
   const gzBuf = Buffer.from(await res.arrayBuffer());
   const rawBuf = zlib.gunzipSync(gzBuf);
@@ -178,9 +193,8 @@ async function setupTinyAsr(opts) {
         console.log(`[ok] TinyASR model already present: ${destFile}`);
         continue;
       }
-      const url = `${TINYASR_HF_BASE}/${gzName}`;
       console.log(`Downloading ${gzName} -> ${destFile}...`);
-      await downloadAndGunzip(url, destFile);
+      await downloadAndGunzipModel(gzName, destFile);
     }
     if (!isTinyAsrModelReady(opts.tinyasrHome)) {
       throw new Error(`TinyASR model download incomplete in ${modelsDir}`);
