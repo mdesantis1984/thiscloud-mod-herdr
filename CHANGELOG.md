@@ -4,6 +4,12 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.13.1] — 2026-12-30
+
+### Arranque TUI limpio sin avisos tardíos y documentación/créditos de Telegram TinyASR (`TMH-88`, `TMH-89`)
+- **Corrección (`thiscloud-herdr-tui-sync.js`)**: filtra avisos ruidosos tardíos que Pi y extensiones inyectan después del limpiado inicial (`Package Updates Available`, `Warning: Gentle Vim unsupported`, `el Gentleman applied saved model config`, toasts de bridges/emotes) cuando `cleanSessionScreen` está activo, manteniendo el fast-path de cero asignaciones en frames normales del chat y preservando divisores horizontales normales (`TMH-89`).
+- **Documentación y licencias (`THIRD_PARTY_NOTICES.md`, `README*.md`, `docs/`, `RECIPE.md`, `skill/`)**: agrega los créditos legales completos de **Telegram TinyASR** (`dkaraush/tinyasr`, Apache-2.0 §4), **Silero VAD** (MIT) y **YODAS v3 / ESPnet** (CC BY 3.0), actualiza badges, recetas de Herdr Gallery, skill portable y diagramas Mermaid de arquitectura y flujo dual `F8` / adjuntos `📎` con tabla comparativa de motores (`TMH-88`).
+
 ## [0.13.0] — 2026-12-30
 
 ### Telegram TinyASR INT4 nativo para dictado por voz (`F8`) y transcripción de adjuntos (`📎`) (`TMH-87`)

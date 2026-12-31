@@ -14,7 +14,7 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml"><img alt="CI" src="https://github.com/mdesantis1984/thiscloud-mod-herdr/actions/workflows/ci-push.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-334155"></a>
   <img alt="Plataformas Linux Windows macOS" src="https://img.shields.io/badge/instalador-Linux_%7C_Windows_%7C_macOS-2496ED">
-  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.13.0"><img alt="Release v0.13.0" src="https://img.shields.io/badge/release-v0.13.0-455a64"></a>
+  <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/tag/v0.13.1"><img alt="Release v0.13.1" src="https://img.shields.io/badge/release-v0.13.1-455a64"></a>
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/releases"><img alt="Descargas totales en GitHub" src="https://img.shields.io/github/downloads/mdesantis1984/thiscloud-mod-herdr/total?color=2e7d32&label=descargas"></a>
   <a href="https://github.com/mdesantis1984/thiscloud-mod-herdr/stargazers"><img alt="Estrellas en GitHub" src="https://img.shields.io/github/stars/mdesantis1984/thiscloud-mod-herdr?style=social"></a>
 </p>
@@ -35,7 +35,7 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
 
 ### Opción 1 — Instalador automático multiplataforma (recomendado, sin dependencias)
 
-No necesitás instalar Go ni Node.js. Descargá el ejecutable de tu sistema desde [GitHub Releases (`v0.13.0`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
+No necesitás instalar Go ni Node.js. Descargá el ejecutable de tu sistema desde [GitHub Releases (`v0.13.1`)](https://github.com/mdesantis1984/thiscloud-mod-herdr/releases/latest):
 
 | Sistema operativo | Binario oficial |
 | --- | --- |
@@ -210,10 +210,10 @@ npm run build:release  # Opcional: genera binarios en release/{linux,windows,mac
 
 Para desinstalar de forma 100 % reversible: `node tools/install.mjs --uninstall`.
 
-## Estado del proyecto (`v0.13.0`)
+## Estado del proyecto (`v0.13.1`)
 
 | Dimensión | Estado |
 | --- | --- |
 | **Implementado** | Motor nativo Rust **Telegram TinyASR INT4** (~45 MB en disco, ~90 MiB RAM pico, `0 MB` VRAM, `0 MB` en reposo) para dictado `F8` y transcripción de adjuntos `📎` con selector de motor/idioma y fallback a Parakeet/Whisper, instalador nativo multiplataforma en Go, soporte nativo Windows/Linux/macOS sin `sh` ni `sqlite3` externo, paridad completa de hosts remotos sobre `{ on: machine }`, personalización del Composer + pegado `Ctrl+V`, arquitectura limpia modular, separación tool calls vs subagentes, menús contextuales con auto-clamping, Jobs en vivo con control `PGID`, MCP sin caché e integraciones agnósticas. |
-| **Verificado** | `npm run check` (`349` tests offline + guardas AST `no-undef` y multiplataforma Windows + `docs:check`), `cargo test` (`thiscloud-tinyasr`), `go test ./...`, matriz multi-escenario en sandbox Linux, Windows 11 real (WinBoat) y macOS Apple Silicon (`macos-15`), `herdr-app check` en los 3 mods, verificaciones independientes y gate LabSecurity. |
+| **Verificado** | `npm run check` (`350` tests offline + guardas AST `no-undef` y multiplataforma Windows + `docs:check`), `cargo test` (`thiscloud-tinyasr`), `go test ./...`, matriz multi-escenario en sandbox Linux, Windows 11 real (WinBoat) y macOS Apple Silicon (`macos-15`), `herdr-app check` en los 3 mods, verificaciones independientes y gate LabSecurity. |
 | **Licencia y créditos** | Licencia [MIT](LICENSE) (y Apache-2.0 en `extensions/thiscloud-tinyasr/`). Basado en [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell), diseñado para [Herdr](https://herdr.dev) (Apache-2.0) e impulsado en voz offline por [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (Apache-2.0, con [Silero VAD](https://github.com/snakers4/silero-vad) MIT y corpus [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) CC BY 3.0). Ver [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) y [CHANGELOG.md](CHANGELOG.md). |

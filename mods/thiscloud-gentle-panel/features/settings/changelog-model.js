@@ -60,6 +60,29 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.13.1",
+    date: "2026-12-30",
+    dateLabel: "30 dic 2026",
+    title: "Arranque TUI limpio sin avisos tardíos y documentación/créditos completos de TinyASR",
+    modules: [
+      {
+        section: "panel",
+        label: "TUI Sync y Pantalla Limpia",
+        items: [
+          { kind: "fixed", text: "Filtra avisos ruidosos tardíos al iniciar sesión (`Package Updates Available`, `Gentle Vim unsupported`, `el Gentleman applied saved model config`, toasts de bridges/emotes) cuando «Pantalla limpia de sesión» está activa, manteniendo cero asignaciones en frames normales y preservando divisores del chat." },
+        ],
+      },
+      {
+        section: "voice",
+        label: "Documentación, Flujos y Créditos de Voz",
+        items: [
+          { kind: "changed", text: "Actualiza `README` (ES/EN), recetas oficiales de Herdr Gallery, diagramas Mermaid de arquitectura y flujo `F8`/adjuntos `📎`, tabla comparativa de motores y skill portable para reflejar **Telegram TinyASR INT4**." },
+          { kind: "added", text: "Incorpora los créditos y licencias completos en `THIRD_PARTY_NOTICES.md` para **Telegram TinyASR** (Apache-2.0 §4), **Silero VAD** (MIT) y **YODAS v3** (CC BY 3.0)." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.13.0",
     date: "2026-12-30",
     dateLabel: "30 dic 2026",
