@@ -36,13 +36,18 @@ Varios íconos SVG dentro de `mods/thiscloud-gentle-panel/icons/` derivan de Luc
 | Licencia | ISC |
 | Derechos de autor | Copyright (c) Lucide Contributors |
 
-## Motor de dictado de voz local (`extensions/thiscloud-herdr-voice/`)
+## Motor de dictado de voz y transcripción local (`extensions/thiscloud-tinyasr/`, `extensions/thiscloud-herdr-voice/`, `extensions/thiscloud-herdr-transcribe/`)
 
-El motor de dictado de voz offline incluido en este repositorio utiliza dependencias de terceros que se instalan en tiempo de ejecución mediante `npm run setup:voice` (no se versionan binarios ni pesos de modelos en Git):
+El sistema de dictado offline (`F8`) y transcripción local de adjuntos de audio/video (`📎`) utiliza por defecto **Telegram TinyASR INT4** (compilado en Rust en tiempo de instalación y con pesos descargados bajo demanda mediante `npm run setup:voice`; no se versionan binarios compilados ni pesos de modelos en Git), junto con motores opcionales de respaldo:
 
 | Componente | Uso | Origen | Licencia |
 |---|---|---|---|
+| **Telegram TinyASR** (`dkaraush/tinyasr`, rev `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`) | Motor ASR nativo en Rust (INT4, CPU, ~90 MiB RAM, `0 MB` VRAM) predeterminado para dictado en vivo (`F8`) y transcripción de adjuntos (`📎`), incluyendo los modelos `en-es-it-pt.tzf.gz`, `tinylid.bin.gz` y `tinypar.tpar.gz` | <https://github.com/dkaraush/tinyasr> · <https://huggingface.co/TelegramMessenger/TinyASR> | Apache-2.0 (Telegram Messenger / Daniil Karaush) |
+| **Silero VAD** (`silero_vad.onnx.gz`) | Detección de actividad de voz (VAD) integrada en el flujo streaming de TinyASR y en `tinylid` | <https://github.com/snakers4/silero-vad> | MIT (Silero Team) |
+| **YODAS v3** (ESPnet) | Corpus principal de entrenamiento de los modelos multilingües de Telegram TinyASR (atribución requerida por el proyecto upstream) | <https://huggingface.co/datasets/espnet/yodas3> | CC BY 3.0 (ESPnet / YODAS) |
 | `@picovoice/pvrecorder-node` (`1.2.9`) | Captura de micrófono PCM 16 kHz en Node.js | <https://github.com/Picovoice/pvrecorder> | Apache-2.0 (Picovoice Inc.) |
-| `sherpa-onnx` | Inferencia ONNX local en CPU para Parakeet | <https://github.com/k2-fsa/sherpa-onnx> | Apache-2.0 (k2-fsa) |
-| NVIDIA Parakeet TDT 0.6B v3 (cuantizado int8 por k2-fsa) | Modelo ASR offline predeterminado en CPU | <https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3> | CC-BY-4.0 (NVIDIA) |
-| `faster-whisper` / `CTranslate2` | Transcripción offline de adjuntos de audio/video (`extensions/thiscloud-herdr-transcribe/`) y motor Whisper GPU opcional | <https://github.com/SYSTRAN/faster-whisper> | MIT |
+| `sherpa-onnx` | Inferencia ONNX local en CPU para el motor opcional Parakeet | <https://github.com/k2-fsa/sherpa-onnx> | Apache-2.0 (k2-fsa) |
+| NVIDIA Parakeet TDT 0.6B v3 (cuantizado int8 por k2-fsa) | Modelo ASR offline opcional / fallback en CPU | <https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3> | CC-BY-4.0 (NVIDIA) |
+| `faster-whisper` / `CTranslate2` | Fallback opcional para transcripción de adjuntos de audio/video y motor Whisper GPU opcional | <https://github.com/SYSTRAN/faster-whisper> | MIT |
+
+> **Nota de cumplimiento (Apache-2.0 §4 y CC BY 3.0)**: el crate puente `extensions/thiscloud-tinyasr/` se distribuye bajo licencia **Apache-2.0** (`Cargo.toml`), conserva los avisos de atribución y licencia de **Telegram TinyASR** (`dkaraush/tinyasr` / `TelegramMessenger/TinyASR`), **Silero VAD** (MIT) y **YODAS v3** (CC BY 3.0), y descarga el código fuente y modelos upstream desde sus repositorios oficiales únicamente cuando el usuario ejecuta `npm run setup:voice`.

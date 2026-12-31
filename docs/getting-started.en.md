@@ -57,8 +57,8 @@ If you already use **Antigravity, Claude Code, Codex, Gentle Shell, or Cursor**,
 2. **Open a project folder**: click **`+`** next to `Spaces` in the left sidebar, pick your project folder, and launch **Gentle Shell** or **Pi**.
 3. **Write or dictate your first request**:
    - Type in the bottom composer (`Shift+Enter` for a new line, `Enter` to send).
-   - Press **`F8`** (or click the microphone icon) to dictate locally without cloud APIs.
-   - Click the paperclip (`📎`) to attach images, audio, or video files.
+   - Press **`F8`** (or click the microphone icon) to dictate locally without cloud APIs using the built-in **Telegram TinyASR INT4** engine (`~90 MiB` RAM, `0 MB` VRAM).
+   - Click the paperclip (`📎`) to attach images, audio, or video files (audio/video is transcribed locally on CPU).
 4. **Explore the right Activity Rail**:
    - **Files**: browse, search, open, or right-click files.
    - **Changes**: review exact line-by-line edits made by the AI.

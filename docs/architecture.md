@@ -34,7 +34,7 @@ Thiscloud Mod Herdr/
 │   │       └── voice/             # Voz offline F8, ondas, reemplazos y transcripción
 │   ├── thiscloud-sidebar/         # domain/ + ui/ + icons/
 │   └── thiscloud-tabs/            # domain/ + ui/ + SVGs
-├── extensions/                    # Extensiones Pi / Gentle Shell (tui-sync, mcp, jobs, transcribe, voice)
+├── extensions/                    # Extensiones Pi / Gentle Shell (tui-sync, mcp, jobs, transcribe, voice, tinyasr)
 ├── runtime/                       # Helpers Node empaquetados dentro del mod instalado
 ├── presets/                       # Artefactos declarativos de Herdr (layouts/ y themes/)
 ├── tests/                         # Suite completa espejando cada capa (mods/, extensions/, runtime/, repo/)
@@ -84,6 +84,11 @@ flowchart TB
     OUTBOX["desktop/actions"]
   end
 
+  subgraph VOICE["Voz offline y transcripción local (~/.gentle-shell/voice-tinyasr)"]
+    TINYASR["thiscloud-tinyasr (Rust INT4 · ~90 MiB · 0 VRAM)"]
+    VFALLBACK["Fallback: Parakeet CPU / faster-whisper"]
+  end
+
   BIN -.->|verifica o actualiza| HERDR_REL
   BIN -->|instala mods y presets| HERDR
   BIN -->|instala extensiones| AGENTS
@@ -100,7 +105,11 @@ flowchart TB
   MCP <--> JSTATE
   JOBS <--> JSTATE
   PANEL <--> VDATA
+  VDATA -->|F8 streaming| TINYASR
+  VDATA -.->|fallback| VFALLBACK
   PANEL --> TRANS
+  TRANS -->|adjuntos| TINYASR
+  TRANS -.->|fallback| VFALLBACK
 
   classDef client fill:#9ec5fe,stroke:#2f6fcb,color:#0b1f3a
   classDef service fill:#cbb8f5,stroke:#6f42c1,color:#24103f
@@ -108,9 +117,9 @@ flowchart TB
   classDef provider fill:#ffd88a,stroke:#b7791f,color:#3a2600
 
   class BIN,SIDEBAR,TABS,PANEL client
-  class SYNC,MCP,JOBS,TRANS,VDATA service
+  class SYNC,MCP,JOBS,TRANS,VDATA,TINYASR service
   class FEED,BRIDGE,JSTATE,OUTBOX data
-  class HERDR_REL provider
+  class HERDR_REL,VFALLBACK provider
 ```
 
 ## 4. Compatibilidad dual: Gentle Shell Pi vs Pi puro
@@ -119,14 +128,14 @@ flowchart TB
 | --- | --- | --- |
 | **Feed de sesión** | Lo publica `gentle-desktop-feed`. El fallback de `thiscloud-herdr-tui-sync.js` permanece dormido. | `thiscloud-herdr-tui-sync.js` emite `gentle-shell.desktop-feed/v1` atómico (`0600`) y lo limpia al salir. |
 | **Despacho desde composer** | Cola `desktop/actions/` (`send_prompt`, `abort`, `set_model`, `set_thinking`, `submit_command`). | Mismo contrato procesado por `thiscloud-herdr-tui-sync.js`. |
-| **Jobs en vivo** | `thiscloud-herdr-jobs.js` enlaza jobs con su `PGID` (pausa `SIGSTOP`, reanudación `SIGCONT`, cancelación y aviso al agente). | Mismo contrato de jobs y soporte de transcripción `faster-whisper`. |
+| **Jobs en vivo** | `thiscloud-herdr-jobs.js` enlaza jobs con su `PGID` (pausa `SIGSTOP`, reanudación `SIGCONT`, cancelación y aviso al agente). | Mismo contrato de jobs y soporte de transcripción `TinyASR INT4` / `faster-whisper`. |
 | **Proveedores y bridges** | Descubre `ModelRuntime`, `auth.json` y bridges CLI opcionales de forma agnóstica. | `features/providers/providers-helper.mjs` resuelve `@earendil-works/pi-coding-agent` standalone. |
 | **Pantallas exclusivas de Gentle** | `Perfiles`, `Modo de revisión` y `Actualizaciones` activos. | Degradan con mensajes claros cuando `gentle-shell` o `gentle-ai` no existen. |
 
 ## 5. Invariantes técnicos de Herdr / GPUI / QuickJS
 
 - **Cero mutación de terceros**: nunca se modifican binarios o paquetes de `herdr-app`, `herdr-core`, `gentle-pi` ni `pi`.
-- **Aislamiento de memoria de voz**: en Linux con `systemd --user`, `voice_server.py` corre en `pi-voice.slice` fuera del cgroup de Herdr.
+- **Aislamiento de memoria de voz**: en Linux con `systemd --user`, los procesos de voz y transcripción (`thiscloud-tinyasr` en adjuntos, `voice_server.py` y `faster-whisper`) corren en `pi-voice.slice` fuera del cgroup de Herdr; en dictado `F8`, `thiscloud-tinyasr` libera la memoria al finalizar (`0 MB` retenidos en reposo).
 - **Guardia `checking()`**: toda vista protege efectos secundarios en `init()` para que `herdr-app check` sea determinista.
 - **Cero archivos temporales en `mods/`**: todos los adjuntos, caches y runtime de voz viven bajo `~/.config/herdr-app/data/`.
 - **Sin `setTimeout` en QuickJS**: todos los temporizadores usan `cx.timer.after` / `cx.timer.every`.

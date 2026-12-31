@@ -22,7 +22,7 @@ Extensión open source para [Herdr Desktop](https://herdr.dev) basada en [Gentle
   <a href="https://herdr.dev/layouts"><img alt="Herdr Gallery Layout" src="https://img.shields.io/badge/Herdr_Gallery-herdr--layout-0f766e"></a>
   <img alt="Gentle Shell y Pi puro" src="https://img.shields.io/badge/runtime-Gentle_Shell_%2B_Pi_puro-6a1b9a">
   <img alt="9 temas en vivo" src="https://img.shields.io/badge/temas_live-9_presets_GPUI-6a1b9a">
-  <img alt="Voz offline" src="https://img.shields.io/badge/voz_offline-Parakeet_CPU_%7C_0MB_VRAM-6a1b9a">
+  <img alt="Voz offline" src="https://img.shields.io/badge/voz_offline-TinyASR_INT4_%7C_~90MB_RAM_%7C_0MB_VRAM-6a1b9a">
 </p>
 
 > ¿Te resultó útil **Thiscloud Mod Herdr**? Dejanos una ⭐ en GitHub para ayudar a que más gente de la comunidad de Herdr lo descubra, o agregalo directo desde nuestra [receta para Herdr Gallery](herdr/RECIPE.md).
@@ -134,7 +134,7 @@ Instalá y verificá Thiscloud Mod Herdr en mi computadora siguiendo la skill of
     <td width="50%">
       <img src="docs/assets/screenshots/voice-waveforms.png" width="100%" alt="Configuración de dictado por voz offline y diccionario de reemplazos">
       <br><strong>Dictado offline (<code>F8</code>) y Diccionario</strong><br>
-      Hablá hasta 15 minutos sin internet (<code>Parakeet CPU</code>, <code>0 MB</code> VRAM) con ondas animadas y diccionario nativo de reemplazos en vivo.
+      Hablá hasta 15 minutos sin internet con <code>Telegram TinyASR INT4</code> (<code>~90 MiB</code> RAM, <code>0 MB</code> VRAM, fallback a Parakeet/Whisper), ondas animadas, selector de motor/idioma y diccionario nativo de reemplazos en vivo.
     </td>
   </tr>
 </table>
@@ -167,22 +167,25 @@ flowchart LR
   HERDR --> MODS["3 Mods GPUI"]
   MODS <--> IPC["Contratos locales 0600"]
   IPC <--> EXT["Extensiones Pi / Gentle Shell"]
-  MODS --> VOICE["Voz offline F8"]
+  MODS --> VOICE["TinyASR INT4 (F8 + adjuntos)"]
+  VOICE -.->|fallback| LEGACY["Parakeet / Whisper"]
 
   classDef client fill:#9ec5fe,stroke:#2f6fcb,color:#0b1f3a
   classDef service fill:#cbb8f5,stroke:#6f42c1,color:#24103f
   classDef data fill:#8fd6c4,stroke:#1a7f64,color:#06261f
+  classDef fallback fill:#ffd88a,stroke:#b7791f,color:#3a2600
 
   class INST,HERDR,MODS client
   class IPC data
   class EXT,VOICE service
+  class LEGACY fallback
 ```
 
 | Carpeta | Responsabilidad |
 | --- | --- |
 | [`installer/`](installer/) | Instalador nativo en Go (Linux, Windows, macOS) con detección/actualización oficial de Herdr. |
 | [`mods/`](mods/) | Los 3 mods de Herdr (`thiscloud-gentle-panel` con `core/`, `shared/`, `shell/`, `features/`; `thiscloud-sidebar` y `thiscloud-tabs` con `domain/` + `ui/`). |
-| [`extensions/`](extensions/) | Extensiones para Gentle Shell y Pi puro (`tui-sync`, `mcp`, `jobs`, `transcribe`, `voice`). |
+| [`extensions/`](extensions/) | Extensiones para Gentle Shell y Pi puro (`tui-sync`, `mcp`, `jobs`, `transcribe`, `voice`, `tinyasr`). |
 | [`runtime/`](runtime/) | Helpers Node desplegados junto al mod (`bootstrap`, `herdr-stack-updater`, `herdr-voice-bridge`, `setup-voice`). |
 | [`presets/`](presets/) | Layout `thiscloud-herdr.json` y los 9 temas JSON en vivo. |
 | [`tests/`](tests/) | Suite offline organizada por capa (`mods/`, `extensions/`, `runtime/`, `repo/` incluyendo guardas de arquitectura). |
@@ -201,7 +204,7 @@ git clone https://github.com/mdesantis1984/thiscloud-mod-herdr.git
 cd thiscloud-mod-herdr
 npm run check          # Ejecuta toda la suite de tests + guardas arquitectónicas + validación de links
 npm run install:herdr  # Instala en ~/.config/herdr-app y todos los homes Pi/Gentle Shell descubiertos
-npm run setup:voice    # Opcional: provisiona dictado de voz offline F8
+npm run setup:voice    # Opcional: compila e instala Telegram TinyASR INT4 (~45 MB, F8 + adjuntos)
 npm run build:release  # Opcional: genera binarios en release/{linux,windows,mac}/ + SHA256SUMS.txt
 ```
 
@@ -211,6 +214,6 @@ Para desinstalar de forma 100 % reversible: `node tools/install.mjs --uninstall`
 
 | Dimensión | Estado |
 | --- | --- |
-| **Implementado** | Instalador nativo multiplataforma en Go, soporte nativo Windows/Linux/macOS sin `sh` ni `sqlite3` externo (actualizador con `node:sqlite`, reemplazo seguro de `engram.exe`, heartbeat y `/reload` no destructivo), paridad completa de hosts remotos sobre `{ on: machine }` con aislamiento por máquina y sync TUI remoto, personalización del Composer (robot/posición/ancho) + pegado `Ctrl+V`, arquitectura limpia modular, separación tool calls vs subagentes, menús contextuales con auto-clamping, Jobs en vivo con control `PGID`, MCP sin caché e integraciones agnósticas. |
-| **Verificado** | `npm run check` (`320` tests offline + guardas AST `no-undef` y multiplataforma Windows + `docs:check`), `go test ./...`, matriz multi-escenario en sandbox Linux, Windows 11 real (WinBoat) y macOS Apple Silicon (`macos-15`), `herdr-app check` en los 3 mods, verificaciones independientes y gate LabSecurity. |
-| **Licencia y créditos** | Licencia [MIT](LICENSE). Basado en [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) y diseñado para [Herdr](https://herdr.dev) (Apache-2.0). Ver [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) y [CHANGELOG.md](CHANGELOG.md). |
+| **Implementado** | Motor nativo Rust **Telegram TinyASR INT4** (~45 MB en disco, ~90 MiB RAM pico, `0 MB` VRAM, `0 MB` en reposo) para dictado `F8` y transcripción de adjuntos `📎` con selector de motor/idioma y fallback a Parakeet/Whisper, instalador nativo multiplataforma en Go, soporte nativo Windows/Linux/macOS sin `sh` ni `sqlite3` externo, paridad completa de hosts remotos sobre `{ on: machine }`, personalización del Composer + pegado `Ctrl+V`, arquitectura limpia modular, separación tool calls vs subagentes, menús contextuales con auto-clamping, Jobs en vivo con control `PGID`, MCP sin caché e integraciones agnósticas. |
+| **Verificado** | `npm run check` (`349` tests offline + guardas AST `no-undef` y multiplataforma Windows + `docs:check`), `cargo test` (`thiscloud-tinyasr`), `go test ./...`, matriz multi-escenario en sandbox Linux, Windows 11 real (WinBoat) y macOS Apple Silicon (`macos-15`), `herdr-app check` en los 3 mods, verificaciones independientes y gate LabSecurity. |
+| **Licencia y créditos** | Licencia [MIT](LICENSE) (y Apache-2.0 en `extensions/thiscloud-tinyasr/`). Basado en [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell), diseñado para [Herdr](https://herdr.dev) (Apache-2.0) e impulsado en voz offline por [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (Apache-2.0, con [Silero VAD](https://github.com/snakers4/silero-vad) MIT y corpus [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) CC BY 3.0). Ver [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) y [CHANGELOG.md](CHANGELOG.md). |

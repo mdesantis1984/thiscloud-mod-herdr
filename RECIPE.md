@@ -11,7 +11,7 @@ Three cooperating native GPUI mods designed to sit beside your terminals in Herd
 - **Right dock & Activity Rail (`thiscloud-gentle-panel`, 384 px resizable)**: opens beside the terminal work area with quick icon switching across six panels:
   - **Agents & Jobs**: separates parallel subagents (`working`, `done`, token/cost metadata) from streaming background processes (`Jobs`) with live output tailing and pause/resume/cancel controls.
   - **MCP Servers**: switches between *This session* and *Global* catalogs, shows `Auto-codemode` state, toggles servers on/off live, and triggers a cache-free reconnect (`↻`) without restarting Herdr.
-  - **Composer & Offline Voice (`F8`)**: multi-line prompt input with slash/file autocomplete, image attachments, history, live waveform animation, and a local replacement dictionary powered by Parakeet CPU (`0 MB VRAM`).
+  - **Composer & Offline Voice (`F8`)**: multi-line prompt input with slash/file autocomplete, image/audio/video attachments with local transcription, history, live waveform animation, engine/language selector, and a local replacement dictionary powered by **Telegram TinyASR INT4** (`~90 MiB RAM`, `0 MB VRAM`, with optional Parakeet/Whisper fallback).
   - **Files & Git Changes**: language-icon file tree, working-tree status list, and line-by-line diff overlays.
   - **Inline Notes**: persistent post-it style cards scoped to a workspace or agent with Markdown export.
   - **Settings & 9 Live Themes**: live GPUI theme switcher (`rosefall-pink`, `gentle`, `gentle-light`, `clay`, `clay-light`, `studio`, `studio-light`, `gentleman-cute`, `gentleman-sexy`), typography controls, and stack update diagnostics.

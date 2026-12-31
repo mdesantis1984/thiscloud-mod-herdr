@@ -65,9 +65,9 @@ Expected signals:
 - All three `herdr-app check` commands exit `0` with `check passed: ...`.
 - `herdr-app status` reports `"errors": []` and `"layout": "thiscloud-herdr"` (once Herdr is open).
 
-## Optional offline voice setup (`F8`)
+## Optional offline voice setup (`F8` & `📎` attachments)
 
-Only needed once per machine if the user wants offline voice dictation (requires Node.js >= 22 + Python/`uv`):
+Only needed once per machine if the user wants offline voice dictation and local audio/video transcription via **Telegram TinyASR INT4** (`~45 MB` on disk, `~90 MiB` RAM, `0 MB` VRAM; requires Node.js >= 22 + Rust `cargo` + `git`, or Python/`uv` only if installing the optional Parakeet fallback via `--engine parakeet|all`):
 
 ```bash
 npm run setup:voice -- --dry-run
