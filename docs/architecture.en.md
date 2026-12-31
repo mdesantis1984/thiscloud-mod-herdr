@@ -32,7 +32,7 @@ Thiscloud Mod Herdr/
 │   │       └── voice/             # Offline F8 voice, waveforms, replacements, and transcription
 │   ├── thiscloud-sidebar/         # domain/ + ui/ + icons/
 │   └── thiscloud-tabs/            # domain/ + ui/ + SVGs
-├── extensions/                    # Pi / Gentle Shell extensions (tui-sync, mcp, jobs, transcribe, voice)
+├── extensions/                    # Pi / Gentle Shell extensions (tui-sync, mcp, jobs, transcribe, voice, tinyasr)
 ├── runtime/                       # Node runtime helpers deployed alongside the installed mod
 ├── presets/                       # Declarative Herdr layouts/ and themes/
 ├── tests/                         # Full offline test suite mirroring every layer (mods/, extensions/, runtime/, repo/)
@@ -82,6 +82,11 @@ flowchart TB
     OUTBOX["desktop/actions"]
   end
 
+  subgraph VOICE["Offline Voice & Local Transcription (~/.gentle-shell/voice-tinyasr)"]
+    TINYASR["thiscloud-tinyasr (Rust INT4 · ~90 MiB · 0 VRAM)"]
+    VFALLBACK["Fallback: Parakeet CPU / faster-whisper"]
+  end
+
   BIN -.->|checks or upgrades| HERDR_REL
   BIN -->|installs mods and presets| HERDR
   BIN -->|installs extensions| AGENTS
@@ -98,7 +103,11 @@ flowchart TB
   MCP <--> JSTATE
   JOBS <--> JSTATE
   PANEL <--> VDATA
+  VDATA -->|F8 streaming| TINYASR
+  VDATA -.->|fallback| VFALLBACK
   PANEL --> TRANS
+  TRANS -->|attachments| TINYASR
+  TRANS -.->|fallback| VFALLBACK
 
   classDef client fill:#9ec5fe,stroke:#2f6fcb,color:#0b1f3a
   classDef service fill:#cbb8f5,stroke:#6f42c1,color:#24103f
@@ -106,9 +115,9 @@ flowchart TB
   classDef provider fill:#ffd88a,stroke:#b7791f,color:#3a2600
 
   class BIN,SIDEBAR,TABS,PANEL client
-  class SYNC,MCP,JOBS,TRANS,VDATA service
+  class SYNC,MCP,JOBS,TRANS,VDATA,TINYASR service
   class FEED,BRIDGE,JSTATE,OUTBOX data
-  class HERDR_REL provider
+  class HERDR_REL,VFALLBACK provider
 ```
 
 ## 4. Dual Runtime Support: Gentle Shell Pi vs Vanilla Pi
@@ -117,14 +126,14 @@ flowchart TB
 | --- | --- | --- |
 | **Session feed** | Published by `gentle-desktop-feed`; fallback in `thiscloud-herdr-tui-sync.js` stays dormant. | `thiscloud-herdr-tui-sync.js` writes atomic `0600` `gentle-shell.desktop-feed/v1` snapshots and cleans up on exit. |
 | **Composer dispatch** | `desktop/actions/` queue (`send_prompt`, `abort`, `set_model`, `set_thinking`, `submit_command`). | Same contract handled by `thiscloud-herdr-tui-sync.js`. |
-| **Live Jobs** | `thiscloud-herdr-jobs.js` binds jobs to Linux `PGID` (`SIGSTOP`/`SIGCONT`/cancel + agent steering notice). | Same jobs contract + `faster-whisper` transcription controls. |
+| **Live Jobs** | `thiscloud-herdr-jobs.js` binds jobs to Linux `PGID` (`SIGSTOP`/`SIGCONT`/cancel + agent steering notice). | Same jobs contract + `TinyASR INT4` / `faster-whisper` transcription controls. |
 | **Providers & bridges** | Resolves `ModelRuntime`, `auth.json`, and optional CLI bridges agnostically. | `features/providers/providers-helper.mjs` resolves standalone `@earendil-works/pi-coding-agent`. |
 | **Gentle-specific modals** | `Profiles`, `Review mode`, and `Updates` active. | Degrade cleanly with clear guidance when `gentle-shell` or `gentle-ai` is absent. |
 
 ## 5. Herdr / GPUI / QuickJS Technical Invariants
 
 - **Zero third-party mutation**: never alters `herdr-app`, `herdr-core`, `gentle-pi`, or `pi` binaries/packages.
-- **Voice memory isolation**: on Linux with `systemd --user`, `voice_server.py` runs under `pi-voice.slice` outside Herdr's cgroup.
+- **Voice memory isolation**: on Linux with `systemd --user`, voice and transcription workers (`thiscloud-tinyasr` attachment jobs, `voice_server.py`, and `faster-whisper`) run under `pi-voice.slice` outside Herdr's cgroup; in `F8` dictation, `thiscloud-tinyasr` releases memory on stop (`0 MB` retained idle).
 - **Deterministic `checking()` guard**: every view guards side effects in `init()` so `herdr-app check` runs cleanly.
 - **Zero temp files inside `mods/`**: attachments, caches, and voice runtime live under `~/.config/herdr-app/data/`.
 - **No `setTimeout` in QuickJS**: timers strictly use `cx.timer.after` / `cx.timer.every`.

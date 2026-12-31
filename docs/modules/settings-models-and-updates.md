@@ -28,7 +28,8 @@ Desde el ícono de engranaje (`⚙`) en la esquina inferior derecha accedés a t
 - Se aplican al instante sin consumir GPU ni RAM extra, con filtros (`Todos`, `Oscuros`, `Claros`), buscador, **editor de color de acento** e **`Importar` / `Exportar JSON`**.
 
 ### 3. Apariencia → Dictado y onda de voz
-- **Diccionario nativo de reemplazos** con alta/baja, botón `Cargar sugerencias dev/IA` (66 reglas técnicas curadas) y **Probador en vivo**.
+- **Motor de voz y transcripción local**: elegí en vivo el motor para dictado `F8` (**Automático** con **Telegram TinyASR INT4** primero, **TinyASR INT4**, **Parakeet CPU** o **Whisper**), el motor para adjuntos de audio/video `📎` (**Automático**, **TinyASR INT4** o **faster-whisper**) y el idioma (`es`, `en`, `pt`, `it` o `auto`).
+- **Diccionario nativo de reemplazos** con alta/baja, botón `Cargar sugerencias dev/IA` (66 reglas técnicas curadas) y **Probador en vivo** (en TinyASR además alimenta el *context biasing* BPE nativo).
 - Selector de las **3 animaciones de onda** al dictar con `F8`.
 
 ### 4. Apariencia → Tipografía y ventanas

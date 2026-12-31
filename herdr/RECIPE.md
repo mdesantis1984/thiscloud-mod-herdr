@@ -13,7 +13,7 @@ Built on Herdr's sheet architecture (`main` v0.1.21 baseline) with optional `pan
 - **Right dock & Activity Rail (`thiscloud-gentle-panel`, 384 px resizable)**: quick module switching across:
   - **Agents & Jobs**: separates parallel subagents from long-running background jobs with live streaming output and pause/resume/cancel controls.
   - **MCP Servers**: toggle MCP servers per session or globally, view `Auto-codemode`, and reconnect cache-free (`↻`) without restarting Herdr.
-  - **Composer & Offline Voice (`F8`)**: multi-line prompt composer with slash/file autocomplete, image attachments, history, live waveform bar, and Parakeet CPU offline dictation (`0 MB VRAM`).
+  - **Composer & Offline Voice (`F8`)**: multi-line prompt composer with slash/file autocomplete, image/audio/video attachments with local transcription, history, live waveform bar, engine/language selector, and **Telegram TinyASR INT4** offline dictation (`~90 MiB RAM`, `0 MB VRAM`, with optional Parakeet/Whisper fallback).
   - **Files & Git Changes**: language-icon file tree, Git status list, and line-by-line diff inspector overlays.
   - **Inline Notes**: persistent post-it cards scoped to a space or agent with Markdown export.
   - **Settings & Live Themes**: switch any of the 9 GPUI themes live and inspect stack versions.

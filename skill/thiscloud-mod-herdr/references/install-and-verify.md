@@ -73,13 +73,19 @@ npm run build:release
 # Preview actions without downloading or installing
 node runtime/setup-voice.mjs --dry-run
 
-# Install only @picovoice/pvrecorder-node@1.2.9 (if you already have a voice model/venv)
-node runtime/setup-voice.mjs --skip-model
-
-# Full bootstrap: PvRecorder + CPU Parakeet TDT 0.6B v3 int8 (~641 MB, 0 MB VRAM)
+# Default bootstrap: PvRecorder + native Rust Telegram TinyASR INT4 (~45 MB, ~90 MiB RAM, 0 MB VRAM)
 npm run setup:voice
+
+# Optional: install Parakeet TDT 0.6B v3 int8 (~745 MB) or both engines
+node runtime/setup-voice.mjs --engine parakeet
+node runtime/setup-voice.mjs --engine all
+
+# Install only @picovoice/pvrecorder-node@1.2.9 (if you already provisioned models)
+node runtime/setup-voice.mjs --skip-model
 ```
 
-Environment overrides respected at runtime:
-- `PI_VOICE_ENGINE`: `auto` (default: `parakeet → whisper-npu → moonshine`), `parakeet`, `whisper-npu`, `whisper`, `moonshine`.
-- `PI_VOICE_PARAKEET_HOME`, `PI_VOICE_NPU_HOME`, `PI_VOICE_ASR_HOME`, `PI_MOONSHINE_HOME`: custom runtime roots.
+Environment overrides respected at runtime (also configurable live in *Settings → Dictado y onda de voz*):
+- `PI_VOICE_ENGINE`: `auto` (default: `tinyasr → parakeet → whisper-npu → moonshine`), `tinyasr`, `parakeet`, `whisper-npu`, `whisper`, `moonshine`.
+- `PI_VOICE_LANGUAGE`: `es`, `en`, `pt`, `it`, or `auto`.
+- `PI_TRANSCRIBE_ENGINE`: `auto` (default: `tinyasr → faster-whisper`), `tinyasr`, `whisper`.
+- `PI_VOICE_TINYASR_HOME`, `PI_VOICE_PARAKEET_HOME`, `PI_VOICE_NPU_HOME`, `PI_VOICE_ASR_HOME`, `PI_MOONSHINE_HOME`: custom runtime roots.
