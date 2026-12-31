@@ -25,6 +25,7 @@ const MODS = ["thiscloud-tabs", "thiscloud-sidebar", "thiscloud-gentle-panel"];
 const PI_EXTENSIONS = ["thiscloud-herdr-tui-sync.js", "thiscloud-herdr-mcp.js", "thiscloud-herdr-jobs.js"];
 const PI_EXTENSION_DIRS = ["thiscloud-herdr-transcribe"];
 export const BUNDLED_VOICE_DATA_SUBDIR = path.join("data", "thiscloud-herdr-voice");
+export const BUNDLED_TINYASR_DATA_SUBDIR = path.join("data", "thiscloud-tinyasr");
 export const PI_BUILTIN_MCP_OPTOUT = "-builtin:mcp";
 export const HERDR_LAYOUT_KEY_SECTION = "layout:thiscloud-herdr";
 export const HERDR_VOICE_KEY = "f8";
@@ -307,7 +308,14 @@ function copyDirClean(src, dest) {
     recursive: true,
     filter: (sourcePath) => {
       const base = path.basename(sourcePath);
-      return base !== "gpui-kit.d.ts" && base !== "jsconfig.json" && base !== "attachments";
+      return (
+        base !== "gpui-kit.d.ts"
+        && base !== "jsconfig.json"
+        && base !== "attachments"
+        && base !== "target"
+        && base !== "vendor"
+        && base !== "Cargo.lock"
+      );
     },
   });
 }
@@ -356,6 +364,15 @@ function showStatus(target, agentDirs) {
   console.log(
     `  voice runtime ${voiceDir}: ${voiceOk ? (pvRecorderOk ? "ok (pvrecorder ready)" : "ok (run npm run setup:voice)") : "missing"}`,
   );
+  const tinyasrHome = process.env.PI_VOICE_TINYASR_HOME || path.join(os.homedir(), ".gentle-shell", "voice-tinyasr");
+  const tinyasrBin = path.join(tinyasrHome, "bin", process.platform === "win32" ? "thiscloud-tinyasr.exe" : "thiscloud-tinyasr");
+  const tinyasrReady =
+    fs.existsSync(tinyasrBin)
+    && fs.existsSync(path.join(tinyasrHome, "models", "en-es-it-pt.tzf"))
+    && fs.existsSync(path.join(tinyasrHome, "models", "silero_vad.onnx"));
+  console.log(
+    `  voice engine tinyasr ${tinyasrHome}: ${tinyasrReady ? "ok (native INT4 ready)" : "not installed (run npm run setup:voice)"}`,
+  );
   for (const agentDir of agentDirs) {
     for (const ext of PI_EXTENSIONS) {
       console.log(`  pi extension ${path.join(agentDir, "extensions", ext)}: ${fs.existsSync(path.join(agentDir, "extensions", ext)) ? "ok" : "missing"}`);
@@ -387,6 +404,7 @@ function uninstall(target, agentDirs, explicitAgentDirs, dryRun) {
     ...THEMES.map((f) => path.join(target, "themes", f)),
     ...MODS.map((m) => path.join(target, "mods", m)),
     path.join(target, BUNDLED_VOICE_DATA_SUBDIR),
+    path.join(target, BUNDLED_TINYASR_DATA_SUBDIR),
     ...uninstallAgentDirs.flatMap((agentDir) => [
       ...PI_EXTENSIONS.map((ext) => path.join(agentDir, "extensions", ext)),
       ...PI_EXTENSION_DIRS.map((dir) => path.join(agentDir, "extensions", dir)),
@@ -484,6 +502,11 @@ async function install(target, agentDirs, dryRun) {
       kind: "dir-preserve-node-modules",
       src: path.join(REPO_ROOT, "extensions", "thiscloud-herdr-voice"),
       dest: path.join(target, BUNDLED_VOICE_DATA_SUBDIR),
+    },
+    {
+      kind: "dir",
+      src: path.join(REPO_ROOT, "extensions", "thiscloud-tinyasr"),
+      dest: path.join(target, BUNDLED_TINYASR_DATA_SUBDIR),
     },
     ...agentDirs.flatMap((agentDir) => [
       ...PI_EXTENSIONS.map((ext) => ({

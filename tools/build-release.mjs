@@ -20,7 +20,7 @@ const TARGETS = [
   { goos: "darwin", goarch: "arm64", folder: "mac", filename: "thiscloud-mod-herdr-installer-darwin-arm64" },
 ];
 
-const EXCLUDED_NAMES = new Set(["gpui-kit.d.ts", "jsconfig.json", "attachments", "node_modules", "__pycache__"]);
+const EXCLUDED_NAMES = new Set(["gpui-kit.d.ts", "jsconfig.json", "attachments", "node_modules", "__pycache__", "target", "vendor", "Cargo.lock"]);
 
 function cleanPayloadDir() {
   if (!fs.existsSync(PAYLOAD_DIR)) {

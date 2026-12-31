@@ -4,6 +4,13 @@
 
 Registro reconstruido desde el historial oficial de Git de `Thiscloud Mod Herdr`, organizado por versión y módulo.
 
+## [0.13.0] — 2026-12-30
+
+### Telegram TinyASR INT4 nativo para dictado por voz (`F8`) y transcripción de adjuntos (`📎`) (`TMH-87`)
+- **Nuevo (Binario nativo Rust `thiscloud-tinyasr`, ~1.8 MB, cero dependencias externas)**: implementa `extensions/thiscloud-tinyasr/` (Apache 2.0 sobre `dkaraush/tinyasr`) con subcomandos `serve-stdio` (protocolo NDJSON de dictado en vivo con streaming real, Silero VAD, detección de fin de turno EOU, *context biasing* BPE nativo, hot-reload de `thiscloud-voice-replacements.tsv` y voseo rioplatense) y `transcribe-file` (contrato `thiscloud.transcribe-job/v1`, streaming `ffmpeg` con ~2–3 MiB de buffer constante, detección automática de idioma `tinylid`, separación de párrafos `tinypar` y fail-closed ante archivos corruptos).
+- **Rendimiento (Reducción de ~12–15× en RAM y ~17× en disco)**: en modo `auto`, `F8` y adjuntos priorizan **TinyASR INT4 · CPU** (~45 MB totales en disco, ~90 MiB de RAM pico, `0 MB` de VRAM, `0 MB` retenida en reposo, arranque en ~150 ms) frente a Parakeet TDT 0.6B v3 (`745 MB` en disco, `~1.15 GiB` RAM, `~1.6 s` de arranque), manteniendo fallback automático y transparente a Parakeet y `faster-whisper large-v3`.
+- **Nuevo (Selector de motor e idioma en Configuración y setup multiplataforma)**: agrega la card **Motor de voz y transcripción local** en *Configuración → Dictado y onda de voz* (`voice-settings-model.js`, `settings-modal-view.js`, `main.js`) para elegir motor de `F8`, motor de adjuntos `📎` e idioma (`es`/`en`/`pt`/`it`/`auto`), actualiza `runtime/setup-voice.mjs` con descargas puras en Node restringidas a URLs estáticas verificadas y limpieza de `build/`, y empaqueta `thiscloud-tinyasr` en `tools/install.mjs`, `tools/build-release.mjs` e `installer/mod_install.go`.
+
 ## [0.12.4] — 2026-12-29
 
 ### Eliminación de picos de CPU y syscalls durante turnos activos (`status=working`) en `herdr-app` y `pi` (`TMH-86`)

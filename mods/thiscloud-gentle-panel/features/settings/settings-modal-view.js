@@ -19,6 +19,12 @@ import {
   VOICE_REPLACEMENTS_FILENAME,
   applyVoiceReplacements,
 } from "../voice/voice-replacements-model.js";
+import {
+  VOICE_DICTATION_ENGINE_OPTIONS,
+  VOICE_LANGUAGE_OPTIONS,
+  VOICE_TRANSCRIBE_ENGINE_OPTIONS,
+  normalizeVoiceSettings,
+} from "../voice/voice-settings-model.js";
 import { renderVoiceWaveformStrip } from "../voice/voice-waveform-view.js";
 import { buildReviewConfirmationPrompt } from "../composer/review-mode-model.js";
 import {
@@ -194,6 +200,9 @@ function renderVoiceWaveformPage(
   {
     voiceWaveformStyle = "spectrum",
     previewPhase = 1.4,
+    voiceSettings = null,
+    voiceSettingsStatus = null,
+    voiceSettingsBusy = false,
     voiceReplacements = [],
     voiceReplacementsFromInput = null,
     voiceReplacementsToInput = null,
@@ -207,12 +216,14 @@ function renderVoiceWaveformPage(
   fonts,
   {
     onSelectVoiceWaveformStyle,
+    onUpdateVoiceSettings,
     onAddVoiceReplacement,
     onRemoveVoiceReplacement,
     onMergeSuggestedVoiceReplacements,
   } = {},
 ) {
   const activeStyle = normalizeVoiceWaveformStyle(voiceWaveformStyle);
+  const activeSettings = normalizeVoiceSettings(voiceSettings);
   const sz = resolveUiFontScaler(fonts);
   const accent = t.accent ?? "#f4a1b5";
   const rules = Array.isArray(voiceReplacements) ? voiceReplacements : [];
@@ -486,9 +497,190 @@ function renderVoiceWaveformPage(
     );
   }
 
+  const engineCardChildren = [
+    v_flex()
+      .w_full()
+      .gap(6)
+      .child(
+        div()
+          .text_size(sz(11.5))
+          .font_semibold()
+          .text_color(t.muted ?? "#9ca3af")
+          .child("Motor de dictado en vivo (F8)"),
+      )
+      .children(
+        VOICE_DICTATION_ENGINE_OPTIONS.map((opt) => {
+          const selected = activeSettings.dictationEngine === opt.id;
+          return div()
+            .id(`settings-voice-dictation-${opt.id}`)
+            .w_full()
+            .px(11)
+            .py(8)
+            .rounded(8)
+            .bg(selected ? (t.selected ?? t.raised ?? t.surface) : (t.surface ?? t.background))
+            .border_1()
+            .border_color(selected ? accent : (t.border ?? "#263044"))
+            .cursor_pointer()
+            .on_click((_e, cx) => {
+              if (!voiceSettingsBusy) {
+                onUpdateVoiceSettings?.({ ...activeSettings, dictationEngine: opt.id }, cx);
+              }
+            })
+            .child(
+              h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap(8)
+                .child(
+                  v_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(2)
+                    .child(
+                      div()
+                        .text_size(sz(12.5))
+                        .when(selected, (el) => el.font_semibold())
+                        .when(!selected, (el) => el.font_medium())
+                        .text_color(t.foreground ?? "#e8edf7")
+                        .child(opt.label),
+                    )
+                    .child(
+                      div()
+                        .text_size(sz(11))
+                        .text_color(t.muted ?? "#8b98b2")
+                        .child(opt.description),
+                    ),
+                )
+                .when(selected, (row) =>
+                  row.child(renderGentleBadge({ label: "Activo", tone: "accent", mono: true }, t, fonts)),
+                ),
+            );
+        }),
+      ),
+    v_flex()
+      .w_full()
+      .gap(6)
+      .pt(4)
+      .child(
+        div()
+          .text_size(sz(11.5))
+          .font_semibold()
+          .text_color(t.muted ?? "#9ca3af")
+          .child("Motor de transcripción de adjuntos (audio y video)"),
+      )
+      .children(
+        VOICE_TRANSCRIBE_ENGINE_OPTIONS.map((opt) => {
+          const selected = activeSettings.transcribeEngine === opt.id;
+          return div()
+            .id(`settings-voice-transcribe-${opt.id}`)
+            .w_full()
+            .px(11)
+            .py(8)
+            .rounded(8)
+            .bg(selected ? (t.selected ?? t.raised ?? t.surface) : (t.surface ?? t.background))
+            .border_1()
+            .border_color(selected ? accent : (t.border ?? "#263044"))
+            .cursor_pointer()
+            .on_click((_e, cx) => {
+              if (!voiceSettingsBusy) {
+                onUpdateVoiceSettings?.({ ...activeSettings, transcribeEngine: opt.id }, cx);
+              }
+            })
+            .child(
+              h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap(8)
+                .child(
+                  v_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(2)
+                    .child(
+                      div()
+                        .text_size(sz(12.5))
+                        .when(selected, (el) => el.font_semibold())
+                        .when(!selected, (el) => el.font_medium())
+                        .text_color(t.foreground ?? "#e8edf7")
+                        .child(opt.label),
+                    )
+                    .child(
+                      div()
+                        .text_size(sz(11))
+                        .text_color(t.muted ?? "#8b98b2")
+                        .child(opt.description),
+                    ),
+                )
+                .when(selected, (row) =>
+                  row.child(renderGentleBadge({ label: "Activo", tone: "accent", mono: true }, t, fonts)),
+                ),
+            );
+        }),
+      ),
+    v_flex()
+      .w_full()
+      .gap(6)
+      .pt(4)
+      .child(
+        div()
+          .text_size(sz(11.5))
+          .font_semibold()
+          .text_color(t.muted ?? "#9ca3af")
+          .child("Idioma predeterminado (pack en-es-it-pt + tinylid)"),
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .flex_wrap()
+          .gap(6)
+          .children(
+            VOICE_LANGUAGE_OPTIONS.map((opt) => {
+              const selected = activeSettings.language === opt.id;
+              return renderGentlePillButton(
+                {
+                  id: `settings-voice-lang-${opt.id}`,
+                  label: opt.label,
+                  variant: selected ? "primary" : "ghost",
+                  disabled: voiceSettingsBusy,
+                  onClick: (_e, cx) => onUpdateVoiceSettings?.({ ...activeSettings, language: opt.id }, cx),
+                },
+                t,
+                fonts,
+              );
+            }),
+          ),
+      ),
+  ];
+
+  if (voiceSettingsStatus) {
+    engineCardChildren.push(
+      div()
+        .id("settings-voice-engine-status")
+        .text_size(sz(11.5))
+        .text_color(t.done ?? "#34d399")
+        .child(voiceSettingsStatus),
+    );
+  }
+
   return v_flex()
     .w_full()
     .gap(14)
+    .child(
+      renderGentleSurfaceCard(
+        {
+          id: "settings-voice-engine-card",
+          icon: "mods/thiscloud-gentle-panel/icons/mic.svg",
+          title: "Motor de voz y transcripción local",
+          subtitle: "Telegram TinyASR INT4 usa ~90 MiB de RAM y ~36 MB en disco (0 VRAM). Se aplica al próximo dictado (F8) o adjunto.",
+          badge: { label: `${activeSettings.dictationEngine} · ${activeSettings.language}`, tone: "accent", mono: true },
+          children: engineCardChildren,
+        },
+        t,
+        fonts,
+      ),
+    )
     .child(
       renderGentleSurfaceCard(
         {
@@ -3860,6 +4052,7 @@ export function renderSettingsModal(
     onRefresh,
     onClose,
     onSelectVoiceWaveformStyle,
+    onUpdateVoiceSettings,
     onAddVoiceReplacement,
     onRemoveVoiceReplacement,
     onMergeSuggestedVoiceReplacements,
@@ -3948,6 +4141,9 @@ export function renderSettingsModal(
       {
         voiceWaveformStyle: state?.voiceWaveformStyle,
         previewPhase: state?.previewPhase ?? 1.4,
+        voiceSettings: state?.voiceSettings ?? null,
+        voiceSettingsStatus: state?.voiceSettingsStatus ?? null,
+        voiceSettingsBusy: Boolean(state?.voiceSettingsBusy),
         voiceReplacements: state?.voiceReplacements ?? [],
         voiceReplacementsFromInput: state?.voiceReplacementsFromInput ?? null,
         voiceReplacementsToInput: state?.voiceReplacementsToInput ?? null,
@@ -3961,6 +4157,7 @@ export function renderSettingsModal(
       fonts,
       {
         onSelectVoiceWaveformStyle,
+        onUpdateVoiceSettings,
         onAddVoiceReplacement,
         onRemoveVoiceReplacement,
         onMergeSuggestedVoiceReplacements,

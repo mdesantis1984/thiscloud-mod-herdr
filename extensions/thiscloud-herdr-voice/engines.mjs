@@ -9,18 +9,33 @@ const RETRY_MS = 300000; // Cooldown before a higher tier is tried again after a
 const GUARD_EVENT = '/var/lib/nvidia-boot-guard/last-event';
 
 // PI_VOICE_ENGINE unset (and no legacy-only PI_MOONSHINE_HOME) or unknown means automatic fallback.
-// Automatic never touches CUDA: local LLMs own the whole VRAM. Whisper GPU is an explicit opt-in that falls back to
-// the NPU and then to Moonshine.
+// Automatic never touches CUDA: local LLMs own the whole VRAM. TinyASR INT4 CPU (~90 MiB RAM) runs first when
+// installed, falling back seamlessly to Parakeet CPU, Whisper NPU, and Moonshine.
 export function enginePolicy(env = process.env) {
   const value = env.PI_VOICE_ENGINE ?? (env.PI_MOONSHINE_HOME ? 'moonshine' : 'auto');
-  if (value === 'whisper') return { policy: 'whisper', candidates: ['whisper', 'parakeet', 'whisper-npu', 'moonshine'] };
+  if (value === 'whisper') return { policy: 'whisper', candidates: ['whisper', 'tinyasr', 'parakeet', 'whisper-npu', 'moonshine'] };
+  if (value === 'tinyasr') return { policy: 'tinyasr', candidates: ['tinyasr', 'parakeet', 'whisper-npu', 'moonshine'] };
   if (value === 'moonshine') return { policy: 'moonshine', candidates: ['moonshine'] };
   if (value === 'whisper-npu') return { policy: 'whisper-npu', candidates: ['whisper-npu', 'moonshine'] };
   if (value === 'parakeet') return { policy: 'parakeet', candidates: ['parakeet', 'whisper-npu', 'moonshine'] };
-  return { policy: 'auto', candidates: ['parakeet', 'whisper-npu', 'moonshine'] };
+  return { policy: 'auto', candidates: ['tinyasr', 'parakeet', 'whisper-npu', 'moonshine'] };
 }
 
-export function engineRuntime(engine, env = process.env, home = homedir()) {
+export function engineRuntime(engine, env = process.env, home = homedir(), platform = process.platform) {
+  if (engine === 'tinyasr') {
+    const root = env.PI_VOICE_TINYASR_HOME ?? join(home, '.gentle-shell', 'voice-tinyasr');
+    const binName = platform === 'win32' ? 'thiscloud-tinyasr.exe' : 'thiscloud-tinyasr';
+    return {
+      engine,
+      short: 'TinyASR CPU',
+      label: 'TinyASR INT4 · CPU',
+      gpu: false,
+      native: true,
+      root,
+      command: join(root, 'bin', binName),
+      model: join(root, 'models'),
+    };
+  }
   if (engine === 'whisper') {
     const root = env.PI_VOICE_ASR_HOME ?? join(home, '.gentle-shell', 'voice-asr');
     return { engine, short: 'Whisper', label: 'Whisper large-v3-turbo · GPU', gpu: true, root,
@@ -42,7 +57,20 @@ export function engineRuntime(engine, env = process.env, home = homedir()) {
     model: join(root, 'models', 'download.moonshine.ai', 'model', 'tiny-streaming-es', 'quantized_26_08_24') };
 }
 
-export function transportOptions(runtime) {
+export function transportOptions(runtime, env = process.env) {
+  if (runtime.engine === 'tinyasr') {
+    const rawLang = typeof env?.PI_VOICE_LANGUAGE === 'string' ? env.PI_VOICE_LANGUAGE.trim().toLowerCase() : '';
+    const lang = rawLang && rawLang !== 'auto' ? rawLang : 'es';
+    return {
+      command: runtime.command,
+      args: ['serve-stdio', '--models-dir', runtime.model, '--lang', lang],
+      model: runtime.model,
+      engine: runtime.engine,
+      idleMs: 300000,
+      readyTimeout: 10000,
+      timeout: 20000,
+    };
+  }
   if (runtime.engine === 'parakeet') {
     return { python: runtime.python, model: runtime.model, engine: runtime.engine,
       readyTimeout: 30000, timeout: 20000 };
@@ -129,7 +157,7 @@ export class FallbackTransport {
     this.resume = undefined;
     const runtime = this.runtimeAt(index);
     const entry = { index, runtime };
-    entry.transport = this.create({ ...transportOptions(runtime), bridge: this.o.bridge,
+    entry.transport = this.create({ ...transportOptions(runtime, this.env), bridge: this.o.bridge,
       ...(this.o.spawnChild ? { spawnChild: this.o.spawnChild } : {}),
       ...this.sharedOptions(runtime),
       event: m => { if (entry === this.current) this.o.event(m); },
