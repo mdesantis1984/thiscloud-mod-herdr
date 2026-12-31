@@ -69,6 +69,16 @@ const YOLO_BANNER_PATTERN = /(?:SUPER\s+YOLO|YOLO)\s+ON\b/i;
 const YOLO_BANNER_CONT_PATTERN = /\bno\s+permission\s+prompts\b|private\s+paths\s+stay\s+blocked/i;
 const DEV_BINARY_BOX_START_PATTERN = /╭[^\n]*gentle-ai\s*·\s*dev\s+binary\s+override/i;
 const DEV_BINARY_BOX_END_PATTERN = /^\s*╰[─━═]+╯\s*$/;
+const PACKAGE_UPDATES_HEADER_PATTERN = /^\s*Package\s+Updates\s+Available\s*$/i;
+const HORIZONTAL_DIVIDER_PATTERN = /^\s*[─━═]{8,}\s*$/;
+const PACKAGE_UPDATES_BODY_PATTERN = /^(?:Package\s+updates\s+are\s+available|Packages:|-\s+\S|Run\s+pi\s+update)/i;
+const GENTLE_VIM_UNSUPPORTED_PATTERN = /^\s*Warning:\s+Gentle\s+Vim\s+unsupported\b/i;
+const GENTLE_VIM_CONT_PATTERN = /^(?:ordinary\s+)?editing\s+remains\s+active\.?$/i;
+const SAVED_MODEL_CONFIG_PATTERN = /^\s*el\s+Gentleman\s+applied\s+saved\s+model\s+config\b/i;
+const SAVED_MODEL_CONFIG_CONT_PATTERN = /^(?:delegation\/review\s+assets\s+ready:|Global\s+delegation\/review|\d+\s+new\s+(?:agent|chain|support)|file\(s\)\.)/i;
+const OPENCODE_REGISTERED_PATTERN = /^\s*pi-opencode-cli-bridge:\s+registered\s+\d+\s+OpenCode\s+CLI\s+model/i;
+const OPENCODE_REGISTERED_CONT_PATTERN = /^(?:Use\s+\/model\s+and|pick\s+opencode-cli\.?)$/i;
+const GENTLE_EMOTE_WARNING_PATTERN = /^\s*Warning:\s+\[gentle-emote\]\s+No\s+image\s+protocol\s+detected\b/i;
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -81,6 +91,7 @@ export function resolveWatchedFallbackPollMs(hasWatcher, fallbackMs = 250, watch
 }
 
 const BANNER_CANDIDATE_RE = /╭|╰|yolo|permission|private|gentle-ai/i;
+const STARTUP_NOISE_CANDIDATE_RE = /Package\s+Updates\s+Available|Gentle\s+Vim\s+unsupported|applied\s+saved\s+model\s+config|pi-opencode-cli-bridge:\s+registered|\[gentle-emote\]\s+No\s+image\s+protocol/i;
 
 export function stripAnsi(line) {
   return typeof line === "string" ? line.replace(ANSI_ESCAPE_PATTERN, "") : "";
@@ -92,13 +103,17 @@ export function isYoloBannerLine(line) {
   return YOLO_BANNER_PATTERN.test(plain) || YOLO_BANNER_CONT_PATTERN.test(plain);
 }
 
-export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = false } = {}) {
+export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = false, dropStartupNoise = false } = {}) {
   if (!Array.isArray(lines) || lines.length === 0) return lines;
   if (!dropEmotes && !dropBlank) {
     let anyCandidate = false;
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      if (typeof line !== "string" || BANNER_CANDIDATE_RE.test(line)) {
+      if (
+        typeof line !== "string"
+        || BANNER_CANDIDATE_RE.test(line)
+        || (dropStartupNoise && STARTUP_NOISE_CANDIDATE_RE.test(line))
+      ) {
         anyCandidate = true;
         break;
       }
@@ -108,8 +123,11 @@ export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = f
   const out = [];
   let skipNextContinuation = false;
   let skippingDevBinaryBox = false;
+  let skippingPackageUpdates = false;
+  let startupContKind = null;
   let droppedAny = false;
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     if (typeof line !== "string") {
       droppedAny = true;
       continue;
@@ -118,12 +136,87 @@ export function filterYoloBannerLines(lines, { dropEmotes = false, dropBlank = f
       droppedAny = true;
       continue;
     }
-    if (!skippingDevBinaryBox && !skipNextContinuation && !dropBlank && !BANNER_CANDIDATE_RE.test(line)) {
+    const mightBeStartupNoise = dropStartupNoise && (
+      skippingPackageUpdates
+      || startupContKind !== null
+      || STARTUP_NOISE_CANDIDATE_RE.test(line)
+      || (i + 1 < lines.length && typeof lines[i + 1] === "string" && STARTUP_NOISE_CANDIDATE_RE.test(lines[i + 1]))
+    );
+    if (!skippingDevBinaryBox && !skipNextContinuation && !dropBlank && !mightBeStartupNoise && !BANNER_CANDIDATE_RE.test(line)) {
       out.push(line);
       continue;
     }
     const plain = stripAnsi(line);
     const trimmed = plain.trim();
+    if (dropStartupNoise) {
+      if (skippingPackageUpdates) {
+        if (HORIZONTAL_DIVIDER_PATTERN.test(plain)) {
+          skippingPackageUpdates = false;
+          droppedAny = true;
+          continue;
+        }
+        if (!trimmed || PACKAGE_UPDATES_BODY_PATTERN.test(trimmed)) {
+          droppedAny = true;
+          continue;
+        }
+        skippingPackageUpdates = false;
+      }
+      if (
+        HORIZONTAL_DIVIDER_PATTERN.test(plain)
+        && i + 1 < lines.length
+        && typeof lines[i + 1] === "string"
+        && PACKAGE_UPDATES_HEADER_PATTERN.test(stripAnsi(lines[i + 1]))
+      ) {
+        skippingPackageUpdates = true;
+        droppedAny = true;
+        continue;
+      }
+      if (PACKAGE_UPDATES_HEADER_PATTERN.test(plain)) {
+        skippingPackageUpdates = true;
+        droppedAny = true;
+        continue;
+      }
+      if (startupContKind === "vim") {
+        if (GENTLE_VIM_CONT_PATTERN.test(trimmed)) {
+          startupContKind = null;
+          droppedAny = true;
+          continue;
+        }
+        startupContKind = null;
+      } else if (startupContKind === "modelConfig") {
+        if (SAVED_MODEL_CONFIG_CONT_PATTERN.test(trimmed)) {
+          droppedAny = true;
+          continue;
+        }
+        startupContKind = null;
+      } else if (startupContKind === "opencode") {
+        if (OPENCODE_REGISTERED_CONT_PATTERN.test(trimmed)) {
+          startupContKind = null;
+          droppedAny = true;
+          continue;
+        }
+        startupContKind = null;
+      }
+      if (GENTLE_VIM_UNSUPPORTED_PATTERN.test(plain)) {
+        startupContKind = "vim";
+        droppedAny = true;
+        continue;
+      }
+      if (SAVED_MODEL_CONFIG_PATTERN.test(plain)) {
+        startupContKind = "modelConfig";
+        droppedAny = true;
+        continue;
+      }
+      if (OPENCODE_REGISTERED_PATTERN.test(plain)) {
+        startupContKind = "opencode";
+        droppedAny = true;
+        continue;
+      }
+      if (GENTLE_EMOTE_WARNING_PATTERN.test(plain)) {
+        droppedAny = true;
+        continue;
+      }
+    }
     if (DEV_BINARY_BOX_START_PATTERN.test(plain)) {
       skippingDevBinaryBox = true;
       droppedAny = true;
@@ -2259,7 +2352,7 @@ export function createHerdrSidebarController() {
         const lines = baseRender.call(this, width);
         ensureEditorHook(editor ?? hookedEditor);
         if (!suppressed || !Array.isArray(lines)) return lines;
-        return filterYoloBannerLines(lines, { dropEmotes: true, dropBlank: editorSuppressed });
+        return filterYoloBannerLines(lines, { dropEmotes: true, dropBlank: editorSuppressed, dropStartupNoise: cleanScreen });
       };
       hookedAbove = above;
     }
@@ -2271,7 +2364,7 @@ export function createHerdrSidebarController() {
       status.render = function wrappedStatusRender(width) {
         const lines = baseRender.call(this, width);
         if (!suppressed || !Array.isArray(lines)) return lines;
-        return filterYoloBannerLines(lines, { dropBlank: editorSuppressed });
+        return filterYoloBannerLines(lines, { dropBlank: editorSuppressed, dropStartupNoise: cleanScreen });
       };
       hookedStatus = status;
     }
@@ -2283,17 +2376,24 @@ export function createHerdrSidebarController() {
       let lastInputRef = null;
       let lastOutputRef = null;
       let lastSuppressedState = false;
+      let lastCleanScreenState = false;
       chat[WRAPPED_CHAT_SYM] = { ownRender };
       chat.render = function wrappedChatRender(width) {
         const lines = baseRender.call(this, width);
         if (!suppressed || !Array.isArray(lines)) return lines;
-        if (lines === lastInputRef && lastSuppressedState === suppressed && lastOutputRef) {
+        if (
+          lines === lastInputRef
+          && lastSuppressedState === suppressed
+          && lastCleanScreenState === cleanScreen
+          && lastOutputRef
+        ) {
           return lastOutputRef;
         }
-        const filtered = filterYoloBannerLines(lines, { dropBlank: false });
+        const filtered = filterYoloBannerLines(lines, { dropBlank: false, dropStartupNoise: cleanScreen });
         lastInputRef = lines;
         lastOutputRef = filtered;
         lastSuppressedState = suppressed;
+        lastCleanScreenState = cleanScreen;
         return filtered;
       };
       hookedChats.push(chat);

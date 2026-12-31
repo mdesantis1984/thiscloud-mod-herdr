@@ -489,6 +489,105 @@ test("thiscloud-herdr-tui-sync suppresses SUPER YOLO ON from statusBarShowsMode,
   assert.equal(state.statusBarShowsMode(), false);
 });
 
+test("TMH-89: filterYoloBannerLines strips late startup noise boxes/toasts when dropStartupNoise is true while keeping clean fast-path and normal dividers", () => {
+  const cleanChat = [
+    "Aquí tenés el resumen:",
+    "────────────────────────────────────────",
+    "1. Todo salió en verde.",
+  ];
+  // Zero-allocation fast-path on clean chat frames (even with normal horizontal rules)
+  assert.strictEqual(filterYoloBannerLines(cleanChat, { dropStartupNoise: true }), cleanChat);
+
+  const noisyLines = [
+    "\x1b[33m────────────────────────────────────────────────────────\x1b[0m",
+    " \x1b[1m\x1b[33mPackage Updates Available\x1b[0m",
+    " Package updates are available. Run pi update --extensions",
+    " \x1b[2mPackages:\x1b[0m",
+    " - pi-opencode-cli-bridge",
+    "\x1b[33m────────────────────────────────────────────────────────\x1b[0m",
+    "Warning: Gentle Vim unsupported by this Pi editor layout/version; ordinary",
+    "editing remains active.",
+    "el Gentleman applied saved model config to 20 agent(s). Global",
+    "delegation/review assets ready: 8 new agent(s), 1 new chain(s), 2 new support",
+    "file(s).",
+    "pi-opencode-cli-bridge: registered 10 OpenCode CLI model(s). Use /model and",
+    "pick opencode-cli.",
+    "Warning: [gentle-emote] No image protocol detected — using ASCII emotes.",
+    "Respuesta normal del asistente",
+  ];
+
+  // With dropStartupNoise=false (default), startup notices are preserved
+  assert.deepEqual(filterYoloBannerLines(noisyLines), noisyLines);
+
+  // With dropStartupNoise=true, all late startup notices are cleanly stripped
+  assert.deepEqual(
+    filterYoloBannerLines(noisyLines, { dropStartupNoise: true }),
+    ["Respuesta normal del asistente"],
+  );
+
+  // Controller honors cleanScreen toggle for chat & status containers
+  const SIDEBAR_STATE_SYM = Symbol.for("gentle-pi.experimental-sidebar.state");
+  const SIDEBAR_CACHE_SYM = Symbol.for("gentle-pi.experimental-sidebar.cache");
+  class MockContainer {
+    constructor(children = []) {
+      this.children = children;
+    }
+    render(width) {
+      return this.children.flatMap((c) => c.render(width));
+    }
+  }
+  const chatContainer = new MockContainer([
+    {
+      render: () => [
+        "────────────────────────────────────────",
+        " Package Updates Available",
+        " Package updates are available. Run pi update --extensions",
+        " Packages:",
+        " - pi-opencode-cli-bridge",
+        "────────────────────────────────────────",
+        "Mensaje real del chat",
+      ],
+    },
+  ]);
+  const statusContainer = new MockContainer([
+    {
+      render: () => [
+        "Warning: Gentle Vim unsupported by this Pi editor layout/version; ordinary editing remains active.",
+        "Estado real",
+      ],
+    },
+  ]);
+  const widgetsAbove = new MockContainer([{ render: () => [] }]);
+  const plainEditor = { getText: () => "", setText: () => {}, render: () => ["[editor]"] };
+  const editorContainer = new MockContainer([plainEditor]);
+  const anchor = { render: () => [], invalidate() {} };
+  const widgetsBelow = new MockContainer([anchor]);
+  const footerContainer = new MockContainer([{ render: () => [] }]);
+  const tui = {
+    children: [chatContainer, statusContainer, widgetsAbove, editorContainer, widgetsBelow, footerContainer],
+    terminal: {
+      [SIDEBAR_STATE_SYM]: { active: true, compactWork: () => false, statusBarShowsMode: () => false, parts: new Map() },
+      [SIDEBAR_CACHE_SYM]: { revision: 1 },
+    },
+    requestRender() {},
+  };
+
+  const controller = createHerdrSidebarController();
+  controller.attach(tui, anchor);
+  controller.setSuppressed(true, true);
+  controller.setCleanScreen(true);
+
+  assert.deepEqual(chatContainer.render(120), ["Mensaje real del chat"]);
+  assert.deepEqual(statusContainer.render(120), ["Estado real"]);
+
+  // Turning cleanScreen off restores startup notices
+  controller.setCleanScreen(false);
+  assert.equal(chatContainer.render(120).length, 7);
+  assert.equal(statusContainer.render(120).length, 2);
+
+  controller.dispose();
+});
+
 test("thiscloud-herdr-tui-sync processes thiscloud.composer-submit/v1 with real base64 image blocks and writes outbox receipt", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-composer-submit-test-"));
   try {

@@ -17,13 +17,13 @@
 - Confirm `~/.pi/agent/desktop/sessions/` contains a live `*.json` snapshot while Pi is open.
 
 ## Voice dictation (`F8`) reports missing `pvrecorder` or model
-- Run `node tools/install.mjs --status` and inspect the `voice runtime` line.
-- Run `npm run setup:voice` to install `@picovoice/pvrecorder-node@1.2.9` into `~/.config/herdr-app/data/thiscloud-herdr-voice/` and provision the CPU Parakeet model (`0 MB` VRAM).
-- On Linux, verify `systemd --user` is reachable if you expect `pi-voice.slice` cgroup isolation; without systemd, the bridge falls back to direct Node execution.
+- Run `node tools/install.mjs --status` and inspect the `voice runtime` and `TinyASR` lines.
+- Run `npm run setup:voice` to install `@picovoice/pvrecorder-node@1.2.9` into `~/.config/herdr-app/data/thiscloud-herdr-voice/` and build/download **Telegram TinyASR INT4** (`~45 MB`, `0 MB` VRAM) into `~/.gentle-shell/voice-tinyasr/` (requires `cargo` + `git`; use `node runtime/setup-voice.mjs --engine parakeet` if you prefer the optional Python/ONNX Parakeet fallback).
+- On Linux, verify `systemd --user` is reachable if you expect `pi-voice.slice` cgroup isolation; without systemd, the bridge falls back to direct execution.
 
-## Audio/video attachment transcription fails on non-NVIDIA systems
-- `extensions/thiscloud-herdr-transcribe/runner.mjs` automatically omits NVIDIA CUDA wheels when no NVIDIA GPU is detected.
-- Ensure `uv` is on `PATH` (`uv --version`).
+## Audio/video attachment transcription fails or falls back
+- In `auto` mode, `extensions/thiscloud-herdr-transcribe/runner.mjs` uses `thiscloud-tinyasr` (requires `ffmpeg` on `PATH`, runs 100% on CPU with `0 MB` VRAM) and falls back to `faster-whisper` when TinyASR is not installed or when `whisper` is selected in Settings.
+- For the optional `faster-whisper` fallback on non-NVIDIA systems, `runner.mjs` automatically omits NVIDIA CUDA wheels and requires `uv` on `PATH` (`uv --version`).
 
 ## A CLI bridge shows "Requiere inicio de sesión" in Integrations
 - Click the compact sign-in button directly on the row inside **Integraciones** or open **Proveedores → Bridges CLI** to launch the official sign-in flow for that bridge.

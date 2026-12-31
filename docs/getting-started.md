@@ -57,8 +57,8 @@ Si ya usás **Antigravity, Claude Code, Codex, Gentle Shell o Cursor**, simpleme
 2. **Elegí una carpeta de proyecto**: en la barra izquierda, tocá **`+`** junto a `Spaces`, seleccioná la carpeta donde querés trabajar y elegí tu asistente (por ejemplo **Gentle Shell** o **Pi**).
 3. **Escribí o dictá tu primer pedido**:
    - Usá el cuadro de texto de abajo para escribir normalmente (usá `Shift+Enter` para saltos de línea y `Enter` para enviar).
-   - Si preferís hablar en vez de escribir, apretá **`F8`** (o el botón del micrófono) para dictar en tu propia PC sin internet.
-   - Si querés mostrarle una captura, un audio o un video al asistente, tocá el ícono del clip (`📎`).
+   - Si preferís hablar en vez de escribir, apretá **`F8`** (o el botón del micrófono) para dictar en tu propia PC sin internet con el nuevo motor **Telegram TinyASR INT4** (`~90 MiB` RAM, `0 MB` VRAM).
+   - Si querés mostrarle una captura, un audio o un video al asistente, tocá el ícono del clip (`📎`); los audios y videos se transcriben localmente en tu CPU.
 4. **Explorá la barra derecha (Activity Rail)**:
    - **Archivos**: navegá, buscá o abrí archivos con clic derecho.
    - **Cambios**: mirá exactamente qué modificó la IA antes de aprobarlo.
