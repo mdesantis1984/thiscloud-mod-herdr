@@ -560,4 +560,8 @@ test("TMH-87 S4: setup-voice TinyASR multiplatform args/readiness, installer sta
   // Go standalone installer must extract extensions/thiscloud-tinyasr into data/thiscloud-tinyasr
   const goInstallSrc = fs.readFileSync(new URL("../../installer/mod_install.go", import.meta.url), "utf8");
   assert.match(goInstallSrc, /thiscloud-tinyasr/);
+
+  // setup-voice.mjs cleans temporary Rust build/ dir after installing the binary
+  const setupVoiceSrc = fs.readFileSync(new URL("../../runtime/setup-voice.mjs", import.meta.url), "utf8");
+  assert.match(setupVoiceSrc, /finally\s*\{\s*fs\.rmSync\(buildDir/);
 });

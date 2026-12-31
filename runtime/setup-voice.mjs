@@ -216,38 +216,42 @@ async function setupTinyAsr(opts) {
   const vendorDir = path.join(buildDir, "vendor", "tinyasr");
   const targetDir = path.join(buildDir, "target");
 
-  fs.mkdirSync(path.join(buildDir, "vendor"), { recursive: true });
-  fs.cpSync(path.join(crateSrc, "Cargo.toml"), path.join(buildDir, "Cargo.toml"));
-  fs.rmSync(path.join(buildDir, "src"), { recursive: true, force: true });
-  fs.cpSync(path.join(crateSrc, "src"), path.join(buildDir, "src"), { recursive: true });
+  try {
+    fs.mkdirSync(path.join(buildDir, "vendor"), { recursive: true });
+    fs.cpSync(path.join(crateSrc, "Cargo.toml"), path.join(buildDir, "Cargo.toml"));
+    fs.rmSync(path.join(buildDir, "src"), { recursive: true, force: true });
+    fs.cpSync(path.join(crateSrc, "src"), path.join(buildDir, "src"), { recursive: true });
 
-  if (!fs.existsSync(path.join(vendorDir, "Cargo.toml"))) {
-    fs.rmSync(vendorDir, { recursive: true, force: true });
-    console.log(`Cloning tinyasr sources (sparse ~200 KiB, rev ${TINYASR_UPSTREAM_REV.slice(0, 10)})...`);
-    runCmd("git", ["clone", "--filter=blob:none", "--no-checkout", "--sparse", TINYASR_UPSTREAM_REPO, vendorDir]);
-    runCmd("git", ["-C", vendorDir, "sparse-checkout", "set", "src", "include"]);
-    runCmd("git", ["-C", vendorDir, "checkout", TINYASR_UPSTREAM_REV]);
-  }
+    if (!fs.existsSync(path.join(vendorDir, "Cargo.toml"))) {
+      fs.rmSync(vendorDir, { recursive: true, force: true });
+      console.log(`Cloning tinyasr sources (sparse ~200 KiB, rev ${TINYASR_UPSTREAM_REV.slice(0, 10)})...`);
+      runCmd("git", ["clone", "--filter=blob:none", "--no-checkout", "--sparse", TINYASR_UPSTREAM_REPO, vendorDir]);
+      runCmd("git", ["-C", vendorDir, "sparse-checkout", "set", "src", "include"]);
+      runCmd("git", ["-C", vendorDir, "checkout", TINYASR_UPSTREAM_REV]);
+    }
 
-  console.log("Building native Rust binary thiscloud-tinyasr (release, zero external crates)...");
-  runCmd("cargo", ["build", "--release"], {
-    cwd: buildDir,
-    env: { ...process.env, CARGO_TARGET_DIR: targetDir },
-  });
+    console.log("Building native Rust binary thiscloud-tinyasr (release, zero external crates)...");
+    runCmd("cargo", ["build", "--release"], {
+      cwd: buildDir,
+      env: { ...process.env, CARGO_TARGET_DIR: targetDir },
+    });
 
-  const builtName = process.platform === "win32" ? "thiscloud-tinyasr.exe" : "thiscloud-tinyasr";
-  const builtBin = path.join(targetDir, "release", builtName);
-  if (!fs.existsSync(builtBin)) {
-    throw new Error(`Expected built binary not found at ${builtBin}`);
+    const builtName = process.platform === "win32" ? "thiscloud-tinyasr.exe" : "thiscloud-tinyasr";
+    const builtBin = path.join(targetDir, "release", builtName);
+    if (!fs.existsSync(builtBin)) {
+      throw new Error(`Expected built binary not found at ${builtBin}`);
+    }
+    fs.mkdirSync(path.dirname(binPath), { recursive: true });
+    const tmpBin = `${binPath}.tmp.${process.pid}`;
+    fs.copyFileSync(builtBin, tmpBin);
+    if (process.platform !== "win32") {
+      fs.chmodSync(tmpBin, 0o755);
+    }
+    fs.renameSync(tmpBin, binPath);
+    console.log(`[ok] TinyASR native binary installed at ${binPath}`);
+  } finally {
+    fs.rmSync(buildDir, { recursive: true, force: true });
   }
-  fs.mkdirSync(path.dirname(binPath), { recursive: true });
-  const tmpBin = `${binPath}.tmp.${process.pid}`;
-  fs.copyFileSync(builtBin, tmpBin);
-  if (process.platform !== "win32") {
-    fs.chmodSync(tmpBin, 0o755);
-  }
-  fs.renameSync(tmpBin, binPath);
-  console.log(`[ok] TinyASR native binary installed at ${binPath}`);
 }
 
 function setupParakeet(opts) {
