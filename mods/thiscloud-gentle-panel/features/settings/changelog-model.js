@@ -60,6 +60,23 @@ export const CHANGELOG_PRODUCTS = [
 
 export const THISCLOUD_MOD_CHANGELOG = [
   {
+    version: "0.13.0",
+    date: "2026-12-30",
+    dateLabel: "30 dic 2026",
+    title: "Telegram TinyASR INT4 nativo para dictado por voz (F8) y transcripción de adjuntos",
+    modules: [
+      {
+        section: "voice",
+        label: "Dictado por voz (F8), Adjuntos y Configuración",
+        items: [
+          { kind: "added", text: "Integra el binario nativo Rust `thiscloud-tinyasr` (`1.8 MB`, cero dependencias externas) con `serve-stdio` (streaming real + Silero VAD + EOU + context biasing BPE + reemplazos hot-reload + voseo) y `transcribe-file` (`tinylid` auto-idioma, párrafos `tinypar` y fail-closed en `ffmpeg`)." },
+          { kind: "changed", text: "Prioriza `TinyASR INT4 · CPU` en modo `auto` reduciendo ~12–15× el consumo de RAM (`~1.15 GiB → ~90 MiB` pico, `0 MB` retenida en reposo) y ~17× el disco (`745 MB → ~45 MB`), manteniendo fallback automático a Parakeet y `faster-whisper large-v3`." },
+          { kind: "added", text: "Agrega la card «Motor de voz y transcripción local» en *Configuración → Dictado y onda de voz* (selector de motor `F8`, motor de adjuntos `📎` e idioma `es`/`en`/`pt`/`it`/`auto`) y soporte multiplataforma en `setup-voice.mjs` e instaladores Linux/Windows/macOS." },
+        ],
+      },
+    ],
+  },
+  {
     version: "0.12.4",
     date: "2026-12-29",
     dateLabel: "29 dic 2026",
